@@ -1,0 +1,261 @@
+{
+  "pass": true,
+  "expectedChanged": [
+    "whole-row",
+    "spoken",
+    "visuals",
+    "cutaway",
+    "tight-return"
+  ],
+  "expectedUnchanged": [
+    "wide-control",
+    "tight-control"
+  ],
+  "comparisons": {
+    "whole-row": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 1178,
+          "height": 325.125
+        },
+        "candidate": {
+          "width": 1178,
+          "height": 325.125
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 1178,
+        "height": 326,
+        "pixels": 384028,
+        "changedPixels": 11928,
+        "changedPercent": 3.106024,
+        "meanAbsoluteChannelDelta": 0.048216,
+        "maxChannelDelta": 50,
+        "pixelIdentical": false
+      },
+      "classification": "Producer visual review required",
+      "files": {
+        "first": "whole-row-candidate.png",
+        "second": "whole-row-localized-accent.png",
+        "overlay": "whole-row-base-to-localized-accent-overlay.png",
+        "diff": "whole-row-base-to-localized-accent-diff.png"
+      }
+    },
+    "spoken": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 706.796875,
+          "height": 325.125
+        },
+        "candidate": {
+          "width": 706.796875,
+          "height": 325.125
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 707,
+        "height": 326,
+        "pixels": 230482,
+        "changedPixels": 11408,
+        "changedPercent": 4.949627,
+        "meanAbsoluteChannelDelta": 0.038571,
+        "maxChannelDelta": 28,
+        "pixelIdentical": false
+      },
+      "classification": "Producer visual review required",
+      "files": {
+        "first": "spoken-candidate.png",
+        "second": "spoken-localized-accent.png",
+        "overlay": "spoken-base-to-localized-accent-overlay.png",
+        "diff": "spoken-base-to-localized-accent-diff.png"
+      }
+    },
+    "visuals": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 471.203125,
+          "height": 325.125
+        },
+        "candidate": {
+          "width": 471.203125,
+          "height": 325.125
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 472,
+        "height": 326,
+        "pixels": 153872,
+        "changedPixels": 520,
+        "changedPercent": 0.337943,
+        "meanAbsoluteChannelDelta": 0.062561,
+        "maxChannelDelta": 50,
+        "pixelIdentical": false
+      },
+      "classification": "Producer visual review required",
+      "files": {
+        "first": "visuals-candidate.png",
+        "second": "visuals-localized-accent.png",
+        "overlay": "visuals-base-to-localized-accent-overlay.png",
+        "diff": "visuals-base-to-localized-accent-diff.png"
+      }
+    },
+    "wide-control": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 103.5,
+          "height": 20
+        },
+        "candidate": {
+          "width": 103.5,
+          "height": 20
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 105,
+        "height": 21,
+        "pixels": 2205,
+        "changedPixels": 0,
+        "changedPercent": 0,
+        "meanAbsoluteChannelDelta": 0,
+        "maxChannelDelta": 0,
+        "pixelIdentical": true
+      },
+      "classification": "controlled-reference pixel-identical",
+      "files": {
+        "first": "wide-control-candidate.png",
+        "second": "wide-control-localized-accent.png",
+        "overlay": "wide-control-base-to-localized-accent-overlay.png",
+        "diff": "wide-control-base-to-localized-accent-diff.png"
+      }
+    },
+    "cutaway": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 386.203125,
+          "height": 104.3125
+        },
+        "candidate": {
+          "width": 386.203125,
+          "height": 104.3125
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 387,
+        "height": 105,
+        "pixels": 40635,
+        "changedPixels": 236,
+        "changedPercent": 0.58078,
+        "meanAbsoluteChannelDelta": 0.126377,
+        "maxChannelDelta": 50,
+        "pixelIdentical": false
+      },
+      "classification": "Producer visual review required",
+      "files": {
+        "first": "cutaway-candidate.png",
+        "second": "cutaway-localized-accent.png",
+        "overlay": "cutaway-base-to-localized-accent-overlay.png",
+        "diff": "cutaway-base-to-localized-accent-diff.png"
+      }
+    },
+    "tight-return": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 416.203125,
+          "height": 32.5
+        },
+        "candidate": {
+          "width": 416.203125,
+          "height": 32.5
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 417,
+        "height": 34,
+        "pixels": 14178,
+        "changedPixels": 39,
+        "changedPercent": 0.275074,
+        "meanAbsoluteChannelDelta": 0.06141,
+        "maxChannelDelta": 49,
+        "pixelIdentical": false
+      },
+      "classification": "Producer visual review required",
+      "files": {
+        "first": "tight-return-candidate.png",
+        "second": "tight-return-localized-accent.png",
+        "overlay": "tight-return-base-to-localized-accent-overlay.png",
+        "diff": "tight-return-base-to-localized-accent-diff.png"
+      }
+    },
+    "tight-control": {
+      "geometry": {
+        "match": true,
+        "source": {
+          "width": 103.453125,
+          "height": 20
+        },
+        "candidate": {
+          "width": 103.453125,
+          "height": 20
+        },
+        "delta": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "pixels": {
+        "geometryMatch": true,
+        "width": 104,
+        "height": 21,
+        "pixels": 2184,
+        "changedPixels": 0,
+        "changedPercent": 0,
+        "meanAbsoluteChannelDelta": 0,
+        "maxChannelDelta": 0,
+        "pixelIdentical": true
+      },
+      "classification": "controlled-reference pixel-identical",
+      "files": {
+        "first": "tight-control-candidate.png",
+        "second": "tight-control-localized-accent.png",
+        "overlay": "tight-control-base-to-localized-accent-overlay.png",
+        "diff": "tight-control-base-to-localized-accent-diff.png"
+      }
+    }
+  }
+}

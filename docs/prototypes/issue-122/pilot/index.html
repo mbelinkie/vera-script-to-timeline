@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en" data-viewport="1280x800" data-revision="base">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VERA visual-fidelity pilot — row 6</title>
+    <meta name="description" content="Disposable issue 122 visual-fidelity pilot." />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1116'/%3E%3Cpath d='M7 9l9 16 9-16h-5l-4 8-4-8z' fill='%23c49b50'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="../../../../out/issue-122/source/issue32-shared-system-v1.0.0.css" />
+    <link rel="stylesheet" href="pilot-tokens.css" />
+    <style>
+      html,
+      body {
+        min-height: 100%;
+      }
+
+      body {
+        display: grid;
+        place-items: start center;
+        padding-top: var(--pilot-capture-y-offset);
+        background: #0f1116;
+      }
+
+      .pilot-row {
+        width: var(--pilot-row-width);
+        height: var(--pilot-row-height);
+        display: flex;
+        align-items: stretch;
+        min-width: 0;
+        background: #fff;
+      }
+
+      .spoken {
+        flex: 0 0 60%;
+        min-width: 0;
+        padding: var(--pilot-left-padding);
+        border-top: var(--border-w) solid #edeff1;
+        border-left: 2px solid transparent;
+      }
+
+      .spoken p {
+        margin: 0;
+        text-align: left;
+        font: 400 var(--type-transcript-size) / 1.8 var(--font-ui);
+        color: #2b2f36;
+        text-wrap: pretty;
+      }
+
+      .on-camera {
+        color: #0f1116;
+        font-weight: 700;
+      }
+
+      .direction {
+        color: #5b626c;
+        font-style: italic;
+      }
+
+      .coverage {
+        border-radius: var(--radius-mark);
+        background: var(--pilot-accent-wash);
+      }
+
+      .range-cap {
+        display: inline-block;
+        margin: 0 0.14em 0 0;
+        padding: 0 1px;
+        vertical-align: 1px;
+        border: 0;
+        background: transparent;
+        color: var(--pilot-accent-ink);
+        cursor: ew-resize;
+        font: var(--type-counter-weight-strong) var(--type-counter-size) / 1 var(--type-counter-family);
+      }
+
+      .range-cap.close {
+        margin-right: 0.22em;
+      }
+
+      .visuals {
+        position: relative;
+        flex: 1 1 0;
+        min-width: 0;
+        display: grid;
+        gap: 0;
+        align-content: start;
+        padding: var(--pilot-right-padding);
+        border-top: var(--border-w) solid #edeff1;
+        border-left: var(--border-w) solid #e6e8ea;
+      }
+
+      .visual-block {
+        position: relative;
+        display: grid;
+      }
+
+      .insertion-zone {
+        min-height: 10px;
+        display: flex;
+        align-items: center;
+      }
+
+      .insertion-zone.with-control {
+        min-height: 17px;
+      }
+
+      .insertion-zone button {
+        width: 17px;
+        height: 17px;
+        display: inline-flex;
+        opacity: 0;
+      }
+
+      .card {
+        display: grid;
+        gap: var(--space-6);
+        padding: var(--space-8) var(--space-10);
+        outline-offset: 2px;
+        border: var(--border-w) solid #e2e5e8;
+        border-radius: var(--radius-panel);
+        background: #fff;
+        position: relative;
+      }
+
+      .card.cutaway {
+        margin-left: var(--pilot-cutaway-indent);
+        border-left: 2px solid var(--pilot-accent);
+        cursor: pointer;
+      }
+
+      .card-header {
+        display: flex;
+        align-items: center;
+        gap: var(--space-5);
+        flex-wrap: wrap;
+      }
+
+      .drag-handle,
+      .delete {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: #fff;
+        font: var(--type-micro-flat-weight) var(--type-micro-flat-size) / 1 var(--type-micro-flat-family);
+      }
+
+      .drag-handle {
+        width: 18px;
+        height: 18px;
+        border: var(--border-w) solid #dfe2e6;
+        border-radius: var(--radius-hairline);
+        color: #a6acb4;
+        cursor: grab;
+      }
+
+      .delete {
+        width: 19px;
+        height: 19px;
+        border: var(--border-w) solid transparent;
+        border-radius: var(--radius-pill);
+        color: #a6acb4;
+        cursor: pointer;
+      }
+
+      .type {
+        display: inline-block;
+        height: 18px;
+        padding: 0 var(--space-6);
+        border: var(--border-w) solid #dfe2e6;
+        border-radius: var(--radius-pill);
+        background: #f2f3f4;
+        color: #5b626c;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        white-space: nowrap;
+        font: var(--type-pill-weight) var(--type-pill-size) / var(--type-pill-leading) var(--type-pill-family);
+      }
+
+      .type.presenter {
+        border-color: #a8863a;
+        background: #faf4e6;
+        color: #6d5316;
+      }
+
+      .spacer {
+        flex: 1 1 auto;
+      }
+
+      .card-body {
+        display: flex;
+        gap: var(--space-8);
+        align-items: flex-start;
+        min-width: 0;
+      }
+
+      .thumbnail {
+        position: relative;
+        display: block;
+        padding: 0;
+        flex: 0 0 auto;
+        width: 109px;
+        aspect-ratio: 16 / 9;
+        border: var(--border-w) solid #d8dbdf;
+        border-radius: var(--radius-chip);
+        overflow: hidden;
+        background: #2b3038 center / cover no-repeat;
+      }
+
+      .thumbnail.wide {
+        background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Cpath%20d%3D%22M0%2071h160%22%20stroke%3D%22%233f4650%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M9%209h13M9%209v11M151%209h-13M151%209v11M9%2081h13M151%2081h-13%22%20stroke%3D%22%234b525c%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2233%22%20r%3D%229%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M63%2090c0-12%207.6-19%2017-19s17%207%2017%2019z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E");
+        cursor: default;
+      }
+
+      .thumbnail.clip {
+        background-image: url("../../../../out/issue-122/source/assets/sensor-housing-waterline.png");
+        cursor: pointer;
+      }
+
+      .play {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        width: 26px;
+        height: 26px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: var(--radius-pill);
+        background: rgb(10 12 16 / 58%);
+        color: #fff;
+        font: 11px / 1 var(--font-ui);
+        pointer-events: none;
+      }
+
+      .card-copy {
+        display: grid;
+        gap: 3px;
+        min-width: 0;
+        flex: 1 1 auto;
+        align-content: start;
+      }
+
+      .excerpt {
+        color: #16181c;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 1;
+        overflow: hidden;
+        font: var(--type-body-sm-weight) var(--type-body-sm-size) / 1.4 var(--type-body-sm-family);
+      }
+
+      .duration {
+        color: #5b626c;
+        font: var(--type-mono-meta-weight) var(--type-mono-meta-size) / 1.35 var(--type-mono-meta-family);
+      }
+
+      .frame-group {
+        display: inline-flex;
+        align-items: center;
+        width: max-content;
+        flex: 0 0 auto;
+        border: var(--border-w) solid #c9cdd3;
+        border-radius: var(--radius-pill);
+        background: #fff;
+        overflow: hidden;
+      }
+
+      .frame-group button {
+        height: var(--pilot-frame-height);
+        padding: 0 var(--space-6);
+        border: 0;
+        background: #fff;
+        color: #5b626c;
+        cursor: pointer;
+        white-space: nowrap;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        font: 500 var(--type-pill-size) / 1 var(--type-pill-family);
+      }
+
+      .frame-group button[aria-checked="true"] {
+        background: #2b3038;
+        color: #fff;
+        font-weight: 700;
+      }
+
+      .return-chip {
+        display: flex;
+        align-items: center;
+        gap: var(--space-6);
+        min-width: 0;
+        padding: var(--space-4) var(--space-8);
+        border: var(--border-w) dashed #dfe2e6;
+        border-radius: var(--radius-pill);
+        background: #fbfaf7;
+      }
+
+      .return-rail {
+        flex: 0 0 auto;
+        width: 3px;
+        height: 13px;
+        border-radius: var(--radius-pill);
+        background: var(--pilot-accent);
+      }
+
+      .return-thumb {
+        flex: 0 0 auto;
+        width: var(--pilot-return-thumb-width);
+        aspect-ratio: 16 / 9;
+        border: var(--border-w) solid #d8dbdf;
+        border-radius: var(--radius-hairline);
+        background: #2b3038 url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E") center / cover;
+      }
+
+      .return-label {
+        color: #6d5316;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        white-space: nowrap;
+        font: var(--type-pill-weight) var(--type-pill-size) / var(--type-pill-leading) var(--type-pill-family);
+      }
+
+      .connector {
+        position: absolute;
+        left: 1px;
+        top: 54px;
+        width: 72px;
+        pointer-events: none;
+        z-index: 2;
+      }
+
+      .connector .number {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 16px;
+        height: 16px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: var(--border-w) solid var(--pilot-accent);
+        border-radius: var(--radius-hairline);
+        background: #fff;
+        color: var(--pilot-accent-ink);
+        font: var(--type-counter-weight-strong) 9px / 1 var(--type-counter-family);
+      }
+
+      .connector .rail-top,
+      .connector .rail-down,
+      .connector .rail-bottom,
+      .connector .port {
+        position: absolute;
+        background: var(--pilot-accent);
+        opacity: 0.55;
+      }
+
+      .connector .rail-top { left: 16px; top: 8px; width: 3px; height: 1px; }
+      .connector .rail-down { left: 19px; top: 8px; width: 1px; height: 87px; }
+      .connector .rail-bottom { left: 19px; top: 95px; width: 51px; height: 1px; }
+      .connector .port {
+        left: 63px;
+        top: 92px;
+        width: 7px;
+        height: 7px;
+        border-radius: var(--radius-pill);
+        opacity: 0.85;
+      }
+
+      .add-zone {
+        height: 24px;
+        min-height: 20px;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        margin-top: 2px;
+      }
+
+      .add-zone button {
+        height: var(--control-h-micro);
+        padding: 0 var(--space-8);
+        border: var(--border-w) dashed #c9cdd3;
+        border-radius: var(--radius-chip) 0 0 var(--radius-chip);
+        background: #fff;
+        color: #5b626c;
+        cursor: pointer;
+        opacity: 0.24;
+        font: var(--type-control-sm-weight) var(--type-control-sm-size) / 1 var(--type-control-sm-family);
+      }
+
+      .add-zone .more {
+        width: 20px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border-left: 0;
+        border-radius: 0 var(--radius-chip) var(--radius-chip) 0;
+      }
+
+      .add-zone .row-actions {
+        width: 22px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border-radius: var(--radius-pill);
+        opacity: 0;
+      }
+    </style>
+    <script>
+      const query = new URLSearchParams(location.search);
+      document.documentElement.dataset.viewport = query.get("viewport") === "1024x768" ? "1024x768" : "1280x800";
+      document.documentElement.dataset.revision = query.get("revision") === "localized-accent" ? "localized-accent" : "base";
+    </script>
+  </head>
+  <body>
+    <main class="pilot-row" data-fidelity-region="whole-row" aria-label="Issue 122 row 6 fidelity pilot">
+      <section class="spoken" data-leftcell="r6">
+        <p contenteditable="true" role="textbox" aria-label="Spoken narration, row 6" data-prose="r6"><span><span class="on-camera">From here, you can see how close the housing sits to the normal high-water mark. </span><span class="direction">[gestures toward the piling behind her] </span><span class="on-camera">Watch the dark band on the post behind me. </span></span><span class="coverage"><button class="range-cap" type="button" data-cap="1" aria-label="Row 6, visual 1 starts on The. Arrow keys move the start; context menu exposes exact words.">⟦1</button><span>The band is the line left by repeated tides, and the buildup around the sensor opening sits just below it. </span><button class="range-cap close" type="button" data-cap="1" aria-label="Row 6, visual 1 ends on it. Arrow keys move the end.">1⟧</button></span><span class="on-camera">When we return to me, compare that position with the keeper's written notes. Together, those details explain why the apparent spike is not a sudden change in the harbor. </span></p>
+      </section>
+
+      <section class="visuals" data-rowid="r6" aria-label="Visuals for row 6">
+        <span class="connector" aria-hidden="true">
+          <span class="number">1</span><span class="rail-top"></span><span class="rail-down"></span><span class="rail-bottom"></span><span class="port"></span>
+        </span>
+
+        <div class="visual-block">
+          <div class="insertion-zone with-control"><button tabindex="-1" aria-hidden="true"></button></div>
+          <div class="card" tabindex="0" role="group" data-slot="v6a" aria-label="On Camera">
+            <div class="card-header">
+              <button class="drag-handle" type="button" aria-label="Move On Camera — opens move and mode actions">⠿</button>
+              <span class="type presenter">On Camera</span><span class="spacer"></span>
+              <button class="delete" type="button" aria-label="Delete On Camera — undoable">✕</button>
+            </div>
+            <div class="card-body">
+              <button class="thumbnail wide" type="button" aria-label="Preview On Camera — plays the selected interval"></button>
+              <div class="card-copy">
+                <div class="frame-group" role="radiogroup" aria-label="Camera framing for row 6 On Camera — picture only, the presenter recording and dialogue continue" data-frame-group="r6:v6a:frame" data-frame-value="wide" data-presenter-source="presenter-continuous">
+                  <button type="button" role="radio" aria-checked="true" aria-label="Wide" tabindex="0" data-frame="wide">✓ Wide</button>
+                  <button type="button" role="radio" aria-checked="false" aria-label="Tight" tabindex="-1" data-frame="tight">Tight</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="visual-block">
+          <div class="insertion-zone with-control"><button tabindex="-1" aria-hidden="true"></button></div>
+          <div class="card cutaway" tabindex="0" role="button" data-slot="v6b" aria-expanded="false" aria-label="Row 6, visual 1, Logged Clip, the housing is fouled to about here, that is the waterline — activate for details">
+            <div class="card-header">
+              <button class="drag-handle" type="button" aria-label="Row 6, visual 1. Move Logged Clip — opens move and mode actions">⠿</button>
+              <span class="type">Logged Clip</span><span class="spacer"></span>
+              <button class="delete" type="button" aria-label="Delete Logged Clip — undoable">✕</button>
+            </div>
+            <div class="card-body">
+              <button class="thumbnail clip" type="button" aria-label="Preview the housing is fouled to about here"><span class="play">▶</span></button>
+              <div class="card-copy">
+                <span class="excerpt">…the housing is fouled to about here, that is the waterline...</span>
+                <span class="duration">26s logged · in 3.2s · out estimated from the end word</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="visual-block">
+          <div class="insertion-zone"></div>
+          <div class="return-chip" data-fidelity-region="tight-return">
+            <span class="return-rail"></span><span class="return-thumb" role="img" aria-label="Configured presenter Wren Alvarez, Tight framing"></span>
+            <span class="return-label">↩ On Camera resumes</span>
+            <div class="frame-group" role="radiogroup" aria-label="Camera framing for row 6 On Camera resumes — picture only, the presenter recording and dialogue continue" data-frame-group="r6:v6b:returnFrame" data-frame-value="tight" data-presenter-source="presenter-continuous">
+              <button type="button" role="radio" aria-checked="false" aria-label="Wide" tabindex="-1" data-frame="wide">Wide</button>
+              <button type="button" role="radio" aria-checked="true" aria-label="Tight" tabindex="0" data-frame="tight">✓ Tight</button>
+            </div>
+            <span class="spacer"></span><button class="delete" type="button" aria-label="Delete this return and make the cutaway sequential — undoable">✕</button>
+          </div>
+        </div>
+        <div class="add-zone" aria-hidden="true">
+          <button type="button" tabindex="-1">+ Visual</button><button class="more" type="button" tabindex="-1">▾</button><span class="spacer"></span><button class="row-actions" type="button" tabindex="-1">⋯</button>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+        const choose = (button) => {
+          for (const option of group.querySelectorAll('[role="radio"]')) {
+            const selected = option === button;
+            option.setAttribute("aria-checked", String(selected));
+            option.tabIndex = selected ? 0 : -1;
+            option.textContent = `${selected ? "✓ " : ""}${option.getAttribute("aria-label")}`;
+          }
+          group.dataset.frameValue = button.dataset.frame;
+        };
+        for (const button of group.querySelectorAll('[role="radio"]')) {
+          button.addEventListener("click", () => choose(button));
+          button.addEventListener("keydown", (event) => {
+            const options = [...group.querySelectorAll('[role="radio"]')];
+            let target;
+            if (["ArrowRight", "ArrowDown"].includes(event.key)) target = options[(options.indexOf(button) + 1) % options.length];
+            if (["ArrowLeft", "ArrowUp"].includes(event.key)) target = options[(options.indexOf(button) + options.length - 1) % options.length];
+            if (event.key === "Home") target = options[0];
+            if (event.key === "End") target = options.at(-1);
+            if (target) {
+              event.preventDefault();
+              choose(target);
+              target.focus();
+            }
+          });
+        }
+      }
+    </script>
+  </body>
+</html>

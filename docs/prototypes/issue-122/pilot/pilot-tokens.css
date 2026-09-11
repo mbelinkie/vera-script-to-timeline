@@ -1,0 +1,32 @@
+:root {
+  /* Measured row-6 handoff values from the locked v3 reference at 1280 × 800. */
+  --pilot-row-width: 1178px;
+  --pilot-row-height: 325.125px;
+  --pilot-left-padding: var(--space-16) var(--space-16) var(--space-8) var(--space-24);
+  --pilot-right-padding: var(--space-8) var(--space-16) var(--space-5) 38px;
+  --pilot-cutaway-indent: 30px;
+  --pilot-frame-height: 18px;
+  --pilot-return-thumb-width: 40px;
+  --pilot-capture-y-offset: 0.359375px;
+  --pilot-accent: #3f6f8f;
+  --pilot-accent-ink: #20455c;
+  --pilot-accent-wash: rgb(63 111 143 / 6%);
+}
+
+html[data-viewport="1024x768"] {
+  --pilot-row-width: 996px;
+  --pilot-row-height: 318.75px;
+  --pilot-left-padding: var(--space-14) var(--space-14) var(--space-6) var(--space-16);
+  --pilot-right-padding: var(--space-6) var(--space-12) var(--space-4) 32px;
+  --pilot-cutaway-indent: 22px;
+  --pilot-frame-height: 17px;
+  --pilot-return-thumb-width: 34px;
+  --pilot-capture-y-offset: 0.75px;
+}
+
+/* One tracked localized revision; the comparison report must localize its diff. */
+html[data-revision="localized-accent"] {
+  --pilot-accent: #4a7a5e;
+  --pilot-accent-ink: #2f5540;
+  --pilot-accent-wash: rgb(74 122 94 / 6%);
+}
