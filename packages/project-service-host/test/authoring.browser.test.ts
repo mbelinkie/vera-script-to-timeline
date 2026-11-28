@@ -746,6 +746,37 @@ describe("browser authoring over the local project service", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("#700 names the app Authoring on home and saved-script entry points", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      await page.goto(origin);
+      const eyebrow = page.locator("#home-view .eyebrow");
+      await eyebrow.waitFor({ state: "visible" });
+      expect(await eyebrow.innerText()).toBe("VERA · AUTHORING");
+      expect(await page.title()).toBe("VERA Authoring");
+
+      const title = "Naming fixture";
+      const projectId = await createProject(page, origin, title);
+      const scriptUrl = page.url();
+      expect(new URL(scriptUrl).searchParams.get("project")).toBe(projectId);
+      expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      await page.locator("#project-home").click();
+      await eyebrow.waitFor({ state: "visible" });
+      expect(await page.title()).toBe("VERA Authoring");
+      await page.locator("#open-script-link").fill(scriptUrl);
+      await page.locator("#open-project-form button[type=submit]").click();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      expect(page.url()).toBe(scriptUrl);
+      expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      await page.goto(scriptUrl);
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      expect(await page.title()).toBe(`${title} · VERA Authoring`);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("downloads the exact saved #37 text and sidecar bytes with matching hashes, without Stash or directions", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
