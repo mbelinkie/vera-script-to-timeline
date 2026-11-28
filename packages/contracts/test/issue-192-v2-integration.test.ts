@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { canonicalJson, sha256CanonicalJson } from "../src/compiler-core.js";
-import { compileTimelineV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, sourceDurationV2 } from "../src/compiler-core-v2.js";
 import type { NarrationBlockV2 } from "../src/generated/contracts-v2.js";
 import type { RowHandoffV2 } from "../src/issue-189-v2-replacement.js";
+import { prepareRevisionInputsV2 } from "../src/issue-192-v2-revision-core.js";
 import { createInferredRevisionV2, decideInferredRevisionV2, inferCompositionV2, prepareInferredRevisionV2, proposeV2Edits } from "../src/issue-192-v2-proposals.js";
 import { edits, evidence, hash, id, observations, patches, specimen, timing, type FakeRaw } from "./issue-192-case.js";
 
@@ -54,6 +55,22 @@ describe("#192 independent native-derived inference (sanitized fake only)", () =
     }
     expect(proposal.manifest.events.find((event) => event.kind === "primary_visual" && event.provenance.blockId === id(50))!.sourceRange).toEqual({ startFrame: 2664, endFrame: 2731 });
     expect(proposal.manifest.events.find((event) => event.kind === "primary_visual" && event.provenance.blockId === id(60))!.sourceRange).toEqual({ startFrame: 396, endFrame: 459 });
+  });
+  it("releases a preserved Footage hold when an explicit revision shortens its source", () => {
+    const input = specimen();
+    const block = input.document.activeDraft.blocks.find((item) => item.id === id(50));
+    if (block?.type !== "visual_only") throw new Error("Missing standalone clip");
+    const source = input.dependencies.occurrenceResolutions.find((item) => item.payloadId === block.payload.payloadId)!;
+    block.visualOnlyTiming.placementDuration = sourceDurationV2(92, source.logicalSourceBounds.frameRate);
+    const stage = prepareRevisionInputsV2(input.document, input.dependencies, {
+      boundary: null, omission: null, trim: { blockId: block.id, expectedBlockVersion: block.version,
+        expectedSelectedRange: { startFrame: 2664, durationFrames: 92 }, durationFrames: 67 },
+    }, patches(input).slice(1));
+    const revised = stage.document.activeDraft.blocks.find((item) => item.id === block.id);
+    if (revised?.type !== "visual_only") throw new Error("Missing trimmed clip");
+    expect(revised.visualOnlyTiming).toEqual({
+      kind: "visual_only", selectedSourceRange: { startFrame: 2664, durationFrames: 67 },
+    });
   });
   it("consumes isolated C token11 evidence and retains neighbors without guessing D1", () => {
     const input = specimen(); const e = caseEvidence(input, "C");

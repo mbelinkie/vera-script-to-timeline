@@ -1193,6 +1193,7 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
   background: #fff4d8;
 }
 .script-row--footage-target .visuals-cell { outline: 3px solid #c89b45; outline-offset: -3px; }
+.visual-card--replace-footage { position: relative; outline: 3px solid #c89b45; outline-offset: -3px; }
 @media (min-width: 1000px) {
   .authoring-view:has(#footage-panel:not([hidden])) .script-stage { margin-right: 22rem; }
   .authoring-view:has(.research-still-panel:not([hidden])) .script-stage { margin-right: 21rem; }

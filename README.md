@@ -136,6 +136,13 @@ project's `Media` folder; it leaves Research's package and the original
 script in place. A verified project copy is available offline on the next run.
 Other types of source media need their existing prepared inputs.
 
+To replace a Library Footage card on narration words, start the local Authoring
+host with `VERA_AUTHORING_PREPARED_INPUTS` set to the absolute path of the
+prepared inputs directory for that project. Authoring uses the prepared
+narration timing and checks the audio against its saved hash. Refresh the
+prepared inputs after changing the narration. A replacement also needs a
+verified Research cut in the configured project media or export root.
+
 Narration uses the selected voice profile and the same project-local cache on
 each run. If the script needs narration, pass the matching `--data-policy`.
 To generate audio missing from the cache, also pass `--confirm-provider-call`

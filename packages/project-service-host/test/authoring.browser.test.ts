@@ -1,16 +1,16 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
-import { applyRowEditV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { matchingResearchCutTranscript, ResearchReadError } from "@vera/contracts/research-clip-client";
-import { resolveMediaRequirementsV2 } from "@vera/contracts/compiler-core-v2";
+import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
@@ -3043,6 +3043,205 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 90_000);
+
+  it("#686 replaces exact anchored and wordless Footage through authorized saves and one Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const originalCatalog = researchClips;
+    const original = { ...loggedClip, selection: { ...loggedClip.selection,
+      exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
+    const incoming = { ...original, id: randomUUID(), englishText: "Incoming transcript",
+      video: { ...loggedClip.video, title: "Incoming footage" } };
+    const unavailable = { ...original, id: randomUUID(),
+      video: { ...loggedClip.video, title: "Unavailable footage" } };
+    researchClips = [original, incoming, unavailable];
+    try {
+      const projectId = await createProject(page, origin, "Replace verified Footage");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+      const hold = researchOccurrence(886100, false);
+      const longHold = researchOccurrence(886200, false);
+      hold.researchClip = snapshotResearchCandidateV2(original);
+      longHold.researchClip = hold.researchClip;
+      hold.visualOnlyTiming.durationOverrideMs = 250;
+      longHold.visualOnlyTiming.durationOverrideMs = 500;
+      seeded.document.activeDraft.blocks.push(hold, longHold);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await exposeVisualTestApi(page);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const rowLocator = page.locator(`[data-row-id="${seeded.rowId}"]`);
+      await rowLocator.waitFor();
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const row = (await read()).document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("Missing narration fixture");
+      const pick = { researchProjectId: loggedClip.projectId, clipId: loggedClip.id, clipVersion: loggedClip.version,
+        placement: { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
+          expectedSequenceVersion: row.primaryVisualSequence.version,
+          startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[1]!.id } };
+      expect(await page.evaluate((selection) => window.__veraVisualTest!.queueResearchClipInsert(selection), pick)).toBe(true);
+      await expect.poll(() => rowLocator.locator("[data-footage-placement]").count()).toBe(1);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      const frozen = await read();
+      const frozenRow = frozen.document.activeDraft.blocks.find((item) => item.id === row.id);
+      if (frozenRow?.type !== "narration") throw new Error("Missing saved narration");
+      const slot = frozenRow.primaryVisualSequence?.slots.find((item) =>
+        item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip);
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing Footage target");
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "replacement-")));
+      const exportRoot = join(mediaRoot, "exports");
+      const preparedInputs = join(mediaRoot, "prepared");
+      await mkdir(exportRoot);
+      await mkdir(preparedInputs);
+      const proofs = new Map<string, Awaited<ReturnType<typeof makeResearchBindingProofMedia>>>();
+      for (const clip of [original, incoming]) {
+        const proofRoot = await mkdtemp(join(mediaRoot, "cut-"));
+        const media = await makeResearchBindingProofMedia(
+          proofRoot, snapshotResearchCandidateV2(clip), row.id, slot.payload.payloadId,
+        );
+        proofs.set(clip.id, media);
+        await cp(dirname(media.path), join(exportRoot, clip.id), { recursive: true });
+      }
+      const audio = join(preparedInputs, "narration.wav");
+      await execFile("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+        "-t", "1", "-c:a", "pcm_s16le", audio]);
+      const digest = (value: string | Buffer) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
+      const audioBytes = await readFile(audio);
+      const audioHash = digest(audioBytes);
+      const { dependencies } = JSON.parse(readFileSync(DOCUMENT_FIXTURE, "utf8")) as { dependencies: CompilerDependenciesV2 };
+      const map = dependencies.narrationTimingMaps[0]!;
+      const sampleClock = { numerator: 20, denominator: 1 };
+      const [firstTiming, ...wordTimings] = frozenRow.tokens.map((token, index) => ({
+        tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+        startTime: index ? { ...sourceDurationV2(index * 2, sampleClock) } : { numerator: 0, denominator: 1 },
+        audibleEnd: { ...sourceDurationV2(index * 2 + 1, sampleClock) }, endBasis: "evidenced_audible_end" as const,
+      }));
+      if (!firstTiming) throw new Error("Missing first word timing");
+      dependencies.document = { ...dependencies.document, projectId, documentId: frozen.document.id };
+      dependencies.narrationTimingMaps = [{
+        ...map, blockId: frozenRow.id, blockRevision: frozenRow.version, textHash: digest(frozenRow.text), audioHash,
+        audio: { ...map.audio!, audioHash, durationSamples: 48000 },
+        tokens: [firstTiming, ...wordTimings],
+      }];
+      await writeFile(join(preparedInputs, "script.json"), JSON.stringify(frozen.document));
+      await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify(dependencies));
+      await writeFile(join(preparedInputs, "media-paths.json"), JSON.stringify({ [`source:${map.narrationAssetId}`]: audio }));
+      researchMedia = { projectId, mediaRoot, exportRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+        python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+      await restartHostAndDatabase();
+      const bound = await appRequest(page, "/authoring/research-media", "POST", {
+        timelineProjectId: projectId, payloadId: slot.payload.payloadId, action: "bind",
+        expectedRevision: frozen.revision, expectedDigest: frozen.digest,
+        expectedRowEditRevision: frozen.document.rowEditRevision ?? 0,
+      });
+      expect(bound.status, JSON.stringify(bound.body)).toBe(200);
+      await page.reload();
+      await rowLocator.waitFor();
+      await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+      const trim = { kind: "trim_research_clip", payloadId: slot.payload.payloadId,
+        edge: "range", startFrame: 1, endFrame: 6 };
+      expect(await page.evaluate((command) => {
+        const api = window.__veraVisualTest!;
+        return api.queueResearchTrim(api.researchTrimBasis(), command);
+      }, trim)).toBe(true);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      const before = await read();
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await page.getByLabel("Show used").check();
+      const clip = page.getByRole("button", { name: "Choose footage: Incoming footage" });
+      const card = (id: string) => page.locator(`[data-footage-placement="${id}"]`);
+      await page.evaluate(() => {
+        new MutationObserver(() => {
+          const highlighted = document.querySelector(".visual-card--replace-footage");
+          if (highlighted?.querySelector("[role=status]")?.textContent === "Replace footage") {
+            document.documentElement.dataset.replacementCue = getComputedStyle(highlighted).outlineStyle;
+          }
+        }).observe(document.getElementById("script-rows")!, { childList: true, subtree: true });
+      });
+      const replacePath = "/authoring/research-replace";
+      const drop = async (source: Locator, target: Locator, expectedStatus: number) => {
+        const [response] = await Promise.all([
+          page.waitForResponse((candidate) => candidate.url().endsWith(replacePath)),
+          source.dragTo(target),
+        ]);
+        expect(response.status(), await response.text()).toBe(expectedStatus);
+        return response.request().postDataJSON() as unknown;
+      };
+      await appendFile(audio, "changed");
+      await drop(clip, card(slot.id), 422);
+      expect(await read()).toEqual(before);
+      await writeFile(audio, audioBytes);
+      const staleRequest = await drop(clip, card(slot.id), 200);
+      await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
+      const replaced = await read();
+      expect(await page.locator("html").getAttribute("data-replacement-cue")).toBe("solid");
+      const priorRow = before.document.activeDraft.blocks.find((item) => item.id === row.id);
+      const nextRow = replaced.document.activeDraft.blocks.find((item) => item.id === row.id);
+      if (priorRow?.type !== "narration" || nextRow?.type !== "narration") throw new Error("Narration missing after replacement");
+      expect(nextRow.text).toBe(priorRow.text);
+      expect(nextRow.tokens).toEqual(priorRow.tokens);
+      expect(nextRow.primaryVisualSequence?.slots.filter((item) => item.id !== slot.id))
+        .toEqual(priorRow.primaryVisualSequence?.slots.filter((item) => item.id !== slot.id));
+      expect(nextRow.primaryVisualSequence?.slots.find((item) => item.id === slot.id)).toMatchObject({
+        boundaryBefore: slot.boundaryBefore, relation: slot.relation,
+        payload: { researchClip: { clipId: incoming.id }, selectedSourceRange: { startFrame: 0, durationFrames: 2 } },
+      });
+      expect(replaced.document.activeDraft.blocks.filter((item) => item.id !== row.id))
+        .toEqual(before.document.activeDraft.blocks.filter((item) => item.id !== row.id));
+      expect((await appRequest(page, path, "PUT", { expectedRevision: replaced.revision,
+        clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
+      expect((await appRequest(page, replacePath, "POST", staleRequest)).status).toBe(409);
+      await drop(clip, card(longHold.id), 422);
+      const missing = page.getByRole("button", { name: "Choose footage: Unavailable footage" });
+      await drop(missing, card(hold.id), 422);
+      await expect.poll(() => page.locator("#save-status").textContent()).toContain("unavailable");
+      expect(await read()).toEqual(replaced);
+      const badRoot = await mkdtemp(join(mediaRoot, "tampered-cut-"));
+      const badMedia = await makeResearchBindingProofMedia(
+        badRoot, snapshotResearchCandidateV2(unavailable), hold.id, hold.payload.payloadId,
+      );
+      await appendFile(badMedia.path, "changed");
+      await cp(dirname(badMedia.path), join(exportRoot, unavailable.id), { recursive: true });
+      await drop(missing, card(hold.id), 422);
+      expect(await read()).toEqual(replaced);
+      await page.getByRole("button", { name: "Undo Replace footage" }).click();
+      await expect.poll(async () => (await read()).document.activeDraft).toEqual(before.document.activeDraft);
+
+      await drop(clip, card(slot.id), 200);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      await drop(clip, card(hold.id), 200);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      const final = await read();
+      const finalHold = final.document.activeDraft.blocks.find((item) => item.id === hold.id);
+      if (finalHold?.type !== "visual_only") throw new Error("Missing saved wordless hold");
+      expect(finalHold).toMatchObject({
+        researchClip: { clipId: incoming.id },
+        visualOnlyTiming: { placementDuration: { numerator: 1, denominator: 4 },
+          selectedSourceRange: { startFrame: 0, durationFrames: 6 } },
+      });
+      const descriptor = await proofs.get(incoming.id)!.rebind(finalHold);
+      const needs = resolveMediaRequirementsV2({
+        ...final.document, activeDraft: { blocks: [finalHold], supportingItems: [] },
+      }, {
+        timing: [], defaults: dependencies.authoringDefaults,
+        frameRate: dependencies.timeline.frameRate, sourceDescriptors: [descriptor],
+      });
+      expect(needs).toMatchObject({ ok: true, durationFrames: 6, requirements: [{
+        recordRange: { startFrame: 0, endFrame: 6 },
+        requestedRange: { duration: { numerator: 1, denominator: 4 } },
+        sourceSufficiency: "sufficient",
+      }] });
+      await page.reload();
+      await expect.poll(() => card(slot.id).textContent()).toContain("Incoming transcript");
+      await expect.poll(() => card(hold.id).textContent()).toContain("Incoming transcript");
+      expect(await read()).toEqual(final);
+    } finally {
+      researchMedia = undefined;
+      researchClips = originalCatalog;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 90_000);
 
   it("drags authorized Research footage to narration and an exact row gap with one Undo per placement", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

@@ -8,7 +8,9 @@ import {
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import { ResearchReadError, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
-import type { ResearchFrameBindingV2, ScriptDocumentV2, SourceFrameMapV1 } from "@vera/contracts/v2";
+import type {
+  OccurrenceMediaResolutionV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, SourceFrameMapV1,
+} from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
 
@@ -20,6 +22,7 @@ export interface ResearchMediaConfig {
   exportRoot?: string;
   python: string;
   cwd: string;
+  preparedInputs?: string;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -44,6 +47,20 @@ export function runResearchMediaWorker(config: ResearchMediaConfig, command: obj
     child.stdin?.write(JSON.stringify(command) + "\n");
     child.stdin?.end(bytes);
   });
+}
+
+export async function resolveResearchMedia(
+  config: ResearchMediaConfig, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
+  materialize: boolean, includeTranscriptClock = false,
+) {
+  return JSON.parse((await runResearchMediaWorker(config, {
+    action: "resolve", pin, rowId, payloadId, materialize, includeTranscriptClock,
+  })).toString()) as {
+    binding: ResearchFrameBindingV2;
+    sourceFrameMap: SourceFrameMapV1;
+    descriptor: OccurrenceMediaResolutionV2;
+    transcriptClock?: ResearchCutTranscriptClock | null;
+  };
 }
 
 function target(document: ScriptDocumentV2, selector: string, id: string) {
@@ -162,10 +179,8 @@ export async function handleResearchMedia(
     return response(422, { error: "research_binding_unsupported" });
   const descriptorInput = { pin: owner.pin, rowId: owner.rowId, payloadId: owner.payloadId };
   try {
-    const verified = JSON.parse((await runResearchMediaWorker(config, { action: "resolve", materialize: action === "bind" && !owner.binding,
-      includeTranscriptClock: action === "describe", ...descriptorInput })).toString()) as {
-      binding: ResearchFrameBindingV2; sourceFrameMap: SourceFrameMapV1; transcriptClock?: ResearchCutTranscriptClock | null;
-    };
+    const verified = await resolveResearchMedia(config, owner.pin, owner.rowId, owner.payloadId,
+      action === "bind" && !owner.binding, action === "describe");
     if (owner.binding && !isDeepStrictEqual(owner.binding, verified.binding)) {
       return response(409, { error: "research_media_changed" });
     }

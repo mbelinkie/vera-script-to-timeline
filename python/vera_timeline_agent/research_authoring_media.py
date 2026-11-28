@@ -51,6 +51,7 @@ def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> No
                 {
                     "binding": row["frameBinding"],
                     "sourceFrameMap": descriptor["sourceFrameMap"],
+                    "descriptor": descriptor,
                     **(
                         {"transcriptClock": verified_transcript_clock(cut, pin, media)}
                         if request.get("includeTranscriptClock")
