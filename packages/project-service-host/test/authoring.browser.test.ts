@@ -3147,6 +3147,7 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
       const before = await read();
       await page.getByRole("button", { name: "Library", exact: true }).click();
+      await page.getByLabel("Show used").check();
       const clip = page.getByRole("button", { name: "Choose footage: Incoming footage" });
       const card = (id: string) => page.locator(`[data-footage-placement="${id}"]`);
       await page.evaluate(() => {
@@ -3159,9 +3160,10 @@ describe("browser authoring over the local project service", () => {
       });
       const replacePath = "/authoring/research-replace";
       const drop = async (source: Locator, target: Locator, expectedStatus: number) => {
-        const pending = page.waitForResponse((response) => response.url().endsWith(replacePath));
-        await source.dragTo(target);
-        const response = await pending;
+        const [response] = await Promise.all([
+          page.waitForResponse((candidate) => candidate.url().endsWith(replacePath)),
+          source.dragTo(target),
+        ]);
         expect(response.status(), await response.text()).toBe(expectedStatus);
         return response.request().postDataJSON() as unknown;
       };
