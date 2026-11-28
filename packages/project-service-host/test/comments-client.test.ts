@@ -18,14 +18,14 @@ type Composer = {
   retry(): Promise<void>;
 };
 const { createCommentsClient } = await import(new URL("../browser/comments-client.js", import.meta.url).href) as {
-  createCommentsClient(request: (path: string, options: RequestInit) => Promise<Response>): Client;
+  createCommentsClient(this: void, request: (path: string, options: RequestInit) => Promise<Response>): Client;
 };
 const { createCommentComposer, commentSelectionActions } = await import(new URL("../browser/comments-composer.js", import.meta.url).href) as {
-  createCommentComposer(options: {
+  createCommentComposer(this: void, options: {
     client: Client; selection: () => unknown; directory: (projectId: string) => { actorId: string; label: string; active?: boolean }[];
     makeId: () => string; onAccepted?: (draft: Draft, receipt: unknown) => void;
   }): Composer;
-  commentSelectionActions(context: { canComment: boolean; canEdit: boolean }, editorActions: string[]): string[];
+  commentSelectionActions(this: void, context: { canComment: boolean; canEdit: boolean }, editorActions: string[]): string[];
 };
 const id = (n: number) => "00000000-0000-4000-8000-" + n.toString(16).padStart(12, "0");
 const project = id(1), editor = id(2), viewer = id(3), inactive = id(4);
@@ -40,10 +40,11 @@ function fixture() {
   const requests: Input[] = [], events: { actor: string; input: Input }[] = [];
   const receipts = new Map<string, { input: Input; commentRevision: number }>();
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
-  const client = createCommentsClient(async (path, options) => {
+  const route = (path: string, options: RequestInit) => {
     expect(path).toBe("/v1/projects/" + project + "/comments" + (options.method === "POST" ? "/operations" : ""));
     if (options.method === "GET") return json(view);
-    const input = JSON.parse(String(options.body)) as Input;
+    if (typeof options.body !== "string") throw new Error("Expected JSON body");
+    const input = JSON.parse(options.body) as Input;
     requests.push(input);
     expect(Object.keys(input).sort()).toEqual(["clientMutationId", "expectedCommentRevision", "operation"]);
     expect(input.operation).not.toHaveProperty("actorId");
@@ -69,7 +70,8 @@ function fixture() {
     receipts.set(key, { input, commentRevision: view.commentRevision });
     if (fail === "lost") { fail = null; throw new Error("response lost"); }
     return json({ projectId: project, clientMutationId: input.clientMutationId, commentRevision: view.commentRevision, duplicateDelivery: false });
-  });
+  };
+  const client = createCommentsClient((path, options) => Promise.resolve().then(() => route(path, options)));
   const accepted: Draft[] = [];
   const composer = createCommentComposer({ client, selection: () => capture, directory: () => targets,
     makeId: () => id(sequence++), onAccepted: draft => accepted.push(draft) });
@@ -170,7 +172,7 @@ it("ignores a late receipt after switching projects even if the request ignores 
   let sent!: Input;
   let signal: AbortSignal | undefined;
   const accepted: Draft[] = [];
-  const c = createCommentComposer({ client: { read: async () => f.view, submit: (_project, input, s) => {
+  const c = createCommentComposer({ client: { read: () => Promise.resolve(f.view), submit: (_project, input, s) => {
     sent = input; signal = s; return new Promise(resolve => { finish = resolve; });
   } }, directory: () => [], selection: () => ({ projectId: project, documentRevision: 1, liveSequence: 5, anchor }),
     makeId: () => id(300), onAccepted: draft => accepted.push(draft) });
