@@ -356,6 +356,32 @@ describe("#677 ordinary row transitions", () => {
     expect(session.apply({ ...add, kind: "remove_row_transition" }).document.rowTransitions).toBeUndefined();
   });
 
+  it("#768 treats multiple section headings as one exact divider and permits a separately qualified opening fade", () => {
+    const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
+    const headings = [section(99010, "Empty section"), section(99011, "Next")];
+    const initial = documentWith([a, ...headings, b, c]);
+    const opening = { kind: "add_row_transition" as const, transitionId: id(99001), toRowId: a.id, expectedToVersion: a.version };
+    const crossing = commandFor(a, b, 99002);
+    for (const commands of [[opening, crossing], [crossing, opening]]) {
+      const session = createRowEditSessionV2(initial);
+      for (const command of commands) expect(session.apply(command).ok).toBe(true);
+      const saved = session.document;
+      expect(saved.rowTransitions).toHaveLength(2);
+      expect(saved.rowTransitions).toContainEqual({ ...intentFor(opening), settings: { durationFrames: 24, alignment: "right" } });
+      expect(saved.rowTransitions).toContainEqual(intentFor(crossing));
+      refuse(saved, commandFor(b, c, 99003), "ROW_TRANSITION_PAIR_OCCUPIED");
+      refuse(saved, { ...crossing, transitionId: id(99004) }, "ROW_TRANSITION_PAIR_OCCUPIED");
+      refuse(saved, { ...opening, expectedToVersion: a.version + 1 }, "ROW_TRANSITION_STALE");
+      refuse(saved, { ...opening, kind: "remove_row_transition", transitionId: crossing.transitionId }, "ROW_TRANSITION_NOT_FOUND");
+      expect(session.apply({ ...opening, kind: "remove_row_transition" }).document.rowTransitions).toEqual([intentFor(crossing)]);
+      expect(session.undo().document.rowTransitions).toEqual(saved.rowTransitions);
+      expect(session.apply({ ...crossing, kind: "remove_row_transition" }).ok).toBe(true);
+      expect(session.document.rowTransitions).toHaveLength(1);
+    }
+    refuse(documentWith([a, ...headings, c, b]), crossing, "ROW_TRANSITION_PAIR_INVALID");
+    refuse(documentWith([row(10000), ...headings, b]), opening, "ROW_TRANSITION_INELIGIBLE");
+  });
+
   it("keeps a saved transition active when both rows move through Stash together", () => {
     const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
     const session = createRowEditSessionV2(documentWith([a, b, c]));

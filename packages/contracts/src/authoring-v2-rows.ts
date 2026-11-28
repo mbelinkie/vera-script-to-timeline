@@ -9,7 +9,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2 } from "./authoring-v2-row-transitions.js";
+import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -1619,9 +1619,7 @@ export function applyRowEditV2(
       }
       const fromId = divider.from?.id;
       const toId = divider.to.id;
-      if (transitions.some((intent) => sameDivider(intent) ||
-          fromId !== undefined && intent.fromRowId !== undefined && intent.state === "active" &&
-          [intent.fromRowId, intent.toRowId].some((id) => id === fromId || id === toId))) {
+      if (rowTransitionConflictsV2(transitions, fromId, toId)) {
         return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one at this divider.");
       }
       (working.rowTransitions ??= []).push({
