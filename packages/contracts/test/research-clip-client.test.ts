@@ -491,3 +491,108 @@ describe("kept still catalog metadata", () => {
     }
   });
 });
+
+describe("verified Research #83 Audio selections", () => {
+  const sourceId = researchId(780000);
+  const itemId = researchId(780001);
+  const wav = Buffer.alloc(44 + 8000 * 2);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+  const bytes = new Uint8Array(wav);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const content = { title: "Named excerpt", startMs: 100, endMs: 400 };
+  const item = { id: itemId, projectId: PROJECT, sourceId, version: 3, kind: "audio", content };
+  const source = { id: sourceId, projectId: PROJECT, version: 2, kind: "audio", bibliography: {}, details: {} };
+  const manifest = { durationMs: 1000, playbackDurationMs: 1000, mimeType: "audio/wav",
+    playbackSha256: hash, origin: { kind: "url" }, peaks: Array(256).fill(0.2) };
+  const base = { researchProjectId: PROJECT, sourceId, itemId, itemVersion: 3, ...content };
+
+  function fixture(options: {
+    entry?: unknown; entries?: unknown[]; asset?: unknown; sourceRecord?: unknown;
+    playback?: () => Response; denied?: string; afterPlayback?: unknown;
+  } = {}) {
+    let played = false;
+    return fakeService((url) => {
+      const path = url.pathname;
+      if (options.denied && path.endsWith(options.denied)) return serviceError(403);
+      if (path.endsWith("/items")) return Response.json(options.entries ?? [options.entry ?? item]);
+      if (path.includes("/items/")) {
+        const listed = options.entries?.find((entry) => typeof entry === "object" && entry !== null &&
+          "id" in entry && path.endsWith("/" + entry.id));
+        return Response.json(played && options.afterPlayback ? options.afterPlayback : options.entry ?? listed ?? item);
+      }
+      if (path.includes("/sources/")) return Response.json(options.sourceRecord ?? source);
+      if (path.endsWith("/playback")) {
+        played = true;
+        return options.playback?.() ?? new Response(bytes, { headers: { "Content-Type": manifest.mimeType } });
+      }
+      return Response.json(options.asset ?? manifest);
+    });
+  }
+
+  it.each(["sound_effect", "ambience", "music", "speech"] as const)("verifies a saved %s range and original", async (role) => {
+    const fake = fixture({ entry: { ...item, content: { ...content, role } } });
+    expect(await client(fake.request).audioSelection(PROJECT, itemId, 3)).toEqual({
+      status: "candidate", selection: { ...base, role, sourceVersion: 2, playbackHash: "sha256:" + hash },
+    });
+    expect(fake.calls.filter(({ url }) => url.pathname.endsWith("/playback"))).toHaveLength(1);
+  });
+
+  it("describes an unassigned selection without inferring a role or fetching its original", async () => {
+    const fake = fixture();
+    expect(await client(fake.request).audioSelection(PROJECT, itemId)).toEqual({ status: "unassigned", selection: base });
+    expect(fake.calls.some(({ url }) => url.pathname.endsWith("/playback"))).toBe(false);
+  });
+
+  it("keeps preview and incomplete or malformed manifests ineligible", async () => {
+    for (const [asset, status] of [
+      [{ ...manifest, playbackDurationMs: 500, origin: { kind: "file", originalSha256: hash } }, "relink_required"],
+      [{ ...manifest, playbackDurationMs: 500 }, "unavailable"],
+      [{ ...manifest, durationMs: 300 }, "unavailable"],
+      [{ ...manifest, peaks: [] }, "unavailable"],
+      [{ ...manifest, playbackSha256: "invalid" }, "unavailable"],
+    ] as const) {
+      const fake = fixture({ asset, entry: { ...item, content: { ...content, role: "speech" } } });
+      expect(await client(fake.request).audioSelection(PROJECT, itemId)).toEqual({
+        status, selection: { ...base, role: "speech" },
+      });
+      expect(fake.calls.some(({ url }) => url.pathname.endsWith("/playback"))).toBe(false);
+    }
+  });
+
+  it("distinguishes stale revisions, mismatched records and denied reads", async () => {
+    const entry = { ...item, content: { ...content, role: "ambience" } };
+    await expect(client(fixture({ entry }).request).audioSelection(PROJECT, itemId, 2)).rejects.toMatchObject({ status: 409 });
+    await expect(client(fixture({ entry: { ...entry, projectId: sourceId } }).request).audioSelection(PROJECT, itemId)).rejects.toThrow("different Library item");
+    await expect(client(fixture({ entry: { ...entry, id: sourceId } }).request).audioSelection(PROJECT, itemId)).rejects.toThrow("different Library item");
+    await expect(client(fixture({ entry, sourceRecord: { ...source, projectId: itemId } }).request).audioSelection(PROJECT, itemId)).rejects.toThrow("different Library source");
+    await expect(client(fixture({ entry, afterPlayback: { ...entry, version: 4 } }).request).audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 409 });
+    await expect(client(fixture({ entry, denied: "/playback" }).request).audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 403 });
+    await expect(client(fixture({ entry, playback: () => new Response("wrong", { headers: { "Content-Type": "audio/wav" } }) }).request)
+      .audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("preserves the Music DTO and raw-page offset, including empty filtered pages", async () => {
+    const entries = Array.from({ length: 13 }, (_, i) => ({ ...item, id: researchId(780100 + i) }));
+    const fake = fixture({ entries });
+    expect(await client(fake.request).musicSelections(PROJECT, 24)).toEqual({ music: [], nextOffset: 36 });
+    expect(fake.calls[0]?.url.search).toBe("?kind=audio&limit=13&offset=24");
+    const named = fixture({ entry: { ...item, content: { ...content, role: "music" } } });
+    expect(await client(named.request).musicSelections(PROJECT, 0)).toEqual({ music: [{
+      status: "candidate", selection: { ...base, sourceVersion: 2, playbackHash: "sha256:" + hash },
+    }], nextOffset: null });
+    expect(named.calls.some(({ url }) => url.pathname.endsWith("/playback"))).toBe(false);
+  });
+
+  it("isolates an ordinary asset error within a generic page but propagates upstream denial", async () => {
+    const entry = { ...item, content: { ...content, role: "music" } };
+    const other = { ...item, id: researchId(780002), content: { ...content, role: "speech" } };
+    let count = 0;
+    const pageFake = fixture({ entries: [entry, other], playback: () => new Response(++count === 1 ? "corrupt" : bytes,
+      { headers: { "Content-Type": "audio/wav" } }) });
+    expect((await client(pageFake.request).audioSelections(PROJECT, 0)).audio.map(({ status }) => status)).toEqual(["unavailable", "candidate"]);
+    await expect(client(fixture({ entries: [entry], denied: "/playback" }).request).audioSelections(PROJECT, 0)).rejects.toMatchObject({ status: 403 });
+  });
+});
