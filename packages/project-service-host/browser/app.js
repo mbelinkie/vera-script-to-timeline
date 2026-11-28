@@ -1154,7 +1154,7 @@ async function authoringVisualPost(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(path === "research-replace" ? 250_000 : 12_000),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
@@ -1881,7 +1881,7 @@ function mountResearchDragging(root) {
   let quoteSelection = null;
   const ownerDocument = root.ownerDocument;
   const clear = () => {
-    target?.classList.remove("script-row--footage-target", "row-divider--footage-target");
+    target?.classList.remove("script-row--footage-target", "row-divider--footage-target", "visual-card--replace-footage");
     cue?.remove();
     target = null;
     cue = null;
@@ -1890,6 +1890,25 @@ function mountResearchDragging(root) {
   const draggingFootage = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-clip");
   const draggingStill = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-still");
   const draggingQuote = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-quote");
+  const replacementDestination = (event) => {
+    if (!draggingFootage(event) || !canEditAccount() || sortingTrial) return null;
+    const card = event.target.closest?.("[data-footage-placement]");
+    const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
+    const placementId = card?.dataset.footagePlacement;
+    const row = scriptDocument?.activeDraft.blocks.find((item) => item.id === rowId);
+    if (!row || scriptDocument.stashGroups?.some((group) => group.rowIds.includes(row.id))) return null;
+    let payloadId;
+    if (row.type === "visual_only") {
+      const visual = placementId === row.id ? row : row.additionalVisuals?.find((item) => item.payload.payloadId === placementId);
+      if (visual?.researchClip && !visual.visualOnlyTiming.matchAudioDuration) payloadId = visual.payload.payloadId;
+    } else if (row.type === "narration" && row.state === "active" && !row.attachedFootage) {
+      const slot = row.primaryVisualSequence?.slots.find((item) => item.id === placementId);
+      if (slot?.kind === "content" && slot.playoutPolicy === "match_structural_interval" && slot.payload.researchClip) {
+        payloadId = slot.payload.payloadId;
+      }
+    }
+    return payloadId ? { card, target: { rowId, rowVersion: row.version, placementId, payloadId } } : null;
+  };
   const exactDestination = (event) => {
     const next = selectedDropDrag.target(event);
     if (!next?.hit || next.source.panel !== "footage-panel") return null;
@@ -1977,6 +1996,23 @@ function mountResearchDragging(root) {
   };
   const endDrag = () => { clear(); quoteSelection = null; };
   const over = (event) => {
+    const replacement = replacementDestination(event);
+    if (replacement) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (target !== replacement.card) {
+        clear();
+        target = replacement.card;
+        target.classList.add("visual-card--replace-footage");
+        cue = ownerDocument.createElement("span");
+        cue.className = "research-quote-drop-cue";
+        cue.setAttribute("role", "status");
+        cue.textContent = "Replace footage";
+        target.append(cue);
+      }
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      return;
+    }
     const exact = (draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
     if (exact) {
       clear();
@@ -2014,6 +2050,22 @@ function mountResearchDragging(root) {
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
   };
   const drop = (event) => {
+    const replacement = replacementDestination(event);
+    if (replacement) {
+      endDrag();
+      event.preventDefault();
+      event.stopPropagation();
+      const clip = researchPanel.dropClip(event.dataTransfer?.getData("application/x-vera-research-clip"));
+      const basis = trimBasis();
+      if (!clip || !basis) {
+        setSaveStatus("Choose a current Library clip and a saved Footage card.");
+        return;
+      }
+      void queueCommand({ researchProjectId: clip.projectId, clipId: clip.id, clipVersion: clip.version,
+        target: replacement.target }, "Replace footage", { structural: true, replaceResearch: basis })
+        .then((success) => { if (success) researchPanel.update(); });
+      return;
+    }
     const exact = (draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
     if (exact) {
       clear();
@@ -2922,13 +2974,15 @@ function queueCommand(command, label, options = {}) {
       void refreshMusicWarnings();
       return true;
     }
-    if (options.trim) {
-      const basis = options.trim;
+    if (options.trim || options.replaceResearch) {
+      const basis = options.trim ?? options.replaceResearch;
       if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
-      const result = await authoringVisualPost("research-trim", { ...trimEnvelope(basis), command: resolved });
+      const result = options.replaceResearch
+        ? await authoringVisualPost("research-replace", { ...trimEnvelope(basis), ...resolved })
+        : await authoringVisualPost("research-trim", { ...trimEnvelope(basis), command: resolved });
       if (!trimBasisCurrent(basis) || result.document?.projectId !== basis.projectId ||
           JSON.stringify(result.document) === JSON.stringify(basis.document)) {
-        throw new Error("The saved script changed or the trim did not change the footage.");
+        throw new Error("The saved script changed or the edit did not change the footage.");
       }
       typingGroup = null;
       undoStack.push({ document: basis.document, label });

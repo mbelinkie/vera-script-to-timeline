@@ -17,6 +17,7 @@ import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler } from "../src/authoring.js";
+import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -781,16 +782,17 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests() {
+async function researchBrowserRequests(media?: ResearchMediaConfig) {
   const origin = "http://127.0.0.1:38429";
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
-  const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
+    Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog: fake.catalog, authorizeTimelineProject,
-  });
+  }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown;
@@ -1284,6 +1286,38 @@ describe("protected Research quote placement", () => {
 });
 
 describe("protected Research clip insertion", () => {
+  it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
+    const h = await researchBrowserRequests({
+      projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
+    });
+    const { doc: document } = researchStashFixture(false);
+    document.projectId = TIMELINE_PROJECT;
+    const row = researchOccurrence(886500, false);
+    document.activeDraft.blocks = [row];
+    const head = { document, revision: 1, digest: `sha256:${"a".repeat(64)}` };
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      clipId: RESEARCH_CLIP, clipVersion: researchCandidate().version, expectedRevision: head.revision,
+      expectedDigest: head.digest, expectedRowEditRevision: 0,
+      target: { rowId: row.id, rowVersion: row.version, placementId: row.id, payloadId: row.payload.payloadId } };
+    const post = (value: unknown) => h.read("research-replace", { method: "POST", body: value });
+    expect((await post({ ...body, binding: {} })).status).toBe(400);
+    expect((await post({ ...body, document: head.document })).status).toBe(400);
+    expect(h.authorizeTimelineProject).not.toHaveBeenCalled();
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await post(body)).status).toBe(403);
+    expect(h.projects).not.toHaveBeenCalled();
+    h.projects.mockResolvedValueOnce(Response.json({ ...head, revision: head.revision + 1 }));
+    expect((await post(body)).status).toBe(409);
+    expect(h.fake.calls).toHaveLength(0);
+    h.fake.state.visible = false;
+    h.projects.mockResolvedValueOnce(Response.json(head));
+    expect((await post(body)).status).toBe(403);
+    h.fake.state.visible = true;
+    h.projects.mockResolvedValueOnce(Response.json(head));
+    expect((await post({ ...body, clipVersion: body.clipVersion + 1 })).status).toBe(409);
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+  });
+
   function insertionFixture() {
     const document = researchStashFixture(false).doc;
     document.projectId = TIMELINE_PROJECT;

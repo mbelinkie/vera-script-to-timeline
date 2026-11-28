@@ -202,6 +202,11 @@ class QuoteBoxV2(TypedDict):
     backgroundPayloadId: EntityId
 
 
+class PlacementDuration(TypedDict):
+    numerator: PositiveSafeInteger
+    denominator: PositiveSafeInteger
+
+
 class MatchAudioDuration(TypedDict):
     cueId: EntityId
 
@@ -209,6 +214,7 @@ class MatchAudioDuration(TypedDict):
 class VisualOnlyTimingV2(TypedDict):
     kind: Literal["visual_only"]
     durationOverrideMs: NotRequired[PositiveSafeInteger]
+    placementDuration: NotRequired[PlacementDuration]
     systemPreservedDefaultHold: NotRequired[Literal[True]]
     matchAudioDuration: NotRequired[MatchAudioDuration]
     selectedSourceRange: NotRequired[SelectedSourceRange]

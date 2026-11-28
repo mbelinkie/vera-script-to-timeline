@@ -236,15 +236,17 @@ export async function serveQaFromEnvironment(
     const mediaRoot = env.VERA_RESEARCH_MEDIA_ROOT;
     const python = env.VERA_RESEARCH_MEDIA_PYTHON;
     const exportRoot = env.VERA_RESEARCH_EXPORT_ROOT;
+    const preparedInputs = env.VERA_AUTHORING_PREPARED_INPUTS;
     let researchMedia: ResearchMediaConfig | undefined;
-    if (projectId || mediaRoot || python) {
+    if (projectId || mediaRoot || python || preparedInputs) {
       if (!projectId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(projectId) ||
           !mediaRoot || !isAbsolute(mediaRoot) || !python || !isAbsolute(python) ||
-          (exportRoot !== undefined && !isAbsolute(exportRoot))) {
+          (exportRoot !== undefined && !isAbsolute(exportRoot)) ||
+          (preparedInputs !== undefined && !isAbsolute(preparedInputs))) {
         throw new QaStartupRefusal();
       }
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
-        ...(exportRoot ? { exportRoot } : {}) };
+        ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
     return await startQaServer({ ...config, authoringToken }, {
       ...(researchCatalog ? { researchCatalog } : {}),

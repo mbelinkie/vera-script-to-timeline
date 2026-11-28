@@ -208,6 +208,8 @@ export function withResearchClipUseRangeV2(
   const selected = range ?? { startFrame: current.startFrame, endFrame: binding.loggedEndFrame };
   const newRange = inwardUseRangeV2(logged, selected);
   const copy = structuredClone(row);
+  // An explicit source trim starts a new wordless duration.
+  delete copy.visualOnlyTiming.placementDuration;
   copy.visualOnlyTiming.selectedSourceRange = newRange;
   return copy;
 }
