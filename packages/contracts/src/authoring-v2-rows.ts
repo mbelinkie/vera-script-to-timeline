@@ -1,4 +1,4 @@
-import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editMusicCueV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
@@ -190,6 +190,8 @@ export type RowEditCommandV2 =
       destinationSlotId?: string; replacementPayloadId?: string; expectedDestinationSequenceVersion?: number }
   /** Explicitly match or unmatch one untimed visual to one saved music cue. */
   | { kind: "set_visual_only_audio_match"; rowId: string; payloadId: string; cueId: string | null }
+  /** Start a bounded cue with a source selected from the caller's trusted project catalog. */
+  | { kind: "create_row_audio_span"; cueId: string; rowId: string; expectedRowVersion: number; source: RowAudioSourceV2 }
   /** Delete one saved music cue and restore fixed holds for visuals explicitly matched to it. */
   | { kind: "delete_row_audio_span"; cueId: string }
   | { kind: "add_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
@@ -379,6 +381,16 @@ function validTransitionCommand(value: unknown): boolean {
 
 function validVisualOnlyCommand(value: unknown): boolean {
   if (!plainObject(value) || !isJsonValue(value)) return false;
+  if (value.kind === "create_row_audio_span") {
+    const source = value.source;
+    return exactKeys(value, ["kind", "cueId", "rowId", "expectedRowVersion", "source"]) &&
+      uuid(value.cueId) && uuid(value.rowId) &&
+      Number.isSafeInteger(value.expectedRowVersion) && (value.expectedRowVersion as number) > 0 &&
+      plainObject(source) && exactKeys(source, ["mediaReferenceId", "artifactId", "artifactVersion", "contentHash"]) &&
+      uuid(source.mediaReferenceId) && uuid(source.artifactId) &&
+      Number.isSafeInteger(source.artifactVersion) && (source.artifactVersion as number) > 0 &&
+      typeof source.contentHash === "string" && /^sha256:[a-f0-9]{64}$/u.test(source.contentHash);
+  }
   if (value.kind === "delete_row_audio_span") {
     return exactKeys(value, ["kind", "cueId"]) && typeof value.cueId === "string" && value.cueId.length > 0;
   }
@@ -1496,6 +1508,9 @@ function saveStashGroup(working: ScriptDocumentV2, command: SaveStashGroupComman
 export function applyRowEditV2(
   document: ScriptDocumentV2, expectedRevision: number, command: RowEditCommandV2,
   projectHoldMs = LEGACY_VISUAL_HOLD_MS,
+  // Not supplied by the command or inferred from a saved cue. Until the host has
+  // a supported project music catalog, its default is deliberately empty.
+  eligibleMusicSources: readonly RowAudioSourceV2[] = [],
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -1516,7 +1531,7 @@ export function applyRowEditV2(
     }
     if (groupKind(command.kind) && !validGroupCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact Stash group command with distinct row IDs and an unambiguous location.");
     if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "create_row" || command.kind === "delete_rows") && !validAuthoredRowCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a complete authored row edit command with exact row IDs and destinations.");
-    if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, audio-match, or wordless picture command.");
+    if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, music cue, audio-match, or wordless picture command.");
     if (command.kind === "rename_visual_placement" && !validRenameVisualPlacementCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide one visual placement and a text name, with no extra fields.");
     if (draftSectionKind(command.kind) && !validDraftSectionCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact script section command with a valid ID, nonblank title, and current row gap.");
     if ((command.kind === "rename_stash_section" || command.kind === "delete_stash_section") && !validStashSectionChangeCommand(command)) {
@@ -2034,6 +2049,29 @@ export function applyRowEditV2(
       else delete attached.clip.payload.displayName;
     }
     markStashOriginEditedV2(row);
+  } else if (command.kind === "create_row_audio_span") {
+    const row = blocks.find((block) => block.id === command.rowId);
+    if (!row || row.type === "section" || row.version !== command.expectedRowVersion ||
+        row.type === "narration" && (row.state !== "active" || row.plainDirection === true || spokenTokensV2(row).length === 0)) {
+      return refused(document, "MUSIC_CUE_ROW_INVALID", "Choose the start of a current timed Draft row.");
+    }
+    const source = eligibleMusicSources.find((candidate) => sameAuthoringJsonV2(candidate, command.source));
+    if (!source) return refused(document, "MUSIC_CUE_SOURCE_UNAVAILABLE", "Choose an eligible music source from this project.");
+    if (documentUuids(document).has(command.cueId.toLowerCase()) ||
+        [source.mediaReferenceId, source.artifactId].some((id) => id.toLowerCase() === command.cueId.toLowerCase())) {
+      return refused(document, "MUSIC_CUE_ID_OCCUPIED", "Use a new music cue ID.");
+    }
+    if (audioSpanTouchesRows(document, new Set([row.id]))) {
+      return refused(document, "MUSIC_CUE_ROW_OCCUPIED", "Review the existing music cue on this row before adding another.");
+    }
+    // Initial intent uses the existing bounded row-span planner: from the
+    // row's start to its end, source starts at zero and short audio is not
+    // looped. No guessed source length, frame clock or change to still holds.
+    // #587's explicit three-pin timing can be set later by its existing editor.
+    (working.rowAudioSpans ??= []).push({
+      id: command.cueId, startRowId: row.id, endRowId: row.id,
+      source: structuredClone(source), settings: { gainDb: -12 },
+    });
   } else if (command.kind === "delete_row_audio_span") {
     const spanIndex = working.rowAudioSpans?.findIndex((span) => span.id === command.cueId) ?? -1;
     if (spanIndex < 0) return refused(document, "MUSIC_CUE_NOT_FOUND", "Choose an existing music cue to remove.");
@@ -2790,7 +2828,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
@@ -2839,7 +2877,8 @@ export function deserializeAuthoringDocumentV2(json: string): { ok: true; docume
 }
 
 /** Session-owned history is independent of consumer views; no collaborative undo is implied. */
-export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs = LEGACY_VISUAL_HOLD_MS) {
+export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs = LEGACY_VISUAL_HOLD_MS,
+  eligibleMusicSources: readonly RowAudioSourceV2[] = []) {
   let current = structuredClone(initial);
   let revision = current.rowEditRevision ?? 0;
   const history: ScriptDocumentV2[] = [];
@@ -2873,7 +2912,7 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
         current = { ...structuredClone(split.before), rowEditRevision: revision };
         return { ok: true, document: structuredClone(current), diagnostics: [] };
       }
-      const result = applyRowEditV2(current, current.rowEditRevision ?? 0, command, projectHoldMs);
+      const result = applyRowEditV2(current, current.rowEditRevision ?? 0, command, projectHoldMs, eligibleMusicSources);
       if (result.ok) {
         lastSplit = command.kind === "split_row"
           ? { revision: revision + 1, before: current, rowIds: [command.rowId, command.newRowId] }
