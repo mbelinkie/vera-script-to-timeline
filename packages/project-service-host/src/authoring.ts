@@ -531,8 +531,8 @@ export function createAuthoringHandler(
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
   const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
-    createHmac("sha256", browserProof).update(JSON.stringify([
-      "vera-footage-undo", projectId, originalRevision, replacementDigest,
+    createHmac("sha256", authorization).update(JSON.stringify([
+      "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
     ])).digest();
   // D124 is session history, not a property of the submitted document. Keep
   // exactly one server-owned split and require its opaque proof and *whole*

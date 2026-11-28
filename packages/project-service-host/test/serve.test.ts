@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1316,9 +1316,12 @@ describe("protected Research clip insertion", () => {
     h.projects.mockResolvedValueOnce(Response.json(head));
     expect((await post({ ...body, clipVersion: body.clipVersion + 1 })).status).toBe(409);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    const forged = createHmac("sha256", Buffer.from(h.sessionProof, "hex")).update(JSON.stringify([
+      "vera-footage-undo", "http://127.0.0.1:38429", TIMELINE_PROJECT, 0, head.digest,
+    ])).digest("hex");
     expect((await h.read("research-replace/undo", { method: "POST", body: {
       timelineProjectId: TIMELINE_PROJECT, expectedRevision: head.revision, expectedDigest: head.digest,
-      clientMutationId: randomUUID(), originalRevision: 0, undoProof: "a".repeat(64),
+      clientMutationId: randomUUID(), originalRevision: 0, undoProof: forged,
     } })).status).toBe(409);
   });
 
