@@ -191,10 +191,15 @@ def test_research_music_freezes_exact_saved_selection_and_packages_a5(
         )
 
     audio.unlink()
-    with pytest.raises(BuildJobError, match="previously ready music disappeared"):
+    with pytest.raises(
+        BuildJobError, match="previously ready music disappeared"
+    ) as error:
         compile_prepared(
             BuildOptions(handoff / "script.json", tmp_path / "missing", handoff)
         )
+    assert "Generated music" in str(error.value)
+    assert document["rowAudioSpans"][0]["id"] in str(error.value)
+    assert "Resolve the saved selection again" in str(error.value)
 
 
 @pytest.mark.slow
@@ -246,7 +251,9 @@ def test_repeated_research_music_shares_pin_but_keeps_occurrence_geometry(
     fresh = tmp_path / "fresh-settings"
     copytree(tmp_path / "settings", fresh)
     audio.unlink()
-    with pytest.raises(BuildJobError, match="Prepared Research Music is missing"):
+    with pytest.raises(
+        BuildJobError, match="Prepared Research Music is missing"
+    ) as error:
         prepare_project(
             fresh / "script.json",
             fresh,
@@ -254,3 +261,46 @@ def test_repeated_research_music_shares_pin_but_keeps_occurrence_geometry(
             acquire=lambda _: None,
             narration=lambda *_: None,
         )
+
+    assert "Generated music" in str(error.value)
+    assert f"cue 1 (span {spans[0]['id']})" in str(error.value)
+    assert "Resolve the saved selection again" in str(error.value)
+    assert str(tmp_path) not in str(error.value)
+    assert audio.name not in str(error.value)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "damage,reason", [("missing", "missing"), ("changed", "bytes changed")]
+)
+def test_prep_media_refuses_damaged_saved_research_cue_before_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, reason: str
+) -> None:
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    _, _, audio = prepare_fixture(tmp_path)
+    settings = tmp_path / "settings"
+    script = settings / "script.json"
+    original = script.read_bytes()
+    document = json.loads(original)
+    span = document["rowAudioSpans"][0]
+    prior_handoffs = set((tmp_path / "Media" / "Build Inputs").iterdir())
+    if damage == "missing":
+        audio.unlink()
+    else:
+        audio.write_bytes(audio.read_bytes()[:-2] + b"AB")
+
+    def unexpected(*_args: Any) -> None:
+        pytest.fail("Prep Media continued past an unverified required cue")
+
+    with pytest.raises(BuildJobError, match=reason) as error:
+        prepare_project(
+            script, settings, tmp_path, acquire=unexpected, narration=unexpected
+        )
+    message = str(error.value)
+    assert "Generated music" in message
+    assert f"cue 1 (span {span['id']})" in message
+    assert "Resolve the saved selection again" in message
+    assert str(tmp_path) not in message
+    assert audio.name not in message
+    assert script.read_bytes() == original
+    assert set((tmp_path / "Media" / "Build Inputs").iterdir()) == prior_handoffs
