@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
+import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import type { PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV1, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
@@ -277,6 +278,13 @@ export interface ResearchChoiceInput {
   expectedLatestVersion: number;
   clientMutationId?: string;
   writeSessionId?: string;
+}
+export interface FootageReplacementSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  clientMutationId: string;
+  edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
+    { kind: "undo"; originalRevision: number };
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -1625,6 +1633,57 @@ export class ProjectDocumentService {
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, document);
     }, sessionId);
+  }
+
+  /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
+  async saveFootageReplacement(
+    projectIdInput: string, principal: PrincipalRef, input: FootageReplacementSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const requestDigest = fingerprint({ operation: "footage_replacement", ...input });
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+        [projectId, actor, mutationId],
+      );
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+          document: saved.document, duplicateDelivery: true };
+      }
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],
+      );
+      if (!head.rows[0]) throw missing();
+      const current = head.rows[0];
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+
+      let nextDocument: ScriptDocumentV2;
+      if (input.edit.kind === "replace") {
+        const { target, candidate, binding, sourceRate, duration } = input.edit.verified;
+        const result = replaceResearchClipV2(priorHead.document, target, candidate, binding, sourceRate, duration);
+        if (!result?.ok) throw conflict();
+        nextDocument = result.document;
+      } else {
+        // The host's Undo proof binds this saved original to the exact replacement digest.
+        const originalRevision = requireRevision(input.edit.originalRevision);
+        if (originalRevision >= expected) throw conflict();
+        nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+      }
+      const next = checkedDocument(nextDocument, projectId, current.document_id);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next);
+      return { ...receipt, document: next.document };
+    });
   }
 
   /**

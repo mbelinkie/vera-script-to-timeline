@@ -1297,7 +1297,7 @@ describe("protected Research clip insertion", () => {
     const head = { document, revision: 1, digest: `sha256:${"a".repeat(64)}` };
     const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
       clipId: RESEARCH_CLIP, clipVersion: researchCandidate().version, expectedRevision: head.revision,
-      expectedDigest: head.digest, expectedRowEditRevision: 0,
+      expectedDigest: head.digest, expectedRowEditRevision: 0, clientMutationId: randomUUID(),
       target: { rowId: row.id, rowVersion: row.version, placementId: row.id, payloadId: row.payload.payloadId } };
     const post = (value: unknown) => h.read("research-replace", { method: "POST", body: value });
     expect((await post({ ...body, binding: {} })).status).toBe(400);
@@ -1316,6 +1316,10 @@ describe("protected Research clip insertion", () => {
     h.projects.mockResolvedValueOnce(Response.json(head));
     expect((await post({ ...body, clipVersion: body.clipVersion + 1 })).status).toBe(409);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect((await h.read("research-replace/undo", { method: "POST", body: {
+      timelineProjectId: TIMELINE_PROJECT, expectedRevision: head.revision, expectedDigest: head.digest,
+      clientMutationId: randomUUID(), originalRevision: 0, undoProof: "a".repeat(64),
+    } })).status).toBe(409);
   });
 
   function insertionFixture() {

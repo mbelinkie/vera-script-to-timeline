@@ -14,6 +14,14 @@ export interface FootageReplacementTargetV2 {
   payloadId: string;
 }
 
+export interface VerifiedFootageReplacementV2 {
+  target: FootageReplacementTargetV2;
+  candidate: ResearchLoggedCandidateInputV2;
+  binding: ResearchFrameBindingV2;
+  sourceRate: RationalRate;
+  duration: RationalTime;
+}
+
 export function findFootageReplacementTargetV2(document: ScriptDocumentV2, target: FootageReplacementTargetV2) {
   const row = document.activeDraft.blocks.find((item) => item.id === target.rowId);
   if (!row || row.version !== target.rowVersion || row.version >= Number.MAX_SAFE_INTEGER ||

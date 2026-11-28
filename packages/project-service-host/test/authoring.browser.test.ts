@@ -3150,12 +3150,12 @@ describe("browser authoring over the local project service", () => {
       const clip = page.getByRole("button", { name: "Choose footage: Incoming footage" });
       const card = (id: string) => page.locator(`[data-footage-placement="${id}"]`);
       await page.evaluate(() => {
-        document.addEventListener("dragover", () => {
+        new MutationObserver(() => {
           const highlighted = document.querySelector(".visual-card--replace-footage");
           if (highlighted?.querySelector("[role=status]")?.textContent === "Replace footage") {
             document.documentElement.dataset.replacementCue = getComputedStyle(highlighted).outlineStyle;
           }
-        });
+        }).observe(document.getElementById("script-rows")!, { childList: true, subtree: true });
       });
       const replacePath = "/authoring/research-replace";
       const drop = async (source: Locator, target: Locator, expectedStatus: number) => {
@@ -3169,11 +3169,7 @@ describe("browser authoring over the local project service", () => {
       await drop(clip, card(slot.id), 422);
       expect(await read()).toEqual(before);
       await writeFile(audio, audioBytes);
-      const firstSave = page.waitForResponse((response) =>
-        response.url().endsWith(path) && response.request().method() === "PUT");
       const staleRequest = await drop(clip, card(slot.id), 200);
-      const savedResponse = await firstSave;
-      expect(savedResponse.ok(), await savedResponse.text()).toBe(true);
       await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
       const replaced = await read();
       expect(await page.locator("html").getAttribute("data-replacement-cue")).toBe("solid");
@@ -3190,6 +3186,8 @@ describe("browser authoring over the local project service", () => {
       });
       expect(replaced.document.activeDraft.blocks.filter((item) => item.id !== row.id))
         .toEqual(before.document.activeDraft.blocks.filter((item) => item.id !== row.id));
+      expect((await appRequest(page, path, "PUT", { expectedRevision: replaced.revision,
+        clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
       expect((await appRequest(page, replacePath, "POST", staleRequest)).status).toBe(409);
       await drop(clip, card(longHold.id), 422);
       const missing = page.getByRole("button", { name: "Choose footage: Unavailable footage" });

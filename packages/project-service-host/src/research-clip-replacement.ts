@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { defaultWordlessHoldV2, snapshotResearchCandidateV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { resolveAuthoringRecordGeometryV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { findFootageReplacementTargetV2, replaceResearchClipV2,
-  type FootageReplacementTargetV2 } from "@vera/contracts/research-clip-replacement";
+  type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import type { CompilerDependenciesV2, RationalTime, ScriptDocumentV2 } from "@vera/contracts/v2";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
@@ -50,7 +50,7 @@ async function verifyNarrationAudio(directory: string, dependencies: CompilerDep
 export async function prepareResearchReplacement(
   request: ResearchReplacementRequest, media: ResearchMediaConfig, research: AuthoringResearchAccess,
   read: () => Promise<Response>, projectHoldMs: () => Promise<number>,
-) {
+): Promise<Response | VerifiedFootageReplacementV2> {
   const saved = await read();
   if (!saved.ok) return saved;
   type Head = { document: ScriptDocumentV2; revision: number; digest: string };
@@ -138,5 +138,6 @@ export async function prepareResearchReplacement(
   if (!matches(await latest.json() as Head)) return stale();
   if (target.kind === "wordless" && defaultHoldMs !== undefined &&
       defaultHoldMs !== defaultWordlessHoldV2(target.row, await projectHoldMs())) return stale();
-  return reply(200, result);
+  return { target: request.target, candidate, binding: incoming.binding,
+    sourceRate: incoming.descriptor.logicalSourceBounds.frameRate, duration };
 }

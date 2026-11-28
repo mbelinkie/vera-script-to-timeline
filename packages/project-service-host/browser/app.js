@@ -1158,7 +1158,8 @@ async function authoringVisualPost(path, body) {
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
-    throw new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied.");
+    throw Object.assign(new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied."),
+      { status: response.status });
   }
   return result;
 }
@@ -1280,6 +1281,44 @@ function trimBasisCurrent(basis) {
 function trimEnvelope(basis) {
   return { timelineProjectId: basis.projectId, expectedRevision: basis.revision,
     expectedDigest: basis.digest, expectedRowEditRevision: basis.document.rowEditRevision ?? 0 };
+}
+
+async function saveFootageEdit(basis, intent, undo = false) {
+  if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
+  const clientMutationId = crypto.randomUUID();
+  try {
+    const saved = await authoringVisualPost(undo ? "research-replace/undo" : "research-replace", {
+      timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
+      ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
+      clientMutationId, ...intent,
+    });
+    if (!trimBasisCurrent(basis)) return null;
+    if (saved.clientMutationId !== clientMutationId || saved.revision !== basis.revision + 1 ||
+        !savedDigestPattern.test(saved.digest) || saved.document?.projectId !== basis.projectId ||
+        saved.document.id !== basis.document.id || (!undo && !/^[0-9a-f]{64}$/u.test(saved.undoProof))) {
+      throw new Error("Could not confirm the Footage save.");
+    }
+    return saved;
+  } catch (error) {
+    if (trimBasisCurrent(basis) && (!error.status || error.status >= 500)) {
+      conflicted = true;
+      documentSaveFailure = { message: "The Footage save could not be confirmed. Open the saved script to continue.", action: "conflict" };
+    }
+    throw error;
+  }
+}
+
+function adoptFootageSave(saved) {
+  const previousProjection = visualProjection;
+  typingGroup = null;
+  lastSplit = null;
+  scriptDocument = saved.document;
+  documentRevision = saved.revision;
+  documentDigest = saved.digest;
+  updateUndo();
+  researchPanel?.update();
+  void refreshProjection(scriptDocument, true, previousProjection);
+  void refreshMusicWarnings();
 }
 
 // Phase 3 captures this at gesture start and passes it back on commit.
@@ -2062,8 +2101,7 @@ function mountResearchDragging(root) {
         return;
       }
       void queueCommand({ researchProjectId: clip.projectId, clipId: clip.id, clipVersion: clip.version,
-        target: replacement.target }, "Replace footage", { structural: true, replaceResearch: basis })
-        .then((success) => { if (success) researchPanel.update(); });
+        target: replacement.target }, "Replace footage", { structural: true, replaceResearch: basis });
       return;
     }
     const exact = (draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
@@ -2974,15 +3012,23 @@ function queueCommand(command, label, options = {}) {
       void refreshMusicWarnings();
       return true;
     }
-    if (options.trim || options.replaceResearch) {
-      const basis = options.trim ?? options.replaceResearch;
+    if (options.replaceResearch) {
+      const basis = options.replaceResearch;
+      const saved = await saveFootageEdit(basis, resolved);
+      if (!saved) return false;
+      undoStack.push({ document: basis.document, label, footageUndo: {
+        originalRevision: basis.revision, undoProof: saved.undoProof,
+      } });
+      adoptFootageSave(saved);
+      return true;
+    }
+    if (options.trim) {
+      const basis = options.trim;
       if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
-      const result = options.replaceResearch
-        ? await authoringVisualPost("research-replace", { ...trimEnvelope(basis), ...resolved })
-        : await authoringVisualPost("research-trim", { ...trimEnvelope(basis), command: resolved });
+      const result = await authoringVisualPost("research-trim", { ...trimEnvelope(basis), command: resolved });
       if (!trimBasisCurrent(basis) || result.document?.projectId !== basis.projectId ||
           JSON.stringify(result.document) === JSON.stringify(basis.document)) {
-        throw new Error("The saved script changed or the edit did not change the footage.");
+        throw new Error("The saved script changed or the trim did not change the footage.");
       }
       typingGroup = null;
       undoStack.push({ document: basis.document, label });
@@ -3227,12 +3273,25 @@ function undo() {
   typingGroup = null;
   commandsPending += 1;
   setSaveStatus();
+  let undoError;
   commandQueue = commandQueue.then(async () => {
     // Earlier requests may have completed after Undo was queued, restoring
     // a typing group. Undo is a history boundary at *execution* as well.
     typingGroup = null;
     if (conflicted || editRefused || !undoStack.length || undoStack.at(-1)?.durable) return;
     const undone = undoStack.at(-1);
+    if (undone.footageUndo) {
+      try {
+        const saved = await saveFootageEdit({
+          projectId: activeProjectId, document: scriptDocument, revision: documentRevision, digest: documentDigest,
+        }, undone.footageUndo, true);
+        if (saved && undoStack.at(-1) === undone) {
+          undoStack.pop();
+          adoptFootageSave(saved);
+        }
+      } catch (error) { undoError = error.message; }
+      return;
+    }
     const restoreQuoteDefault = await undone.quoteDefault;
     if (conflicted || editRefused || undoStack.at(-1) !== undone) return;
     const previousProjection = visualProjection;
@@ -3260,7 +3319,7 @@ function undo() {
     }
   }).finally(() => {
     commandsPending -= 1;
-    setSaveStatus();
+    setSaveStatus(undoError);
     if (editRefused && commandsPending === 0) element("discard-edit").disabled = false;
     if (renderRequested) scheduleRender();
   });

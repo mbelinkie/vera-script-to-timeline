@@ -12,7 +12,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, ProjectCommentService, ProjectDocumentService,
+import { createProjectApiHandler, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
   SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -170,8 +170,16 @@ export async function startQaServer(
     const research = authorization && infrastructure.researchCatalog ? {
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => {
+      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+      if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
+      const saved = await documents.saveFootageReplacement(projectId, principal, input);
+      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      return saved;
+    };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
-      createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject, infrastructure.researchMedia);
+      createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
+        infrastructure.researchMedia, saveFootageReplacement);
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi,
     );
