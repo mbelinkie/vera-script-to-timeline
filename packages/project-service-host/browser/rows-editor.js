@@ -347,6 +347,13 @@ function makeRowActions(state, rowElement) {
     stash.setAttribute("role", "menuitem");
     menu.append(stash);
   }
+  if (state.allowMusic && (row?.type === "narration" || row?.type === "visual_only")) {
+    const addMusic = button(state.root.ownerDocument, "", "Add audio bed starting in this row");
+    addMusic.dataset.rowMusicPicker = rowId;
+    addMusic.setAttribute("role", "menuitem");
+    addMusic.setAttribute("aria-haspopup", "dialog");
+    menu.append(addMusic);
+  }
   const deleteButton = button(state.root.ownerDocument, "", "Delete row");
   deleteButton.dataset.rowDelete = rowId;
   deleteButton.dataset.rowAction = "delete";
@@ -396,6 +403,47 @@ function makeRowActions(state, rowElement) {
 
   actions.append(menu);
   rowElement.append(actions);
+  for (const cue of state.allowMusic ? state.scriptDocument.rowAudioSpans ?? [] : []) {
+    if (cue.startRowId !== rowId) continue;
+    const face = state.root.ownerDocument.createElement("div");
+    face.className = "row-music-cue";
+    face.dataset.rowsEditorGenerated = "true";
+    face.dataset.musicCueId = cue.id;
+    const label = state.root.ownerDocument.createElement("span");
+    label.textContent = cue.review?.alert ? `Saved music cue · ${cue.review.alert}` : "Saved music cue";
+    const remove = button(state.root.ownerDocument, "", "Remove audio bed");
+    remove.dataset.removeMusicCue = cue.id;
+    face.append(label, remove);
+    rowElement.append(face);
+  }
+}
+
+function openMusicPicker(state, rowId) {
+  const row = rowIndex(blocksOf(state.scriptDocument)).get(rowId)?.row;
+  if (!row || !["narration", "visual_only"].includes(row.type) || state.busy) return;
+  closeMenus(state.root);
+  const doc = state.root.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "row-music-picker";
+  dialog.dataset.rowsEditorGenerated = "true";
+  dialog.setAttribute("aria-label", `Add audio bed at the start of “${rowLabel(row)}”`);
+  const heading = doc.createElement("h2");
+  heading.textContent = "Add audio bed";
+  const location = doc.createElement("p");
+  location.textContent = `Starting at the beginning of “${rowLabel(row)}”`;
+  const unavailable = doc.createElement("p");
+  unavailable.textContent = "Music sources are unavailable in this project editor.";
+  const cancel = button(doc, "", "Cancel");
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("keydown", (event) => event.stopPropagation());
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    focusRowMenu(state.root, rowId);
+  }, { once: true });
+  dialog.append(heading, location, unavailable, cancel);
+  state.root.append(dialog);
+  dialog.showModal();
+  cancel.focus();
 }
 
 function updateRowActions(state, selected) {
@@ -645,6 +693,22 @@ function moveRangeFocus(state, direction) {
 function handleClick(state, event) {
   const target = eventElement(event);
   if (!target) return;
+
+  const musicPicker = target.closest("[data-row-music-picker]");
+  if (musicPicker) {
+    openMusicPicker(state, musicPicker.dataset.rowMusicPicker);
+    return;
+  }
+  const removeMusic = target.closest("[data-remove-music-cue]");
+  if (removeMusic) {
+    const cueId = removeMusic.dataset.removeMusicCue;
+    const rowId = rowIdFromEvent(event);
+    if (!state.busy && cueId && rowId) {
+      void emit(state, { kind: "delete_row_audio_span", cueId }, "Remove audio bed")
+        .then(() => focusRowMenu(state.root, rowId));
+    }
+    return;
+  }
 
   const transition = target.closest("[data-row-transition]");
   if (transition) {
@@ -932,6 +996,7 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
       scriptDocument,
       command: options.command,
       stashRow: options.stashRow,
+      allowMusic: options.allowMusic,
       stashGroup: options.stashGroup,
       onRowDrag: options.onRowDrag,
       createBlankRow: options.createBlankRow,

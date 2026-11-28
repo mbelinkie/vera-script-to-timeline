@@ -570,3 +570,28 @@
     transition: none;
   }
 }
+
+.row-music-cue {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-top: 1px solid #d5d9dd;
+  color: #505862;
+  font-size: 0.85rem;
+}
+
+.row-music-picker {
+  max-width: min(28rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid #d5d9dd;
+  border-radius: 0.5rem;
+  background: white;
+  color: #252a30;
+}
+
+.row-music-picker::backdrop {
+  background: rgb(28 33 39 / 40%);
+}

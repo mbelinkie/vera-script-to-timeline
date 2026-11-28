@@ -564,6 +564,7 @@ function renderEditor() {
   narrationCleanup.push(mountWordlessControls(root));
   rowsCleanup = mountRowsEditor(root, model, {
     createBlankRow: createBlankNarrationRow,
+    allowMusic: !sortingTrial,
     command: (command, label) => queueCommand(command, label, { structural: true }),
     stashRow: async (rowId) => {
       const ok = await stashActions.stashRow(rowId);

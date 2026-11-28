@@ -6398,6 +6398,77 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#764 cancels unavailable music and removes exact saved cues at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Saved music cue project");
+        const seeded = multiNarrationDocumentFixture(projectId, ["First music row", "Second music row"]);
+        const visualOnly = seeded.document.activeDraft.blocks.find((block) => block.type === "visual_only")!;
+        const cue = (rowId: string) => ({
+          id: randomUUID(), startRowId: rowId, endRowId: rowId,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+            contentHash: `sha256:${"a".repeat(64)}` },
+          settings: { gainDb: -12 },
+        });
+        const cues = [cue(seeded.rowIds[0]!), cue(visualOnly.id)];
+        seeded.document.rowAudioSpans = cues;
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const path = `/authoring/projects/${projectId}/document`;
+        const read = async () => {
+          const response = await appRequest(page, path);
+          expect(response.status).toBe(200);
+          return response.body as SavedDocument;
+        };
+        const before = await read();
+        await page.goto(`${origin}/?project=${projectId}`);
+        let puts = 0;
+        page.on("request", (request) => {
+          if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
+        });
+        for (const [id, escape] of [[seeded.rowIds[1]!, false], [visualOnly.id, true]] as const) {
+          const row = page.locator(`[data-row-id="${id}"].script-row`);
+          const trigger = row.locator("[data-row-action-trigger]");
+          await trigger.focus();
+          await trigger.press("Enter");
+          await row.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
+          const dialog = page.getByRole("dialog", { name: /Add audio bed at the start of/u });
+          await dialog.waitFor();
+          expect(await dialog.textContent()).toContain("Music sources are unavailable");
+          const cancel = dialog.getByRole("button", { name: "Cancel" });
+          expect(await cancel.evaluate((node) => node === document.activeElement)).toBe(true);
+          if (escape) await cancel.press("Escape");
+          else await cancel.click();
+          await dialog.waitFor({ state: "detached" });
+          expect(await trigger.evaluate((node) => node === document.activeElement)).toBe(true);
+        }
+        expect(await read()).toEqual(before);
+        expect(puts).toBe(0);
+        expect(await page.locator("#undo").isDisabled()).toBe(true);
+        const face = (id: string) => page.locator(`[data-music-cue-id="${id}"]`);
+        await face(cues[0]!.id).getByRole("button", { name: "Remove audio bed" }).click();
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
+        expect((await read()).document.rowAudioSpans).toEqual([cues[1]]);
+        expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
+        await page.getByRole("button", { name: "Undo Remove audio bed", exact: true }).click();
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + 2);
+        expect((await read()).document.rowAudioSpans).toEqual(cues);
+        await page.reload();
+        await face(cues[0]!.id).waitFor();
+        await face(cues[1]!.id).getByRole("button", { name: "Remove audio bed" }).click();
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + 3);
+        await page.reload();
+        await face(cues[0]!.id).waitFor();
+        expect(await face(cues[1]!.id).count()).toBe(0);
+        expect((await read()).document.rowAudioSpans).toEqual([cues[0]]);
+        expect(puts).toBe(3);
+      } finally {
+        await page.close();
+      }
+    });
+
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
