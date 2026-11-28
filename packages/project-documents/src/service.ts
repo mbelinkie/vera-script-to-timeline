@@ -1677,6 +1677,8 @@ export class ProjectDocumentService {
         // The host's Undo proof binds this saved original to the exact replacement digest.
         const originalRevision = requireRevision(input.edit.originalRevision);
         if (originalRevision >= expected) throw conflict();
+        const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
+        if (replacement.digest !== priorHead.digest) throw conflict();
         nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
