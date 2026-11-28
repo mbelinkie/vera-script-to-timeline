@@ -1423,19 +1423,19 @@ describe("#590 transition dividers", () => {
       [{ durationFrames: 98 }, /cover the full opening fade/],
       [{ durationFrames: 12 }, /support 24 frames at 24 fps/],
     ] as const) {
-      doc.rowTransitions![1] = { ...fade, settings };
+      doc.rowTransitions[1] = { ...fade, settings };
       const result = compileTimelineV2(doc, deps);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(message);
     }
 
     for (const intent of [{ ...fade, state: "needs_review" as const }, { ...fade, effect: "cut" }]) {
-      doc.rowTransitions![1] = intent;
+      doc.rowTransitions[1] = intent;
       const result = compileTimelineV2(doc, deps);
       expect(result.ok && result.manifest.transitions).toEqual(ordinary.manifest.transitions);
     }
 
-    doc.rowTransitions![1] = fade;
+    doc.rowTransitions[1] = fade;
     const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
     slot.payload.sourceUsage = { sourceInFrame: 24 };

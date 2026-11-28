@@ -6529,7 +6529,8 @@ describe("browser authoring over the local project service", () => {
       await add(opening).focus();
       await add(opening).press("Enter");
       const [openIntent] = await revision(1);
-      expect(openIntent).toEqual({ id: expect.any(String), toRowId: a, effect: "Cross Dissolve",
+      expect(typeof openIntent?.id).toBe("string");
+      expect(openIntent).toEqual({ id: openIntent?.id, toRowId: a, effect: "Cross Dissolve",
         settings: { durationFrames: 24, alignment: "right" }, state: "active" });
       expect(await add(ordinary).count()).toBe(1);
       await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
@@ -6539,7 +6540,8 @@ describe("browser authoring over the local project service", () => {
       await add(cross).click();
       const [openingAgain, crossSaved] = await revision(4);
       expect(openingAgain).toEqual(openingSaved);
-      expect(crossSaved).toEqual({ id: expect.any(String), fromRowId: b, toRowId: c, effect: "Cross Dissolve",
+      expect(typeof crossSaved?.id).toBe("string");
+      expect(crossSaved).toEqual({ id: crossSaved?.id, fromRowId: b, toRowId: c, effect: "Cross Dissolve",
         settings: { durationFrames: 24, alignment: "center" }, state: "active" });
       expect(await add(ordinary).count()).toBe(0);
       expect(await add(next).count()).toBe(0);
