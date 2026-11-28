@@ -630,9 +630,16 @@ describe("#100 verified A5 music compilation", () => {
     }
   });
 
-  it("preserves the deleted word pin and blocks it even when the same word survives", () => {
+  it.each(["music", "effects"] as const)("preserves the deleted %s word pin and blocks it even when the same word survives", (role) => {
     const { doc, deps, row, span, timing } = wordMusicFixture();
     span.timing = timing;
+    if (role === "effects") {
+      span.role = role;
+      span.endRowId = row.id;
+      span.timing = { sourceInFrame: 12, sourceOutFrame: 18, timelineIn: timing.timelineIn };
+      deps.tracks.push({ id: "effects-a7", kind: "audio", index: 7, name: "A7 Effects" });
+      deps.roles.effectsTrackId = "effects-a7";
+    }
     const fifth = row.tokens[4]!;
     const repeated = row.tokens[5]!;
     const edit = applyRowEditV2(doc, 0, {
@@ -662,7 +669,7 @@ describe("#100 verified A5 music compilation", () => {
     const diagnostic = report.diagnostics.find((item) => item.code === "MUSIC_SPAN_INVALID");
     expect(diagnostic?.severity).toBe("blocking");
     expect(diagnostic?.message).toContain("no longer current");
-    expect(manifest.events.some((event) => event.kind === "music")).toBe(false);
+    expect(manifest.events.some((event) => event.kind === "music" || event.kind === "row_audio")).toBe(false);
     expect(report.status).toBe("blocked");
   });
 
