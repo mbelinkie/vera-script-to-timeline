@@ -148,3 +148,20 @@ export function planMusicSpanFrames(
     fadeOutFrames: fade,
   };
 }
+
+/** Provisional lane reservations; only Music is natively qualified. */
+export const ROW_AUDIO_LANES = {
+  music: { key: "musicTrackId", index: 5 },
+  ambience: { key: "ambienceTrackId", index: 6 },
+  effects: { key: "effectsTrackId", index: 7 },
+  dialogue: { key: "dialogueTrackId", index: 8 },
+} as const;
+
+/** A fixed one-shot source window starts at the measured word, never extends the program. */
+export function planPointAudioFrames(
+  sourceIn: number, sourceOut: number, wordFrame: number, sourceLength: number, sectionEnd: number,
+): MusicSpanFrames {
+  const geometry = planAnchoredMusicFrames(sourceIn, sourceOut, wordFrame, undefined, sourceLength, sectionEnd);
+  const fade = Math.min(1, Math.floor((geometry.recordRange.endFrame - geometry.recordRange.startFrame) / 2));
+  return { ...geometry, fadeInFrames: fade, fadeOutFrames: fade };
+}

@@ -474,6 +474,7 @@ export type TimelineEventV2 = {
     | "still_credit"
     | "source_audio"
     | "music"
+    | "row_audio"
     | "placeholder"
     | "script_marker";
   trackId: string;
@@ -485,6 +486,9 @@ export type TimelineEventV2 = {
     | "narration"
     | "source_audio"
     | "music"
+    | "ambience"
+    | "effects"
+    | "dialogue"
     | "placeholder"
     | "marker"
     | "subtitle";
@@ -1355,6 +1359,7 @@ export interface RowAudioSpanIntentV2 {
   startRowId: string;
   endRowId: string;
   source: RowAudioSourceV2;
+  role?: "music" | "ambience" | "effects" | "dialogue";
   /**
    * Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
    */
@@ -1605,6 +1610,9 @@ export interface TrackRolesV2 {
    * Dedicated A5 audio track, present only for a resolved music bed.
    */
   musicTrackId?: string;
+  ambienceTrackId?: string;
+  effectsTrackId?: string;
+  dialogueTrackId?: string;
   markerTrackId: string;
 }
 export interface NarrationTokenTimingMapV2 {
@@ -2271,6 +2279,7 @@ export interface EventResultV2 {
     | "still_credit"
     | "source_audio"
     | "music"
+    | "row_audio"
     | "placeholder"
     | "script_marker";
   disposition: "placed" | "placeholder" | "manual_completion" | "blocked";

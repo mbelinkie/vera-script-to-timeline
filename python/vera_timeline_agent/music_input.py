@@ -137,6 +137,7 @@ def resolve_music_bindings(
     pins: list[tuple[Path, str, int]] = []
     missing: list[Path] = []
     used: set[str] = set()
+    ready_roles: set[str] = set()
     for span in spans:
         if not isinstance(span, dict) or not isinstance(span.get("source"), dict):
             raise BuildJobError("invalid frozen music source")
@@ -194,6 +195,7 @@ def resolve_music_bindings(
                 "durationSamples": samples,
             }
             pins.append((path, source["contentHash"], samples))
+            ready_roles.add(span.get("role", "music"))
         if old and old != binding:
             raise BuildJobError(f"prepared music binding changed: {filename}")
         bindings.append(binding)
@@ -201,31 +203,48 @@ def resolve_music_bindings(
         raise BuildJobError("unreferenced frozen music binding")
     if spans:
         effective["musicBindings"] = bindings
-    if pins:
+    lanes = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
+    for role in sorted(ready_roles, key=lambda value: lanes.get(value, 99)):
+        if role not in {"music", "effects"}:
+            raise BuildJobError("row audio role is reserved but not implemented")
+        index = lanes[role]
         roles = effective["roles"]
         tracks = effective["tracks"]
-        music_id = roles.get("musicTrackId", "music-a5")
-        if music_id == roles.get("narrationTrackId") or music_id in roles.get(
+        key = f"{role}TrackId"
+        track_id = roles.get(key, f"{role}-a{index}")
+        if track_id == roles.get("narrationTrackId") or track_id in roles.get(
             "sourceAudioTrackIds", []
         ):
-            raise BuildJobError("music A5 role overlaps another audio role")
-        at_five = [
+            raise BuildJobError(f"{role} A{index} role overlaps another audio role")
+        if any(
+            roles.get(f"{other}TrackId") == track_id for other in lanes if other != role
+        ):
+            raise BuildJobError("row audio roles must use distinct tracks")
+        at_index = [
             track
             for track in tracks
-            if track.get("kind") == "audio" and track.get("index") == 5
+            if track.get("kind") == "audio" and track.get("index") == index
         ]
-        if at_five and any(track.get("id") != music_id for track in at_five):
-            raise BuildJobError("music A5 is already occupied by another audio track")
-        named = [track for track in tracks if track.get("id") == music_id]
+        if at_index and any(track.get("id") != track_id for track in at_index):
+            raise BuildJobError(
+                f"{role} A{index} is already occupied by another audio track"
+            )
+        named = [track for track in tracks if track.get("id") == track_id]
         if named and any(
-            track.get("kind") != "audio" or track.get("index") != 5 for track in named
+            track.get("kind") != "audio" or track.get("index") != index
+            for track in named
         ):
-            raise BuildJobError("music track identity is not A5 audio")
+            raise BuildJobError(f"{role} track identity is not A{index} audio")
         if not named:
             tracks.append(
-                {"id": music_id, "kind": "audio", "index": 5, "name": "A5 Music"}
+                {
+                    "id": track_id,
+                    "kind": "audio",
+                    "index": index,
+                    "name": f"A{index} {role.title()}",
+                }
             )
-        roles["musicTrackId"] = music_id
+        roles[key] = track_id
     return MusicResolution(effective, paths, tuple(pins), tuple(missing))
 
 

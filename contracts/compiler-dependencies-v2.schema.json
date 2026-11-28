@@ -576,6 +576,9 @@
           "minLength": 1,
           "maxLength": 128
         },
+        "ambienceTrackId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "effectsTrackId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dialogueTrackId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "markerTrackId": {
           "type": "string",
           "minLength": 1,

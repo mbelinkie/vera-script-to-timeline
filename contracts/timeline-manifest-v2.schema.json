@@ -588,6 +588,7 @@
             "still_credit",
             "source_audio",
             "music",
+            "row_audio",
             "placeholder",
             "script_marker"
           ]
@@ -606,6 +607,9 @@
             "narration",
             "source_audio",
             "music",
+            "ambience",
+            "effects",
+            "dialogue",
             "placeholder",
             "marker",
             "subtitle"
@@ -710,13 +714,13 @@
       "allOf": [
         {
           "if": {
-            "properties": { "kind": { "const": "music" } },
+            "properties": { "kind": { "enum": ["music", "row_audio"] } },
             "required": ["kind"]
           },
           "then": {
             "required": ["music"],
             "properties": {
-              "trackRole": { "const": "music" },
+              "trackRole": { "enum": ["music", "ambience", "effects", "dialogue"] },
               "music": { "$ref": "#/$defs/MusicEventV2" },
               "sourceRange": { "$ref": "#/$defs/FrameRangeV2" },
               "sourceTimeMapping": { "type": "null" },
@@ -732,6 +736,14 @@
             }
           },
           "else": { "not": { "required": ["music"] } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "music" } } },
+          "then": { "properties": { "trackRole": { "const": "music" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "row_audio" } } },
+          "then": { "properties": { "trackRole": { "enum": ["ambience", "effects", "dialogue"] } } }
         },
         {
           "if": {

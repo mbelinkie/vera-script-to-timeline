@@ -222,6 +222,39 @@ def test_real_node_compiler_sees_same_frozen_music_as_media_needs(
         )
 
 
+def test_real_node_compiler_freezes_effects_on_a7(tmp_path: Path) -> None:
+    options = _inputs(tmp_path / "inputs", "narrated-image-still-holds")
+    _add_music(options)
+    doc = json.loads(options.script.read_bytes())
+    row = doc["activeDraft"]["blocks"][0]
+    word = row["tokens"][0]
+    span = doc["rowAudioSpans"][0]
+    span["role"] = "effects"
+    span["timing"] = {
+        "sourceInFrame": 2,
+        "sourceOutFrame": 8,
+        "timelineIn": {
+            "kind": "word",
+            "anchor": {
+                "blockId": row["id"],
+                "tokenId": word["id"],
+                "quotedWord": word["value"],
+                "anchorVersion": row["version"],
+                "affinity": "before",
+            },
+        },
+    }
+    options.script.write_text(json.dumps(doc))
+    result = compile_prepared(options)
+    manifest = json.loads(result.manifest.read_bytes())
+    report = json.loads(result.report.read_bytes())
+    assert report["status"] == "ready"
+    (effect,) = [event for event in manifest["events"] if event["kind"] == "row_audio"]
+    assert effect["trackId"] == "effects-a7"
+    assert effect["recordRange"] == {"startFrame": 0, "endFrame": 6}
+    assert effect["sourceRange"] == {"startFrame": 2, "endFrame": 8}
+
+
 def test_compiles_prepared_input_offline_without_provider_or_resolve(
     tmp_path: Path,
 ) -> None:

@@ -1,8 +1,8 @@
-import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSpanIntentV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
-import { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+import { validateScriptDocumentV2, isMusicCuePointCurrentV2 } from "./authoring-v2-validation.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
 import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
@@ -140,6 +140,17 @@ function restoreClearedNarration(
 /** Exact outline gap for a deliberate Stash drop (not an active-Draft RowGap). */
 export type StashReturnDestinationV2 = RowGapV2 & { parentRowId: string | null };
 
+/** Serialized request carries intent only; a trusted host supplies the prepared source pin separately. */
+export type PlaceRowAudioV2 = {
+  kind: "place_row_audio";
+  role: NonNullable<RowAudioSpanIntentV2["role"]>;
+  cueId: string;
+  expectedRevision: number;
+  point: Extract<NonNullable<MusicCueTimingV2["timelineIn"]>, { kind: "word" }>;
+  sourceInFrame: number;
+  sourceOutFrame: number;
+};
+
 export type RowEditCommandV2 =
   | { kind: "move_rows"; rowIds: string[]; destination: RowGapV2 }
   | { kind: "move_section"; sectionId: string; destination: { afterSectionId: string | null; beforeSectionId: string | null } }
@@ -193,6 +204,7 @@ export type RowEditCommandV2 =
   /** Delete one saved music cue and restore fixed holds for visuals explicitly matched to it. */
   | { kind: "delete_row_audio_span"; cueId: string }
   | MoveMusicCueEndpointV2
+  | PlaceRowAudioV2
   | { kind: "add_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
   | { kind: "remove_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
   | { kind: "create_row"; row: Row; destination: RowGapV2 }
@@ -1212,6 +1224,7 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     return timings.some((timing) => timing.matchAudioDuration?.cueId === cueId) ? [block.id] : [];
   });
   for (const [index, span] of spans.entries()) {
+    if ((span.role ?? "music") !== "music") continue;
     const oldRows = covered(priorLocations, span.startRowId, span.endRowId);
     const nextRows = covered(nextLocations, span.startRowId, span.endRowId);
     const oldFlat = flattenedCoverage(before, span.startRowId, span.endRowId);
@@ -1220,7 +1233,7 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     if (!touches) continue;
     const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This audio-span edit has no adopted audible policy. Review it explicitly before moving these rows.");
     if (!oldRows || command.kind === "stash_rows" || command.kind === "stash_group_rows" || command.kind === "restore_stash" || command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") return problem();
-    const overlaps = spans.some((other, otherIndex) => otherIndex !== index && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
+    const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
     if (overlaps) return problem();
     if (JSON.stringify(oldRows) === JSON.stringify(nextRows)) continue;
     const oldSection = priorLocations.find((part) => part.rows.some((row) => row.id === span.startRowId));
@@ -1497,6 +1510,7 @@ function saveStashGroup(working: ScriptDocumentV2, command: SaveStashGroupComman
 export function applyRowEditV2(
   document: ScriptDocumentV2, expectedRevision: number, command: RowEditCommandV2,
   projectHoldMs = LEGACY_VISUAL_HOLD_MS,
+  trustedRowAudioSource?: RowAudioSourceV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -1542,6 +1556,23 @@ export function applyRowEditV2(
     }
   } catch {
     return refused(document, "ROW_COMMAND_INVALID", "Provide a complete row edit command with plain JSON values.");
+  }
+  if (command.kind === "place_row_audio") {
+    if (!trustedRowAudioSource || !isJsonValue(command) || !isJsonValue(trustedRowAudioSource) ||
+        !exactKeys(command, ["kind", "role", "cueId", "expectedRevision", "point", "sourceInFrame", "sourceOutFrame"]) ||
+        command.role !== "effects" || !plainObject(command.point) || command.point.kind !== "word" ||
+        !plainObject(command.point.anchor) || command.point.anchor.affinity !== "before" ||
+        !Number.isSafeInteger(command.sourceInFrame) || !Number.isSafeInteger(command.sourceOutFrame) ||
+        command.sourceInFrame < 0 || command.sourceOutFrame <= command.sourceInFrame) {
+      return refused(document, "ROW_COMMAND_INVALID", "Choose a verified Effects source window and an exact spoken-word start through the authorized host.");
+    }
+    if (command.expectedRevision !== expectedRevision || expectedRevision !== (document.rowEditRevision ?? 0)) {
+      return refused(document, "ROW_REVISION_STALE", "The row document changed before the sound effect was placed.");
+    }
+    const row = document.activeDraft.blocks.find((row) => row.id === command.point.anchor.blockId);
+    if (row?.version !== command.point.anchor.anchorVersion || !isMusicCuePointCurrentV2(command.point, row)) {
+      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose a current spoken word for the sound effect.");
+    }
   }
   if (command.kind === "move_music_cue_endpoint") {
     if (!isJsonValue(command) || !exactKeys(command, ["kind", "cueId", "endpoint", "point", "expectedRevision"]) ||
@@ -1605,7 +1636,17 @@ export function applyRowEditV2(
   let moved: Row[] = [];
   let placementCounts: RowEditResultV2["placementCounts"];
   let operationDiagnostics: AuthoringDiagnosticV2[] = [];
-  if (command.kind === "add_row_transition" || command.kind === "remove_row_transition") {
+  if (command.kind === "place_row_audio") {
+    if (typeof command.cueId !== "string" || documentUuids(document).has(command.cueId.toLowerCase())) {
+      return refused(document, "ROW_COMMAND_INVALID", "Use a new occurrence ID.");
+    }
+    const rowId = command.point.anchor.blockId;
+    (working.rowAudioSpans ??= []).push({
+      id: command.cueId, role: command.role, startRowId: rowId, endRowId: rowId,
+      source: structuredClone(trustedRowAudioSource!), settings: { gainDb: -12 },
+      timing: { sourceInFrame: command.sourceInFrame, sourceOutFrame: command.sourceOutFrame, timelineIn: structuredClone(command.point) },
+    });
+  } else if (command.kind === "add_row_transition" || command.kind === "remove_row_transition") {
     const transitions = working.rowTransitions ?? [];
     const reviewed = command.kind === "remove_row_transition" && transitions.some((intent) =>
       intent.state === "needs_review" && intent.id === command.transitionId &&
@@ -2237,7 +2278,7 @@ export function applyRowEditV2(
         const span = working.rowAudioSpans?.find((item) => item.id === command.cueId);
         const sourceIn = span?.timing?.sourceInFrame;
         const sourceOut = span?.timing?.sourceOutFrame;
-        if (sourceIn === undefined || sourceOut === undefined || sourceOut <= sourceIn) {
+        if ((span?.role ?? "music") !== "music" || sourceIn === undefined || sourceOut === undefined || sourceOut <= sourceIn) {
           return refused(document, "VISUAL_AUDIO_MATCH_INVALID", "Choose a saved music cue with fixed source in and out points.");
         }
         if (target.visualOnlyTiming.matchAudioDuration?.cueId === command.cueId) {
@@ -2800,7 +2841,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);

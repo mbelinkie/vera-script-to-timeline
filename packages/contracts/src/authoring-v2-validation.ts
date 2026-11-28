@@ -62,7 +62,7 @@ export function validateScriptDocumentV2(
       block.type === "narration" ? block.overlayEvents.map((event) => event.id) : [],
     ),
   );
-  const cueIds = new Set((document.rowAudioSpans ?? []).map((span) => span.id));
+  const cueIds = new Set((document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music").map((span) => span.id));
   const matchedCues = new Set<string>();
   const validateAudioMatch = (
     timing: { matchAudioDuration?: { cueId: string } },

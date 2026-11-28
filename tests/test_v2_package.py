@@ -238,6 +238,124 @@ def _music_package_case(
     return case, event_id, source_id
 
 
+@pytest.mark.parametrize("mutation", [None, "track", "geometry", "source", "fade"])
+def test_effects_signed_word_point_and_native_refusal(
+    tmp_path: Path, mutation: str | None
+) -> None:
+    case, event_id, source_id = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    span = document["rowAudioSpans"][0]
+    span["role"] = "effects"
+    del span["timing"]["timelineOut"]
+    span["timing"]["sourceOutFrame"] = 16
+    for item in (dependencies, manifest):
+        item["roles"].pop("musicTrackId")
+        item["roles"]["effectsTrackId"] = "effects-a7"
+        item["tracks"][-1] = {
+            "id": "effects-a7",
+            "kind": "audio",
+            "index": 7,
+            "name": "A7 Effects",
+        }
+    event = next(item for item in manifest["events"] if item["eventId"] == event_id)
+    event.update(
+        {
+            "kind": "row_audio",
+            "trackId": "effects-a7",
+            "trackRole": "effects",
+            "recordRange": {"startFrame": 24, "endFrame": 30},
+            "sourceRange": {"startFrame": 10, "endFrame": 16},
+        }
+    )
+    event["music"].update(
+        {"fadeInFrames": 1, "fadeOutFrames": 1, "requestedEndFrame": 30}
+    )
+    row = next(item for item in report["eventResults"] if item["eventId"] == event_id)
+    row.update(
+        {
+            "kind": "row_audio",
+            "trackId": "effects-a7",
+            "recordRange": event["recordRange"],
+        }
+    )
+    if mutation == "track":
+        for item in (dependencies, manifest):
+            item["tracks"][-1]["index"] = 6
+    elif mutation == "geometry":
+        event["sourceRange"] = {"startFrame": 9, "endFrame": 15}
+    elif mutation == "source":
+        event["provenance"]["deliveredSourceHash"] = "sha256:" + "b" * 64
+    elif mutation == "fade":
+        event["music"]["fadeInFrames"] = 0
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    if mutation:
+        with pytest.raises(
+            V2PackageError,
+            match={
+                "track": "dedicated audio A7",
+                "geometry": "three signed timing pins",
+                "source": "verified PCM identity",
+                "fade": "fade",
+            }[mutation],
+        ):
+            case.build()
+        return
+    # Freeze the same generated source through the existing occurrence locator.
+    media = {key: str(path) for key, path in case.media_paths.items()}
+    media[f"event:{event_id}"] = media.pop(f"source:{source_id}")
+    del media[f"original:{source_id}"]
+    frozen = resolve_music_bindings(document, dependencies, media)
+    assert frozen.dependencies == dependencies
+    paths = tmp_path / "media-paths.json"
+    paths.write_text(json.dumps(frozen.media_paths))
+    preparations = tmp_path / "preparation-paths.json"
+    preparations.write_text(
+        json.dumps({key: str(path) for key, path in case.preparation_paths.items()})
+    )
+    inputs = PreparedInputs(
+        case.document_path, case.dependencies_path, None, None, preparations, paths
+    )
+    compiled = CompileResult(
+        inputs, tmp_path, case.manifest_path, case.report_path, {}, frozen
+    )
+    package, _, _ = package_compiled(compiled, timings=StageTimings())
+    verified = verify_v2_package(package.root)
+    root = package.root / BUILD_DIRECTORY / verified.build_id
+    view = json.loads((root / "delivery-view.json").read_text())
+    effect = next(item for item in view["events"] if item["kind"] == "row_audio")
+    assert effect["trackId"] == "effects-a7"
+    assert effect["sourceRange"] == {"startFrame": 10, "durationFrames": 6}
+    assert effect["recordRange"] == {"startFrame": 24, "durationFrames": 6}
+    attestation = attest_package_v2(package.root, tmp_path / "effect-delivery.json")
+
+    def unexpected_adapter(_: Any) -> Any:
+        pytest.fail("unqualified Effects reached the native adapter")
+
+    result = run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=unexpected_adapter,
+    )
+    assert result["status"] == "stopped_safely"
+    assert "#646 qualification" in json.dumps(result)
+
+
 @pytest.mark.parametrize(
     "scenario,pin_mode,fade_out,record_range,source_range",
     [
