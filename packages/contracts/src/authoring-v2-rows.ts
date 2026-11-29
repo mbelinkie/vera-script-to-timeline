@@ -1,15 +1,16 @@
-import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSpanIntentV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
-import { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
+import { validateScriptDocumentV2, isMusicCuePointCurrentV2 } from "./authoring-v2-validation.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
 import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { ordinaryTransitionPairV2, qualifiedTransitionRowShapeV2 } from "./authoring-v2-row-transitions.js";
+import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -140,6 +141,17 @@ function restoreClearedNarration(
 /** Exact outline gap for a deliberate Stash drop (not an active-Draft RowGap). */
 export type StashReturnDestinationV2 = RowGapV2 & { parentRowId: string | null };
 
+/** Serialized request carries intent only; a trusted host supplies the prepared source pin separately. */
+export type PlaceRowAudioV2 = {
+  kind: "place_row_audio";
+  role: NonNullable<RowAudioSpanIntentV2["role"]>;
+  cueId: string;
+  expectedRevision: number;
+  point: Extract<NonNullable<MusicCueTimingV2["timelineIn"]>, { kind: "word" }>;
+  sourceInFrame: number;
+  sourceOutFrame: number;
+};
+
 export type RowEditCommandV2 =
   | ResearchStashCommandV2
   | { kind: "move_rows"; rowIds: string[]; destination: RowGapV2 }
@@ -193,8 +205,10 @@ export type RowEditCommandV2 =
   | { kind: "set_visual_only_audio_match"; rowId: string; payloadId: string; cueId: string | null }
   /** Delete one saved music cue and restore fixed holds for visuals explicitly matched to it. */
   | { kind: "delete_row_audio_span"; cueId: string }
-  | { kind: "add_row_transition"; transitionId: string; fromRowId: string; toRowId: string; expectedFromVersion: number; expectedToVersion: number }
-  | { kind: "remove_row_transition"; transitionId: string; fromRowId: string; toRowId: string; expectedFromVersion: number; expectedToVersion: number }
+  | MoveMusicCueEndpointV2
+  | PlaceRowAudioV2
+  | { kind: "add_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
+  | { kind: "remove_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
   | { kind: "create_row"; row: Row; destination: RowGapV2 }
   | { kind: "delete_rows"; rowIds: string[]; stashBranch?: { attachedClipIds: string[] } }
   | SplitRowCommandV2
@@ -369,11 +383,13 @@ function documentUuids(value: unknown, result = new Set<string>()): Set<string> 
 }
 
 function validTransitionCommand(value: unknown): boolean {
-  if (!plainObject(value) || !isJsonValue(value) ||
-      !exactKeys(value, ["kind", "transitionId", "fromRowId", "toRowId", "expectedFromVersion", "expectedToVersion"])) return false;
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-  return [value.transitionId, value.fromRowId, value.toRowId].every((item) => typeof item === "string" && uuid.test(item)) &&
-    [value.expectedFromVersion, value.expectedToVersion].every((item) => typeof item === "number" && Number.isSafeInteger(item) && item > 0);
+  if (!plainObject(value) || !isJsonValue(value)) return false;
+  const keys = ["kind", "transitionId", "toRowId", "expectedToVersion"];
+  const hasFrom = Object.hasOwn(value, "fromRowId");
+  if (hasFrom) keys.push("fromRowId", "expectedFromVersion");
+  const version = (item: unknown): boolean => typeof item === "number" && Number.isSafeInteger(item) && item > 0;
+  return exactKeys(value, keys) && uuid(value.transitionId) && uuid(value.toRowId) &&
+    version(value.expectedToVersion) && (!hasFrom || uuid(value.fromRowId) && version(value.expectedFromVersion));
 }
 
 function validVisualOnlyCommand(value: unknown): boolean {
@@ -1181,8 +1197,14 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   const nextLocations = locations(after);
   for (const pair of after.rowTransitions ?? []) {
     if (pair.state === "needs_review") continue;
-    const together = nextLocations.some((part) => part.rows.some((row, index) => row.id === pair.fromRowId && part.rows[index + 1]?.id === pair.toRowId));
-    if (!together) pair.state = "needs_review";
+    const divider = rowTransitionDividerV2(after.activeDraft.blocks, pair.fromRowId, pair.toRowId);
+    const stashedPair = pair.fromRowId !== undefined && after.stash?.some((bundle) =>
+      bundle.rows.some((row, index) => row.id === pair.fromRowId && bundle.rows[index + 1]?.id === pair.toRowId));
+    // An explicitly placed transition may cross a section. Inserting a new
+    // heading through an existing transition still puts it up for review.
+    const newHeading = command.kind === "create_section" && pair.fromRowId !== undefined &&
+      command.destination.afterRowId === pair.fromRowId && command.destination.beforeRowId === pair.toRowId;
+    if ((!divider && !stashedPair) || newHeading) pair.state = "needs_review";
   }
   const spans = before.rowAudioSpans ?? [];
   const flattenedCoverage = (document: ScriptDocumentV2, start: string, end: string): string[] | null => {
@@ -1212,7 +1234,8 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     if (!touches) continue;
     const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This audio-span edit has no adopted audible policy. Review it explicitly before moving these rows.");
     if (!oldRows || command.kind === "stash_rows" || command.kind === "stash_group_rows" || command.kind === "restore_stash" || command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") return problem();
-    const overlaps = spans.some((other, otherIndex) => otherIndex !== index && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
+    if ((span.role ?? "music") !== "music") continue;
+    const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
     if (overlaps) return problem();
     if (JSON.stringify(oldRows) === JSON.stringify(nextRows)) continue;
     const oldSection = priorLocations.find((part) => part.rows.some((row) => row.id === span.startRowId));
@@ -1250,6 +1273,8 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>)
   const places = locations(document);
   return (document.rowAudioSpans ?? []).some((span) => {
     if (selected.has(span.startRowId) || selected.has(span.endRowId)) return true;
+    if ([span.timing?.timelineIn, span.timing?.timelineOut].some((point) =>
+      point?.kind === "word" ? selected.has(point.anchor.blockId) : point?.kind === "row_edge" && selected.has(point.blockId))) return true;
     const samePlace = places.find((part) => part.rows.some((row) => row.id === span.startRowId) && part.rows.some((row) => row.id === span.endRowId));
     if (samePlace) {
       const start = samePlace.rows.findIndex((row) => row.id === span.startRowId);
@@ -1294,8 +1319,11 @@ function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: {
   if (audioSpanTouchesRows(working, selected)) return diagnostic("AUDIO_REVIEW_REQUIRED", "A saved row audio span touches these rows. Review or remove that audio intent before deleting them.");
 
   for (const pair of working.rowTransitions ?? []) {
-    const fromSelected = selected.has(pair.fromRowId);
     const toSelected = selected.has(pair.toRowId);
+    if (pair.fromRowId === undefined && toSelected) {
+      return diagnostic("ROW_REFERENCE_REVIEW_REQUIRED", "Remove the opening fade before deleting its target row.");
+    }
+    const fromSelected = pair.fromRowId !== undefined && selected.has(pair.fromRowId);
     if (fromSelected !== toSelected) return diagnostic("ROW_REFERENCE_REVIEW_REQUIRED", "A row transition links a selected row to a surviving row. Review or remove that transition before deleting these rows.");
   }
 
@@ -1344,7 +1372,7 @@ function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: {
 
   working.activeDraft.supportingItems = activeItems;
   for (const bundle of working.stash ?? []) bundle.supportingItems = bundleItems.get(bundle.id)!;
-  if (working.rowTransitions) working.rowTransitions = working.rowTransitions.filter((pair) => !(selected.has(pair.fromRowId) && selected.has(pair.toRowId)));
+  if (working.rowTransitions) working.rowTransitions = working.rowTransitions.filter((pair) => !(pair.fromRowId !== undefined && selected.has(pair.fromRowId) && selected.has(pair.toRowId)));
   if (working.rowReferences) working.rowReferences = working.rowReferences.filter((reference) => !selected.has(reference.rowId));
   if (working.rowTransitions?.length === 0) delete working.rowTransitions;
   if (working.rowReferences?.length === 0) delete working.rowReferences;
@@ -1484,13 +1512,14 @@ function saveStashGroup(working: ScriptDocumentV2, command: SaveStashGroupComman
 export function applyRowEditV2(
   document: ScriptDocumentV2, expectedRevision: number, command: RowEditCommandV2,
   projectHoldMs = LEGACY_VISUAL_HOLD_MS,
+  trustedRowAudioSource?: RowAudioSourceV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
     if ((command.kind === "add_row_transition" || command.kind === "remove_row_transition") && !validTransitionCommand(command)) {
-      return refused(document, "ROW_COMMAND_INVALID", "Provide the exact transition ID, ordered row IDs and current row versions.");
+      return refused(document, "ROW_COMMAND_INVALID", "Provide the exact transition ID and current IDs and versions for its divider.");
     }
     if (command.kind === "stash_rows" && (!isJsonValue(command) ||
       !exactKeys(command, Object.hasOwn(command, "destination") ? ["kind", "rowIds", "bundleId", "destination"] : ["kind", "rowIds", "bundleId"]) ||
@@ -1531,6 +1560,32 @@ export function applyRowEditV2(
     }
   } catch {
     return refused(document, "ROW_COMMAND_INVALID", "Provide a complete row edit command with plain JSON values.");
+  }
+  if (command.kind === "place_row_audio") {
+    if (!trustedRowAudioSource || !isJsonValue(command) || !isJsonValue(trustedRowAudioSource) ||
+        !exactKeys(command, ["kind", "role", "cueId", "expectedRevision", "point", "sourceInFrame", "sourceOutFrame"]) ||
+        command.role !== "effects" || !plainObject(command.point) || command.point.kind !== "word" ||
+        !plainObject(command.point.anchor) || command.point.anchor.affinity !== "before" ||
+        !Number.isSafeInteger(command.sourceInFrame) || !Number.isSafeInteger(command.sourceOutFrame) ||
+        command.sourceInFrame < 0 || command.sourceOutFrame <= command.sourceInFrame) {
+      return refused(document, "ROW_COMMAND_INVALID", "Choose a verified Effects source window and an exact spoken-word start through the authorized host.");
+    }
+    if (command.expectedRevision !== expectedRevision || expectedRevision !== (document.rowEditRevision ?? 0)) {
+      return refused(document, "ROW_REVISION_STALE", "The row document changed before the sound effect was placed.");
+    }
+    const row = document.activeDraft.blocks.find((row) => row.id === command.point.anchor.blockId);
+    if (row?.version !== command.point.anchor.anchorVersion || !isMusicCuePointCurrentV2(command.point, row)) {
+      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose a current spoken word for the sound effect.");
+    }
+  }
+  if (command.kind === "move_music_cue_endpoint") {
+    if (!isJsonValue(command) || !exactKeys(command, ["kind", "cueId", "endpoint", "point", "expectedRevision"]) ||
+        typeof command.cueId !== "string" || !command.cueId ||
+        (command.endpoint !== "timelineIn" && command.endpoint !== "timelineOut") ||
+        !plainObject(command.point) || (command.point.kind !== "word" && command.point.kind !== "row_edge")) {
+      return refused(document, "ROW_COMMAND_INVALID", "Provide one exact music cue endpoint and gesture revision.");
+    }
+    return moveMusicCueEndpointV2(document, expectedRevision, command);
   }
   const before = validateScriptDocumentV2(document);
   // A concurrently removed cue leaves an explicit stale match. Keep the
@@ -1588,37 +1643,49 @@ export function applyRowEditV2(
   if (command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") {
     const error = editResearchStashItemsV2(working, command);
     if (error) return refused(document, "RESEARCH_STASH_INVALID", error);
+  } else if (command.kind === "place_row_audio") {
+    if (typeof command.cueId !== "string" || documentUuids(document).has(command.cueId.toLowerCase())) {
+      return refused(document, "ROW_COMMAND_INVALID", "Use a new occurrence ID.");
+    }
+    const rowId = command.point.anchor.blockId;
+    (working.rowAudioSpans ??= []).push({
+      id: command.cueId, role: command.role, startRowId: rowId, endRowId: rowId,
+      source: structuredClone(trustedRowAudioSource!), settings: { gainDb: -12 },
+      timing: { sourceInFrame: command.sourceInFrame, sourceOutFrame: command.sourceOutFrame, timelineIn: structuredClone(command.point) },
+    });
   } else if (command.kind === "add_row_transition" || command.kind === "remove_row_transition") {
     const transitions = working.rowTransitions ?? [];
     const reviewed = command.kind === "remove_row_transition" && transitions.some((intent) =>
       intent.state === "needs_review" && intent.id === command.transitionId &&
       intent.fromRowId === command.fromRowId && intent.toRowId === command.toRowId);
     const from = blocks.find((block): block is Row => block.type !== "section" && block.id === command.fromRowId);
-    const to = blocks.find((block): block is Row => block.type !== "section" && block.id === command.toRowId);
-    const pair = ordinaryTransitionPairV2(working, command.fromRowId, command.toRowId) ??
-      (reviewed && from && to ? { from, to } : null);
-    if (!pair) return refused(document, "ROW_TRANSITION_PAIR_INVALID", "Choose the same two consecutive rows within one script section, or an exact saved transition that needs review.");
-    if (pair.from.version !== command.expectedFromVersion || pair.to.version !== command.expectedToVersion) {
+    const to = blocks.find((block): block is Row => block.type !== "section" && block.id === command.toRowId) ??
+      (reviewed && command.fromRowId === undefined ? stashRowById(working, command.toRowId) : undefined);
+    const divider = rowTransitionDividerV2(blocks, command.fromRowId, command.toRowId) ??
+      (reviewed && to && (command.fromRowId === undefined || from) ? { from, to } : null);
+    if (!divider) return refused(document, "ROW_TRANSITION_PAIR_INVALID", "Choose the opening divider, two consecutive rows, or an exact saved transition that needs review.");
+    if (divider.from?.version !== command.expectedFromVersion || divider.to.version !== command.expectedToVersion) {
       return refused(document, "ROW_TRANSITION_STALE", "A neighboring row changed. Choose the current divider again.");
     }
-    const samePair = (intent: (typeof transitions)[number]) => intent.fromRowId === pair.from.id && intent.toRowId === pair.to.id;
+    const sameDivider = (intent: (typeof transitions)[number]) => intent.fromRowId === command.fromRowId && intent.toRowId === command.toRowId;
     if (command.kind === "add_row_transition") {
-      if (!qualifiedTransitionRowShapeV2(pair.from) || !qualifiedTransitionRowShapeV2(pair.to)) {
-        return refused(document, "ROW_TRANSITION_INELIGIBLE", "Both rows need one full-row muted video clip for this transition.");
+      if (!qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
+        return refused(document, "ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip for this transition.");
       }
       if (documentUuids(document).has(command.transitionId.toLowerCase())) {
         return refused(document, "ROW_TRANSITION_ID_OCCUPIED", "Use a new transition ID.");
       }
-      if (transitions.some((intent) => samePair(intent) || intent.state === "active" &&
-          [intent.fromRowId, intent.toRowId].some((id) => id === pair.from.id || id === pair.to.id))) {
-        return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one to these rows.");
+      const fromId = divider.from?.id;
+      const toId = divider.to.id;
+      if (rowTransitionConflictsV2(transitions, fromId, toId)) {
+        return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one at this divider.");
       }
       (working.rowTransitions ??= []).push({
-        id: command.transitionId, fromRowId: pair.from.id, toRowId: pair.to.id,
-        effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "center" }, state: "active",
+        id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
+        effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: fromId === undefined ? "right" : "center" }, state: "active",
       });
     } else {
-      const index = transitions.findIndex((intent) => intent.id === command.transitionId && samePair(intent) && (intent.state === "active" || intent.state === "needs_review"));
+      const index = transitions.findIndex((intent) => intent.id === command.transitionId && sameDivider(intent) && (intent.state === "active" || intent.state === "needs_review"));
       if (index < 0) return refused(document, "ROW_TRANSITION_NOT_FOUND", "The named transition is not saved for these rows.");
       transitions.splice(index, 1);
       if (transitions.length === 0) delete working.rowTransitions;
@@ -2216,7 +2283,7 @@ export function applyRowEditV2(
         const span = working.rowAudioSpans?.find((item) => item.id === command.cueId);
         const sourceIn = span?.timing?.sourceInFrame;
         const sourceOut = span?.timing?.sourceOutFrame;
-        if (sourceIn === undefined || sourceOut === undefined || sourceOut <= sourceIn) {
+        if ((span?.role ?? "music") !== "music" || sourceIn === undefined || sourceOut === undefined || sourceOut <= sourceIn) {
           return refused(document, "VISUAL_AUDIO_MATCH_INVALID", "Choose a saved music cue with fixed source in and out points.");
         }
         if (target.visualOnlyTiming.matchAudioDuration?.cueId === command.cueId) {
@@ -2781,7 +2848,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
@@ -2893,6 +2960,17 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
       revision++;
       current = { ...result.document, rowEditRevision: revision };
       return { ...result, document: structuredClone(current) };
+    },
+    applyMusicCueEdit(edit: MusicCueEditV2, expectedRevision = revision): MusicCueEditResultV2 {
+      const result = editMusicCueV2(current, expectedRevision, edit);
+      if (result.ok) {
+        history.push(current);
+        redoHistory.length = 0;
+        lastSplit = null;
+        current = result.document;
+        revision++;
+      }
+      return { ...result, document: structuredClone(result.document) };
     },
     undo(): RowEditResultV2 {
       if (revision === Number.MAX_SAFE_INTEGER) return refused(structuredClone(current), "ROW_REVISION_STALE", "The session revision cannot advance.");

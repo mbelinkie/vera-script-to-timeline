@@ -1,7 +1,7 @@
 import { mountAccountPanel } from "./account-panel.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
-import { mountNarration, mountVisualConnectors } from "./narration-editor.js";
+import { mountNarration, mountVisualConnectors, mountMusicBrackets } from "./narration-editor.js";
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
@@ -32,7 +32,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -604,6 +604,9 @@ function renderEditor() {
     slotId: active.dataset.rangeSlot,
     edge: active.dataset.rangeEdge,
   } : null;
+  const musicFocus = active?.matches("[data-music-cue]") ? {
+    cueId: active.dataset.musicCue, endpoint: active.dataset.musicEndpoint,
+  } : null;
   const reselectFocus = active?.matches("[data-reselect-open]") ? {
     rowId: active.closest("[data-row-id]")?.dataset.rowId,
     slotId: active.closest("[data-slot-id]")?.dataset.slotId,
@@ -687,6 +690,8 @@ function renderEditor() {
     }));
   });
   if (sortingTrial) decorateSortingRows(root, model);
+  else narrationCleanup.push(mountMusicBrackets(root, model,
+    (command, label) => queueCommand(command, label, { structural: true })));
   if (requestedCardFocus) {
     const row = [...root.querySelectorAll("[data-row-id]")]
       .find((item) => item.dataset.rowId === requestedCardFocus.rowId);
@@ -730,6 +735,8 @@ function renderEditor() {
       item.closest("[data-row-id]")?.dataset.rowId === bracketFocus.rowId);
     handle?.focus();
   }
+  if (musicFocus) [...root.querySelectorAll("[data-music-cue]")].find(button =>
+    button.dataset.musicCue === musicFocus.cueId && button.dataset.musicEndpoint === musicFocus.endpoint)?.focus();
   if (reselectFocus) focusReselectOpener(reselectFocus);
   if (transitionFocus) {
     const divider = [...root.querySelectorAll("[data-row-gap]")]
@@ -1227,11 +1234,12 @@ async function authoringVisualPost(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(path === "research-replace" ? 250_000 : 12_000),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
-    throw new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied.");
+    throw Object.assign(new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied."),
+      { status: response.status });
   }
   return result;
 }
@@ -1353,6 +1361,44 @@ function trimBasisCurrent(basis) {
 function trimEnvelope(basis) {
   return { timelineProjectId: basis.projectId, expectedRevision: basis.revision,
     expectedDigest: basis.digest, expectedRowEditRevision: basis.document.rowEditRevision ?? 0 };
+}
+
+async function saveFootageEdit(basis, intent, undo = false) {
+  if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
+  const clientMutationId = crypto.randomUUID();
+  try {
+    const saved = await authoringVisualPost(undo ? "research-replace/undo" : "research-replace", {
+      timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
+      ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
+      clientMutationId, ...intent,
+    });
+    if (!trimBasisCurrent(basis)) return null;
+    if (saved.clientMutationId !== clientMutationId || saved.revision !== basis.revision + 1 ||
+        !savedDigestPattern.test(saved.digest) || saved.document?.projectId !== basis.projectId ||
+        saved.document.id !== basis.document.id || (!undo && !/^[0-9a-f]{64}$/u.test(saved.undoProof))) {
+      throw new Error("Could not confirm the Footage save.");
+    }
+    return saved;
+  } catch (error) {
+    if (trimBasisCurrent(basis) && (!error.status || error.status >= 500)) {
+      conflicted = true;
+      documentSaveFailure = { message: "The Footage save could not be confirmed. Open the saved script to continue.", action: "conflict" };
+    }
+    throw error;
+  }
+}
+
+function adoptFootageSave(saved) {
+  const previousProjection = visualProjection;
+  typingGroup = null;
+  lastSplit = null;
+  scriptDocument = saved.document;
+  documentRevision = saved.revision;
+  documentDigest = saved.digest;
+  updateUndo();
+  researchPanel?.update();
+  void refreshProjection(scriptDocument, true, previousProjection);
+  void refreshMusicWarnings();
 }
 
 // Phase 3 captures this at gesture start and passes it back on commit.
@@ -1959,7 +2005,7 @@ function mountResearchDragging(root) {
   let savedPreview = null;
   const ownerDocument = root.ownerDocument;
   const clear = () => {
-    target?.classList.remove("script-row--footage-target", "row-divider--footage-target");
+    target?.classList.remove("script-row--footage-target", "row-divider--footage-target", "visual-card--replace-footage");
     cue?.remove();
     target = null;
     cue = null;
@@ -1970,6 +2016,25 @@ function mountResearchDragging(root) {
   const draggingSavedResearch = (event) => [...(event.dataTransfer?.types ?? [])].includes(savedResearchDragType);
   const draggingQuote = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-quote") || draggingSavedResearch(event);
   const savedSource = () => researchStashDrag?.model === editorDocument() ? researchStashDrag.source : null;
+  const replacementDestination = (event) => {
+    if (!draggingFootage(event) || !canEditAccount() || sortingTrial) return null;
+    const card = event.target.closest?.("[data-footage-placement]");
+    const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
+    const placementId = card?.dataset.footagePlacement;
+    const row = scriptDocument?.activeDraft.blocks.find((item) => item.id === rowId);
+    if (!row || scriptDocument.stashGroups?.some((group) => group.rowIds.includes(row.id))) return null;
+    let payloadId;
+    if (row.type === "visual_only") {
+      const visual = placementId === row.id ? row : row.additionalVisuals?.find((item) => item.payload.payloadId === placementId);
+      if (visual?.researchClip && !visual.visualOnlyTiming.matchAudioDuration) payloadId = visual.payload.payloadId;
+    } else if (row.type === "narration" && row.state === "active" && !row.attachedFootage) {
+      const slot = row.primaryVisualSequence?.slots.find((item) => item.id === placementId);
+      if (slot?.kind === "content" && slot.playoutPolicy === "match_structural_interval" && slot.payload.researchClip) {
+        payloadId = slot.payload.payloadId;
+      }
+    }
+    return payloadId ? { card, target: { rowId, rowVersion: row.version, placementId, payloadId } } : null;
+  };
   const exactDestination = (event) => {
     const next = selectedDropDrag.target(event);
     if (!next?.hit || next.source.panel !== "footage-panel") return null;
@@ -2060,6 +2125,23 @@ function mountResearchDragging(root) {
   };
   const endDrag = () => { clear(); quoteSelection = null; savedPreview = null; researchStashDrag = null; };
   const over = (event) => {
+    const replacement = replacementDestination(event);
+    if (replacement) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (target !== replacement.card) {
+        clear();
+        target = replacement.card;
+        target.classList.add("visual-card--replace-footage");
+        cue = ownerDocument.createElement("span");
+        cue.className = "research-quote-drop-cue";
+        cue.setAttribute("role", "status");
+        cue.textContent = "Replace footage";
+        target.append(cue);
+      }
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      return;
+    }
     const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
     if (exact) {
       clear();
@@ -2104,6 +2186,21 @@ function mountResearchDragging(root) {
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
   };
   const drop = (event) => {
+    const replacement = replacementDestination(event);
+    if (replacement) {
+      endDrag();
+      event.preventDefault();
+      event.stopPropagation();
+      const clip = researchPanel.dropClip(event.dataTransfer?.getData("application/x-vera-research-clip"));
+      const basis = trimBasis();
+      if (!clip || !basis) {
+        setSaveStatus("Choose a current Library clip and a saved Footage card.");
+        return;
+      }
+      void queueCommand({ researchProjectId: clip.projectId, clipId: clip.id, clipVersion: clip.version,
+        target: replacement.target }, "Replace footage", { structural: true, replaceResearch: basis });
+      return;
+    }
     const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
     if (exact) {
       clear();
@@ -3027,6 +3124,16 @@ function queueCommand(command, label, options = {}) {
       void refreshMusicWarnings();
       return true;
     }
+    if (options.replaceResearch) {
+      const basis = options.replaceResearch;
+      const saved = await saveFootageEdit(basis, resolved);
+      if (!saved) return false;
+      undoStack.push({ document: basis.document, label, footageUndo: {
+        originalRevision: basis.revision, undoProof: saved.undoProof,
+      } });
+      adoptFootageSave(saved);
+      return true;
+    }
     if (options.trim) {
       const basis = options.trim;
       if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
@@ -3279,12 +3386,25 @@ function undo() {
   typingGroup = null;
   commandsPending += 1;
   setSaveStatus();
+  let undoError;
   commandQueue = commandQueue.then(async () => {
     // Earlier requests may have completed after Undo was queued, restoring
     // a typing group. Undo is a history boundary at *execution* as well.
     typingGroup = null;
     if (conflicted || editRefused || !undoStack.length || undoStack.at(-1)?.durable) return;
     const undone = undoStack.at(-1);
+    if (undone.footageUndo) {
+      try {
+        const saved = await saveFootageEdit({
+          projectId: activeProjectId, document: scriptDocument, revision: documentRevision, digest: documentDigest,
+        }, undone.footageUndo, true);
+        if (saved && undoStack.at(-1) === undone) {
+          undoStack.pop();
+          adoptFootageSave(saved);
+        }
+      } catch (error) { undoError = error.message; }
+      return;
+    }
     const restoreQuoteDefault = await undone.quoteDefault;
     if (conflicted || editRefused || undoStack.at(-1) !== undone) return;
     const previousProjection = visualProjection;
@@ -3312,7 +3432,7 @@ function undo() {
     }
   }).finally(() => {
     commandsPending -= 1;
-    setSaveStatus();
+    setSaveStatus(undoError);
     if (editRefused && commandsPending === 0) element("discard-edit").disabled = false;
     if (renderRequested) scheduleRender();
   });

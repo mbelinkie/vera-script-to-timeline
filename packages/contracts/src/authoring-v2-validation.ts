@@ -13,6 +13,7 @@ import type {
   ContentSlot,
   NarratedVisualPayloadV2,
   NarrationBlockV2,
+  MusicCueTimingV2,
   ReturnSlot,
   ScriptDocumentV2,
   StashOutlineEntryV2,
@@ -32,6 +33,7 @@ import type {
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
+import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -61,7 +63,7 @@ export function validateScriptDocumentV2(
       block.type === "narration" ? block.overlayEvents.map((event) => event.id) : [],
     ),
   );
-  const cueIds = new Set((document.rowAudioSpans ?? []).map((span) => span.id));
+  const cueIds = new Set((document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music").map((span) => span.id));
   const matchedCues = new Set<string>();
   const validateAudioMatch = (
     timing: { matchAudioDuration?: { cueId: string } },
@@ -520,14 +522,32 @@ export function validateScriptDocumentV2(
   const referenceProblem = (id: string, path: string): void => {
     diagnostics.push({ code: "ROW_REFERENCE_INVALID", message: "A saved row relationship names a missing row or invalid active pair.", jsonPath: path, entityId: id });
   };
-  const adjacent = (from: string, to: string): boolean => surfaces.some((rows) => rows.some((row, index) => row.id === from && rows[index + 1]?.id === to && row.type !== "section" && rows[index + 1]?.type !== "section"));
   for (const [index, pair] of (document.rowTransitions ?? []).entries()) {
     addId(pair.id, `/rowTransitions/${index}/id`);
-    if (!allRows.has(pair.fromRowId) || !allRows.has(pair.toRowId) || pair.state === "active" && !adjacent(pair.fromRowId, pair.toRowId)) referenceProblem(pair.id, `/rowTransitions/${index}`);
+    const possibleSurfaces = pair.fromRowId === undefined ? [document.activeDraft.blocks] : surfaces;
+    if (!allRows.has(pair.toRowId) || pair.fromRowId !== undefined && !allRows.has(pair.fromRowId) ||
+        pair.state === "active" && !possibleSurfaces.some((rows) => rowTransitionDividerV2(rows, pair.fromRowId, pair.toRowId))) {
+      referenceProblem(pair.id, `/rowTransitions/${index}`);
+    }
   }
   for (const [index, span] of (document.rowAudioSpans ?? []).entries()) {
     addId(span.id, `/rowAudioSpans/${index}/id`);
     if (!allRows.has(span.startRowId) || !allRows.has(span.endRowId)) referenceProblem(span.id, `/rowAudioSpans/${index}`);
+    for (const endpoint of ["timelineIn", "timelineOut"] as const) {
+      const point = span.timing?.[endpoint];
+      if (!point || point.kind === "frame") continue;
+      const blockId = point.kind === "word" ? point.anchor.blockId : point.blockId;
+      if (isMusicCuePointCurrentV2(point, blocksById.get(blockId))) continue;
+      const label = point.kind === "word" ? `word “${point.anchor.quotedWord}”` : "row edge";
+      diagnostics.push({
+        code: "MUSIC_CUE_ANCHOR_REVIEW",
+        severity: "warning",
+        message: `The music cue's ${endpoint === "timelineIn" ? "start" : "end"} ${label} is no longer current. Select an exact spoken word or a row edge.`,
+        jsonPath: `/rowAudioSpans/${index}/timing/${endpoint}`,
+        blockId,
+        entityId: span.id,
+      });
+    }
   }
   for (const [index, reference] of (document.rowReferences ?? []).entries()) {
     addId(reference.id, `/rowReferences/${index}/id`);
@@ -550,6 +570,12 @@ export function validateScriptDocumentV2(
     valid: diagnostics.every((diagnostic) => diagnostic.severity === "warning"),
     diagnostics,
   };
+}
+
+export function isMusicCuePointCurrentV2(point: NonNullable<MusicCueTimingV2["timelineIn"]>, row: DraftBlock | undefined): boolean {
+  if (point.kind === "frame") return true;
+  if (point.kind === "row_edge") return row?.type === "visual_only" || row?.type === "narration" && row.state === "active";
+  return row?.type === "narration" && row.state === "active" && row.plainDirection !== true && isWordAnchorCurrentV2(point.anchor, row);
 }
 
 export function isWordAnchorCurrentV2(

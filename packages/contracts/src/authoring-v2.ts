@@ -433,6 +433,7 @@ export interface VisualSequenceEditResultV2 {
 }
 
 export { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+export { editMusicCueV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 export {
   compareSecondaryTimingV2,
   SecondaryTimingComparisonErrorV2,
@@ -483,7 +484,7 @@ export {
   type NarrationTextIdentityV2,
   type NarrationTextSpliceResultV2,
 } from "./authoring-v2-narration-text.js";
-export { LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
+export { defaultWordlessHoldV2, LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
 export { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 export {
   prepareResearchQuotePlacementV2,
@@ -530,6 +531,7 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type PlaceRowAudioV2,
   type StashFootageCommandV2,
   type StashGroupCommandV2,
   type RowEditResultV2,

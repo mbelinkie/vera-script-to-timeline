@@ -850,6 +850,9 @@ def _validate_manifest_semantics(
         ("narrationTrackId", "audio"),
         ("sourceAudioTrackIds", "audio"),
         ("musicTrackId", "audio"),
+        ("ambienceTrackId", "audio"),
+        ("effectsTrackId", "audio"),
+        ("dialogueTrackId", "audio"),
         ("presenterTrackId", "video"),
         ("placeholderTrackId", "video"),
         ("markerTrackId", "video"),
@@ -925,6 +928,11 @@ def _validate_manifest_semantics(
                 if cue_id in music_matches:
                     raise _error("a music cue can match only one visual")
                 music_matches[cue_id] = (block["id"], visual["payload"]["payloadId"])
+    expected_points = {
+        span["id"]
+        for span in document.get("rowAudioSpans", [])
+        if span.get("role", "music") != "music"
+    }
     for event in events.values():
         event_id = cast(str, event["eventId"])
         event_kind = cast(str, event["kind"])
@@ -933,7 +941,7 @@ def _validate_manifest_semantics(
         if event_track is None:
             raise _error(f"event {event_id} references missing track {track_id}")
         track_kind = cast(str, event_track["kind"])
-        if (event_kind in {"narration", "source_audio", "music"}) != (
+        if (event_kind in {"narration", "source_audio", "music", "row_audio"}) != (
             track_kind == "audio"
         ):
             raise _error(f"event {event_id} kind and track media type disagree")
@@ -1032,13 +1040,18 @@ def _validate_manifest_semantics(
                 or role != "source_audio"
             ):
                 raise _error(f"source audio {event_id} is outside a configured track")
-        elif event_kind == "music":
+        elif event_kind in {"music", "row_audio"}:
+            expected_role = "music" if event_kind == "music" else "effects"
+            expected_lane = 5 if expected_role == "music" else 7
             if (
-                track_id != roles.get("musicTrackId")
-                or role != "music"
-                or event_track.get("index") != 5
+                track_id != roles.get(f"{expected_role}TrackId")
+                or role != expected_role
+                or event_track.get("index") != expected_lane
             ):
-                raise _error(f"music event {event_id} must use dedicated audio A5")
+                raise _error(
+                    f"{expected_role} event {event_id} must use dedicated "
+                    f"audio A{expected_lane}"
+                )
             if track_id == roles.get("narrationTrackId") or track_id in roles.get(
                 "sourceAudioTrackIds", []
             ):
@@ -1058,6 +1071,7 @@ def _validate_manifest_semantics(
             "narration",
             "source_audio",
             "music",
+            "row_audio",
         }:
             if not isinstance(source_id, str) or source_id not in sources:
                 raise _error(
@@ -1226,7 +1240,11 @@ def _validate_manifest_semantics(
                 raise _error(
                     f"source audio event {event_id} preparation mapping is stale"
                 )
-        elif event_kind == "music":
+        elif event_kind in {"music", "row_audio"}:
+            if event_kind == "row_audio":
+                if event["music"]["spanId"] not in expected_points:
+                    raise _error("row audio occurrence is duplicate or unreferenced")
+                expected_points.remove(event["music"]["spanId"])
             match = music_matches.pop(event["music"]["spanId"], None)
             _validate_music_event(
                 document, dependencies, manifest, event, sources[source_id], rate, match
@@ -1321,6 +1339,8 @@ def _validate_manifest_semantics(
         raise _error("an authored quote box is absent from the build")
     if music_matches:
         raise _error("an authored matched music cue is absent from the build")
+    if expected_points:
+        raise _error("an authored row audio occurrence is absent from the build")
 
     source_audio_events = sorted(
         (
@@ -1403,7 +1423,7 @@ def _validate_manifest_semantics(
                 event["kind"]
                 for event in events.values()
                 if cast(JsonObject, event["provenance"]).get("sourceId") == source_id
-            } != {"music"}:
+            } not in ({"music"}, {"row_audio"}):
                 raise _error(f"music source {source_id} has no exclusive music event")
             continue
         _require_hash(source.get("originalHash"), f"source {source_id} originalHash")
@@ -1444,6 +1464,39 @@ def _validate_manifest_semantics(
     del visual_source_ids  # kept explicit above for media-input classification.
 
 
+def _music_word_target(
+    anchor: JsonObject, document: JsonObject
+) -> tuple[JsonObject, JsonObject]:
+    block = next(
+        (
+            block
+            for block in document["activeDraft"]["blocks"]
+            if block["id"] == anchor["blockId"]
+            and block["type"] == "narration"
+            and block["state"] == "active"
+            and block.get("plainDirection") is not True
+        ),
+        None,
+    )
+    if block is not None:
+        tokens = [
+            token for token in block["tokens"] if token["id"] == anchor["tokenId"]
+        ]
+        if len(tokens) == 1:
+            token = tokens[0]
+            text = block["text"].encode("utf-16-le", errors="surrogatepass")
+            start, end = 2 * token["startOffset"], 2 * token["endOffset"]
+            if (
+                token.get("spoken") is not False
+                and token["value"] == anchor["quotedWord"]
+                and 0 <= start < end <= len(text)
+                and text[start:end]
+                == token["value"].encode("utf-16-le", errors="surrogatepass")
+            ):
+                return block, token
+    raise _error("music timeline pin needs a current exact spoken word")
+
+
 def _music_pin_frame(
     point: JsonObject,
     document: JsonObject,
@@ -1461,17 +1514,7 @@ def _music_pin_frame(
     if anchor is None:
         return row[2] if point["edge"] == "start" else row[3]
 
-    block = next(
-        block for block in document["activeDraft"]["blocks"] if block["id"] == block_id
-    )
-    token = next(
-        (
-            token
-            for token in block.get("tokens", [])
-            if token["id"] == anchor["tokenId"]
-        ),
-        None,
-    )
+    block, token = _music_word_target(anchor, document)
     maps = [
         timing
         for key in ("narrationTimingMaps", "narrationBoundaryEvidence")
@@ -1479,12 +1522,10 @@ def _music_pin_frame(
         if timing["blockId"] == block_id
     ]
     if (
-        block["type"] != "narration"
-        or token is None
-        or token.get("spoken") is False
-        or token["value"] != anchor["quotedWord"]
-        or len(maps) != 1
+        len(maps) != 1
         or maps[0]["blockRevision"] != block["version"]
+        or maps[0]["textHash"]
+        != "sha256:" + hashlib.sha256(block["text"].encode("utf-8")).hexdigest()
         or maps[0].get("precision") in {"sentence_only", "estimated"}
     ):
         raise _error("music timeline pin lacks current word timing")
@@ -1492,6 +1533,10 @@ def _music_pin_frame(
     word: JsonObject = next(
         (mark for mark in timing["tokens"] if mark["tokenId"] == anchor["tokenId"]), {}
     )
+    if any(word.get(key) != token[key] for key in ("startOffset", "endOffset")) or (
+        word.get("quotedText") != token["value"]
+    ):
+        raise _error("music timeline pin lacks current word timing")
     if anchor["affinity"] == "before":
         time = word.get("onset" if "verification" in timing else "startTime")
     else:
@@ -1541,6 +1586,9 @@ def _validate_music_event(
         != music_event_id(document["id"], span["id"], span["source"]["artifactId"])
     ):
         raise _error(f"music event {event_id} is not bound to its frozen saved span")
+    expected_role = "music" if event["kind"] == "music" else "effects"
+    if span.get("role", "music") != expected_role:
+        raise _error("row audio role differs from the signed span")
     source_hash = hashlib.sha256(
         f"music-source:{span['id']}:{span['source']['artifactId']}".encode()
     ).hexdigest()[:32]
@@ -1611,6 +1659,30 @@ def _validate_music_event(
     requested = _safe_frame(
         music["requestedEndFrame"], "music requestedEndFrame", positive=True
     )
+    if expected_role == "effects":
+        point = timing.get("timelineIn", {}) if isinstance(timing, dict) else {}
+        anchor = point.get("anchor", {})
+        row = next((row for row in rows if row[0] == span["startRowId"]), None)
+        if (
+            matched_visual is not None
+            or row is None
+            or span["startRowId"] != span["endRowId"]
+            or not isinstance(timing, dict)
+            or set(timing) != {"sourceInFrame", "sourceOutFrame", "timelineIn"}
+            or point.get("kind") != "word"
+            or anchor.get("affinity") != "before"
+            or anchor.get("blockId") != span["startRowId"]
+        ):
+            raise _error(
+                "Effects requires one exact signed spoken-word start "
+                "and fixed source window"
+            )
+        section_end = next(
+            (other[2] for other in rows[rows.index(row) :] if other[1] != row[1]),
+            manifest["timeline"]["durationFrames"],
+        )
+        if record_end > section_end:
+            raise _error("Effects crosses the section boundary")
     if matched_visual is not None:
         pictures = [
             other
@@ -1631,6 +1703,10 @@ def _validate_music_event(
             or not {"sourceInFrame", "sourceOutFrame"}.issubset(timing)
         ):
             raise _error(f"music event {event_id} differs from its signed visual match")
+        for endpoint in ("timelineIn", "timelineOut"):
+            point = timing.get(endpoint)
+            if point is not None and point["kind"] == "word":
+                _music_word_target(point["anchor"], document)
         timing = {
             "sourceInFrame": timing["sourceInFrame"],
             "sourceOutFrame": timing["sourceOutFrame"],
@@ -1683,6 +1759,26 @@ def _validate_music_event(
         ):
             raise _error(f"music event {event_id} duration differs from signed span")
     settings = span.get("settings", {})
+    cue_frames = record_end - record_start
+    if expected_role == "effects" and (
+        any(key != "gainDb" for key in settings) or settings.get("gainDb", -12) != -12
+    ):
+        raise _error("Effects treatment must use the provisional fixed gain and fades")
+    default_fade = min(1 if expected_role == "effects" else 6, cue_frames // 2)
+    fade_out = default_fade
+    if "fadeOutMs" in settings:
+        if "fadeOutFrames" in settings:
+            raise _error("signed music cue has both an explicit and a legacy fade-out")
+        milliseconds = settings["fadeOutMs"]
+        if type(milliseconds) is not int or not 0 <= milliseconds <= _MAX_SAFE:
+            raise _error(
+                "signed music fade-out milliseconds must be a safe nonnegative integer"
+            )
+        units = 1000 * rate.denominator
+        requested_units = milliseconds * rate.numerator
+        if requested_units > cue_frames * units:
+            raise _error("signed music fade-out is longer than the cue")
+        fade_out = (requested_units + units - 1) // units
     supported = all(
         (
             key == "gainDb"
@@ -1694,6 +1790,8 @@ def _validate_music_event(
         or (key == "endpointMode" and value == "row_end")
         or (key == "loop" and value is False)
         or (key in {"fadeInFrames", "fadeOutFrames"} and value == 6)
+        or key
+        == "fadeOutMs"  # independently checked against the delivered duration above
         for key, value in settings.items()
     )
     if (
@@ -1702,8 +1800,8 @@ def _validate_music_event(
         or isinstance(music["gainDb"], bool)
         or not math.isfinite(music["gainDb"])
         or music["gainDb"] != settings.get("gainDb", -12)
-        or music["fadeInFrames"] != min(6, (record_end - record_start) // 2)
-        or music["fadeOutFrames"] != min(6, (record_end - record_start) // 2)
+        or music["fadeInFrames"] != default_fade
+        or _safe_frame(music["fadeOutFrames"], "music fade-out") != fade_out
     ):
         raise _error(
             f"music event {event_id} duration, gain or fades differ from signed span"
@@ -2416,6 +2514,7 @@ def _media_artifacts(
             "narration",
             "source_audio",
             "music",
+            "row_audio",
         }:
             if not isinstance(source_id, str):
                 raise _error(f"event {event['eventId']} has no source identity")
@@ -2439,7 +2538,7 @@ def _media_artifacts(
                 cast(JsonObject, music["source"])["contentHash"],
                 f"music source {source_id} hash",
             )
-            if source_usage.get(source_id) != {"music"}:
+            if source_usage.get(source_id) not in ({"music"}, {"row_audio"}):
                 raise _error(
                     f"music source {source_id} is not used exclusively for music"
                 )
@@ -2955,7 +3054,7 @@ def _delivery_view(
                     f"source audio event {event_id} has no validated #174 sidecar"
                 )
             source_range = _source_audio_range(event, prep, timeline_rate)
-        elif kind == "music":
+        elif kind in {"music", "row_audio"}:
             music_start, music_end = _range(
                 event["sourceRange"], f"music {event_id} sourceRange"
             )
@@ -2987,7 +3086,7 @@ def _delivery_view(
             "gainDb": event["audio"]["gainDb"]
             if isinstance(event.get("audio"), dict)
             else event["music"]["gainDb"]
-            if kind == "music"
+            if kind in {"music", "row_audio"}
             else None,
             "pictureTreatment": event.get("pictureTreatment"),
         }
@@ -3010,7 +3109,7 @@ def _delivery_view(
                     "reason": decision["reason"],
                     "detectionHash": row["recordHash"],
                 }
-        if kind == "music":
+        if kind in {"music", "row_audio"}:
             projected["musicTreatment"] = event["music"]
         events_view.append(projected)
     view = {
@@ -3356,6 +3455,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
     padding: list[JsonObject] = []
     for event_kind, kind, prefix, target in (
         ("music", "audio", "A", 5),
+        ("row_audio", "audio", "A", 7),
         ("quote_box", "video", "V", 4),
         (
             "still_credit",
@@ -4180,7 +4280,7 @@ def _build_otio(
                         "v2_event": event["v2Event"],
                         **(
                             {"music_treatment": event["musicTreatment"]}
-                            if event["kind"] == "music"
+                            if event["kind"] in {"music", "row_audio"}
                             else {}
                         ),
                     }

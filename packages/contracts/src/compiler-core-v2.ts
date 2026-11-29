@@ -52,7 +52,7 @@ import { isWordAnchorCurrentV2, validateScriptDocumentV2 } from "./authoring-v2-
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { decideTransitionBoundary, requestedTransitionFrames } from "./transition-boundary-v2.js";
-import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames } from "./row-audio-music.js";
+import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planPointAudioFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
 
 export interface CompileDiagnosticV2 {
   code: string;
@@ -195,6 +195,17 @@ const sourceDurationInSeconds = (sourceFrames: number, rate: RationalRate): Frac
   if (!Number.isSafeInteger(sourceFrames) || sourceFrames <= 0) throw new RangeError("source interval must contain positive safe-integer frames");
   return frac(BigInt(sourceFrames) * BigInt(rate.denominator), BigInt(rate.numerator));
 };
+
+export function sourceDurationV2(frames: number, rate: RationalRate): RationalTime {
+  return wireOrThrow(sourceDurationInSeconds(frames, rate), "source duration");
+}
+
+/** Smallest whole-frame source interval covering an exact half-open duration. */
+export function sourceFramesForDurationV2(duration: RationalTime, rate: RationalRate): number {
+  const time = fromWire(duration);
+  if (!time || time.n <= 0n) throw new RangeError("A positive exact duration is required.");
+  return framesAt(time, rateFraction(rate));
+}
 interface TransitionHandles { pre: Fraction; post: Fraction }
 const preparationRange = (sourceInFrame: number, duration: Fraction, handles?: TransitionHandles): RequestedPreparationRangeV1 => {
   const durationWire = wire(duration);
@@ -246,11 +257,12 @@ function musicBindingProblem(document: ScriptDocumentV2, deps: CompilerDependenc
 
 function musicSettingsSupported(settings: Record<string, unknown>): boolean {
   return Object.entries(settings).every(([key, value]) => key === "gainDb" && typeof value === "number" && Number.isFinite(value) && value >= -60 && value <= 0 ||
+    key === "fadeOutMs" && typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ||
     key === "trimStartFrames" && value === 0 || key === "endpointMode" && value === "row_end" || key === "loop" && value === false ||
     (key === "fadeInFrames" || key === "fadeOutFrames") && value === 6);
 }
 
-function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependenciesV2, rows: ProgramRow[]): {
+function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependenciesV2, rows: ProgramRow[], anchorReviews: ReadonlyMap<string, string>): {
   sources: TimelineManifestV2["sources"]; events: TimelineEventV2[]; diagnostics: BuildDiagnosticV2[];
   markers: { event: TimelineEventV2; short: boolean }[];
 } {
@@ -303,6 +315,9 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
   };
   for (const span of document.rowAudioSpans ?? []) {
     const target = entity("block", span.id, `rowAudioSpans/${span.id}`);
+    const blockPlacement = (message: string): void => {
+      diagnostics.push(diagnostic("MUSIC_SPAN_INVALID", message, target, { kind: "details", message }, ["manual_review"]));
+    };
     const warn = (code: "MUSIC_FILE_MISSING" | "MUSIC_SOURCE_SHORTER" | "MUSIC_SPAN_INVALID" | "MUSIC_SETTINGS_UNSUPPORTED", message: string, frame = bounds.find((row) => row.id === span.startRowId)?.startFrame): void => {
       diagnostics.push(diagnostic(code, message, target, { kind: "details", message }, ["none"], "warning"));
       const trackId = deps.roles.markerTrackId;
@@ -314,13 +329,34 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
         sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
         marker: { supportingItemId: span.id, text: message } } });
     };
-    const settings = span.settings as Record<string, unknown>;
+    const anchorReview = anchorReviews.get(span.id);
+    if (anchorReview !== undefined) {
+      blockPlacement(anchorReview);
+      continue;
+    }
+    const role = span.role ?? "music";
+    const point = role !== "music";
+    if (point && (role !== "effects" || span.startRowId !== span.endRowId ||
+      span.timing?.timelineIn?.kind !== "word" || span.timing.timelineIn.anchor.affinity !== "before" ||
+      span.timing.timelineIn.anchor.blockId !== span.startRowId || span.timing.sourceInFrame === undefined ||
+      span.timing.sourceOutFrame === undefined || span.timing.timelineOut !== undefined ||
+      matchedVisuals.has(span.id) || Object.keys(span.settings).some((key) => key !== "gainDb") ||
+      (span.settings.gainDb !== undefined && span.settings.gainDb !== -12))) {
+      blockPlacement("Choose a current spoken word and a fixed Effects source window; other row-audio roles are not implemented.");
+      continue;
+    }
+    const settings = span.settings;
+    if (settings.fadeOutMs !== undefined && Object.hasOwn(settings, "fadeOutFrames")) {
+      blockPlacement("The music cue has both an explicit fade-out duration and a legacy fade-out. Set the fade-out again to replace the legacy value.");
+      continue;
+    }
     if (!musicSettingsSupported(settings)) {
       warn("MUSIC_SETTINGS_UNSUPPORTED", `Music span ${span.id} requests an unsupported gain, trim, endpoint, loop or fade; the cue was omitted for review.`);
       continue;
     }
     const binding = bindings.get(span.id);
     if (!binding || binding.status === "missing") {
+      if (point) { blockPlacement("The Effects source is missing. Prepare the exact pinned WAV again."); continue; }
       warn("MUSIC_FILE_MISSING", `Music file ${binding?.displayFilename ?? span.source.artifactId} for span ${span.id} is missing; the cue was omitted.`);
       continue;
     }
@@ -328,7 +364,15 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     const matchedVisual = matchedVisuals.get(span.id);
     try {
       const timing = span.timing;
-      geometry = timing
+      if (point && timing) {
+        const row = bounds.find((candidate) => candidate.id === span.startRowId);
+        if (!row) throw new RangeError("The Effects word has no compiled row timing.");
+        const sectionEnd = bounds.slice(bounds.indexOf(row)).find((candidate) => candidate.sectionId !== row.sectionId)?.startFrame ?? timelineLength;
+        const start = fixedFrame(timing.timelineIn, "effect start");
+        if (start === undefined) throw new RangeError("The Effects word has no measured start.");
+        geometry = planPointAudioFrames(timing.sourceInFrame!, timing.sourceOutFrame!, start,
+          availableMusicFrames(binding.durationSamples, binding.sampleRate, deps.timeline.frameRate), sectionEnd);
+      } else geometry = timing
         ? planAnchoredMusicFrames(
           timing.sourceInFrame, timing.sourceOutFrame,
           // Use the selected occurrence's start. The saved pins resume when the match is cleared.
@@ -339,8 +383,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
         : planMusicSpanFrames(bounds, span.startRowId, span.endRowId, binding.durationSamples, binding.sampleRate, deps.timeline.frameRate);
     } catch (error) {
       if (span.timing) {
-        const message = error instanceof Error ? error.message : String(error);
-        diagnostics.push(diagnostic("MUSIC_SPAN_INVALID", message, target, { kind: "details", message }, ["manual_review"]));
+        blockPlacement(error instanceof Error ? error.message : String(error));
       } else {
         warn("MUSIC_SPAN_INVALID", `Music span ${span.id} has stale, reversed, inactive or cross-section row endpoints; the cue was omitted.`);
       }
@@ -350,22 +393,34 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       warn("MUSIC_SOURCE_SHORTER", `Music file ${binding.displayFilename} cannot supply one complete timeline frame; the cue was omitted.`);
       continue;
     }
-    const trackId = deps.roles.musicTrackId;
+    let fadeOutFrames = geometry.fadeOutFrames;
+    if (settings.fadeOutMs !== undefined) {
+      try {
+        fadeOutFrames = resolveMusicFadeOutFrames(
+          settings.fadeOutMs, geometry.recordRange.endFrame - geometry.recordRange.startFrame, deps.timeline.frameRate,
+        );
+      } catch (error) {
+        blockPlacement(error instanceof Error ? error.message : String(error));
+        continue;
+      }
+    }
+    const lane = ROW_AUDIO_LANES[role];
+    const trackId = deps.roles[lane.key];
     const track = deps.tracks.find((item) => item.id === trackId);
-    if (!trackId || track?.kind !== "audio" || track.index !== 5 ||
-      deps.tracks.some((item) => item.kind === "audio" && item.index === 5 && item.id !== trackId) ||
+    if (!trackId || track?.kind !== "audio" || track.index !== lane.index ||
+      deps.tracks.some((item) => item.kind === "audio" && item.index === lane.index && item.id !== trackId) ||
       trackId === deps.roles.narrationTrackId || deps.roles.sourceAudioTrackIds.includes(trackId)) {
-      throw new RangeError("ready music requires a dedicated, otherwise unused A5 audio track");
+      throw new RangeError(`ready ${role} requires a dedicated, otherwise unused A${lane.index} audio track`);
     }
     const sourceId = stableId(`music-source:${span.id}:${span.source.artifactId}`);
     const eventId = stableId(`music:${document.id}:${span.id}:${span.source.artifactId}`);
     sources.push({ id: sourceId, musicAudio: binding });
-    events.push({ eventId, kind: "music", trackId, trackRole: "music", recordRange: geometry.recordRange,
+    events.push({ eventId, kind: point ? "row_audio" : "music", trackId, trackRole: role, recordRange: geometry.recordRange,
       provenance: { documentId: document.id, blockId: matchedVisual?.block.id ?? span.startRowId, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId,
         originalSourceHash: span.source.contentHash, deliveredSourceHash: span.source.contentHash, timingMapHash: null, compilerVersion: deps.compiler.version },
       sourceRange: geometry.sourceRange, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
-      music: { spanId: span.id, startRowId: span.startRowId, endRowId: span.endRowId, audioHash: span.source.contentHash, gainDb: (settings.gainDb as number | undefined) ?? -12,
-        fadeInFrames: geometry.fadeInFrames, fadeOutFrames: geometry.fadeOutFrames, requestedEndFrame: geometry.requestedEndFrame } });
+      music: { spanId: span.id, startRowId: span.startRowId, endRowId: span.endRowId, audioHash: span.source.contentHash, gainDb: settings.gainDb ?? -12,
+        fadeInFrames: geometry.fadeInFrames, fadeOutFrames, requestedEndFrame: geometry.requestedEndFrame } });
     if (geometry.shorterThanRows) warn("MUSIC_SOURCE_SHORTER", `Music file ${binding.displayFilename} ends early at timeline frame ${geometry.recordRange.endFrame}; ${geometry.requestedEndFrame - geometry.recordRange.endFrame} frames are uncovered.`, geometry.recordRange.endFrame);
   }
   // Validate the emitted ranges, not the requested row spans: a short source
@@ -379,7 +434,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       const firstId = cue.music!.spanId;
       const secondId = other.music!.spanId;
       diagnostics.push(diagnostic("MUSIC_SPAN_INVALID",
-        `Music cue ${secondId} overlaps music cue ${firstId} on track ${cue.trackId}. Move or trim one cue.`,
+        cue.kind === "music" ? `Music cue ${secondId} overlaps music cue ${firstId} on track ${cue.trackId}. Move or trim one cue.` : `Effects cue ${secondId} overlaps Effects cue ${firstId} on track ${cue.trackId}. Move or trim one cue.`,
         entity("block", secondId, `rowAudioSpans/${secondId}`)));
     }
   }
@@ -602,7 +657,7 @@ function matchedMusicDurationFrames(
   if (!match) return undefined;
 
   const span = (document.rowAudioSpans ?? []).find((candidate) => candidate.id === match.cueId);
-  if (!span) throw new RangeError("The matched music cue does not exist; clear the match or resolve the selected cue.");
+  if (!span || (span.role ?? "music") !== "music") throw new RangeError("The matched music cue does not exist; clear the match or resolve the selected cue.");
 
   const sourceInFrame = span.timing?.sourceInFrame;
   const sourceOutFrame = span.timing?.sourceOutFrame;
@@ -659,6 +714,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
           const matchedDuration = matchedMusicDurationFrames(document, dependencies, timing, requireVerifiedMusicBinding);
           if (matchedDuration !== undefined) {
             durationFrames = matchedDuration;
+          } else if (timing.placementDuration) {
+            durationFrames = sourceFramesForDurationV2(timing.placementDuration, dependencies.timeline.frameRate);
           } else if (timing.selectedSourceRange) {
             const descriptor = dependencies.occurrenceResolutions.find((item) => item.payloadId === payload.payloadId);
             const sourceRate = descriptor ? rateFraction(descriptor.logicalSourceBounds.frameRate) : null;
@@ -865,7 +922,7 @@ function joinAdjacentQuoteBackgrounds(document: ScriptDocumentV2, plan: Resolved
 
 interface FrozenTransitionPair {
   pair: NonNullable<ScriptDocumentV2["rowTransitions"]>[number];
-  fromPayloadId: string;
+  fromPayloadId?: string;
   toPayloadId: string;
   boundaryFrame: number;
   durationFrames: number;
@@ -918,10 +975,29 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
   };
 
   for (const pair of activePairs) {
+    const { fromRowId } = pair;
     if (pair.effect !== "Cross Dissolve") throw new RangeError(`Unsupported or ambiguous transition effect ${pair.effect} on ${pair.id}; only verified native/simple Cross Dissolve is qualified`);
     if (usedIds.has(pair.id)) throw new RangeError(`Duplicate transition identity ${pair.id}`);
     usedIds.add(pair.id);
-    const fromIndex = rows.findIndex((row) => row.block.id === pair.fromRowId);
+    if (fromRowId === undefined) {
+      const duration = requestedTransitionFrames(pair.settings, rate);
+      if (pair.settings.alignment !== undefined && pair.settings.alignment !== "right") {
+        throw new RangeError("An opening fade must extend right from frame zero.");
+      }
+      const first = rows[0];
+      if (!first || first.block.id !== pair.toRowId || first.startFrame !== 0 || first.durationFrames < duration) {
+        throw new RangeError("The first picture must start at frame zero and cover the full opening fade.");
+      }
+      if (rate.numerator !== 24 || rate.denominator !== 1 || duration !== 24) {
+        throw new RangeError("Opening fades support 24 frames at 24 fps in Resolve.");
+      }
+      const incoming = rootClip(first);
+      if (claimedBoundaries.has(0)) throw new RangeError("Only one opening fade can occupy frame zero.");
+      claimedBoundaries.add(0);
+      pairs.push({ pair, toPayloadId: incoming.payloadId, boundaryFrame: 0, durationFrames: duration, alignment: "right", disposition: "apply" });
+      continue;
+    }
+    const fromIndex = rows.findIndex((row) => row.block.id === fromRowId);
     if (fromIndex < 0 || rows[fromIndex + 1]?.block.id !== pair.toRowId) throw new RangeError(`Transition ${pair.id} does not name two currently adjacent active picture rows`);
     const outgoing = rootClip(rows[fromIndex]!);
     const incoming = rootClip(rows[fromIndex + 1]!);
@@ -941,7 +1017,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     const decision = decideTransitionBoundary({ boundaryId: pair.id, boundaryFrame, outgoingEndFrame: outgoing.endFrame, incomingStartFrame: incoming.startFrame,
       outgoingDurationFrames: outgoing.endFrame - outgoing.startFrame, incomingDurationFrames: incoming.endFrame - incoming.startFrame,
       outgoingRightHandleFrames: enoughOutgoing ? right : 0, incomingLeftHandleFrames: enoughIncoming ? left : 0 }, durationFrames, alignment);
-    const frozen: FrozenTransitionPair = { pair, fromPayloadId: outgoing.payloadId, toPayloadId: incoming.payloadId, boundaryFrame, durationFrames, alignment, disposition: decision.kind,
+    const frozen: FrozenTransitionPair = { pair: { ...pair, fromRowId }, fromPayloadId: outgoing.payloadId, toPayloadId: incoming.payloadId, boundaryFrame, durationFrames, alignment, disposition: decision.kind,
       ...(decision.kind === "cut_insufficient_handles" ? { reason: `Transition ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
     pairs.push(frozen);
     if (decision.kind === "apply") {
@@ -949,6 +1025,12 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       handles.set(outgoing.payloadId, { pre: frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });
       handles.set(incoming.payloadId, { pre: left ? recordDurationInSeconds(left, rate) : frac(0n, 1n), post: frac(0n, 1n) });
     }
+  }
+  const opening = pairs.find((item) => item.fromPayloadId === undefined);
+  if (opening && pairs.some((item) => item.fromPayloadId !== undefined && item.disposition === "apply" &&
+    (item.boundaryFrame <= opening.durationFrames ||
+      item.boundaryFrame - (item.alignment === "left" ? item.durationFrames : item.alignment === "center" ? item.durationFrames / 2 : 0) < opening.durationFrames))) {
+    throw new RangeError("The opening fade is too close to the next transition. Extend the first row or move the next transition.");
   }
   return { pairs, handles };
 }
@@ -962,15 +1044,24 @@ function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: Resolve
       if (candidates.length !== 1 || !candidates[0]!.sourceRange) throw new RangeError(`Transition ${pair.id} has no single delivered video event at its exact cut`);
       return candidates[0]!;
     };
-    const outgoing = edge(frozen.fromPayloadId, "out");
     const incoming = edge(frozen.toPayloadId, "in");
+    const common = { id: pair.id, toRowId: pair.toRowId, trackId: dependencies.roles.primaryRootTrackId, boundaryFrame,
+      incomingEventId: incoming.eventId, effectIdentity: qualifiedCrossDissolve, requestedDurationFrames: durationFrames, alignment,
+      disposition: frozen.disposition };
+    const bindingFor = (payloadId: string) => {
+      const descriptor = dependencies.occurrenceResolutions.find((item) => item.payloadId === payloadId);
+      return dependencies.preparedMedia.find((item) => item.requirementKey === descriptor?.preparedMediaRequirementKey);
+    };
+    if (frozen.fromPayloadId === undefined) {
+      if (bindingFor(frozen.toPayloadId)?.mode !== "verified_reuse" || incoming.sourceRange!.startFrame < durationFrames || incoming.recordRange.endFrame < durationFrames) {
+        throw new RangeError("The opening fade requires a reused 24 fps source with at least 24 frames of delivered source handle before the first picture.");
+      }
+      return { ...common, startFrame: 0, endFrame: durationFrames };
+    }
+    const outgoing = edge(frozen.fromPayloadId, "out");
     const left = alignment === "left" ? durationFrames : alignment === "center" ? durationFrames / 2 : 0;
     const right = durationFrames - left;
     if (frozen.disposition === "apply") {
-      const bindingFor = (payloadId: string) => {
-        const descriptor = dependencies.occurrenceResolutions.find((item) => item.payloadId === payloadId);
-        return dependencies.preparedMedia.find((item) => item.requirementKey === descriptor?.preparedMediaRequirementKey);
-      };
       const outBinding = bindingFor(frozen.fromPayloadId);
       const inBinding = bindingFor(frozen.toPayloadId);
       if (!outBinding || !inBinding || !outgoing.sourceRange || !incoming.sourceRange ||
@@ -979,14 +1070,18 @@ function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: Resolve
         throw new RangeError(`Transition ${pair.id} lacks independently verified delivered source handles; refusing rather than shortening`);
       }
     }
-    return { id: pair.id, fromRowId: pair.fromRowId, toRowId: pair.toRowId, trackId: dependencies.roles.primaryRootTrackId, boundaryFrame,
+    return { id: pair.id, fromRowId: pair.fromRowId!, toRowId: pair.toRowId, trackId: dependencies.roles.primaryRootTrackId, boundaryFrame,
       outgoingEventId: outgoing.eventId, incomingEventId: incoming.eventId, effectIdentity: qualifiedCrossDissolve, requestedDurationFrames: durationFrames, alignment,
-      startFrame: Math.max(0, boundaryFrame - left), endFrame: safe(BigInt(boundaryFrame) + BigInt(right), "transition endpoint"), disposition: frozen.disposition,
+      startFrame: Math.max(0, boundaryFrame - left), endFrame: safe(BigInt(boundaryFrame) + BigInt(right), "transition endpoint"),
+      disposition: frozen.disposition,
       ...(frozen.reason ? { reason: frozen.reason } : {}) };
   });
 }
 
-function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requirePrepared = true, transitionHandles: ReadonlyMap<string, TransitionHandles> = new Map()): ResolvedPlan {
+function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requirePrepared = true,
+  transitionHandles: ReadonlyMap<string, TransitionHandles> = new Map(),
+  authoringGeometry?: { rowId: string; ranges: Map<string, FrameRangeV2> },
+): ResolvedPlan {
   const speechCutCompiler = dependencies.compiler.version === "compiler/v2-speech-cuts";
   const built = buildTimedRows(document, dependencies, requirePrepared);
   const diagnostics = [...built.diagnostics];
@@ -1045,10 +1140,13 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           const available = isClip
             ? selected ?? { startFrame: descriptor.logicalSourceBounds.startFrame, endFrame: descriptor.logicalSourceBounds.endFrame }
             : { startFrame: sourceIn, endFrame: safe(BigInt(sourceIn) + 1n, "still source end") };
-          const requiredEnd = available.endFrame;
-          const exactDuration = isClip && requiredEnd
+          const fixedDuration = timing.placementDuration && fromWire(timing.placementDuration);
+          const requiredEnd = fixedDuration && timing.placementDuration
+            ? safe(BigInt(sourceIn) + BigInt(sourceFramesForDurationV2(timing.placementDuration, descriptor.logicalSourceBounds.frameRate)), "fixed hold source end")
+            : available.endFrame;
+          const exactDuration = fixedDuration || (isClip && requiredEnd
             ? sourceDurationInSeconds(requiredEnd - sourceIn, descriptor.logicalSourceBounds.frameRate)
-            : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate);
+            : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate));
           const deliveredSourceFrames = isClip ? range.endFrame - range.startFrame : 1;
           const p5Range = preparationRange(sourceIn, exactDuration, transitionHandles.get(payload.payloadId));
           if (!requiredEnd || !Number.isSafeInteger(sourceIn) || sourceIn < descriptor.logicalSourceBounds.startFrame || sourceIn >= descriptor.logicalSourceBounds.endFrame || requiredEnd > available.endFrame || requiredEnd > descriptor.logicalSourceBounds.endFrame) {
@@ -1282,6 +1380,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
     }
     const content = sequence.slots.filter((slot): slot is ContentSlot => slot.kind === "content");
     const roots = content.filter((slot) => slot.relation.kind === "base" || slot.relation.kind === "sequential");
+    let unresolvedSourceCut = false;
     // Work backwards so a later shot's final start determines the earlier shot's duration.
     if (speechCutCompiler) for (let index = roots.length - 1; index >= 0; index--) {
       const slot = roots[index]!;
@@ -1291,6 +1390,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       let start = candidate;
       if (slot.payload.kind === "visual" && slot.payload.pictureKind === "clip") {
         const descriptor = descriptorByPayload.get(slot.payload.payloadId);
+        if (!descriptor) unresolvedSourceCut = true;
         const next = roots[index + 1];
         const end = next ? slotStarts.get(next.id) : rowEnd;
         if (descriptor && end !== undefined) {
@@ -1337,6 +1437,12 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
     for (const range of rangeBySlot.values()) if (range.startFrame >= range.endFrame) diagnostics.push(diagnostic("COLLAPSED_BOUNDARY", "Two authored boundaries collapse to the same or reversed record frame.", entity("block", block.id, "primaryVisualSequence"), { kind: "anchor_issue", anchorId: block.id, reason: "collapsed" }, ["repair_document", "refresh_timing"]));
     const badRow = diagnostics.some((item) => item.entity.id === block.id && item.severity === "blocking");
     if (badRow) continue;
+    if (authoringGeometry?.rowId === block.id && !unresolvedSourceCut &&
+        content.every((slot) => rangeBySlot.has(slot.id))) {
+      for (const [id, range] of rangeBySlot) authoringGeometry.ranges.set(id, {
+        startFrame: range.startFrame - rowStart, endFrame: range.endFrame - rowStart,
+      });
+    }
     for (const slot of content) {
       const range = rangeBySlot.get(slot.id);
       if (!range) continue;
@@ -2343,7 +2449,9 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
       resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
     }
-    const music = compileMusicSpans(document, dependencies, resolved.timedRows);
+    const musicAnchorReviews = new Map(validDocument.diagnostics.flatMap((item) =>
+      item.code === "MUSIC_CUE_ANCHOR_REVIEW" && item.entityId ? [[item.entityId, item.message] as const] : []));
+    const music = compileMusicSpans(document, dependencies, resolved.timedRows, musicAnchorReviews);
     for (const row of resolved.timedRows) {
       if (row.kind !== "visual_only") continue;
       const match = (row.visual?.visualOnlyTiming ?? row.block.visualOnlyTiming).matchAudioDuration;
@@ -2352,7 +2460,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       if (!cue || cue.recordRange.startFrame !== row.startFrame || cue.recordRange.endFrame !== row.startFrame + row.durationFrames) {
         resolved.diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "The matched music cue must start and end with this visual. Review its timing or clear the match.", entity("block", row.block.id, "visualOnlyTiming"), undefined, ["repair_document"]));
       } else if (music.events.some((other) => other !== cue &&
-        other.recordRange.startFrame < cue.recordRange.endFrame && other.recordRange.endFrame > cue.recordRange.startFrame)) {
+        other.trackId === cue.trackId && other.recordRange.startFrame < cue.recordRange.endFrame && other.recordRange.endFrame > cue.recordRange.startFrame)) {
         resolved.diagnostics.push(diagnostic("MUSIC_SPAN_INVALID", "The matched music cue overlaps another cue on the music track. Move or trim the other cue, or clear the match.", entity("block", row.block.id, "visualOnlyTiming"), undefined, ["manual_review"]));
       }
     }
@@ -2444,6 +2552,47 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     return { ok: true, manifest, report, manifestJson, reportJson };
   } catch (error) {
     return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** Uses the compiler's exact word, return and row-end boundaries without preparing media. */
+export function resolveAuthoringRecordGeometryV2(
+  document: ScriptDocumentV2, input: unknown, rowId: string, timingBasis: ScriptDocumentV2,
+): { dependencies: CompilerDependenciesV2; ranges: ReadonlyMap<string, FrameRangeV2> } | null {
+  if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
+      input.document.documentId !== document.id || conflictingNarrationAudioBinding(
+        [...input.narrationTimingMaps, ...input.narrationBoundaryEvidence ?? []])) return null;
+  const row = document.activeDraft.blocks.find((item) => item.id === rowId);
+  const basis = timingBasis.activeDraft.blocks.find((item) => item.id === rowId);
+  if (timingBasis.id !== document.id || timingBasis.projectId !== document.projectId ||
+      row?.type !== "narration" || basis?.type !== "narration" || row.text !== basis.text ||
+      row.state !== basis.state || row.plainDirection !== basis.plainDirection ||
+      row.timingPolicy !== basis.timingPolicy || !sameJson(row.tokens, basis.tokens)) return null;
+  const dependencies = structuredClone(input);
+  const maps = [...dependencies.narrationTimingMaps, ...dependencies.narrationBoundaryEvidence ?? []]
+    .filter((item) => item.blockId === rowId);
+  if (maps.length !== 1 || maps[0]!.blockRevision !== basis.version) return null;
+  // Only picture edits may move a row revision without invalidating its narration observations.
+  maps[0]!.blockRevision = row.version;
+  const sequence = row.primaryVisualSequence;
+  dependencies.occurrenceResolutions = dependencies.occurrenceResolutions.filter((item) => {
+    if (item.owner.kind !== "primary_slot" || item.owner.sequenceId !== sequence?.id) return true;
+    const owner = item.owner;
+    const slot = sequence.slots.find((candidate) => candidate.id === owner.slotId);
+    return slot?.kind === "content" && slot.payload.kind === "visual" &&
+      slot.payload.payloadId === item.payloadId && slot.payload.source.kind === "media_reference" &&
+      slot.payload.source.mediaReferenceId === item.mediaReferenceId &&
+      slot.payload.sourceUsage?.sourceInFrame === item.occurrenceSourceInFrame &&
+      !authoredSelectionMismatch(slot.payload.selectedSourceRange, item) && !sourceMappingProblem(item);
+  });
+  const ranges = new Map<string, FrameRangeV2>();
+  try {
+    const plan = resolvePlan(document, { ...dependencies, preparedMedia: [] }, false, undefined, { rowId, ranges });
+    if (!ranges.size || plan.diagnostics.some((item) => item.entity.id === rowId &&
+        item.severity !== "warning")) return null;
+    return { dependencies, ranges };
+  } catch {
+    return null;
   }
 }
 

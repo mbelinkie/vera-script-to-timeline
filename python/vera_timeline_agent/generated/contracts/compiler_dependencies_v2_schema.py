@@ -80,6 +80,9 @@ class TrackRolesV2(TypedDict):
     narrationTrackId: str
     sourceAudioTrackIds: list[str]
     musicTrackId: NotRequired[str]
+    ambienceTrackId: NotRequired[str]
+    effectsTrackId: NotRequired[str]
+    dialogueTrackId: NotRequired[str]
     markerTrackId: str
 
 

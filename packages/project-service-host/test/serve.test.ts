@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler } from "../src/authoring.js";
+import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -574,11 +575,30 @@ describe("browser transition commands (#677)", () => {
     sectioned.activeDraft.blocks.splice(1, 0, {
       type: "section", id: randomUUID(), title: "Second act", orderKey: "a5", version: 1,
     });
+    const across = await commandResult(await authorized("command", { ...envelope, document: sectioned }));
+    expect(across.ok, JSON.stringify(across.diagnostics)).toBe(true);
+    expect(across.document.rowTransitions).toEqual(added.document.rowTransitions);
+
+    const opening = { kind: "add_row_transition", transitionId: randomUUID(), toRowId: source.id,
+      expectedToVersion: source.version };
+    const withOpening = await commandResult(await authorized("command", {
+      document: across.document, command: opening, expectedRowEditRevision: across.document.rowEditRevision,
+    }));
+    expect(withOpening.ok, JSON.stringify(withOpening.diagnostics)).toBe(true);
+    expect(withOpening.document.rowTransitions).toEqual([...across.document.rowTransitions!, {
+      id: opening.transitionId, toRowId: source.id, effect: "Cross Dissolve",
+      settings: { durationFrames: 24, alignment: "right" }, state: "active",
+    }]);
+    const withoutOpening = await commandResult(await authorized("command", {
+      document: withOpening.document, command: { ...opening, kind: "remove_row_transition" },
+      expectedRowEditRevision: withOpening.document.rowEditRevision,
+    }));
+    expect(withoutOpening.ok, JSON.stringify(withoutOpening.diagnostics)).toBe(true);
+    expect(withoutOpening.document.rowTransitions).toEqual(across.document.rowTransitions);
     for (const [input, edit, code] of [
       [document, { ...command, expectedToVersion: narrated.version + 1 }, "ROW_TRANSITION_STALE"],
       [document, { ...command, fromRowId: narrated.id, toRowId: blank.id,
         expectedFromVersion: narrated.version, expectedToVersion: blank.version }, "ROW_TRANSITION_INELIGIBLE"],
-      [sectioned, command, "ROW_TRANSITION_PAIR_INVALID"],
     ] as const) {
       const refused = await commandResult(await authorized("command", {
         document: input, command: edit, expectedRowEditRevision: input.rowEditRevision ?? 0,
@@ -762,16 +782,17 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests() {
+async function researchBrowserRequests(media?: ResearchMediaConfig) {
   const origin = "http://127.0.0.1:38429";
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
-  const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
+    Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog: fake.catalog, authorizeTimelineProject,
-  });
+  }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown;
@@ -1386,6 +1407,45 @@ describe("protected Research quote placement", () => {
 });
 
 describe("protected Research clip insertion", () => {
+  it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
+    const h = await researchBrowserRequests({
+      projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
+    });
+    const { doc: document } = researchStashFixture(false);
+    document.projectId = TIMELINE_PROJECT;
+    const row = researchOccurrence(886500, false);
+    document.activeDraft.blocks = [row];
+    const head = { document, revision: 1, digest: `sha256:${"a".repeat(64)}` };
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      clipId: RESEARCH_CLIP, clipVersion: researchCandidate().version, expectedRevision: head.revision,
+      expectedDigest: head.digest, expectedRowEditRevision: 0, clientMutationId: randomUUID(),
+      target: { rowId: row.id, rowVersion: row.version, placementId: row.id, payloadId: row.payload.payloadId } };
+    const post = (value: unknown) => h.read("research-replace", { method: "POST", body: value });
+    expect((await post({ ...body, binding: {} })).status).toBe(400);
+    expect((await post({ ...body, document: head.document })).status).toBe(400);
+    expect(h.authorizeTimelineProject).not.toHaveBeenCalled();
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await post(body)).status).toBe(403);
+    expect(h.projects).not.toHaveBeenCalled();
+    h.projects.mockResolvedValueOnce(Response.json({ ...head, revision: head.revision + 1 }));
+    expect((await post(body)).status).toBe(409);
+    expect(h.fake.calls).toHaveLength(0);
+    h.fake.state.visible = false;
+    h.projects.mockResolvedValueOnce(Response.json(head));
+    expect((await post(body)).status).toBe(403);
+    h.fake.state.visible = true;
+    h.projects.mockResolvedValueOnce(Response.json(head));
+    expect((await post({ ...body, clipVersion: body.clipVersion + 1 })).status).toBe(409);
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    const forged = createHmac("sha256", Buffer.from(h.sessionProof, "hex")).update(JSON.stringify([
+      "vera-footage-undo", "http://127.0.0.1:38429", TIMELINE_PROJECT, 0, head.digest,
+    ])).digest("hex");
+    expect((await h.read("research-replace/undo", { method: "POST", body: {
+      timelineProjectId: TIMELINE_PROJECT, expectedRevision: head.revision, expectedDigest: head.digest,
+      clientMutationId: randomUUID(), originalRevision: 0, undoProof: forged,
+    } })).status).toBe(409);
+  });
+
   function insertionFixture() {
     const document = researchStashFixture(false).doc;
     document.projectId = TIMELINE_PROJECT;

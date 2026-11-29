@@ -454,15 +454,27 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     const from = follow(edges.trailing, pair.fromRowId);
     const to = follow(edges.leading, pair.toRowId);
     if (isProblem(from) || isProblem(to)) return refuse("A transition sits between these two rows. Remove it before joining them.", pair.id);
-    pair.fromRowId = from as string;
+    if (typeof from === "string") pair.fromRowId = from;
     pair.toRowId = to as string;
   }
   for (const span of working.rowAudioSpans ?? []) {
+    if (span.role === "effects" && span.timing?.timelineIn?.kind === "word") {
+      retargetAnchors(span.timing.timelineIn.anchor, move);
+      span.startRowId = span.endRowId = span.timing.timelineIn.anchor.blockId;
+      continue;
+    }
     const start = follow(edges.leading, span.startRowId);
     const end = follow(edges.trailing, span.endRowId);
     const previousEnd = span.review ? follow(edges.trailing, span.review.previousEndRowId) : undefined;
     if (isProblem(start) || isProblem(end) || isProblem(previousEnd)) {
       return refuse("A music cue starts or ends between these two rows. Move the cue's start or end before joining them.", span.id);
+    }
+    for (const point of [span.timing?.timelineIn, span.timing?.timelineOut]) {
+      if (point?.kind === "word") retargetAnchors(point.anchor, move);
+      if (point?.kind !== "row_edge") continue;
+      const rowId = follow(point.edge === "start" ? edges.leading : edges.trailing, point.blockId);
+      if (isProblem(rowId)) return refuse("A music cue is pinned to the edge between these rows. Move the pin before joining them.", span.id);
+      if (typeof rowId === "string") point.blockId = rowId;
     }
     span.startRowId = start as string;
     span.endRowId = end as string;
@@ -535,6 +547,7 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
 function musicBoundary(working: ScriptDocumentV2, firstRowId: string, secondRowId: string): Problem | null {
   const rows = working.activeDraft.blocks.filter((block) => block.type !== "section").map((block) => block.id);
   for (const span of working.rowAudioSpans ?? []) {
+    if ((span.role ?? "music") !== "music") continue;
     const start = rows.indexOf(span.startRowId);
     const end = rows.indexOf(span.endRowId);
     if (start < 0 || end < 0) continue;

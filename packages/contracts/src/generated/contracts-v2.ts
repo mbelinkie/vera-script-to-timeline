@@ -244,6 +244,33 @@ export type StandaloneVisualPayloadV2 = {
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
 };
+export type VisualOnlyTimingV2 = {
+  [k: string]: unknown;
+} & {
+  kind: "visual_only";
+  durationOverrideMs?: number;
+  /**
+   * Exact hold in seconds, retained independently of the source range when replacing a wordless clip.
+   */
+  placementDuration?: {
+    numerator: number;
+    denominator: number;
+  };
+  /**
+   * The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.
+   */
+  systemPreservedDefaultHold?: true;
+  /**
+   * Explicit opt-in to match this untimed visual's duration to one saved music cue. The fixed hold remains the fallback if the match is cleared.
+   */
+  matchAudioDuration?: {
+    cueId: string;
+  };
+  selectedSourceRange?: {
+    startFrame: number;
+    durationFrames: number;
+  };
+};
 export type VisualOnlyAdditionalV2 = {
   [k: string]: unknown;
 } & {
@@ -474,6 +501,7 @@ export type TimelineEventV2 = {
     | "still_credit"
     | "source_audio"
     | "music"
+    | "row_audio"
     | "placeholder"
     | "script_marker";
   trackId: string;
@@ -485,6 +513,9 @@ export type TimelineEventV2 = {
     | "narration"
     | "source_audio"
     | "music"
+    | "ambience"
+    | "effects"
+    | "dialogue"
     | "placeholder"
     | "marker"
     | "subtitle";
@@ -799,7 +830,7 @@ export interface ScriptDocumentV2 {
    */
   stashResearchItems?: (StashResearchQuoteV2 | StashResearchStillV2)[];
   /**
-   * Original pair intent only. No automatic reapplication to new neighbors or runtime effect delivery.
+   * Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors.
    */
   rowTransitions?: RowTransitionIntentV2[];
   /**
@@ -1196,24 +1227,6 @@ export interface StashChecklistV2 {
 export interface AttachedFootageV2 {
   clip: VisualOnlyBlockV2;
 }
-export interface VisualOnlyTimingV2 {
-  kind: "visual_only";
-  durationOverrideMs?: number;
-  /**
-   * The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.
-   */
-  systemPreservedDefaultHold?: true;
-  /**
-   * Explicit opt-in to match this untimed visual's duration to one saved music cue. The fixed hold remains the fallback if the match is cleared.
-   */
-  matchAudioDuration?: {
-    cueId: string;
-  };
-  selectedSourceRange?: {
-    startFrame: number;
-    durationFrames: number;
-  };
-}
 export interface UnattachedVisualV2 {
   /**
    * The content slot ID the visual had while it was attached, kept so reattachment and occurrence bindings can reuse it.
@@ -1398,7 +1411,10 @@ export interface ResearchStillSnapshotV21 {
 }
 export interface RowTransitionIntentV2 {
   id: string;
-  fromRowId: string;
+  /**
+   * Omit only for an opening fade from black into the first active timeline row.
+   */
+  fromRowId?: string;
   toRowId: string;
   effect: string;
   /**
@@ -1414,21 +1430,41 @@ export interface RowAudioSpanIntentV2 {
   startRowId: string;
   endRowId: string;
   source: RowAudioSourceV2;
+  role?: "music" | "ambience" | "effects" | "dialogue";
   /**
-   * Music build recognizes gainDb (-60 through 0 dB, default -12). Legacy probe settings remain saved for review; unsupported audible effects are rejected by the compiler, not silently applied.
+   * Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
    */
   settings: {
     gainDb?: number;
+    /**
+     * Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.
+     */
+    fadeOutMs?: number;
     [k: string]: unknown;
   };
   timing?: MusicCueTimingV2;
   review?: RowAudioReviewV2;
 }
 export interface RowAudioSourceV2 {
+  researchSelection?: ResearchMusicSelectionV2;
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
   contentHash: string;
+}
+/**
+ * Exact saved Research item and kept original used to prepare a zero-based selection WAV.
+ */
+export interface ResearchMusicSelectionV2 {
+  researchProjectId: string;
+  sourceId: string;
+  sourceVersion: number;
+  itemId: string;
+  itemVersion: number;
+  title: string;
+  startMs: number;
+  endMs: number;
+  playbackHash: string;
 }
 /**
  * Exactly three fixed points at normal playback speed. Omit the point to derive. Source points are frame boundaries on the build's timeline rate.
@@ -1645,6 +1681,9 @@ export interface TrackRolesV2 {
    * Dedicated A5 audio track, present only for a resolved music bed.
    */
   musicTrackId?: string;
+  ambienceTrackId?: string;
+  effectsTrackId?: string;
+  dialogueTrackId?: string;
   markerTrackId: string;
 }
 export interface NarrationTokenTimingMapV2 {
@@ -2099,7 +2138,7 @@ export interface EventProvenanceV2 {
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
 /**
- * Fixed six-frame-or-shorter fade treatment for the explicitly pinned music bed; sourceRange in TimelineEventV2 is in full timeline-rate frames.
+ * Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
  */
 export interface MusicEventV2 {
   spanId: string;
@@ -2150,15 +2189,15 @@ export interface ScriptMarkerTreatmentV2 {
   text: string;
 }
 /**
- * One explicitly authored adjacent video-row pair, with exact requested span and an explicit apply-or-named-cut decision. No event is added to the portable OTIO.
+ * One explicitly authored opening or adjacent-row picture transition. No event is added to the portable OTIO.
  */
 export interface TransitionPlanV2 {
   id: string;
-  fromRowId: string;
+  fromRowId?: string;
   toRowId: string;
   trackId: string;
   boundaryFrame: number;
-  outgoingEventId: string;
+  outgoingEventId?: string;
   incomingEventId: string;
   effectIdentity: TransitionEffectIdentityV2;
   requestedDurationFrames: number;
@@ -2311,6 +2350,7 @@ export interface EventResultV2 {
     | "still_credit"
     | "source_audio"
     | "music"
+    | "row_audio"
     | "placeholder"
     | "script_marker";
   disposition: "placed" | "placeholder" | "manual_completion" | "blocked";

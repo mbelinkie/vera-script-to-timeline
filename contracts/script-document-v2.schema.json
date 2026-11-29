@@ -104,7 +104,7 @@
       "items": {
         "$ref": "#/$defs/RowTransitionIntentV2"
       },
-      "description": "Original pair intent only. No automatic reapplication to new neighbors or runtime effect delivery."
+      "description": "Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors."
     },
     "rowAudioSpans": {
       "type": "array",
@@ -2497,6 +2497,16 @@
         "durationOverrideMs": {
           "$ref": "#/$defs/PositiveSafeInteger"
         },
+        "placementDuration": {
+          "description": "Exact hold in seconds, retained independently of the source range when replacing a wordless clip.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["numerator", "denominator"],
+          "properties": {
+            "numerator": { "$ref": "#/$defs/PositiveSafeInteger" },
+            "denominator": { "$ref": "#/$defs/PositiveSafeInteger" }
+          }
+        },
         "systemPreservedDefaultHold": {
           "description": "The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.",
           "const": true
@@ -2529,18 +2539,23 @@
           }
         }
       },
-      "if": {
-        "properties": { "systemPreservedDefaultHold": {} },
-        "required": ["systemPreservedDefaultHold"]
-      },
-      "then": {
-        "properties": { "durationOverrideMs": {} },
-        "required": ["durationOverrideMs"],
-        "not": {
-          "properties": { "selectedSourceRange": {} },
-          "required": ["selectedSourceRange"]
+      "allOf": [
+        {
+          "if": { "properties": { "systemPreservedDefaultHold": {} }, "required": ["systemPreservedDefaultHold"] },
+          "then": {
+            "properties": { "durationOverrideMs": {} },
+            "required": ["durationOverrideMs"],
+            "not": { "properties": { "selectedSourceRange": {} }, "required": ["selectedSourceRange"] }
+          }
+        },
+        {
+          "if": { "properties": { "placementDuration": {} }, "required": ["placementDuration"] },
+          "then": {
+            "properties": { "selectedSourceRange": {} },
+            "required": ["selectedSourceRange"]
+          }
         }
-      }
+      ]
     },
     "StandaloneVisualPayloadV2": {
       "type": "object",
@@ -3398,7 +3413,6 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "fromRowId",
         "toRowId",
         "effect",
         "settings",
@@ -3409,6 +3423,7 @@
           "$ref": "#/$defs/EntityId"
         },
         "fromRowId": {
+          "description": "Omit only for an opening fade from black into the first active timeline row.",
           "$ref": "#/$defs/EntityId"
         },
         "toRowId": {
@@ -3431,6 +3446,23 @@
         }
       }
     },
+    "ResearchMusicSelectionV2": {
+      "type": "object",
+      "description": "Exact saved Research item and kept original used to prepare a zero-based selection WAV.",
+      "additionalProperties": false,
+      "required": ["researchProjectId", "sourceId", "sourceVersion", "itemId", "itemVersion", "title", "startMs", "endMs", "playbackHash"],
+      "properties": {
+        "researchProjectId": { "$ref": "#/$defs/EntityId" },
+        "sourceId": { "$ref": "#/$defs/EntityId" },
+        "sourceVersion": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "itemId": { "$ref": "#/$defs/EntityId" },
+        "itemVersion": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "startMs": { "type": "integer", "minimum": 0, "maximum": 1799999 },
+        "endMs": { "type": "integer", "minimum": 1, "maximum": 1800000 },
+        "playbackHash": { "$ref": "#/$defs/ContentHash" }
+      }
+    },
     "RowAudioSourceV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3441,6 +3473,7 @@
         "contentHash"
       ],
       "properties": {
+        "researchSelection": { "$ref": "#/$defs/ResearchMusicSelectionV2" },
         "mediaReferenceId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -3479,6 +3512,7 @@
         }
       }
     },
+    "RowAudioRoleV2": { "enum": ["music", "ambience", "effects", "dialogue"] },
     "RowAudioSpanIntentV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3502,14 +3536,19 @@
         "source": {
           "$ref": "#/$defs/RowAudioSourceV2"
         },
+        "role": { "$ref": "#/$defs/RowAudioRoleV2" },
         "settings": {
           "type": "object",
-          "description": "Music build recognizes gainDb (-60 through 0 dB, default -12). Legacy probe settings remain saved for review; unsupported audible effects are rejected by the compiler, not silently applied.",
+          "description": "Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
           "properties": {
             "gainDb": {
               "type": "number",
               "minimum": -60,
               "maximum": 0
+            },
+            "fadeOutMs": {
+              "description": "Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.",
+              "$ref": "#/$defs/NonNegativeSafeInteger"
             }
           },
           "additionalProperties": true

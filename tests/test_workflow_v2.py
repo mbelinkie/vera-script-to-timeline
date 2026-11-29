@@ -1609,18 +1609,34 @@ def test_music_native_plan_refuses_changed_signed_source_track_or_mix(
         workflow_v2._verify_native_otio_plan(changed)
 
 
-def test_music_native_configuration_is_exact_and_reopened_readback_agrees() -> None:
+@pytest.mark.parametrize("fade_out", [5, 12, 72])
+def test_music_native_configuration_is_exact_and_reopened_readback_agrees(
+    fade_out: int,
+) -> None:
     adapter, item, view = _native_music_fixture()
     event = view["events"][0]
+    if fade_out > 5:
+        item.duration = 96
+        item.source_end = 95
+        adapter.timeline.GetEndFrame = lambda: 96
+        view["timeline"]["durationFrames"] = 96
+        for key in ("recordRange", "sourceRange"):
+            event[key]["durationFrames"] = 96
+        event["musicTreatment"].update({"fadeInFrames": 6, "fadeOutFrames": fade_out})
     adapter._configure_native_music(event)
     assert item.properties == {"AudioVolumeEnabled": True, "AudioVolume": -12}
-    assert item.fades == {"FadeIn": 5, "FadeOut": 5}
+    assert item.fades == {
+        "FadeIn": event["musicTreatment"]["fadeInFrames"],
+        "FadeOut": fade_out,
+    }
     assert adapter.expected_properties[event["id"]] == item.properties
     assert adapter.expected_fades[event["id"]] == item.fades
-    adapter.expected_source_ranges[event["id"]] = (0, 9)
+    adapter.expected_source_ranges[event["id"]] = (0, item.source_end)
     adapter.expected_stamps[event["id"]] = "bound-event-stamp"
     item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
     assert adapter.verify(view) == ()
+    item.fades["FadeOut"] -= 1
+    assert "event-music-fades" in adapter.verify(view)
 
 
 def test_music_exclusive_end_requires_matching_source_times_and_speed() -> None:
@@ -3363,6 +3379,41 @@ def test_24fps_video_source_clock_is_a_proof_bound_fallback() -> None:
     }
     assert not workflow_v2._fractional_source_range_matches(
         **bad_binding, allow_24fps=True
+    )
+
+
+@pytest.mark.parametrize("handles", [(12, 0), (0, 12)])
+def test_24fps_transition_source_times_can_include_exact_signed_handles(
+    handles: tuple[int, int],
+) -> None:
+    event, source, manifest_source, timeline, observations, bindings = (
+        _video_proof_at_24fps(start=24)
+    )
+    pre, post = handles
+    source_times = {
+        "GetSourceStartTime": (observations["actual_start"] - pre) / 24,
+        "GetSourceEndTime": (observations["actual_end"] + post) / 24,
+    }
+    arguments: dict[str, Any] = {
+        "event": event,
+        "source": source,
+        "manifest_source": manifest_source,
+        "preparation_bindings": bindings,
+        "timeline": timeline,
+        "allow_24fps": True,
+        **observations,
+        "source_times": source_times,
+    }
+    assert not workflow_v2._fractional_source_range_matches(**arguments)
+    assert workflow_v2._fractional_source_range_matches(
+        **arguments, transition_handles=handles
+    )
+    assert not workflow_v2._fractional_source_range_matches(
+        **{**arguments, "actual_end": observations["actual_end"] - 1},
+        transition_handles=handles,
+    )
+    assert not workflow_v2._fractional_source_range_matches(
+        **arguments, transition_handles=(pre + 1, post)
     )
 
 

@@ -20,7 +20,9 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
+import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { handleResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -54,6 +56,7 @@ const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/docume
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/stills(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
+const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/music$/iu;
 const MUSIC_WARNINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/music-warnings$/u;
 const RESEARCH_QUOTE_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quote-pictures\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 const PROMPTER_EXPORT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/prompter-export$/u;
@@ -318,7 +321,7 @@ const VISUAL_KINDS = new Set([
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
-  "add_row_transition", "remove_row_transition",
+  "add_row_transition", "remove_row_transition", "move_music_cue_endpoint",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -388,13 +391,23 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
-    case "add_row_transition":
-    case "remove_row_transition":
-      if (!exact(value, ["kind", "transitionId", "fromRowId", "toRowId", "expectedFromVersion", "expectedToVersion"]) ||
-          !uuid(value.transitionId) || !uuid(value.fromRowId) || !uuid(value.toRowId) ||
-          !Number.isSafeInteger(value.expectedFromVersion) || (value.expectedFromVersion as number) <= 0 ||
-          !Number.isSafeInteger(value.expectedToVersion) || (value.expectedToVersion as number) <= 0) return null;
+    case "move_music_cue_endpoint":
+      if (!exact(value, ["kind", "cueId", "endpoint", "point", "expectedRevision"]) ||
+          !uuid(value.cueId) || !record(value.point) ||
+          (value.endpoint !== "timelineIn" && value.endpoint !== "timelineOut") ||
+          !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
       break;
+    case "add_row_transition":
+    case "remove_row_transition": {
+      const keys = ["kind", "transitionId", "toRowId", "expectedToVersion"];
+      const hasFrom = Object.hasOwn(value, "fromRowId");
+      if (hasFrom) keys.push("fromRowId", "expectedFromVersion");
+      if (!exact(value, keys) || !uuid(value.transitionId) || !uuid(value.toRowId) ||
+          !Number.isSafeInteger(value.expectedToVersion) || (value.expectedToVersion as number) <= 0 ||
+          hasFrom && (!uuid(value.fromRowId) ||
+            !Number.isSafeInteger(value.expectedFromVersion) || (value.expectedFromVersion as number) <= 0)) return null;
+      break;
+    }
     case "add_visual_to_wordless_row":
       if (!exact(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || !uuid(value.slotId) ||
@@ -470,7 +483,8 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript"> & {
+  Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" |
+    "musicSelections" | "musicSelection" | "musicPlayback"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord): Promise<{
@@ -583,11 +597,17 @@ export function createAuthoringHandler(
   trustedAccountBrowser = false,
   authorizeTimelineProject = research?.authorizeTimelineProject.bind(research),
   researchMedia?: ResearchMediaConfig,
+  saveFootageReplacement?: (projectId: string, input: FootageReplacementSave) =>
+    ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
 ) {
   const launchProof = randomBytes(32);
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
+  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
+    createHmac("sha256", authorization).update(JSON.stringify([
+      "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
+    ])).digest();
   // D124 is session history, not a property of the submitted document. Keep
   // exactly one server-owned split and require its opaque proof and *whole*
   // resulting document before using the model's exact restoration path.
@@ -635,9 +655,10 @@ export function createAuthoringHandler(
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
     const quoteRoute = RESEARCH_QUOTES.exec(path);
+    const musicRoute = RESEARCH_MUSIC.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
-    const researchRoute = stillRoute ?? quoteRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
-    const researchNumber = stillRoute || quoteRoute
+    const researchRoute = stillRoute ?? quoteRoute ?? musicRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
+    const researchNumber = stillRoute || quoteRoute || musicRoute
       ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3]))
       : null;
     const musicWarnings = MUSIC_WARNINGS.test(path);
@@ -648,6 +669,8 @@ export function createAuthoringHandler(
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
+    const isResearchReplace = path === "/research-replace" && request.method === "POST";
+    const isResearchReplaceUndo = path === "/research-replace/undo" && request.method === "POST";
     const isTrim = path === "/research-trim" && request.method === "POST";
     const isTrimTiming = path === "/research-trim-timing" && request.method === "POST";
     const isCommand = path === "/command" && request.method === "POST";
@@ -665,10 +688,10 @@ export function createAuthoringHandler(
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (researchRoute && request.method === "GET" && request.body === null);
     if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute ? researchNumber === null : url.search)) {
+        (stillRoute || quoteRoute || musicRoute ? researchNumber === null : url.search)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -725,6 +748,69 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         return researchResponse(503, { error: "research_media_unavailable" });
+      }
+    }
+    if (isResearchReplace || isResearchReplaceUndo) {
+      const body: unknown = await request.json().catch(() => null);
+      const common = ["timelineProjectId", "expectedRevision", "expectedDigest", "clientMutationId"];
+      if (!record(body) || !uuid(body.timelineProjectId) || !uuid(body.clientMutationId) ||
+        typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest) ||
+        typeof body.expectedRevision !== "number" || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) {
+        return researchResponse(400, { error: "invalid_research_replacement" });
+      }
+      if (researchMedia?.projectId !== body.timelineProjectId) {
+        return researchResponse(404, { error: "Verified Library media is unavailable for this script." });
+      }
+      const projectId = body.timelineProjectId;
+      const basis = { clientMutationId: body.clientMutationId, expectedRevision: body.expectedRevision,
+        expectedDigest: body.expectedDigest };
+      try {
+        if (isResearchReplaceUndo) {
+          if (!exact(body, [...common, "originalRevision", "undoProof"]) ||
+              typeof body.originalRevision !== "number" || !Number.isSafeInteger(body.originalRevision) ||
+              body.originalRevision < 0 || body.originalRevision >= body.expectedRevision ||
+              typeof body.undoProof !== "string" ||
+              !matchesProof(body.undoProof, footageUndoProof(projectId, body.originalRevision, body.expectedDigest))) {
+            return researchResponse(409, { error: "This Undo no longer matches the saved replacement." });
+          }
+          if (!saveFootageReplacement) return researchResponse(503, { error: "Footage save is unavailable." });
+          const saved = await saveFootageReplacement(projectId, {
+            ...basis, edit: { kind: "undo", originalRevision: body.originalRevision },
+          });
+          lastSplit = null;
+          return researchResponse(200, saved);
+        }
+        if (!exact(body, [...common, "expectedRowEditRevision", "researchProjectId", "clipId", "clipVersion", "target"]) ||
+            !uuid(body.researchProjectId) || !uuid(body.clipId) ||
+            ![body.expectedRowEditRevision, body.clipVersion].every((version) =>
+              typeof version === "number" && Number.isSafeInteger(version) && version >= 0) ||
+            body.clipVersion === 0 || !record(body.target) ||
+            !exact(body.target, ["rowId", "rowVersion", "placementId", "payloadId"]) ||
+            !uuid(body.target.rowId) || !uuid(body.target.placementId) || !uuid(body.target.payloadId) ||
+            typeof body.target.rowVersion !== "number" || !Number.isSafeInteger(body.target.rowVersion) || body.target.rowVersion < 0) {
+          return researchResponse(400, { error: "invalid_research_replacement" });
+        }
+        if (!research) return researchResponse(503, { error: "Research is unavailable." });
+        await research.authorizeTimelineProject(projectId, "edit_document");
+        const verified = await prepareResearchReplacement(body as unknown as ResearchReplacementRequest, researchMedia, research,
+          () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
+          () => projectVisualHoldMs(projectId));
+        if (verified instanceof Response) return verified;
+        if (!saveFootageReplacement) return researchResponse(503, { error: "Footage save is unavailable." });
+        const saved = await saveFootageReplacement(projectId, { ...basis, edit: { kind: "replace", verified } });
+        lastSplit = null;
+        return researchResponse(200, { ...saved,
+          undoProof: footageUndoProof(projectId, basis.expectedRevision, saved.digest).toString("hex"),
+        });
+      } catch (error) {
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+        if (error instanceof ProjectDocumentError) return researchResponse(error.status, {
+          error: error.status === 409 ? "The saved script changed. Reopen it before replacing footage." : error.code,
+        });
+        if (error instanceof ResearchReadError && [401, 403].includes(error.status)) {
+          return researchResponse(403, { error: "You no longer have access to this Library clip." });
+        }
+        return researchResponse(422, { error: "Verified media for this Library clip is unavailable." });
       }
     }
     if (isTrim || isTrimTiming) {
@@ -1000,6 +1086,12 @@ export function createAuthoringHandler(
         if (!visible.some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
+        if (musicRoute && researchNumber !== null) {
+          if (researchMedia?.projectId !== timelineProjectId.toLowerCase() || !research.catalog.musicSelections) {
+            return researchResponse(503, { error: "research_music_unconfigured" });
+          }
+          return researchResponse(200, await research.catalog.musicSelections(researchProjectId, researchNumber));
+        }
         if (quoteRoute && researchNumber !== null) {
           const quoteId = quoteRoute[3]?.toLowerCase();
           if (quoteId) {
@@ -1042,7 +1134,11 @@ export function createAuthoringHandler(
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
         if (quoteRoute || quotePictureRoute) return researchQuoteError(error);
-        return stillRoute ? researchStillError(error) : researchResponse(503, { error: "research_unavailable" });
+        if (stillRoute) return researchStillError(error);
+        if (musicRoute && error instanceof ResearchReadError && [401, 403, 404].includes(error.status)) {
+          return researchResponse(403, { error: "research_project_forbidden" });
+        }
+        return researchResponse(503, { error: "research_unavailable" });
       }
     }
     if (isResearchStash) {
@@ -1297,14 +1393,13 @@ export function createAuthoringHandler(
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
       }
-      let candidate: Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>;
+      let candidate: Awaited<ReturnType<typeof authorizedResearchClip>>;
       try {
         // A previous GET/list is never sufficient authorization to mutate a script.
-        const projects = await research.catalog.projects();
-        if (!projects.some(({ id }) => id.toLowerCase() === body.researchProjectId.toLowerCase())) {
+        candidate = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+        if (!candidate) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
-        candidate = await research.catalog.clip(body.researchProjectId, body.clipId);
       } catch {
         return researchResponse(503, { error: "research_unavailable" });
       }

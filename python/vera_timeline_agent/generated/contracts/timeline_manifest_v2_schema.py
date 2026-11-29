@@ -64,11 +64,11 @@ class SlatePictureTreatmentV2(TypedDict):
 
 class TransitionPlanV2(TypedDict):
     id: compiler_dependencies_v2_schema.EntityId
-    fromRowId: compiler_dependencies_v2_schema.EntityId
+    fromRowId: NotRequired[compiler_dependencies_v2_schema.EntityId]
     toRowId: compiler_dependencies_v2_schema.EntityId
     trackId: str
     boundaryFrame: compiler_dependencies_v2_schema.NonNegativeSafeInteger
-    outgoingEventId: compiler_dependencies_v2_schema.EntityId
+    outgoingEventId: NotRequired[compiler_dependencies_v2_schema.EntityId]
     incomingEventId: compiler_dependencies_v2_schema.EntityId
     effectIdentity: TransitionEffectIdentityV2
     requestedDurationFrames: int
@@ -139,7 +139,7 @@ class MusicEventV2(TypedDict):
     audioHash: ContentHash
     gainDb: float
     fadeInFrames: int
-    fadeOutFrames: int
+    fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
 
 
@@ -254,6 +254,7 @@ class TimelineEventV2(TypedDict):
         "still_credit",
         "source_audio",
         "music",
+        "row_audio",
         "placeholder",
         "script_marker",
     ]
@@ -266,6 +267,9 @@ class TimelineEventV2(TypedDict):
         "narration",
         "source_audio",
         "music",
+        "ambience",
+        "effects",
+        "dialogue",
         "placeholder",
         "marker",
         "subtitle",

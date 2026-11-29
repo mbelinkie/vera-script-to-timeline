@@ -202,6 +202,11 @@ class QuoteBoxV2(TypedDict):
     backgroundPayloadId: EntityId
 
 
+class PlacementDuration(TypedDict):
+    numerator: PositiveSafeInteger
+    denominator: PositiveSafeInteger
+
+
 class MatchAudioDuration(TypedDict):
     cueId: EntityId
 
@@ -209,6 +214,7 @@ class MatchAudioDuration(TypedDict):
 class VisualOnlyTimingV2(TypedDict):
     kind: Literal["visual_only"]
     durationOverrideMs: NotRequired[PositiveSafeInteger]
+    placementDuration: NotRequired[PlacementDuration]
     systemPreservedDefaultHold: NotRequired[Literal[True]]
     matchAudioDuration: NotRequired[MatchAudioDuration]
     selectedSourceRange: NotRequired[SelectedSourceRange]
@@ -275,14 +281,27 @@ class StashParentOriginContextV2(TypedDict):
 
 class RowTransitionIntentV2(TypedDict):
     id: EntityId
-    fromRowId: EntityId
+    fromRowId: NotRequired[EntityId]
     toRowId: EntityId
     effect: str
     settings: dict[str, Any]
     state: Literal["active", "needs_review"]
 
 
+class ResearchMusicSelectionV2(TypedDict):
+    researchProjectId: EntityId
+    sourceId: EntityId
+    sourceVersion: PositiveSafeInteger
+    itemId: EntityId
+    itemVersion: PositiveSafeInteger
+    title: str
+    startMs: int
+    endMs: int
+    playbackHash: ContentHash
+
+
 class RowAudioSourceV2(TypedDict):
+    researchSelection: NotRequired[ResearchMusicSelectionV2]
     mediaReferenceId: EntityId
     artifactId: EntityId
     artifactVersion: PositiveSafeInteger
@@ -297,8 +316,12 @@ class RowAudioReviewV2(TypedDict):
     ]
 
 
+type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
+
+
 class Settings(TypedDict):
     gainDb: NotRequired[float]
+    fadeOutMs: NotRequired[NonNegativeSafeInteger]
 
 
 class MusicTimelinePointV21(TypedDict):
@@ -776,6 +799,7 @@ class RowAudioSpanIntentV2(TypedDict):
     startRowId: EntityId
     endRowId: EntityId
     source: RowAudioSourceV2
+    role: NotRequired[RowAudioRoleV2]
     settings: Settings
     timing: NotRequired[MusicCueTimingV2]
     review: NotRequired[RowAudioReviewV2]
