@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
+import type { PlaceRowAudioV2 } from "@vera/contracts/authoring-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { createAuthoringHandler, placePreparedRowAudioV2 } from "../src/authoring.js";
 import { resolveResearchMusicSource } from "../src/research-music-authoring.js";
@@ -163,10 +165,11 @@ describe("project Research Music", () => {
 
 describe("prepared Speech command", () => {
   it("keeps the verified named source separate from serialized intent and requires overlap consent", async () => {
-    const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8"));
+    const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
     const document = fixture.document;
-    const row = document.activeDraft.blocks.find((block: { type: string }) => block.type === "narration");
-    const token = row.tokens[0];
+    const row = document.activeDraft.blocks.find((block) => block.type === "narration");
+    if (!row) throw new Error("Expected a narration row");
+    const token = row.tokens[0]!;
     const anchor = { blockId: row.id, tokenId: token.id, quotedWord: token.value, anchorVersion: row.version };
     const source = { mediaReferenceId: sourceId, artifactId: clipId, artifactVersion: 1,
       contentHash: "sha256:" + "b".repeat(64), researchSelection: {
@@ -177,7 +180,7 @@ describe("prepared Speech command", () => {
     const command = JSON.parse(JSON.stringify({ kind: "place_row_audio", role: "dialogue", cueId: timelineId,
       expectedRevision: revision, point: { kind: "word", anchor: { ...anchor, affinity: "before" } },
       endPoint: { kind: "word", anchor: { ...anchor, affinity: "after" } },
-      sourceInFrame: 12, sourceOutFrame: 24 }));
+      sourceInFrame: 12, sourceOutFrame: 24 })) as PlaceRowAudioV2;
     const warning = placePreparedRowAudioV2(document, revision, command, source);
     expect(warning.ok).toBe(false);
     expect(warning.diagnostics).toMatchObject([{ code: "SPEECH_NARRATION_OVERLAP", severity: "warning" }]);
@@ -188,6 +191,6 @@ describe("prepared Speech command", () => {
     expect(accepted.document.rowAudioSpans?.at(-1)).toMatchObject({ source, role: "dialogue",
       timing: { timelineIn: command.point, timelineOut: command.endPoint, sourceInFrame: 12, sourceOutFrame: 24 } });
     expect(placePreparedRowAudioV2(accepted.document, revision + 1, { ...command, acknowledgeNarrationOverlap: true }, source).ok).toBe(false);
-    expect(placePreparedRowAudioV2(document, revision, { ...command, acknowledgeNarrationOverlap: true, source }, source).ok).toBe(false);
+    expect(placePreparedRowAudioV2(document, revision, { ...command, acknowledgeNarrationOverlap: true, source } as PlaceRowAudioV2, source).ok).toBe(false);
   });
 });

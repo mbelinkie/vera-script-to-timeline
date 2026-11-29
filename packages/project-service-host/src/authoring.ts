@@ -34,7 +34,6 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
   return applyRowEditV2(document, expectedRevision, command, undefined, preparedSource);
 }
 
-
 const ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
