@@ -1,0 +1,255 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { request } from "node:http";
+import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/project-collaboration";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { chromium, type Browser, type Page } from "playwright";
+import { expect, it, vi } from "vitest";
+import { accountFixture } from "./account-fixture.js";
+
+type Fixture = Awaited<ReturnType<typeof accountFixture>>;
+type BrowserModule = typeof import("@vera/project-collaboration/client");
+type BrowserClient = InstanceType<BrowserModule["CollaborationClient"]>;
+type Connect = BrowserModule["connectBrowserCollaboration"];
+type Access = Parameters<Connect>[1];
+type Connection = Awaited<ReturnType<Connect>>;
+
+declare global {
+  interface Window {
+    collaborationFixtureModule: BrowserModule;
+    collaborationFixture: {
+      module: BrowserModule; client: BrowserClient; access: Access; connection: Connection;
+    };
+  }
+}
+
+function collaborationPath(h: Fixture): string {
+  return `/authoring/projects/${h.projectId}/collaboration`;
+}
+
+function upgrade(
+  h: Fixture, ticket: string, headers: Record<string, string> = {}, path = collaborationPath(h),
+): Promise<{ status?: number; protocol?: string }> {
+  return new Promise((resolve, reject) => {
+    const incoming = request(h.origin + path, { headers: {
+      connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13",
+      "sec-websocket-key": randomBytes(16).toString("base64"),
+      "sec-fetch-site": "same-origin", origin: h.origin, cookie: h.cookies.editor!,
+      "sec-websocket-protocol": `${BROWSER_COLLABORATION_PROTOCOL}, ${BROWSER_TICKET_PREFIX}${ticket}`,
+      ...headers,
+    } });
+    incoming.on("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve({ status: response.statusCode!, protocol: response.headers["sec-websocket-protocol"]! });
+    });
+    incoming.on("response", (response) => {
+      response.resume();
+      resolve({ status: response.statusCode! });
+    });
+    incoming.on("error", reject);
+    incoming.end();
+  });
+}
+
+it("accepts one exact browser upgrade per current, same-session ticket", async () => {
+  const h = await accountFixture();
+  try {
+    const path = collaborationPath(h);
+    const editorAccess = await h.request(`/authoring/projects/${h.projectId}/access`, "editor");
+    const access = await editorAccess.json() as Access;
+    const mint = async (headers: Record<string, string> = {}, snapshot = access) => await h.request(path + "-ticket", "editor", {
+      method: "POST", headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ actorId: snapshot.actorId, membershipVersion: snapshot.membershipVersion }),
+    });
+    expect((await mint({ origin: "https://other.invalid" })).status).toBe(403);
+    expect((await mint({ "sec-fetch-site": "same-site" })).status).toBe(403);
+    expect((await mint({ "x-vera-authoring": "" })).status).toBe(403);
+    expect((await mint({ "x-vera-csrf": "" })).status).toBe(403);
+    expect((await mint({}, { ...access, actorId: h.actors.viewer!.principalId })).status).toBe(409);
+    const ticketFrom = async () => {
+      const response = await mint();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const text = await response.text();
+      const ticketBody = JSON.parse(text) as { ticket: string; bindingId: string };
+      expect(Object.keys(ticketBody).sort()).toEqual(["bindingId", "ticket"]);
+      for (const secret of [h.cookies.editor!.slice(11), h.bearers.editor!.slice(7)]) {
+        expect(text.includes(secret)).toBe(false);
+      }
+      return ticketBody.ticket;
+    };
+    const ticket = await ticketFrom();
+    expect((await upgrade(h, ticket, { origin: "https://other.invalid" })).status).toBe(403);
+    expect((await upgrade(h, ticket, { "sec-fetch-site": "same-site" })).status).toBe(403);
+    expect((await upgrade(h, ticket, { host: "localhost:" + new URL(h.origin).port })).status).toBe(404);
+    expect((await upgrade(h, ticket, { cookie: h.cookies.viewer! })).status).toBe(401);
+    expect((await upgrade(h, ticket, { cookie: "" })).status).toBe(401);
+    const secondEditorCookie = "qa_account=" + randomBytes(32).toString("hex");
+    h.sessions.set(secondEditorCookie, { ...h.sessions.get(h.cookies.editor!)!, sessionId: randomUUID() });
+    expect((await upgrade(h, ticket, { cookie: secondEditorCookie })).status).toBe(401);
+    expect((await upgrade(h, ticket, {}, path.replace(h.projectId, randomUUID()))).status).toBe(403);
+    expect((await upgrade(h, ticket, {}, path + "?unexpected=1")).status).toBe(404);
+
+    const parallel = await Promise.all([upgrade(h, ticket), upgrade(h, ticket)]);
+    expect(parallel.sort((a, b) => a.status! - b.status!)).toEqual([
+      { status: 101, protocol: BROWSER_COLLABORATION_PROTOCOL }, { status: 403 },
+    ]);
+    expect((await upgrade(h, ticket)).status).toBe(403);
+
+    const expired = await ticketFrom();
+    const later = Date.now() + 16_000;
+    const time = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      expect((await upgrade(h, expired)).status).toBe(403);
+    } finally { time.mockRestore(); }
+
+    const stale = await ticketFrom();
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    expect((await upgrade(h, stale)).status).toBe(409);
+    expect((await mint()).status).toBe(409);
+  } finally { await h.stop(); }
+}, 45_000);
+
+async function openPage(browser: Browser, h: Fixture, who: string): Promise<Page> {
+  const context = await browser.newContext({ baseURL: h.origin });
+  await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+    url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  const page = await context.newPage();
+  return page;
+}
+
+async function startClient(page: Page, projectId: string) {
+  const html = await page.goto(`/?project=${projectId}`);
+  // A real authoring page applies its normal CSP to the module and socket.
+  expect(html?.headers()["content-security-policy"]).toContain("connect-src 'self'");
+  // Keep the native import in Chromium instead of Vitest's SSR transform.
+  await page.evaluate("import('/collaboration-client.js').then(module => { window.collaborationFixtureModule = module; })");
+  return await page.evaluate(async (id) => {
+    const module = window.collaborationFixtureModule;
+    const accountHeaders = { "X-Vera-Authoring": "1" };
+    const account = await (await fetch("/authoring/account", { headers: accountHeaders })).json() as { csrfToken: string };
+    const access = await (await fetch(`/authoring/projects/${id}/access`, {
+      headers: { ...accountHeaders, "X-Vera-CSRF": account.csrfToken },
+    })).json() as Access;
+    const binding = { ...access, projectId: id, csrfToken: account.csrfToken };
+    const client = new module.CollaborationClient();
+    const connection = await module.connectBrowserCollaboration(client, binding);
+    window.collaborationFixture = { module, client, access: binding, connection };
+    await client.whenSynced();
+    return { actorId: client.actorId, canEdit: client.canEdit };
+  }, projectId);
+}
+
+async function edit(page: Page, suffix: string): Promise<void> {
+  await page.evaluate((text) => {
+    window.collaborationFixture.client.change((root) => {
+      const { document } = root as unknown as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find((block) => block.type === "narration")!;
+      row.text += text;
+    });
+  }, suffix);
+}
+
+it("loads the browser client under authoring CSP and enforces account revocation on a real binary connection", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch({ headless: true });
+    const [editor, viewer] = await Promise.all(["editor", "viewer"].map((who) => openPage(browser!, h, who)));
+    const urls: string[] = [];
+    for (const page of [editor!, viewer!]) {
+      page.on("request", (request) => urls.push(request.url()));
+      page.on("websocket", (socket) => urls.push(socket.url()));
+    }
+
+    const identities = await Promise.all([editor!, viewer!].map((page) => startClient(page, h.projectId)));
+    expect(identities).toEqual([
+      { actorId: h.actors.editor!.principalId, canEdit: true },
+      { actorId: h.actors.viewer!.principalId, canEdit: false },
+    ]);
+    await expect.poll(async () => await viewer!.evaluate(() => window.collaborationFixture.client.roster.map(({ actorId }) => actorId).sort()))
+      .toEqual(identities.map(({ actorId }) => actorId).sort());
+    const socketUrl = h.origin.replace(/^http/u, "ws") + collaborationPath(h);
+    expect(urls.filter((url) => url.startsWith("ws"))).toEqual([socketUrl, socketUrl]);
+    expect(urls.filter((url) => url.startsWith("http")).every((url) => new URL(url).origin === h.origin)).toBe(true);
+
+    // A transient close preserves pending work under the same session and membership.
+    await editor!.evaluate(async () => {
+      const { connection } = window.collaborationFixture;
+      connection.close();
+      await connection.closed;
+    });
+    await edit(editor!, " Authorized offline change.");
+    await editor!.evaluate(async () => {
+      const live = window.collaborationFixture;
+      live.connection = await live.module.connectBrowserCollaboration(live.client, live.access);
+      await live.client.whenSynced();
+    });
+    await expect.poll(async () => await viewer!.evaluate(() => JSON.stringify(window.collaborationFixture.client.read())))
+      .toContain("Authorized offline change.");
+
+    await edit(viewer!, " Refused Viewer change.");
+    await expect.poll(async () => await viewer!.evaluate(() => window.collaborationFixture.client.failure))
+      .toBe("action_not_allowed");
+
+    const sessions = h.mode.sessions!;
+    const lookup = sessions.session.bind(sessions);
+    let arrived!: () => void;
+    let release!: () => void;
+    const frameArrived = new Promise<void>((resolve) => { arrived = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    sessions.session = async (request) => {
+      if (new URL(request.url).pathname === collaborationPath(h) &&
+          request.headers.get("cookie") === h.cookies.editor) {
+        arrived();
+        await held;
+      }
+      return await lookup(request);
+    };
+    try {
+      await edit(editor!, " Refused original lease change.");
+      await frameArrived;
+      // Both changes commit while the old socket's update is queued, without an
+      // HTTP membership callback or any intermediate client access observation.
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    } finally {
+      sessions.session = lookup;
+      release();
+    }
+    expect(await editor!.evaluate(async () => await window.collaborationFixture.connection.closed))
+      .toEqual({ code: 4409, reason: "membership_changed" });
+    expect(await editor!.evaluate(() => window.collaborationFixture.client.hasUnsyncedChanges)).toBe(true);
+    expect(await editor!.evaluate(async () => {
+      const live = window.collaborationFixture;
+      const access = await (await fetch(`/authoring/projects/${live.access.projectId}/access`, {
+        headers: { "X-Vera-Authoring": "1", "X-Vera-CSRF": live.access.csrfToken },
+      })).json() as Access;
+      const fresh = { ...live.access, membershipVersion: access.membershipVersion };
+      const staleError = await live.module.connectBrowserCollaboration(live.client, fresh)
+        .then(() => "connected", (error: Error) => error.message);
+      live.client.destroy();
+      live.client = new live.module.CollaborationClient();
+      live.connection = await live.module.connectBrowserCollaboration(live.client, fresh);
+      await live.client.whenSynced();
+      return staleError;
+    })).toBe("collaboration_access_changed");
+    const saved = JSON.stringify(await (await h.request(`/authoring/projects/${h.projectId}/document`)).json());
+    expect(saved).toContain("Authorized offline change.");
+    expect(saved).not.toContain("Refused Viewer change.");
+    expect(saved).not.toContain("Refused original lease change.");
+
+    expect((await h.request("/authoring/account/sign-out", "editor", { method: "POST" })).status).toBe(200);
+    expect(await editor!.evaluate(async () => await window.collaborationFixture.connection.closed))
+      .toEqual({ code: 4401, reason: "account_session_ended" });
+    const viewerMember = `/authoring/projects/${h.projectId}/members/${h.actors.viewer!.principalId}`;
+    expect((await h.request(viewerMember, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }),
+    })).status).toBe(200);
+    expect(await viewer!.evaluate(async () => await window.collaborationFixture.connection.closed))
+      .toEqual({ code: 4403, reason: "access_removed" });
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 90_000);

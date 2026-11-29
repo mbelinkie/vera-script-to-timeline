@@ -539,15 +539,19 @@ export class ProjectCollaborationService {
   async applyUpdate(
     projectIdInput: string, principal: PrincipalRef, writeSessionId: string,
     update: Uint8Array, source?: unknown,
+    browserAdmission?: { verify: () => Promise<void>; assertOpen: () => void },
   ): Promise<LiveStatus> {
     const projectId = requireUuid(projectIdInput);
     return await this.serial(projectId, () => this.retry(projectId, async () => {
+      // Browser sign-out can happen while this update waits its turn.
+      await browserAdmission?.verify();
       const updates: Uint8Array[] = [];
       const result = await this.auth.withAuthorizedMutation(projectId, principal, "edit_document", async (db, actor) => {
         const loaded = await this.load(db, projectId, true);
         const room = loaded!.room;
         const before = this.stamp(room);
         await this.reconcile(db, projectId, room, updates);
+        browserAdmission?.assertOpen();
         if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
         if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
         const changed = this.stamp(room) !== before;
