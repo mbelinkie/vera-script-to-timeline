@@ -1237,6 +1237,7 @@ function saveDocument() {
 }
 
 async function waitForDocumentSave() {
+  if (accountPanel.accountMode()) return liveHeadReady();
   while (project && !documentSaveFailure && !conflicted && !pendingExtras) {
     if (!documentSaving && !documentDirty && !pendingDocument) return true;
     await saveDocument();

@@ -594,7 +594,8 @@ export class ProjectCollaborationService {
     }
     const saved = await this.documents.readLiveBasis(db, projectId);
     if (saved.documentRevision !== basis.revision || saved.documentDigest !== basis.digest ||
-        room.documentRevision !== basis.revision || room.liveSequence !== basis.liveSequence ||
+        room.documentRevision !== basis.revision || room.ideasRevision !== saved.ideasRevision ||
+        room.liveSequence !== basis.liveSequence ||
         room.materializedSequence !== basis.liveSequence) {
       throw new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" });
     }

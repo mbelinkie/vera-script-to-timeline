@@ -203,6 +203,7 @@ export function createAccountAuthoringHandler(
       }
       if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
+      let authorizedRequest = request;
       if (request.method !== "GET" && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
@@ -213,8 +214,16 @@ export function createAccountAuthoringHandler(
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
         await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
-        if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname) &&
-            !body?.liveHead) return reply(409, { error: "live_head_required" });
+        if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
+          if (!body?.liveHead) return reply(409, { error: "live_head_required" });
+          // The committing transaction must use the lease that passed this
+          // gateway, even if the original JSON omitted or supplied its own.
+          const headers = new Headers(request.headers);
+          headers.delete("content-length");
+          authorizedRequest = new Request(request, {
+            headers, body: JSON.stringify({ ...body, writeSessionId }),
+          });
+        }
       }
       let cached = handlers.get(session.sessionId);
       if (!cached || cached.authorization !== session.authorization) {
@@ -224,7 +233,7 @@ export function createAccountAuthoringHandler(
           handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true) };
         handlers.set(session.sessionId, cached);
       }
-      return await cached.handler.handle(request);
+      return await cached.handler.handle(authorizedRequest);
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "account_provider_unavailable" });
