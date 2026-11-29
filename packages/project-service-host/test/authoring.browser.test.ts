@@ -6035,7 +6035,7 @@ describe("browser authoring over the local project service", () => {
         const commands: unknown[] = [];
         page.on("request", request => {
           if (new URL(request.url()).pathname === "/authoring/command" && request.method() === "POST") {
-            commands.push(request.postDataJSON().command);
+            commands.push((request.postDataJSON() as { command: unknown }).command);
           }
         });
         await page.goto(`${origin}/?project=${projectId}`);
