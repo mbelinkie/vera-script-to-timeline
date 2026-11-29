@@ -183,6 +183,7 @@ export interface PrimarySequenceRowProjectionV2 {
 }
 
 export interface PrimarySequenceProjectionV2 {
+  visualAudioMatches?: import("./authoring-v2-music-cues.js").VisualAudioMatchProjectionV2[];
   rows: PrimarySequenceRowProjectionV2[];
   diagnostics: AuthoringDiagnosticV2[];
 }
@@ -549,4 +550,5 @@ export {
   resolveTimedPlacementV2,
 } from "./authoring-v2-placement.js";
 
+export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
 export { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
