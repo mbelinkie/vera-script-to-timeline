@@ -6004,6 +6004,122 @@ describe("browser authoring over the local project service", () => {
       } finally { await page.close(); }
     }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#818 independently reaches touching music endpoints at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Touching music ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one two three four", "five six seven eight"]);
+        const first = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[0]);
+        const last = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[1]);
+        const hold = seeded.document.activeDraft.blocks.find(row => row.type === "visual_only");
+        if (first?.type !== "narration" || last?.type !== "narration" || hold?.type !== "visual_only") throw new Error("missing fixture rows");
+        delete hold.additionalVisuals;
+        hold.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+        seeded.document.activeDraft.blocks = [first, hold, last];
+        const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
+          kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
+            quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+        });
+        const shared = { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
+        const source = { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+          contentHash: `sha256:${createHash("sha256").update("generated touching music").digest("hex")}` };
+        const left = { id: randomUUID(), startRowId: first.id, endRowId: hold.id, source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: pin(first, 0, "before"), timelineOut: shared } };
+        const right = { id: randomUUID(), startRowId: hold.id, endRowId: last.id, source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: shared, timelineOut: pin(last, 3, "after") } };
+        seeded.document.rowAudioSpans = [left, right];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const commands: unknown[] = [];
+        page.on("request", request => {
+          if (new URL(request.url()).pathname === "/authoring/command" && request.method() === "POST") {
+            commands.push((request.postDataJSON() as { command: unknown }).command);
+          }
+        });
+        await page.goto(`${origin}/?project=${projectId}`);
+        const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const leftEnd = page.locator(`[data-music-cue="${left.id}"][data-music-endpoint="timelineOut"]`);
+        const rightStart = page.locator(`[data-music-cue="${right.id}"][data-music-endpoint="timelineIn"]`);
+        await leftEnd.waitFor({ state: "visible" });
+        await rightStart.waitFor({ state: "visible" });
+        const original = await load();
+        expect(original.document.rowAudioSpans).toEqual([left, right]);
+
+        const hitCenter = async (handle: Locator) => {
+          await handle.scrollIntoViewIfNeeded();
+          return handle.evaluate(node => {
+            const box = node.getBoundingClientRect();
+            const x = box.left + box.width / 2, y = box.top + box.height / 2;
+            return { x, y, hit: document.elementFromPoint(x, y)?.closest(".music-bracket") === node };
+          });
+        };
+        for (const [handle, name, key] of [[leftEnd, "Music cue 1 ends at the start of", "ArrowLeft"],
+          [rightStart, "Music cue 2 starts at the start of", "ArrowRight"]] as const) {
+          expect(await handle.getAttribute("aria-label")).toContain(name);
+          expect(await handle.getAttribute("aria-keyshortcuts")).toBe("ArrowLeft ArrowRight Home End Enter Escape");
+          expect(await handle.getAttribute("data-music-row")).toBe(hold.id);
+          expect(await handle.getAttribute("data-music-affinity")).toBe("start");
+          expect((await hitCenter(handle)).hit, name).toBe(true);
+          await handle.focus();
+          await handle.press(key);
+          expect(await handle.getAttribute("data-pending")).toBe("true");
+          await handle.press("Escape");
+          expect(await handle.getAttribute("data-music-affinity")).toBe("start");
+          expect(await load()).toEqual(original);
+        }
+        expect(commands).toEqual([]);
+
+        const holdCell = page.locator(`[data-row-id="${hold.id}"] .narration-cell`);
+        const firstEditor = page.locator(`[data-row-id="${first.id}"] [data-narration-editor]`);
+        const leftTarget = pin(first, 1, "after");
+        const rightTarget = { ...shared, edge: "end" as const };
+        const wordTarget = () => firstEditor.evaluate((node, offset) => {
+          const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          let remaining = offset, text = walker.nextNode();
+          while (text && remaining > (text.textContent?.length ?? 0)) {
+            remaining -= text.textContent?.length ?? 0; text = walker.nextNode();
+          }
+          if (!text) throw new Error("missing pointer target");
+          const range = node.ownerDocument.createRange();
+          range.setStart(text, remaining); range.collapse(true);
+          const box = range.getBoundingClientRect();
+          return { x: box.left, y: box.top + box.height / 2 };
+        }, first.tokens[1]!.endOffset);
+        const edgeTarget = () => holdCell.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          return { x: box.right - 24, y: box.top + 20 };
+        });
+        for (const [handle, cue, endpoint, point, target] of [
+          [leftEnd, left, "timelineOut", leftTarget, wordTarget],
+          [rightStart, right, "timelineIn", rightTarget, edgeTarget],
+        ] as const) {
+          const before = await load();
+          const count = commands.length;
+          const start = await hitCenter(handle);
+          expect(start.hit).toBe(true);
+          const end = await target();
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 10 });
+          expect(await handle.getAttribute("data-pending")).toBe("true");
+          expect(await load()).toEqual(before);
+          expect(commands).toHaveLength(count);
+          await page.mouse.up();
+          await expect.poll(async () => (await load()).document.rowAudioSpans).toEqual(
+            [left, right].map(span => span.id === cue.id ? { ...span, timing: { ...span.timing, [endpoint]: point } } : span));
+          expect(commands.slice(count)).toEqual([{ kind: "move_music_cue_endpoint", cueId: cue.id, endpoint,
+            point, expectedRevision: before.document.rowEditRevision ?? 0 }]);
+          expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Adjust music bracket"]);
+          await page.getByRole("button", { name: "Undo Adjust music bracket" }).click();
+          await expect.poll(async () => (await load()).document.rowAudioSpans).toEqual([left, right]);
+          await expect.poll(() => handle.getAttribute("data-music-affinity")).toBe("start");
+          expect(await page.locator("#undo").isDisabled()).toBe(true);
+        }
+      } finally { await page.close(); }
+    }, 90_000);
+
   it("adjusts Folded Letter brackets by keyboard and pointer; whole OC crosses in one Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
