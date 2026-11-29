@@ -244,6 +244,33 @@ export type StandaloneVisualPayloadV2 = {
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
 };
+export type VisualOnlyTimingV2 = {
+  [k: string]: unknown;
+} & {
+  kind: "visual_only";
+  durationOverrideMs?: number;
+  /**
+   * Exact hold in seconds, retained independently of the source range when replacing a wordless clip.
+   */
+  placementDuration?: {
+    numerator: number;
+    denominator: number;
+  };
+  /**
+   * The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.
+   */
+  systemPreservedDefaultHold?: true;
+  /**
+   * Explicit opt-in to match this untimed visual's duration to one saved music cue. The fixed hold remains the fallback if the match is cleared.
+   */
+  matchAudioDuration?: {
+    cueId: string;
+  };
+  selectedSourceRange?: {
+    startFrame: number;
+    durationFrames: number;
+  };
+};
 export type VisualOnlyAdditionalV2 = {
   [k: string]: unknown;
 } & {
@@ -474,6 +501,7 @@ export type TimelineEventV2 = {
     | "still_credit"
     | "source_audio"
     | "music"
+    | "row_audio"
     | "placeholder"
     | "script_marker";
   trackId: string;
@@ -485,6 +513,9 @@ export type TimelineEventV2 = {
     | "narration"
     | "source_audio"
     | "music"
+    | "ambience"
+    | "effects"
+    | "dialogue"
     | "placeholder"
     | "marker"
     | "subtitle";
@@ -794,6 +825,10 @@ export interface ScriptDocumentV2 {
    * Optional persisted organization of adjacent ordinary saved rows. Members reference canonical Stash identities, never copied row payloads or nested groups.
    */
   stashGroups?: StashRowGroupV2[];
+  /**
+   * Ordered compact, frozen Research occurrences. Each has one section and optionally one canonical Stash note owner. Never build-eligible.
+   */
+  stashResearchItems?: (StashResearchQuoteV2 | StashResearchStillV2)[];
   /**
    * Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors.
    */
@@ -1192,24 +1227,6 @@ export interface StashChecklistV2 {
 export interface AttachedFootageV2 {
   clip: VisualOnlyBlockV2;
 }
-export interface VisualOnlyTimingV2 {
-  kind: "visual_only";
-  durationOverrideMs?: number;
-  /**
-   * The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.
-   */
-  systemPreservedDefaultHold?: true;
-  /**
-   * Explicit opt-in to match this untimed visual's duration to one saved music cue. The fixed hold remains the fallback if the match is cleared.
-   */
-  matchAudioDuration?: {
-    cueId: string;
-  };
-  selectedSourceRange?: {
-    startFrame: number;
-    durationFrames: number;
-  };
-}
 export interface UnattachedVisualV2 {
   /**
    * The content slot ID the visual had while it was attached, kept so reattachment and occurrence bindings can reuse it.
@@ -1334,6 +1351,64 @@ export interface StashRowGroupV2 {
   createdBy?: string;
   createdAt?: string;
 }
+export interface StashResearchQuoteV2 {
+  id: string;
+  sectionId: null | string;
+  noteRowId: null | string;
+  kind: "quote";
+  quote: StashResearchQuoteSnapshotV2;
+  background: null | {
+    kind: "still_image";
+    picture: ResearchQuotePictureV21;
+    displayName?: string;
+  };
+}
+export interface StashResearchQuoteSnapshotV2 {
+  researchQuoteId: string;
+  researchProjectId: string;
+  researchSourceId: string;
+  researchQuoteVersion: number;
+  displayText: string;
+  speakerName: string;
+  speakerTitle: string;
+  citationText: string;
+  /**
+   * The per-use citationText and italicSpan were edited locally and survive a refresh from Research.
+   */
+  citationOverridden?: true;
+  italicSpan: null | {
+    start: number;
+    end: number;
+  };
+  templateRevision: string;
+  spokenText: string;
+}
+export interface ResearchQuotePictureV21 {
+  researchProjectId: string;
+  ownerKind: "web_capture" | "source" | "quote";
+  ownerId: string;
+  revisionId: string;
+  original: ResearchStillAssetV2;
+}
+export interface StashResearchStillV2 {
+  id: string;
+  sectionId: null | string;
+  noteRowId: null | string;
+  kind: "still";
+  still: ResearchStillSnapshotV21;
+}
+export interface ResearchStillSnapshotV21 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
+}
 export interface RowTransitionIntentV2 {
   id: string;
   /**
@@ -1355,6 +1430,7 @@ export interface RowAudioSpanIntentV2 {
   startRowId: string;
   endRowId: string;
   source: RowAudioSourceV2;
+  role?: "music" | "ambience" | "effects" | "dialogue";
   /**
    * Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
    */
@@ -1370,10 +1446,25 @@ export interface RowAudioSpanIntentV2 {
   review?: RowAudioReviewV2;
 }
 export interface RowAudioSourceV2 {
+  researchSelection?: ResearchMusicSelectionV2;
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
   contentHash: string;
+}
+/**
+ * Exact saved Research item and kept original used to prepare a zero-based selection WAV.
+ */
+export interface ResearchMusicSelectionV2 {
+  researchProjectId: string;
+  sourceId: string;
+  sourceVersion: number;
+  itemId: string;
+  itemVersion: number;
+  title: string;
+  startMs: number;
+  endMs: number;
+  playbackHash: string;
 }
 /**
  * Exactly three fixed points at normal playback speed. Omit the point to derive. Source points are frame boundaries on the build's timeline rate.
@@ -1590,6 +1681,9 @@ export interface TrackRolesV2 {
    * Dedicated A5 audio track, present only for a resolved music bed.
    */
   musicTrackId?: string;
+  ambienceTrackId?: string;
+  effectsTrackId?: string;
+  dialogueTrackId?: string;
   markerTrackId: string;
 }
 export interface NarrationTokenTimingMapV2 {
@@ -2256,6 +2350,7 @@ export interface EventResultV2 {
     | "still_credit"
     | "source_audio"
     | "music"
+    | "row_audio"
     | "placeholder"
     | "script_marker";
   disposition: "placed" | "placeholder" | "manual_completion" | "blocked";

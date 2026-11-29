@@ -4,6 +4,7 @@ import { ProjectDocumentError } from "@vera/project-documents";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 
+import { CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "./browser-socket.js";
 import { awarenessClientIds, decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import { CollaborationError, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
 
@@ -13,7 +14,7 @@ export interface ConnectionTransport {
   close(code: number, reason: string): void;
 }
 
-export const CLOSE_ACCESS_REMOVED = 4403;
+export { CLOSE_ACCESS_REMOVED } from "./browser-socket.js";
 export const CLOSE_SERVER_STOPPING = 1001;
 
 export interface PresenceEntry { actorId: string; canEdit: boolean; states: unknown[] }
@@ -43,6 +44,7 @@ export class CollaborationConnection {
     public canEdit: boolean,
     public writeSessionId: string | undefined,
     private readonly transport: ConnectionTransport,
+    private readonly browserAuthority?: () => Promise<void>,
   ) {}
 
   send(message: Message): void {
@@ -66,6 +68,7 @@ export class CollaborationConnection {
     if (!this.open) return;
     const message = decodeMessage(bytes);
     if (!message) return;
+    if ((message.type !== "clientUpdate" || !this.canEdit) && !await this.checkBrowserAuthority()) return;
     if (message.type === "stateVector") {
       this.send({ type: "update", update: await this.hub.service.encodeState(this.projectId, message.stateVector) });
     } else if (message.type === "awareness") {
@@ -79,7 +82,15 @@ export class CollaborationConnection {
     for (let attempt = 0; ; attempt += 1) {
       try {
         if (!this.canEdit || this.writeSessionId === undefined) throw new ProjectAuthError("action_not_allowed", 403);
-        const status = await this.hub.service.applyUpdate(this.projectId, this.principal, this.writeSessionId, update, this);
+        const status = await this.hub.service.applyUpdate(this.projectId, this.principal, this.writeSessionId, update,
+          this, this.browserAuthority ? {
+            verify: async () => {
+              if (!await this.checkBrowserAuthority()) throw new ProjectAuthError("authentication_required", 401);
+            },
+            assertOpen: () => {
+              if (!this.open) throw new ProjectAuthError("authentication_required", 401);
+            },
+          } : undefined);
         this.ackedSeq = Math.max(this.ackedSeq, seq);
         this.sendStatus(status);
         return;
@@ -87,7 +98,7 @@ export class CollaborationConnection {
         // Their role may have changed since this session opened: recheck
         // against current membership, and try once more if they may still edit.
         const access = error instanceof ProjectAuthError ? await this.hub.recheck(this) : "view";
-        if (attempt === 0 && error instanceof ProjectAuthError && access === "edit") continue;
+        if (!this.browserAuthority && attempt === 0 && error instanceof ProjectAuthError && access === "edit") continue;
         const code = error instanceof ProjectAuthError || error instanceof CollaborationError ||
           error instanceof ProjectDocumentError ? error.code : "service_unavailable";
         this.send({ type: "refused", body: { code, seq } });
@@ -96,6 +107,28 @@ export class CollaborationConnection {
       }
     }
   }
+
+  /** Browser sockets never acquire a replacement lease in place. */
+  async checkBrowserAuthority(): Promise<boolean> {
+    if (!this.open) return false;
+    if (!this.browserAuthority) return true;
+    try {
+      await this.browserAuthority();
+    } catch (error) {
+      if (error instanceof ProjectAuthError && error.status === 401) {
+        this.close(CLOSE_ACCOUNT_SESSION_ENDED, "account_session_ended");
+      } else if (error instanceof ProjectAuthError && error.code === "version_conflict") {
+        this.close(CLOSE_MEMBERSHIP_CHANGED, "membership_changed");
+      } else if (error instanceof ProjectAuthError && error.status === 403) {
+        this.close(CLOSE_ACCESS_REMOVED, "access_removed");
+      } else {
+        this.close(1011, "unavailable");
+      }
+    }
+    return this.open;
+  }
+
+  get hasBrowserAuthority(): boolean { return this.browserAuthority !== undefined; }
 
   close(code: number, reason: string): void {
     if (!this.open) return;
@@ -136,11 +169,16 @@ export class CollaborationHub {
   }
 
   /** Authorizes, joins and greets one connection. Throws ProjectAuthError if the person may not view. */
-  async connect(projectId: string, principal: PrincipalRef, transport: ConnectionTransport): Promise<CollaborationConnection> {
+  async connect(
+    projectId: string, principal: PrincipalRef, transport: ConnectionTransport,
+    browserAuthority?: () => Promise<void>,
+  ): Promise<CollaborationConnection> {
     const session = await this.service.open(projectId, principal);
     const id = session.status.projectId;
     const connection = new CollaborationConnection(this, id, principal, session.actorId,
-      session.canEdit, session.writeSessionId, transport);
+      session.canEdit, session.writeSessionId, transport, browserAuthority);
+    // Check again after creating the lease, before greeting the browser.
+    if (browserAuthority && !await connection.checkBrowserAuthority()) return connection;
     let project = this.projects.get(id);
     if (!project) {
       const awareness = new awarenessProtocol.Awareness(new Y.Doc());
@@ -234,6 +272,10 @@ export class CollaborationHub {
    */
   async recheck(connection: CollaborationConnection): Promise<"edit" | "view" | "gone"> {
     if (!connection.open) return "gone";
+    if (connection.hasBrowserAuthority) {
+      if (!await connection.checkBrowserAuthority()) return "gone";
+      return connection.canEdit ? "edit" : "view";
+    }
     const project = this.projects.get(connection.projectId);
     const was = connection.canEdit;
     try {

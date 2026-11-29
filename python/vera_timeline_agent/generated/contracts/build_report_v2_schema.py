@@ -176,6 +176,7 @@ class EventResultV2(TypedDict):
         "still_credit",
         "source_audio",
         "music",
+        "row_audio",
         "placeholder",
         "script_marker",
     ]

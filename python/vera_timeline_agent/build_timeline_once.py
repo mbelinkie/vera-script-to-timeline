@@ -629,7 +629,7 @@ def package_compiled(
         music_sources = {
             event["eventId"]: event["provenance"]["sourceId"]
             for event in manifest["events"]
-            if event["kind"] == "music"
+            if event["kind"] in {"music", "row_audio"}
         }
         spans = compiled.music_resolution.dependencies["musicBindings"]
         for span in spans:

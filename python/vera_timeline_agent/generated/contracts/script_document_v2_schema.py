@@ -202,6 +202,11 @@ class QuoteBoxV2(TypedDict):
     backgroundPayloadId: EntityId
 
 
+class PlacementDuration(TypedDict):
+    numerator: PositiveSafeInteger
+    denominator: PositiveSafeInteger
+
+
 class MatchAudioDuration(TypedDict):
     cueId: EntityId
 
@@ -209,6 +214,7 @@ class MatchAudioDuration(TypedDict):
 class VisualOnlyTimingV2(TypedDict):
     kind: Literal["visual_only"]
     durationOverrideMs: NotRequired[PositiveSafeInteger]
+    placementDuration: NotRequired[PlacementDuration]
     systemPreservedDefaultHold: NotRequired[Literal[True]]
     matchAudioDuration: NotRequired[MatchAudioDuration]
     selectedSourceRange: NotRequired[SelectedSourceRange]
@@ -282,7 +288,20 @@ class RowTransitionIntentV2(TypedDict):
     state: Literal["active", "needs_review"]
 
 
+class ResearchMusicSelectionV2(TypedDict):
+    researchProjectId: EntityId
+    sourceId: EntityId
+    sourceVersion: PositiveSafeInteger
+    itemId: EntityId
+    itemVersion: PositiveSafeInteger
+    title: str
+    startMs: int
+    endMs: int
+    playbackHash: ContentHash
+
+
 class RowAudioSourceV2(TypedDict):
+    researchSelection: NotRequired[ResearchMusicSelectionV2]
     mediaReferenceId: EntityId
     artifactId: EntityId
     artifactVersion: PositiveSafeInteger
@@ -295,6 +314,9 @@ class RowAudioReviewV2(TypedDict):
     alert: Literal[
         "Music now ends with this row. Review", "Music shortened by this move"
     ]
+
+
+type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
 
 
 class Settings(TypedDict):
@@ -400,6 +422,21 @@ class ResearchFrameBindingV2(TypedDict):
     mediaReferenceId: EntityId
     loggedStartFrame: NonNegativeSafeInteger
     loggedEndFrame: PositiveSafeInteger
+
+
+class StashResearchQuoteSnapshotV2(TypedDict):
+    researchQuoteId: EntityId
+    researchProjectId: EntityId
+    researchSourceId: EntityId
+    researchQuoteVersion: PositiveSafeInteger
+    displayText: str
+    speakerName: str
+    speakerTitle: str
+    citationText: str
+    citationOverridden: NotRequired[Literal[True]]
+    italicSpan: ItalicSpan | None
+    templateRevision: str
+    spokenText: str
 
 
 class PresenterStillReference(TypedDict):
@@ -629,6 +666,35 @@ class ResearchQuotePictureV2(TypedDict):
     original: ResearchStillAssetV2
 
 
+class StashResearchQuoteBackgroundV21(TypedDict):
+    kind: Literal["still_image"]
+    picture: ResearchQuotePictureV2
+    displayName: NotRequired[str]
+
+
+type StashResearchQuoteBackgroundV2 = StashResearchQuoteBackgroundV21 | None
+
+
+class StashResearchQuoteV2(TypedDict):
+    id: EntityId
+    sectionId: EntityId | None
+    noteRowId: EntityId | None
+    kind: Literal["quote"]
+    quote: StashResearchQuoteSnapshotV2
+    background: StashResearchQuoteBackgroundV2
+
+
+class StashResearchStillV2(TypedDict):
+    id: EntityId
+    sectionId: EntityId | None
+    noteRowId: EntityId | None
+    kind: Literal["still"]
+    still: ResearchStillSnapshotV2
+
+
+type StashResearchItemV2 = StashResearchQuoteV2 | StashResearchStillV2
+
+
 class ScriptSettings(TypedDict):
     presenterStillOverride: NotRequired[PresenterStillReference]
 
@@ -733,6 +799,7 @@ class RowAudioSpanIntentV2(TypedDict):
     startRowId: EntityId
     endRowId: EntityId
     source: RowAudioSourceV2
+    role: NotRequired[RowAudioRoleV2]
     settings: Settings
     timing: NotRequired[MusicCueTimingV2]
     review: NotRequired[RowAudioReviewV2]
@@ -806,6 +873,7 @@ class ScriptDocumentV2(TypedDict):
     stashSections: NotRequired[list[StashSectionV2]]
     stashOutline: NotRequired[list[StashOutlineEntryV2]]
     stashGroups: NotRequired[list[StashRowGroupV2]]
+    stashResearchItems: NotRequired[list[StashResearchItemV2]]
     rowTransitions: NotRequired[list[RowTransitionIntentV2]]
     rowAudioSpans: NotRequired[list[RowAudioSpanIntentV2]]
     rowReferences: NotRequired[list[OpaqueRowReferenceV2]]

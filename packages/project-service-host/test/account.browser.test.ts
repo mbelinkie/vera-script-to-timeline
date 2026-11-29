@@ -53,25 +53,40 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     expect(await editor.getByRole("button", { name: "Manage access", exact: true }).count()).toBe(0);
     const text = editor.locator('[data-narration-editor]').first();
     const original = await text.innerText();
-    // Hold a real outgoing command while the Producer changes current authority.
-    let release!: () => void;
-    let arrived!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const commandArrived = new Promise<void>((resolve) => { arrived = resolve; });
-    await editor.route("**/authoring/command", async (route) => { arrived(); await held; await route.continue(); });
-    await text.fill(original + " REFUSED SYNTHETIC TEXT");
-    await commandArrived;
     const memberPath = `/authoring/projects/${h.projectId}/members/${h.actors.editor!.principalId}`;
     const change = async (role: string | null) => {
       const response = await h.request(memberPath, "owner", { method: "PATCH",
         headers: { "content-type": "application/json" }, body: JSON.stringify({ role }) });
       expect(response.status).toBe(200);
     };
-    await change("viewer");
+    const holdLiveWrite = async (suffix: string, roles: Array<"viewer" | "editor">) => {
+      await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+      const sessions = h.mode.sessions!;
+      const originalLookup = sessions.session.bind(sessions);
+      let release!: () => void;
+      let arrived!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const frame = new Promise<void>((resolve) => { arrived = resolve; });
+      sessions.session = async (request) => {
+        if (new URL(request.url).pathname === `/authoring/projects/${h.projectId}/collaboration` &&
+            request.headers.get("cookie") === h.cookies.editor) {
+          arrived();
+          await held;
+        }
+        return await originalLookup(request);
+      };
+      try {
+        await text.fill(original + suffix);
+        await frame;
+        for (const role of roles) {
+          await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+        }
+      } finally { sessions.session = originalLookup; release(); }
+    };
+    await holdLiveWrite(" REFUSED SYNTHETIC TEXT", ["viewer"]);
     await visible(editor, "#account-notice");
-    release();
     await expect.poll(async () => await editor.locator('[contenteditable="true"]').count()).toBe(0);
-    expect(await text.innerText()).toContain("REFUSED SYNTHETIC TEXT");
+    expect(await editor.locator("#script-rows").innerText()).toContain("REFUSED SYNTHETIC TEXT");
     await change("editor");
     // Promotion must not remove the explicit-discard barrier.
     await expect.poll(async () => await editor.locator("#account-panel").innerText()).toContain("Editor");
@@ -81,23 +96,8 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     await visible(editor, '[data-narration-editor]');
     expect(await editor.locator("#script-rows").innerText()).not.toContain("REFUSED SYNTHETIC TEXT");
     expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("REFUSED SYNTHETIC TEXT");
-    // Hide both role changes from the polling UI and hold an actual document PUT.
-    let releasePoll!: () => void;
-    const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
-    await editor.route("**/access", async (route) => { await pollGate; await route.continue(); });
-    let releasePut!: () => void, putArrived!: () => void;
-    const putGate = new Promise<void>((resolve) => { releasePut = resolve; });
-    const putting = new Promise<void>((resolve) => { putArrived = resolve; });
-    await editor.route("**/document", async (route) => {
-      if (route.request().method() === "PUT") { putArrived(); await putGate; }
-      await route.continue();
-    });
-    const pendingEditor = editor.locator('[data-narration-editor]').first();
-    await pendingEditor.fill((await pendingEditor.innerText()) + " OLD LEASE TEXT");
-    await putting;
-    await change("viewer"); await change("editor");
-    const refused = editor.waitForResponse((response) => response.request().method() === "PUT" && response.status() === 403);
-    releasePut(); await refused; releasePoll();
+    // Complete both role changes while the socket write waits for authority.
+    await holdLiveWrite(" OLD LEASE TEXT", ["viewer", "editor"]);
     await visible(editor, "#account-notice");
     expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
     await editor.getByRole("button", { name: "Discard unsaved edits" }).click();

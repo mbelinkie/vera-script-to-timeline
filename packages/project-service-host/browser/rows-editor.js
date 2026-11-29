@@ -115,36 +115,53 @@ function transitionClipRow(row) {
 // command runs, after preceding narration edits have been applied.
 const transitionCommands = new WeakMap();
 
+// Keep the insertion gaps section-local. Only the incoming row's gap owns
+// the picture boundary, including across any number of empty headings.
 function decorateTransition(state, divider, gap, blocks) {
-  if (!gap.afterRowId || !gap.beforeRowId) return;
-  const index = blocks.findIndex((block) => block.id === gap.afterRowId);
-  const from = blocks[index];
-  const to = blocks[index + 1];
-  if (!isRow(from) || !isRow(to) || to.id !== gap.beforeRowId) return;
+  if (!gap.beforeRowId) return;
+  const rows = blocks.filter(isRow);
+  const index = rows.findIndex((row) => row.id === gap.beforeRowId);
+  const to = rows[index];
+  if (!to) return;
+  const firstPicture = rows.find((row) => row.type === "visual_only" ||
+    row.type === "narration" && row.state === "active");
+  const opening = firstPicture?.id === to.id;
+  const from = opening ? undefined : rows[index - 1];
+  if (!opening && !from) return;
   const intents = state.scriptDocument.rowTransitions ?? [];
-  const pair = (intent) => intent.fromRowId === from.id && intent.toRowId === to.id;
+  const pair = (intent) => intent.fromRowId === from?.id && intent.toRowId === to.id;
   const saved = intents.find((intent) => pair(intent) && intent.state === "active");
-  const occupied = intents.some((intent) => pair(intent) || intent.state === "active" &&
+  // Mirror rowTransitionConflictsV2: the opening and next dissolve may
+  // coexist; their actual overlap is checked by the compiler.
+  const occupied = intents.some((intent) => pair(intent) || from &&
+    intent.fromRowId !== undefined && intent.state === "active" &&
     [intent.fromRowId, intent.toRowId].some((id) => id === from.id || id === to.id));
-  if (!saved && (occupied || !transitionClipRow(from) || !transitionClipRow(to))) return;
+  if (!saved && (occupied || !transitionClipRow(to) || from && !transitionClipRow(from))) return;
   divider.classList.add("row-divider--transition");
-  const context = `between “${rowLabel(from)}” and “${rowLabel(to)}”`;
+  if (!gap.afterRowId || !gap.beforeRowId) divider.classList.add("row-divider--transition-no-options");
+  const context = opening ? `from black before “${rowLabel(to)}”` :
+    `between “${rowLabel(from)}” and “${rowLabel(to)}”`;
   const control = button(state.root.ownerDocument, "row-divider__transition",
     saved ? `Remove transition ${context}` : `Add transition ${context}`,
-    saved ? "Remove" : "Add transition");
+    saved ? "Remove" : opening ? "Add transition · from black" : "Add transition");
+  const qualification = opening
+    ? "Opening fade requires a verified reused 24 fps clip with at least 24 frames of source handle and picture duration. Build refuses unsupported fades."
+    : "Build checks source handles; insufficient handles produce a cut with a warning.";
+  if (opening) control.title = qualification;
   control.dataset.rowTransition = saved ? "remove" : "add";
   transitionCommands.set(control, {
     kind: saved ? "remove_row_transition" : "add_row_transition",
     ...(saved ? { transitionId: saved.id } : {}),
-    fromRowId: from.id, toRowId: to.id,
-    expectedFromVersion: from.version, expectedToVersion: to.version,
+    ...(from ? { fromRowId: from.id, expectedFromVersion: from.version } : {}),
+    toRowId: to.id, expectedToVersion: to.version,
   });
   if (saved) {
     const chip = state.root.ownerDocument.createElement("span");
     chip.className = "row-divider__transition-chip";
     chip.dataset.rowTransitionId = saved.id;
+    if (opening) chip.title = qualification;
     const caption = state.root.ownerDocument.createElement("span");
-    caption.textContent = saved.effect;
+    caption.textContent = opening ? "Cross Dissolve · from black" : saved.effect;
     chip.append(caption, control);
     divider.append(chip);
   } else {
@@ -371,19 +388,19 @@ function makeRowActions(state, rowElement) {
     if (intent.state !== "needs_review" || (intent.fromRowId !== rowId && intent.toRowId !== rowId)) continue;
     const from = index.get(intent.fromRowId)?.row;
     const to = index.get(intent.toRowId)?.row;
-    if (!from || !to) continue;
+    if (!to || intent.fromRowId !== undefined && !from) continue;
     trigger.classList.add("row-actions__trigger--review");
     trigger.textContent = "Review ⋯";
     trigger.setAttribute("aria-label", `Row actions for “${label}” — transition needs review`);
-    const counterpart = rowId === from.id ? to : from;
-    const actionLabel = `Remove reviewed transition with “${rowLabel(counterpart)}”`;
+    const counterpart = rowId === from?.id ? to : from;
+    const actionLabel = from ? `Remove reviewed transition with “${rowLabel(counterpart)}”` : "Remove reviewed transition from black";
     const remove = button(state.root.ownerDocument, "", actionLabel);
     remove.dataset.rowTransition = "remove";
     remove.setAttribute("role", "menuitem");
     transitionCommands.set(remove, {
       kind: "remove_row_transition", transitionId: intent.id,
-      fromRowId: from.id, toRowId: to.id,
-      expectedFromVersion: from.version, expectedToVersion: to.version,
+      ...(from ? { fromRowId: from.id, expectedFromVersion: from.version } : {}),
+      toRowId: to.id, expectedToVersion: to.version,
     });
     menu.append(remove);
   }
@@ -723,7 +740,7 @@ function handleClick(state, event) {
       // The model still checks the exact pair, eligibility, and named intent.
       // Missing rows are refused rather than retargeted to new neighbors.
       return { ...captured,
-        expectedFromVersion: from?.version ?? captured.expectedFromVersion,
+        ...(captured.fromRowId === undefined ? {} : { expectedFromVersion: from?.version ?? captured.expectedFromVersion }),
         expectedToVersion: to?.version ?? captured.expectedToVersion };
     }, adding ? "Add transition" : "Remove transition");
     return;

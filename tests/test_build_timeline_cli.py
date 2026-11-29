@@ -30,10 +30,13 @@ from vera_timeline_agent.build_timeline_once import (
     compile_prepared,
     deliver_compiled,
     exclusive_resolve_build,
+    package_compiled,
     select_prepared_inputs,
 )
 from vera_timeline_agent.music_input import music_event_id
+from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
+from vera_timeline_agent.v2_package import _compiler_hash, verify_v2_package
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 
@@ -220,6 +223,167 @@ def test_real_node_compiler_sees_same_frozen_music_as_media_needs(
             warning["code"] == "MUSIC_SOURCE_SHORTER"
             for warning in report["diagnostics"]
         )
+
+
+def test_real_node_compiler_freezes_effects_on_a7(tmp_path: Path) -> None:
+    options = _inputs(tmp_path / "inputs", "narrated-image-still-holds")
+    _add_music(options)
+    doc = json.loads(options.script.read_bytes())
+    row = doc["activeDraft"]["blocks"][0]
+    word = row["tokens"][0]
+    span = doc["rowAudioSpans"][0]
+    span["role"] = "effects"
+    span["timing"] = {
+        "sourceInFrame": 2,
+        "sourceOutFrame": 8,
+        "timelineIn": {
+            "kind": "word",
+            "anchor": {
+                "blockId": row["id"],
+                "tokenId": word["id"],
+                "quotedWord": word["value"],
+                "anchorVersion": row["version"],
+                "affinity": "before",
+            },
+        },
+    }
+    options.script.write_text(json.dumps(doc))
+    result = compile_prepared(options)
+    manifest = json.loads(result.manifest.read_bytes())
+    report = json.loads(result.report.read_bytes())
+    assert report["status"] == "ready"
+    (effect,) = [event for event in manifest["events"] if event["kind"] == "row_audio"]
+    assert effect["trackId"] == "effects-a7"
+    assert effect["recordRange"] == {"startFrame": 0, "endFrame": 6}
+    assert effect["sourceRange"] == {"startFrame": 2, "endFrame": 8}
+
+
+@pytest.mark.slow
+def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
+    tmp_path: Path,
+) -> None:
+    options = _inputs(tmp_path / "inputs", "narrated-image-still-holds")
+    wav = _add_music(options)
+    inputs = options.inputs
+    assert inputs is not None
+    deps_path = inputs / "compiler-dependencies.json"
+    paths_path = inputs / "media-paths.json"
+    doc = json.loads(options.script.read_bytes())
+    deps = json.loads(deps_path.read_bytes())
+    paths = json.loads(paths_path.read_bytes())
+    row = doc["activeDraft"]["blocks"][0]
+    row["overlayEvents"] = []
+    payload = row["primaryVisualSequence"]["slots"][0]["payload"]
+    payload.update(
+        pictureKind="intentional_placeholder",
+        source={"kind": "intentional_placeholder", "text": "Synthetic Effects"},
+    )
+    deps["occurrenceResolutions"] = []
+    deps["preparedMedia"] = []
+    # Use the ordinary frozen narration map and a locally generated PCM asset.
+    timing = deps["narrationTimingMaps"][0]
+    narration = tmp_path / "narration.wav"
+    with wave.open(str(narration), "wb") as writer:
+        writer.setparams((1, 3, 48000, 0, "NONE", "not compressed"))
+        writer.writeframes(b"\0" * 3 * timing["audio"]["durationSamples"])
+    timing["audioHash"] = timing["audio"]["audioHash"] = (
+        "sha256:" + hashlib.sha256(narration.read_bytes()).hexdigest()
+    )
+    paths[f"source:{timing['narrationAssetId']}"] = str(narration)
+    music = doc["rowAudioSpans"][0]
+    effect = {
+        **music,
+        "id": "00000000-0000-4000-8000-00000000ffef",
+        "role": "effects",
+        "settings": {"gainDb": -12},
+        "timing": {
+            "sourceInFrame": 2,
+            "sourceOutFrame": 8,
+            "timelineIn": {
+                "kind": "word",
+                "anchor": {
+                    "blockId": row["id"],
+                    "tokenId": row["tokens"][0]["id"],
+                    "quotedWord": row["tokens"][0]["value"],
+                    "anchorVersion": row["version"],
+                    "affinity": "before",
+                },
+            },
+        },
+    }
+    doc["rowAudioSpans"].append(effect)
+    event_id = music_event_id(doc["id"], effect["id"], effect["source"]["artifactId"])
+    key = f"event:{event_id}"
+    paths[key] = str(wav)
+    doc.pop("liveContentHash")
+    doc["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(doc)
+    options.script.write_text(json.dumps(doc))
+    deps_path.write_text(json.dumps(deps))
+    paths_path.write_text(json.dumps(paths))
+    original = tuple(p.read_bytes() for p in (options.script, deps_path, paths_path))
+
+    def prepare() -> Path:
+        return prepare_project(
+            options.script,
+            inputs,
+            tmp_path,
+            acquire=lambda _: pytest.fail("unexpected acquisition"),
+            narration=lambda *_: None,
+        )
+
+    handoff = prepare()
+    assert prepare() == handoff
+    assert (
+        tuple(p.read_bytes() for p in (options.script, deps_path, paths_path))
+        == original
+    )
+    frozen = json.loads((handoff / "compiler-dependencies.json").read_bytes())
+    assert frozen["roles"]["musicTrackId"] == "music-a5"
+    assert frozen["roles"]["effectsTrackId"] == "effects-a7"
+    assert [binding["source"] for binding in frozen["musicBindings"]] == [
+        music["source"],
+        effect["source"],
+    ]
+    assert all(
+        binding["durationSamples"] == 48000 for binding in frozen["musicBindings"]
+    )
+    assert json.loads((handoff / "media-paths.json").read_bytes())[key] == str(wav)
+    compiled = compile_prepared(
+        BuildOptions(handoff / "script.json", tmp_path / "build", handoff)
+    )
+    package, _, _ = package_compiled(compiled, timings=StageTimings())
+    verify_v2_package(package.root)
+    events = {event["kind"]: event for event in package.manifest["events"]}
+    assert events["music"]["trackId"] == "music-a5"
+    assert (
+        events["music"]["sourceRange"]
+        == events["music"]["recordRange"]
+        == {
+            "startFrame": 0,
+            "endFrame": 24,
+        }
+    )
+    placed = events["row_audio"]
+    assert placed["trackId"] == "effects-a7"
+    assert placed["trackRole"] == "effects"
+    assert placed["sourceRange"] == {"startFrame": 2, "endFrame": 8}
+    assert placed["recordRange"] == {"startFrame": 0, "endFrame": 6}
+    assert placed["music"]["audioHash"] == effect["source"]["contentHash"]
+    assert placed["music"]["gainDb"] == -12
+    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 1
+    assert placed["eventId"] != events["music"]["eventId"]
+    source_id = placed["provenance"]["sourceId"]
+    verified = next(s for s in package.view["sources"] if s["id"] == source_id)
+    assert (package.root / verified["path"]).read_bytes() == wav.read_bytes()
+    # A previously frozen binding is not allowed to silently change provenance.
+    frozen["musicBindings"][1]["source"]["artifactVersion"] += 1
+    deps_path.write_text(json.dumps(frozen))
+    with pytest.raises(BuildJobError, match="source identity mismatch"):
+        prepare()
+    deps_path.write_bytes(original[1])
+    wav.write_bytes(wav.read_bytes() + b"changed")
+    with pytest.raises(BuildJobError, match="hash mismatch"):
+        prepare()
 
 
 def test_compiles_prepared_input_offline_without_provider_or_resolve(

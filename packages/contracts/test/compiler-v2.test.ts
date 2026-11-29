@@ -605,7 +605,7 @@ describe("#100 verified A5 music compilation", () => {
     const source = span.source;
     delete doc.rowAudioSpans;
     const command = { kind: "create_row_audio_span", cueId: id(244), rowId: row.id, expectedRowVersion: row.version, source } as const;
-    const added = applyRowEditV2(doc, 0, command, undefined, [source]);
+    const added = applyRowEditV2(doc, 0, command, undefined, undefined, [source]);
     expect(added.ok).toBe(true);
     expect(added.document.activeDraft).toEqual(doc.activeDraft);
     expect(added.document.rowAudioSpans).toEqual([{ id: command.cueId, startRowId: row.id, endRowId: row.id, source, settings: { gainDb: -12 } }]);
@@ -641,7 +641,7 @@ describe("#100 verified A5 music compilation", () => {
       expect(session.undoDepth).toBe(0);
     }
     expect(session.apply(command, 1).ok).toBe(false);
-    expect(applyRowEditV2(original, 0, command, undefined, [source]).ok).toBe(false);
+    expect(applyRowEditV2(original, 0, command, undefined, undefined, [source]).ok).toBe(false);
     expect(original.rowAudioSpans).toHaveLength(1);
   });
 
@@ -709,9 +709,16 @@ describe("#100 verified A5 music compilation", () => {
     }
   });
 
-  it("preserves the deleted word pin and blocks it even when the same word survives", () => {
+  it.each(["music", "effects"] as const)("preserves the deleted %s word pin and blocks it even when the same word survives", (role) => {
     const { doc, deps, row, span, timing } = wordMusicFixture();
     span.timing = timing;
+    if (role === "effects") {
+      span.role = role;
+      span.endRowId = row.id;
+      span.timing = { sourceInFrame: 12, sourceOutFrame: 18, timelineIn: timing.timelineIn };
+      deps.tracks.push({ id: "effects-a7", kind: "audio", index: 7, name: "A7 Effects" });
+      deps.roles.effectsTrackId = "effects-a7";
+    }
     const fifth = row.tokens[4]!;
     const repeated = row.tokens[5]!;
     const edit = applyRowEditV2(doc, 0, {
@@ -741,7 +748,7 @@ describe("#100 verified A5 music compilation", () => {
     const diagnostic = report.diagnostics.find((item) => item.code === "MUSIC_SPAN_INVALID");
     expect(diagnostic?.severity).toBe("blocking");
     expect(diagnostic?.message).toContain("no longer current");
-    expect(manifest.events.some((event) => event.kind === "music")).toBe(false);
+    expect(manifest.events.some((event) => event.kind === "music" || event.kind === "row_audio")).toBe(false);
     expect(report.status).toBe("blocked");
   });
 
@@ -771,6 +778,89 @@ describe("#100 verified A5 music compilation", () => {
     expect(invalidPin.ok).toBe(false);
     expect(invalidPin.diagnostics).toMatchObject([{ code: "MUSIC_CUE_ANCHOR_INVALID", jsonPath: "/rowAudioSpans/0/timing/timelineIn" }]);
     expect(invalidPin.document).toBe(doc);
+  });
+
+  it("#765 moves exactly one saved word pin and keeps the other pin, source and settings", () => {
+    const { doc, deps, span, row, timing } = wordMusicFixture();
+    span.timing = timing;
+    span.settings.fadeOutMs = 500;
+    const session = createRowEditSessionV2(doc);
+    const fourth = row.tokens[3]!;
+    const point = { kind: "word", anchor: { blockId: row.id, tokenId: fourth.id,
+      quotedWord: fourth.value, affinity: "before", anchorVersion: row.version } } as const;
+    const command = { kind: "move_music_cue_endpoint", cueId: span.id, endpoint: "timelineIn", point, expectedRevision: 0 } as const;
+    const moved = session.apply(command);
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const saved = JSON.parse(JSON.stringify(moved.document)) as ScriptDocumentV2;
+    expect(saved.rowAudioSpans![0]).toEqual({ ...span, timing: { ...timing, timelineIn: point } });
+    expect(saved.activeDraft).toEqual(doc.activeDraft);
+    expect(compile(saved, deps).manifest.events.find((event) => event.kind === "music")).toMatchObject({
+      recordRange: { startFrame: 36, endFrame: 126 }, sourceRange: { startFrame: 12, endFrame: 102 },
+    });
+    expect(session.undoDepth).toBe(1);
+    expect(session.apply(command).diagnostics[0]?.code).toBe("ROW_REVISION_STALE");
+    expect(session.apply({ ...command, expectedRevision: 1 }).diagnostics[0]?.code).toBe("MUSIC_CUE_NO_CHANGE");
+    expect(session.undoDepth).toBe(1);
+    expect(session.undo().document.rowAudioSpans).toEqual(doc.rowAudioSpans);
+    expect(session.redo().document.rowAudioSpans).toEqual(saved.rowAudioSpans);
+    const second = doc.activeDraft.blocks[1] as NarrationBlockV2;
+    const last = second.tokens[3]!;
+    const out = { kind: "word", anchor: { blockId: second.id, tokenId: last.id, quotedWord: last.value,
+      affinity: "after", anchorVersion: second.version } } as const;
+    const endMoved = session.apply({ ...command, endpoint: "timelineOut", point: out, expectedRevision: session.revision });
+    expect(endMoved.ok).toBe(true);
+    expect(compile(endMoved.document, deps).manifest.events.find((event) => event.kind === "music")).toMatchObject({
+      recordRange: { startFrame: 36, endFrame: 138 }, sourceRange: { startFrame: 12, endFrame: 114 },
+    });
+  });
+
+  it("#765 puts both brackets on a single visuals-only row without changing its hold", () => {
+    const { doc, deps } = threeRowMusicFixture();
+    const span = doc.rowAudioSpans![0]!;
+    const row = doc.activeDraft.blocks[1]!;
+    const session = createRowEditSessionV2(doc);
+    const command = { kind: "move_music_cue_endpoint", cueId: span.id, endpoint: "timelineIn", expectedRevision: 0,
+      point: { kind: "row_edge", blockId: row.id, edge: "start" } } as const;
+    expect(session.apply(command).ok).toBe(true);
+    const moved = session.apply({ ...command, endpoint: "timelineOut", expectedRevision: 1,
+      point: { ...command.point, edge: "end" } });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    expect(moved.document.activeDraft).toEqual(doc.activeDraft);
+    expect(moved.document.rowAudioSpans![0]).toEqual({ ...span, timing: { sourceInFrame: 0,
+      timelineIn: command.point, timelineOut: { ...command.point, edge: "end" } } });
+    expect(compile(moved.document, deps).manifest.events.find((event) => event.kind === "music")).toMatchObject({
+      recordRange: { startFrame: 96, endFrame: 192 }, sourceRange: { startFrame: 0, endFrame: 96 },
+    });
+    const rejected = session.apply({ ...command, endpoint: "timelineOut", expectedRevision: 2,
+      point: { ...command.point, edge: "start" } });
+    expect(rejected.diagnostics[0]?.code).toBe("MUSIC_CUE_SPAN_REVERSED");
+    expect(rejected.document).toEqual(moved.document);
+    expect(session.undoDepth).toBe(2);
+    const adjacent = session.apply({ ...command, endpoint: "timelineIn", expectedRevision: 2,
+      point: { kind: "row_edge", blockId: doc.activeDraft.blocks[2]!.id, edge: "start" } });
+    expect(adjacent.diagnostics[0]?.code).toBe("MUSIC_CUE_SPAN_REVERSED");
+  });
+
+  it("#765 refuses stale words, reversed words and unpinned endpoints without history", () => {
+    const { doc, row, span, timing } = wordMusicFixture();
+    span.timing = timing;
+    const session = createRowEditSessionV2(doc);
+    const command = { kind: "move_music_cue_endpoint", cueId: span.id, endpoint: "timelineOut", expectedRevision: 0,
+      point: timing.timelineIn } as const;
+    expect(session.apply(command).diagnostics[0]?.code).toBe("MUSIC_CUE_SPAN_REVERSED");
+    const stale = { ...timing.timelineIn, anchor: { ...timing.timelineIn.anchor, tokenId: id(99999) } };
+    expect(session.apply({ ...command, point: stale }).diagnostics[0]?.code).toBe("MUSIC_CUE_ANCHOR_INVALID");
+    expect(session.undoDepth).toBe(0);
+    expect(session.document).toEqual(doc);
+    span.timing = { sourceInFrame: 12, sourceOutFrame: 192, timelineIn: timing.timelineIn };
+    const derived = applyRowEditV2(doc, 0, { ...command, point: timing.timelineOut });
+    expect(derived.diagnostics[0]?.code).toBe("MUSIC_CUE_DERIVED_ENDPOINT");
+    expect(derived.document).toBe(doc);
+    // A frozen source out pin is retained when moving the other explicit edge.
+    span.timing = { sourceOutFrame: 192, timelineIn: timing.timelineIn, timelineOut: timing.timelineOut };
+    const changed = applyRowEditV2(doc, 0, { ...command, point: { kind: "row_edge", blockId: row.id, edge: "end" } });
+    expect(changed.ok).toBe(true);
+    expect(changed.document.rowAudioSpans![0]!.timing).toEqual({ ...span.timing, timelineOut: { kind: "row_edge", blockId: row.id, edge: "end" } });
   });
 
   it("plans A-B-C at 24fps, signs one hash-bound music source/event, and keeps needs independent", () => {
@@ -1449,10 +1539,18 @@ describe("#590 transition dividers", () => {
 
     const heading = { type: "section" as const, id: id(201), title: "Act two", orderKey: "section-2", version: 1 };
     doc.activeDraft.blocks.splice(1, 0, heading);
+    const [from, , to] = doc.activeDraft.blocks;
+    delete doc.rowTransitions;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
+      expectedFromVersion: from!.version, expectedToVersion: to!.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
       sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
-    const section = compileTimelineV2(doc, deps);
-    expect(resolveMediaRequirementsV2(doc, needs).ok).toBe(true);
+    const section = compileTimelineV2(authored.document, deps);
+    expect(resolveMediaRequirementsV2(authored.document, needs).ok).toBe(true);
     expect(section.ok, JSON.stringify(section)).toBe(true);
     if (!section.ok) return;
 
@@ -1473,7 +1571,14 @@ describe("#590 transition dividers", () => {
     expect(ordinary.ok).toBe(true);
     if (!ordinary.ok) return;
 
-    doc.rowTransitions!.push(fade);
+    const first = doc.activeDraft.blocks[0]!;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: fade.id, toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    expect(authored.document.rowTransitions?.at(-1)).toEqual(fade);
+    doc.rowTransitions = authored.document.rowTransitions!;
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
       sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
     expect(resolveMediaRequirementsV2(doc, needs).ok).toBe(true);
@@ -1487,19 +1592,19 @@ describe("#590 transition dividers", () => {
       [{ durationFrames: 98 }, /cover the full opening fade/],
       [{ durationFrames: 12 }, /support 24 frames at 24 fps/],
     ] as const) {
-      doc.rowTransitions![1] = { ...fade, settings };
+      doc.rowTransitions[1] = { ...fade, settings };
       const result = compileTimelineV2(doc, deps);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(message);
     }
 
     for (const intent of [{ ...fade, state: "needs_review" as const }, { ...fade, effect: "cut" }]) {
-      doc.rowTransitions![1] = intent;
+      doc.rowTransitions[1] = intent;
       const result = compileTimelineV2(doc, deps);
       expect(result.ok && result.manifest.transitions).toEqual(ordinary.manifest.transitions);
     }
 
-    doc.rowTransitions![1] = fade;
+    doc.rowTransitions[1] = fade;
     const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
     slot.payload.sourceUsage = { sourceInFrame: 24 };

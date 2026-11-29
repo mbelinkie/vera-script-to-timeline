@@ -1,16 +1,16 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
-import { applyRowEditV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { matchingResearchCutTranscript, ResearchReadError } from "@vera/contracts/research-clip-client";
-import { resolveMediaRequirementsV2 } from "@vera/contracts/compiler-core-v2";
+import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
@@ -405,7 +405,7 @@ async function saveDocumentFixture(page: Page, projectId: string, document: Scri
     clientMutationId: randomUUID(),
     document,
   });
-  expect(response.status).toBe(200);
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
 }
 
 async function narrationRowFromApi(page: Page, projectId: string, rowId: string): Promise<Extract<ScriptDocumentV2["activeDraft"]["blocks"][number], { type: "narration" }> | null> {
@@ -744,6 +744,37 @@ describe("browser authoring over the local project service", () => {
     await browser?.close();
     await host?.stop();
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it("#700 names the app Authoring on home and saved-script entry points", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      await page.goto(origin);
+      const eyebrow = page.locator("#home-view .eyebrow");
+      await eyebrow.waitFor({ state: "visible" });
+      expect(await eyebrow.innerText()).toBe("VERA · AUTHORING");
+      expect(await page.title()).toBe("VERA Authoring");
+
+      const title = "Naming fixture";
+      const projectId = await createProject(page, origin, title);
+      const scriptUrl = page.url();
+      expect(new URL(scriptUrl).searchParams.get("project")).toBe(projectId);
+      expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      await page.locator("#project-home").click();
+      await eyebrow.waitFor({ state: "visible" });
+      expect(await page.title()).toBe("VERA Authoring");
+      await page.locator("#open-script-link").fill(scriptUrl);
+      await page.locator("#open-project-form button[type=submit]").click();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      expect(page.url()).toBe(scriptUrl);
+      expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      await page.goto(scriptUrl);
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      expect(await page.title()).toBe(`${title} · VERA Authoring`);
+    } finally {
+      await page.close();
+    }
   });
 
   it("downloads the exact saved #37 text and sidecar bytes with matching hashes, without Stash or directions", async () => {
@@ -2798,6 +2829,179 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("Stash Research items: captures a quote by drag, attaches and places, then undoes and reloads", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Research Stash quote proof");
+    const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    try {
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await page.locator("#stash-note").fill("Quote note");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await load()).document.stashOutline?.length).toBe(1);
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      const quote = page.locator(`[data-quote-place-id="${typedQuoteWithoutPicture.itemId}"]`);
+      const section = page.locator('[data-stash-section=""] .stash-section-heading');
+      await quote.dragTo(section);
+      const card = page.locator("[data-stash-research-id]");
+      await expect.poll(() => card.locator("blockquote").textContent()).toBe(typedQuoteWithoutPicture.displayText);
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      expect((await load()).document.activeDraft.blocks).toEqual(seeded.document.activeDraft.blocks);
+      const noteId = (await load()).document.stashOutline![0]!.rowId;
+      await card.locator("strong").dragTo(page.locator("[data-stash-research-note]"));
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0]?.noteRowId).toBe(noteId);
+      await page.locator("[data-footage-close]").click();
+      await card.locator("strong").dragTo(page.locator("[data-row-gap]").first());
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await expect.poll(async () => (await load()).document.activeDraft.blocks.some((row) =>
+        row.type === "narration" && row.overlayEvents.some((event) => event.quoteBox?.researchQuoteId === typedQuoteWithoutPicture.itemId))).toBe(true);
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      await page.reload();
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await expect.poll(() => page.locator("[data-stash-research-note] blockquote").textContent()).toBe(typedQuoteWithoutPicture.displayText);
+      // Button acquisition appends, just like a drag onto the note's end.
+      await page.locator("[data-stash-research-note]").getByRole("button", { name: "Add quote from Library" }).click();
+      const addQuote = page.locator(".footage-item--quote").filter({ has: quote }).getByRole("button", { name: "Add quote to Stash" });
+      await addQuote.waitFor();
+      const firstId = (await load()).document.stashResearchItems![0]!.id;
+      await addQuote.click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(2);
+      expect((await load()).document.stashResearchItems![0]!.id).toBe(firstId);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await editor.press("End");
+      await editor.press("!");
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta!");
+      const stale = await load();
+      await addQuote.click();
+      await expect.poll(() => page.locator("#save-status").textContent()).toMatch(/close the picker and choose again/i);
+      expect(await load()).toEqual(stale);
+    } finally { await page.close(); }
+  }, 90_000);
+
+  it("Stash Research items: captures kept still, attaches to note and places on selected words", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Research Stash still proof");
+    const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    try {
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await page.locator("#stash-note").fill("Still note");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await load()).document.stashOutline?.length).toBe(1);
+      // The merged unified Library also exposes the same kept still, independently of the dedicated picker.
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      const libraryStill = page.getByRole("button", { name: `Place still ${loggedStill.title} in script` });
+      await libraryStill.dragTo(page.locator("[data-stash-research-note]"));
+      const noteId = (await load()).document.stashOutline![0]!.rowId;
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0])
+        .toMatchObject({ kind: "still", noteRowId: noteId, still: loggedStill });
+      await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await page.locator(".footage-item--still").filter({ hasText: loggedStill.title })
+        .getByRole("button", { name: "Add still to Stash" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0])
+        .toMatchObject({ kind: "still", noteRowId: null, still: loggedStill });
+      await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await page.getByRole("button", { name: "Close Library" }).click();
+      await page.locator("[data-stash-research-note]").getByRole("button", { name: "Add kept still" }).click();
+      const stillChoice = page.getByRole("button", { name: `Choose saved Research still: ${loggedStill.title}` });
+      await stillChoice.dragTo(page.locator("[data-stash-research-note]"));
+      const card = page.locator("[data-stash-research-id]");
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0]).toMatchObject({ kind: "still", still: loggedStill });
+      await page.locator("[data-research-still-close]").click();
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await selectText(editor, 0, 5);
+      await card.locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence?.slots.some((slot) =>
+        slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId)).toBe(true);
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      await page.reload();
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await expect.poll(() => card.locator(".stash-research-text").textContent()).toBe(loggedStill.title);
+      await selectText(editor, 0, 5);
+      await card.getByRole("button", { name: "Place at selected words or caret" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Place saved Research item"]);
+      // Like a Library still, a saved still may wait for words on a narration row.
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      await card.locator("strong").dragTo(page.locator(`[data-row-id="${seeded.rowId}"] .visuals-cell`));
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.unattachedVisuals
+        ?.some((slot) => slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId)).toBe(true);
+      expect((await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+    } finally { await page.close(); }
+  }, 90_000);
+
+  it("Stash Research items: captures an edited quote box and refuses a cancelled or unavailable picker", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Research Stash edited box");
+    const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    try {
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      const quote = page.locator(`[data-quote-place-id="${typedQuoteWithoutPicture.itemId}"]`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await quote.dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.overlayEvents.length).toBeGreaterThan(0);
+      const box = page.locator(".visual-card").filter({ has: page.getByText("Edit quote box", { exact: true }) });
+      await box.getByText("Edit quote box", { exact: true }).click();
+      const changedCitation = "Edited citation for saved quote";
+      await box.getByLabel("Citation", { exact: true }).fill(changedCitation);
+      await box.getByRole("button", { name: "Save citation" }).click();
+      await expect.poll(() => box.locator(".visual-card__quote-citation").textContent()).toBe(changedCitation);
+      await page.locator("[data-footage-close]").click();
+      await box.getByRole("button", { name: "Stash quote box" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0]).toMatchObject({
+        kind: "quote", quote: { citationText: changedCitation },
+      });
+      const before = await load();
+      const history = await page.locator("#undo-history li").allTextContents();
+      await page.getByRole("button", { name: "Add kept still", exact: true }).click();
+      const stillChoice = page.getByRole("button", { name: `Choose saved Research still: ${loggedStill.title}` });
+      await stillChoice.waitFor();
+      await page.locator("[data-research-still-close]").click();
+      expect(await load()).toEqual(before);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(history);
+      let releaseCatalog: () => void = () => undefined;
+      const catalogGate = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+      const catalogPath = `**/authoring/research/${projectId}/projects`;
+      await page.route(catalogPath, async (route) => {
+        await catalogGate;
+        await route.continue();
+      });
+      await page.getByRole("button", { name: "Add kept still", exact: true }).click();
+      try {
+        await expect.poll(() => page.locator("#research-still-panel").getAttribute("aria-busy")).toBe("true");
+        expect(await stillChoice.count()).toBe(0);
+      } finally { releaseCatalog(); }
+      await stillChoice.waitFor();
+      await page.unroute(catalogPath);
+      researchVisible = false;
+      await stillChoice.click();
+      await expect.poll(() => page.locator("#save-status").textContent()).toMatch(/research|unavailable|access|refus/i);
+      expect(await load()).toEqual(before);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(history);
+    } finally { researchVisible = true; await page.close(); }
+  }, 90_000);
+
   it("#691 keeps a multiword drag target visible after Library focus and clears it on cancel", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -3012,6 +3216,205 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 90_000);
+
+  it("#686 replaces exact anchored and wordless Footage through authorized saves and one Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const originalCatalog = researchClips;
+    const original = { ...loggedClip, selection: { ...loggedClip.selection,
+      exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
+    const incoming = { ...original, id: randomUUID(), englishText: "Incoming transcript",
+      video: { ...loggedClip.video, title: "Incoming footage" } };
+    const unavailable = { ...original, id: randomUUID(),
+      video: { ...loggedClip.video, title: "Unavailable footage" } };
+    researchClips = [original, incoming, unavailable];
+    try {
+      const projectId = await createProject(page, origin, "Replace verified Footage");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+      const hold = researchOccurrence(886100, false);
+      const longHold = researchOccurrence(886200, false);
+      hold.researchClip = snapshotResearchCandidateV2(original);
+      longHold.researchClip = hold.researchClip;
+      hold.visualOnlyTiming.durationOverrideMs = 250;
+      longHold.visualOnlyTiming.durationOverrideMs = 500;
+      seeded.document.activeDraft.blocks.push(hold, longHold);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await exposeVisualTestApi(page);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const rowLocator = page.locator(`[data-row-id="${seeded.rowId}"]`);
+      await rowLocator.waitFor();
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const row = (await read()).document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("Missing narration fixture");
+      const pick = { researchProjectId: loggedClip.projectId, clipId: loggedClip.id, clipVersion: loggedClip.version,
+        placement: { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
+          expectedSequenceVersion: row.primaryVisualSequence.version,
+          startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[1]!.id } };
+      expect(await page.evaluate((selection) => window.__veraVisualTest!.queueResearchClipInsert(selection), pick)).toBe(true);
+      await expect.poll(() => rowLocator.locator("[data-footage-placement]").count()).toBe(1);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      const frozen = await read();
+      const frozenRow = frozen.document.activeDraft.blocks.find((item) => item.id === row.id);
+      if (frozenRow?.type !== "narration") throw new Error("Missing saved narration");
+      const slot = frozenRow.primaryVisualSequence?.slots.find((item) =>
+        item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip);
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing Footage target");
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "replacement-")));
+      const exportRoot = join(mediaRoot, "exports");
+      const preparedInputs = join(mediaRoot, "prepared");
+      await mkdir(exportRoot);
+      await mkdir(preparedInputs);
+      const proofs = new Map<string, Awaited<ReturnType<typeof makeResearchBindingProofMedia>>>();
+      for (const clip of [original, incoming]) {
+        const proofRoot = await mkdtemp(join(mediaRoot, "cut-"));
+        const media = await makeResearchBindingProofMedia(
+          proofRoot, snapshotResearchCandidateV2(clip), row.id, slot.payload.payloadId,
+        );
+        proofs.set(clip.id, media);
+        await cp(dirname(media.path), join(exportRoot, clip.id), { recursive: true });
+      }
+      const audio = join(preparedInputs, "narration.wav");
+      await execFile("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+        "-t", "1", "-c:a", "pcm_s16le", audio]);
+      const digest = (value: string | Buffer) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
+      const audioBytes = await readFile(audio);
+      const audioHash = digest(audioBytes);
+      const { dependencies } = JSON.parse(readFileSync(DOCUMENT_FIXTURE, "utf8")) as { dependencies: CompilerDependenciesV2 };
+      const map = dependencies.narrationTimingMaps[0]!;
+      const sampleClock = { numerator: 20, denominator: 1 };
+      const [firstTiming, ...wordTimings] = frozenRow.tokens.map((token, index) => ({
+        tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+        startTime: index ? { ...sourceDurationV2(index * 2, sampleClock) } : { numerator: 0, denominator: 1 },
+        audibleEnd: { ...sourceDurationV2(index * 2 + 1, sampleClock) }, endBasis: "evidenced_audible_end" as const,
+      }));
+      if (!firstTiming) throw new Error("Missing first word timing");
+      dependencies.document = { ...dependencies.document, projectId, documentId: frozen.document.id };
+      dependencies.narrationTimingMaps = [{
+        ...map, blockId: frozenRow.id, blockRevision: frozenRow.version, textHash: digest(frozenRow.text), audioHash,
+        audio: { ...map.audio!, audioHash, durationSamples: 48000 },
+        tokens: [firstTiming, ...wordTimings],
+      }];
+      await writeFile(join(preparedInputs, "script.json"), JSON.stringify(frozen.document));
+      await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify(dependencies));
+      await writeFile(join(preparedInputs, "media-paths.json"), JSON.stringify({ [`source:${map.narrationAssetId}`]: audio }));
+      researchMedia = { projectId, mediaRoot, exportRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+        python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+      await restartHostAndDatabase();
+      const bound = await appRequest(page, "/authoring/research-media", "POST", {
+        timelineProjectId: projectId, payloadId: slot.payload.payloadId, action: "bind",
+        expectedRevision: frozen.revision, expectedDigest: frozen.digest,
+        expectedRowEditRevision: frozen.document.rowEditRevision ?? 0,
+      });
+      expect(bound.status, JSON.stringify(bound.body)).toBe(200);
+      await page.reload();
+      await rowLocator.waitFor();
+      await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+      const trim = { kind: "trim_research_clip", payloadId: slot.payload.payloadId,
+        edge: "range", startFrame: 1, endFrame: 6 };
+      expect(await page.evaluate((command) => {
+        const api = window.__veraVisualTest!;
+        return api.queueResearchTrim(api.researchTrimBasis(), command);
+      }, trim)).toBe(true);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      const before = await read();
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await page.getByLabel("Show used").check();
+      const clip = page.getByRole("button", { name: "Choose footage: Incoming footage" });
+      const card = (id: string) => page.locator(`[data-footage-placement="${id}"]`);
+      await page.evaluate(() => {
+        new MutationObserver(() => {
+          const highlighted = document.querySelector(".visual-card--replace-footage");
+          if (highlighted?.querySelector("[role=status]")?.textContent === "Replace footage") {
+            document.documentElement.dataset.replacementCue = getComputedStyle(highlighted).outlineStyle;
+          }
+        }).observe(document.getElementById("script-rows")!, { childList: true, subtree: true });
+      });
+      const replacePath = "/authoring/research-replace";
+      const drop = async (source: Locator, target: Locator, expectedStatus: number) => {
+        const [response] = await Promise.all([
+          page.waitForResponse((candidate) => candidate.url().endsWith(replacePath)),
+          source.dragTo(target),
+        ]);
+        expect(response.status(), await response.text()).toBe(expectedStatus);
+        return response.request().postDataJSON() as unknown;
+      };
+      await appendFile(audio, "changed");
+      await drop(clip, card(slot.id), 422);
+      expect(await read()).toEqual(before);
+      await writeFile(audio, audioBytes);
+      const staleRequest = await drop(clip, card(slot.id), 200);
+      await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
+      const replaced = await read();
+      expect(await page.locator("html").getAttribute("data-replacement-cue")).toBe("solid");
+      const priorRow = before.document.activeDraft.blocks.find((item) => item.id === row.id);
+      const nextRow = replaced.document.activeDraft.blocks.find((item) => item.id === row.id);
+      if (priorRow?.type !== "narration" || nextRow?.type !== "narration") throw new Error("Narration missing after replacement");
+      expect(nextRow.text).toBe(priorRow.text);
+      expect(nextRow.tokens).toEqual(priorRow.tokens);
+      expect(nextRow.primaryVisualSequence?.slots.filter((item) => item.id !== slot.id))
+        .toEqual(priorRow.primaryVisualSequence?.slots.filter((item) => item.id !== slot.id));
+      expect(nextRow.primaryVisualSequence?.slots.find((item) => item.id === slot.id)).toMatchObject({
+        boundaryBefore: slot.boundaryBefore, relation: slot.relation,
+        payload: { researchClip: { clipId: incoming.id }, selectedSourceRange: { startFrame: 0, durationFrames: 2 } },
+      });
+      expect(replaced.document.activeDraft.blocks.filter((item) => item.id !== row.id))
+        .toEqual(before.document.activeDraft.blocks.filter((item) => item.id !== row.id));
+      expect((await appRequest(page, path, "PUT", { expectedRevision: replaced.revision,
+        clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
+      expect((await appRequest(page, replacePath, "POST", staleRequest)).status).toBe(409);
+      await drop(clip, card(longHold.id), 422);
+      const missing = page.getByRole("button", { name: "Choose footage: Unavailable footage" });
+      await drop(missing, card(hold.id), 422);
+      await expect.poll(() => page.locator("#save-status").textContent()).toContain("unavailable");
+      expect(await read()).toEqual(replaced);
+      const badRoot = await mkdtemp(join(mediaRoot, "tampered-cut-"));
+      const badMedia = await makeResearchBindingProofMedia(
+        badRoot, snapshotResearchCandidateV2(unavailable), hold.id, hold.payload.payloadId,
+      );
+      await appendFile(badMedia.path, "changed");
+      await cp(dirname(badMedia.path), join(exportRoot, unavailable.id), { recursive: true });
+      await drop(missing, card(hold.id), 422);
+      expect(await read()).toEqual(replaced);
+      await page.getByRole("button", { name: "Undo Replace footage" }).click();
+      await expect.poll(async () => (await read()).document.activeDraft).toEqual(before.document.activeDraft);
+
+      await drop(clip, card(slot.id), 200);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      await drop(clip, card(hold.id), 200);
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      const final = await read();
+      const finalHold = final.document.activeDraft.blocks.find((item) => item.id === hold.id);
+      if (finalHold?.type !== "visual_only") throw new Error("Missing saved wordless hold");
+      expect(finalHold).toMatchObject({
+        researchClip: { clipId: incoming.id },
+        visualOnlyTiming: { placementDuration: { numerator: 1, denominator: 4 },
+          selectedSourceRange: { startFrame: 0, durationFrames: 6 } },
+      });
+      const descriptor = await proofs.get(incoming.id)!.rebind(finalHold);
+      const needs = resolveMediaRequirementsV2({
+        ...final.document, activeDraft: { blocks: [finalHold], supportingItems: [] },
+      }, {
+        timing: [], defaults: dependencies.authoringDefaults,
+        frameRate: dependencies.timeline.frameRate, sourceDescriptors: [descriptor],
+      });
+      expect(needs).toMatchObject({ ok: true, durationFrames: 6, requirements: [{
+        recordRange: { startFrame: 0, endFrame: 6 },
+        requestedRange: { duration: { numerator: 1, denominator: 4 } },
+        sourceSufficiency: "sufficient",
+      }] });
+      await page.reload();
+      await expect.poll(() => card(slot.id).textContent()).toContain("Incoming transcript");
+      await expect.poll(() => card(hold.id).textContent()).toContain("Incoming transcript");
+      expect(await read()).toEqual(final);
+    } finally {
+      researchMedia = undefined;
+      researchClips = originalCatalog;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 90_000);
 
   it("drags authorized Research footage to narration and an exact row gap with one Undo per placement", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -5474,6 +5877,133 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#765 repositions saved music brackets on exact words and row edges at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Saved music ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one echo echo four", "five six seven eight"]);
+        const first = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[0]);
+        const last = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[1]);
+        const hold = seeded.document.activeDraft.blocks.find(row => row.type === "visual_only");
+        if (first?.type !== "narration" || last?.type !== "narration" || hold?.type !== "visual_only") throw new Error("missing fixture rows");
+        delete hold.additionalVisuals;
+        hold.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+        seeded.document.activeDraft.blocks = [first, hold, last];
+        const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
+          kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
+            quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+        });
+        const cueId = randomUUID();
+        const original = { id: cueId, startRowId: first.id, endRowId: last.id,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: `sha256:${createHash("sha256").update("generated music").digest("hex")}` },
+          settings: { gainDb: -12, fadeOutMs: 500 },
+          timing: { sourceInFrame: 12, timelineIn: pin(first, 1, "before"), timelineOut: pin(last, 0, "after") } };
+        const effectId = randomUUID();
+        seeded.document.rowAudioSpans = [original, {
+          id: effectId, role: "effects", startRowId: first.id, endRowId: first.id,
+          source: original.source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 2, sourceOutFrame: 8, timelineIn: pin(first, 0, "before") },
+        }];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const start = page.locator(`[data-music-cue="${cueId}"][data-music-endpoint="timelineIn"]`);
+        const end = page.locator(`[data-music-cue="${cueId}"][data-music-endpoint="timelineOut"]`);
+        const editor = page.locator(`[data-row-id="${first.id}"] [data-narration-editor]`);
+        const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const cue = async () => (await load()).document.rowAudioSpans![0];
+        await expect.poll(() => start.getAttribute("data-music-token")).toBe(first.tokens[1]!.id);
+        await expect.poll(() => end.getAttribute("data-music-token")).toBe(last.tokens[0]!.id);
+        expect(await page.locator(`[data-music-cue="${effectId}"]`).count()).toBe(0);
+        expect(await editorText(editor)).toBe(first.text);
+        await end.focus();
+        expect(await end.getAttribute("aria-label")).toContain("ends at after “five”");
+        await expect.poll(() => end.locator(".music-bracket-label").isVisible()).toBe(true);
+
+        const baseline = await load();
+        await start.focus();
+        await start.press("ArrowRight");
+        expect(await start.getAttribute("data-music-token")).toBe(first.tokens[2]!.id);
+        await start.press("Escape");
+        expect(await start.getAttribute("data-music-token")).toBe(first.tokens[1]!.id);
+        expect(await load()).toEqual(baseline);
+        expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+        expect(await page.locator("#undo").isDisabled()).toBe(true);
+
+        // A real pointer move between two identical words chooses the exact token.
+        await start.scrollIntoViewIfNeeded();
+        const target = await editor.evaluate((node, offset) => {
+          const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          let remaining = offset, text = walker.nextNode();
+          while (text && remaining > (text.textContent?.length ?? 0)) {
+            remaining -= text.textContent?.length ?? 0; text = walker.nextNode();
+          }
+          if (!text) throw new Error("missing pointer target");
+          const range = node.ownerDocument.createRange();
+          range.setStart(text, remaining); range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          return { x: rect.left, y: rect.top + rect.height / 2 };
+        }, first.tokens[2]!.startOffset);
+        const bounds = await start.boundingBox();
+        if (!bounds) throw new Error("missing music bracket");
+        await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(target.x, target.y, { steps: 10 });
+        await page.mouse.up();
+        await expect.poll(cue).toEqual({ ...original, timing: { ...original.timing, timelineIn: pin(first, 2, "before") } });
+        expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Adjust music bracket"]);
+        await page.getByRole("button", { name: "Undo Adjust music bracket" }).click();
+        await expect.poll(cue).toEqual(original);
+        await expect.poll(() => start.getAttribute("data-music-token")).toBe(first.tokens[1]!.id);
+
+        // The wordless row is between the two narration rows in authored order.
+        await start.focus();
+        for (let i = 0; i < 3; i++) await start.press("ArrowRight");
+        expect(await start.getAttribute("data-music-row")).toBe(hold.id);
+        expect(await start.getAttribute("data-music-affinity")).toBe("start");
+        await start.press("Enter");
+        const inPoint = { kind: "row_edge", blockId: hold.id, edge: "start" };
+        await expect.poll(cue).toMatchObject({ timing: { timelineIn: inPoint } });
+        await expect.poll(() => start.getAttribute("data-music-row")).toBe(hold.id);
+        await end.focus();
+        await end.press("ArrowLeft");
+        expect(await end.getAttribute("data-music-row")).toBe(hold.id);
+        expect(await end.getAttribute("data-music-affinity")).toBe("end");
+        await end.press("Enter");
+        const outPoint = { kind: "row_edge", blockId: hold.id, edge: "end" };
+        const expected = { ...original, timing: { ...original.timing, timelineIn: inPoint, timelineOut: outPoint } };
+        await expect.poll(cue).toEqual(expected);
+        const saved = await load();
+        expect(saved.document.activeDraft.blocks).toEqual(seeded.document.activeDraft.blocks);
+        expect(await page.locator("#undo-history li").count()).toBe(2);
+        await expect.poll(() => end.getAttribute("data-music-row")).toBe(hold.id);
+        await end.focus();
+        await end.press("ArrowLeft"); // same start boundary is a zero-length cue
+        await end.press("Enter");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("start must precede its end");
+        expect(await load()).toEqual(saved);
+        expect(await page.locator("#undo-history li").count()).toBe(2);
+        await page.reload();
+        await expect.poll(() => start.getAttribute("data-music-row")).toBe(hold.id);
+        await expect.poll(() => end.getAttribute("data-music-row")).toBe(hold.id);
+        expect(await start.getAttribute("data-music-affinity")).toBe("start");
+        expect(await end.getAttribute("data-music-affinity")).toBe("end");
+        expect(await cue()).toEqual(expected);
+
+        // A deleted word anchor remains a review state, never an adjacent marker.
+        const stale = structuredClone(saved.document);
+        stale.rowAudioSpans![0]!.timing = { ...original.timing,
+          timelineIn: { ...pin(first, 1, "before"), anchor: { ...pin(first, 1, "before").anchor, tokenId: randomUUID() } } };
+        await saveDocumentFixture(page, projectId, stale);
+        await page.reload();
+        await expect.poll(() => page.locator(".music-bracket-review").textContent()).toContain("start anchor needs review");
+        expect(await start.count()).toBe(0);
+        expect(await cue()).toEqual(stale.rowAudioSpans![0]);
+      } finally { await page.close(); }
+    }, 90_000);
+
   it("adjusts Folded Letter brackets by keyboard and pointer; whole OC crosses in one Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -6554,6 +7084,119 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#768 opening and section transition lifecycle at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Opening and section transitions");
+      const seeded = multiNarrationDocumentFixture(projectId, ["Opening clip", "Closing act one", "Opening act two", "Next clip"]);
+      const [a, b, c, d] = seeded.rowIds as [string, string, string, string];
+      const blocks = seeded.document.activeDraft.blocks;
+      const heading = (title: string) => ({ type: "section" as const, id: randomUUID(), title, orderKey: title, version: 1 });
+      blocks.splice(blocks.findIndex((block) => block.id === c), 0, heading("Empty act"), heading("Act two"));
+      blocks.splice(blocks.findIndex((block) => block.id === a), 0, heading("Act one"));
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const before = await read();
+      await page.goto(`${origin}/?project=${projectId}`);
+      const opening = page.locator(`[data-row-gap][data-before-row-id="${a}"]`);
+      const cross = page.locator(`[data-row-gap][data-before-row-id="${c}"]`);
+      const outgoing = page.locator(`[data-row-gap][data-after-row-id="${b}"]:not([data-before-row-id])`);
+      const ordinary = page.locator(`[data-row-gap][data-after-row-id="${a}"][data-before-row-id="${b}"]`);
+      const next = page.locator(`[data-row-gap][data-before-row-id="${d}"]`);
+      const add = (gap: Locator) => gap.getByRole("button", { name: /^Add transition /u });
+      const remove = (gap: Locator) => gap.getByRole("button", { name: /^Remove transition /u });
+      await add(opening).waitFor({ state: "visible" });
+      expect(await add(opening).textContent()).toContain("from black");
+      expect(await add(opening).getAttribute("title")).toContain("Build refuses unsupported fades");
+      expect(await add(cross).count()).toBe(1);
+      expect(await outgoing.locator("[data-row-transition]").count()).toBe(0);
+      expect(await ordinary.locator("[data-row-add-options]").count()).toBe(1);
+      for (const gap of [opening, cross, outgoing, ordinary]) {
+        expect(await gap.getByRole("button", { name: "Add row", exact: true }).count()).toBe(1);
+      }
+      let puts = 0;
+      page.on("request", (request) => {
+        if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
+      });
+      const revision = async (delta: number) => {
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + delta);
+        const result = await read();
+        expect(result.document.activeDraft).toEqual(before.document.activeDraft);
+        return result.document.rowTransitions ?? [];
+      };
+      await add(opening).focus();
+      await add(opening).press("Enter");
+      const [openIntent] = await revision(1);
+      expect(typeof openIntent?.id).toBe("string");
+      expect(openIntent).toEqual({ id: openIntent?.id, toRowId: a, effect: "Cross Dissolve",
+        settings: { durationFrames: 24, alignment: "right" }, state: "active" });
+      expect(await add(ordinary).count()).toBe(1);
+      await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
+      expect(await revision(2)).toEqual([]);
+      await add(opening).click();
+      const [openingSaved] = await revision(3);
+      await add(cross).click();
+      const [openingAgain, crossSaved] = await revision(4);
+      expect(openingAgain).toEqual(openingSaved);
+      expect(typeof crossSaved?.id).toBe("string");
+      expect(crossSaved).toEqual({ id: crossSaved?.id, fromRowId: b, toRowId: c, effect: "Cross Dissolve",
+        settings: { durationFrames: 24, alignment: "center" }, state: "active" });
+      expect(await add(ordinary).count()).toBe(0);
+      expect(await add(next).count()).toBe(0);
+      await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
+      expect(await revision(5)).toEqual([openingSaved]);
+      await add(cross).click();
+      const both = await revision(6);
+      await page.reload();
+      await remove(opening).waitFor({ state: "visible" });
+      expect(await opening.locator("[data-row-transition-id]").textContent()).toContain("from black");
+      expect(await cross.locator("[data-row-transition-id]").count()).toBe(1);
+      expect(await page.locator("[data-row-transition-id]").count()).toBe(2);
+      await remove(cross).click();
+      expect(await revision(7)).toEqual([openingSaved]);
+      await page.getByRole("button", { name: "Undo Remove transition", exact: true }).click();
+      expect(await revision(8)).toEqual(both);
+      await remove(opening).click();
+      expect(await revision(9)).toEqual([both[1]]);
+      await page.getByRole("button", { name: "Undo Remove transition", exact: true }).click();
+      expect(await revision(10)).toEqual(both);
+      await page.reload();
+      await remove(cross).waitFor({ state: "visible" });
+      expect(await page.locator("[data-row-transition-id]").count()).toBe(2);
+      const current = await read();
+      const row = current.document.activeDraft.blocks.find((block) => block.id === c)!;
+      const from = current.document.activeDraft.blocks.find((block) => block.id === b)!;
+      const rejected = async (command: unknown, code: string) => {
+        const response = await appRequest(page, "/authoring/command", "POST", {
+          document: current.document, expectedRowEditRevision: current.document.rowEditRevision ?? 0, command,
+        });
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({ ok: false, document: current.document, diagnostics: [{ code }] });
+      };
+      await rejected({ kind: "remove_row_transition", transitionId: both[1]!.id, fromRowId: b, toRowId: c,
+        expectedFromVersion: from.version, expectedToVersion: row.version + 1 }, "ROW_TRANSITION_STALE");
+      await rejected({ kind: "add_row_transition", transitionId: randomUUID(), fromRowId: b, toRowId: c,
+        expectedFromVersion: from.version, expectedToVersion: row.version }, "ROW_TRANSITION_PAIR_OCCUPIED");
+      await rejected({ kind: "add_row_transition", transitionId: randomUUID(), toRowId: c,
+        expectedToVersion: row.version }, "ROW_TRANSITION_PAIR_INVALID");
+      expect(await read()).toEqual(current);
+      expect(puts).toBe(10);
+      expect(await page.locator("#undo").isEnabled()).toBe(false);
+      // A section-edge gap still inserts an ordinary row in its own section.
+      await outgoing.getByRole("button", { name: "Add row", exact: true }).click();
+      await expect.poll(async () => (await read()).revision).toBe(before.revision + 11);
+      const inserted = await read();
+      const at = inserted.document.activeDraft.blocks.findIndex((block) => block.id === b);
+      expect(inserted.document.activeDraft.blocks[at + 1]?.type).toBe("narration");
+      expect(inserted.document.activeDraft.blocks[at + 2]?.type).toBe("section");
+      await page.getByRole("button", { name: "Undo Add row", exact: true }).click();
+      expect(await revision(12)).toEqual(both);
+      await page.close();
+    }, 120_000);
+
   it("#677 transition uses current row versions after typing and can remove a separated reviewed intent", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -7158,6 +7801,10 @@ describe("browser authoring over the local project service", () => {
       await page.getByRole("button", { name: "Stash", exact: true }).click();
       await page.locator("[data-stash-add-clip]").click();
       await page.getByRole("heading", { name: "Choose logged footage for Stash" }).waitFor();
+      expect(await page.getByRole("button", { name: "Quotes", exact: true }).isDisabled()).toBe(true);
+      expect(await page.getByRole("button", { name: "Stills", exact: true }).isDisabled()).toBe(true);
+      expect(await page.getByRole("button", { name: "Add quote to Stash" }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: "Add still to Stash" }).count()).toBe(0);
       await page.getByRole("button", { name: "Choose footage: Frozen research source" }).click();
       const clip = page.locator('[data-stash-kind="clip"]').filter({ hasText: "Frozen research source" });
       await clip.waitFor();

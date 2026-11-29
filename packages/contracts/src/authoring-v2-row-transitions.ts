@@ -32,3 +32,15 @@ export function qualifiedTransitionRowShapeV2(row: Row): boolean {
     slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
     slot.payload.kind === "visual" && slot.payload.pictureKind === "clip" && slot.payload.audioPolicy === "mute";
 }
+
+/** The opening fade may coexist with the next dissolve; only the compiler
+ * knows whether their actual frame spans overlap. Two-sided dividers retain
+ * #677's conservative shared-row guard, including across section headings. */
+export function rowTransitionConflictsV2(
+  intents: NonNullable<ScriptDocumentV2["rowTransitions"]>, fromRowId: string | undefined, toRowId: string,
+): boolean {
+  return intents.some((intent) =>
+    (intent.fromRowId === fromRowId && intent.toRowId === toRowId) ||
+    (fromRowId !== undefined && intent.fromRowId !== undefined && intent.state === "active" &&
+      [intent.fromRowId, intent.toRowId].some((id) => id === fromRowId || id === toRowId)));
+}

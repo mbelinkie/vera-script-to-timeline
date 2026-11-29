@@ -53,6 +53,32 @@ def test_approved_source_duration_binds_real_v2_audio_and_moves_spine() -> None:
     )
 
 
+def test_preserved_clip_hold_keeps_the_following_row_on_its_exact_frame() -> None:
+    data = sample()
+    snap = _snapshot(data)
+    document, deps = data["document"], data["dependencies"]
+    document["activeDraft"]["blocks"].insert(
+        1,
+        {
+            "id": "replaced-clip",
+            "type": "visual_only",
+            "payload": {"payloadId": "replaced-picture"},
+            "visualOnlyTiming": {
+                "selectedSourceRange": {"startFrame": 0, "durationFrames": 8},
+                "placementDuration": {"numerator": 1, "denominator": 4},
+            },
+        },
+    )
+    deps["occurrenceResolutions"].append(
+        {
+            "payloadId": "replaced-picture",
+            "logicalSourceBounds": {"frameRate": {"numerator": 30, "denominator": 1}},
+        },
+    )
+    impact = impact_report(snap, document, deps, deps)
+    assert impact["rows"][1]["newStartFrame"] == 102
+
+
 def test_word_anchor_follows_recorded_acoustic_onset_not_scaled_old_position() -> None:
     data = sample()
     snap = _snapshot(data)

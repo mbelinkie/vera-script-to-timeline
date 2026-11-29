@@ -12,7 +12,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, ProjectCommentService, ProjectDocumentService,
+import { createProjectApiHandler, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
   SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -100,7 +100,7 @@ export async function startQaServer(
   try {
     const qaIdentity = await loadQaIdentity(config.identityFile, protectedCheckoutRoots());
     const accountIdentity = infrastructure.accountMode?.identity;
-    // Account cookies are consumed ONLY by the CSRF-protected browser gateway.
+    // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
     const identity = accountIdentity ? { authenticate: async (request: Request) =>
       await accountIdentity.authenticate(new Request(request.url, { headers: {
@@ -128,15 +128,16 @@ export async function startQaServer(
       submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector) });
-    const projects = createProjectApiHandler({ identity, authorization: auth, documents,
-      comments: new ProjectCommentService(pool, auth),
-      subtitleCopies: new SubtitleCopyService(pool, auth, documents) });
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
     const collaboration = new ProjectCollaborationService(pool, auth, documents, { materializeDelayMs: 2_000 });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
+    const projects = createProjectApiHandler({ identity, authorization: auth, documents,
+      comments: new ProjectCommentService(pool, auth),
+      subtitleCopies: new SubtitleCopyService(pool, auth, documents),
+      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
     const route = (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
       if (path === "/v1/agent-pairing/consume" ||
@@ -151,14 +152,19 @@ export async function startQaServer(
     const handleApi = async (request: Request) => {
       const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(new URL(request.url).pathname)?.[1];
       if (!projectId) return await route(request);
-      // Readers and builds see the live text. This only runs while live text is
-      // waiting to be written, so an unauthenticated request never reaches the database.
-      if (collaboration.hasPending(projectId)) await collaboration.flush(projectId).catch(() => undefined);
+      // Guarded writes must observe pending state inside their transaction.
+      // Unguarded API consumers retain the existing flush-before-read behavior.
+      if (collaboration.hasPending(projectId)) {
+        const scoped = request.method !== "GET" &&
+          /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
+        const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
+        if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
+      }
       const response = await route(request);
       // A save or membership change made here reaches the people editing live.
       if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
-        await collaboration.flush(projectId).catch(() => undefined);
         await live.revalidate(projectId).catch(() => undefined);
+        await collaboration.flush(projectId).catch(() => undefined);
       }
       return response;
     };
@@ -170,14 +176,23 @@ export async function startQaServer(
     const research = authorization && infrastructure.researchCatalog ? {
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => {
+      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+      if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
+      const saved = await documents.saveFootageReplacement(projectId, principal, input);
+      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      return saved;
+    };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
-      createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject, infrastructure.researchMedia);
+      createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
+        infrastructure.researchMedia, saveFootageReplacement);
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi,
     );
     server = await listenQaHttp(config.bindHost, config.port,
-      async (request) => await accountAuthoring?.(request) ?? await authoring?.handle(request) ?? await handleApi(request),
-      createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host }));
+      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
+      createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }));
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -236,15 +251,17 @@ export async function serveQaFromEnvironment(
     const mediaRoot = env.VERA_RESEARCH_MEDIA_ROOT;
     const python = env.VERA_RESEARCH_MEDIA_PYTHON;
     const exportRoot = env.VERA_RESEARCH_EXPORT_ROOT;
+    const preparedInputs = env.VERA_AUTHORING_PREPARED_INPUTS;
     let researchMedia: ResearchMediaConfig | undefined;
-    if (projectId || mediaRoot || python) {
+    if (projectId || mediaRoot || python || preparedInputs) {
       if (!projectId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(projectId) ||
           !mediaRoot || !isAbsolute(mediaRoot) || !python || !isAbsolute(python) ||
-          (exportRoot !== undefined && !isAbsolute(exportRoot))) {
+          (exportRoot !== undefined && !isAbsolute(exportRoot)) ||
+          (preparedInputs !== undefined && !isAbsolute(preparedInputs))) {
         throw new QaStartupRefusal();
       }
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
-        ...(exportRoot ? { exportRoot } : {}) };
+        ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
     return await startQaServer({ ...config, authoringToken }, {
       ...(researchCatalog ? { researchCatalog } : {}),

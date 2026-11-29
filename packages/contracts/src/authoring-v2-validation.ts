@@ -1,14 +1,5 @@
-import {
-  Ajv2020,
-  type ErrorObject,
-} from "ajv/dist/2020.js";
-import * as formatsModule from "ajv-formats";
-import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with {
-  type: "json",
-};
-import projectSettingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with {
-  type: "json",
-};
+import type { ErrorObject } from "ajv/dist/2020.js";
+import { validateStructure } from "./authoring-v2-structure.js";
 import type {
   ContentSlot,
   NarratedVisualPayloadV2,
@@ -32,16 +23,12 @@ import type {
 } from "./authoring-v2.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
-
-const ajv = new Ajv2020({ allErrors: true, strict: true });
-formatsModule.default.default(ajv);
-ajv.addSchema(projectSettingsSchema);
-const validateStructure = ajv.compile<ScriptDocumentV2>(scriptDocumentSchema);
 
 /** Validate v2 serialization and authored semantics without repair or inference. */
 export function validateScriptDocumentV2(
@@ -62,7 +49,7 @@ export function validateScriptDocumentV2(
       block.type === "narration" ? block.overlayEvents.map((event) => event.id) : [],
     ),
   );
-  const cueIds = new Set((document.rowAudioSpans ?? []).map((span) => span.id));
+  const cueIds = new Set((document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music").map((span) => span.id));
   const matchedCues = new Set<string>();
   const validateAudioMatch = (
     timing: { matchAudioDuration?: { cueId: string } },
@@ -286,7 +273,7 @@ export function validateScriptDocumentV2(
         blockId: row.id,
       });
     });
-    const parked = validateScriptDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } });
+    const parked = validateScriptDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } });
     diagnostics.push(...parked.diagnostics.filter((item) => !["ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "MUSIC_MATCH_INVALID"].includes(item.code)).map((item) => ({
       ...item,
       // Parked narration may have unfinished authoring work, but corrupt plain
@@ -551,6 +538,18 @@ export function validateScriptDocumentV2(
   for (const [index, reference] of (document.rowReferences ?? []).entries()) {
     addId(reference.id, `/rowReferences/${index}/id`);
     if (!allRows.has(reference.rowId)) referenceProblem(reference.id, `/rowReferences/${index}`);
+  }
+
+  const occurrenceIds = new Set([...ids.keys(), document.id, document.projectId].map((id) => id.toLowerCase()));
+  for (const [index, item] of (document.stashResearchItems ?? []).entries()) {
+    const path = `/stashResearchItems/${index}`;
+    const id = item.id.toLowerCase();
+    if (occurrenceIds.has(id)) diagnostics.push({
+      code: "ENTITY_ID_DUPLICATE", message: "A saved Research occurrence needs its own distinct identity.", jsonPath: `${path}/id`, entityId: item.id,
+    });
+    occurrenceIds.add(id);
+    const error = researchStashLocationProblemV2(document, item) ?? researchStashSnapshotProblemV2(item);
+    if (error) diagnostics.push({ code: "RESEARCH_STASH_INVALID", message: error, jsonPath: path, entityId: item.id });
   }
 
   return {

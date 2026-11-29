@@ -298,7 +298,7 @@
   opacity: 1;
 }
 
-/* D101: the ordinary eligible divider splits at the narration/visual line.
+/* D101: the eligible divider splits at the narration/visual line.
    The saved chip stays visible; none of these controls reserves row height. */
 .row-divider--transition {
   --divider-split: min(58.5%, calc(100% - 15rem));
@@ -316,6 +316,10 @@
 .row-divider--transition.row-divider--drop-target .row-divider__add,
 .authoring-view:has(.footage-panel:not([hidden])) .row-divider--transition .row-divider__add {
   transform: none;
+}
+
+.row-divider--transition-no-options .row-divider__add {
+  right: calc(100% - var(--divider-split));
 }
 
 .row-divider--transition .row-divider__section {
