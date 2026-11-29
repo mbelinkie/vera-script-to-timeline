@@ -1041,8 +1041,12 @@ def _validate_manifest_semantics(
             ):
                 raise _error(f"source audio {event_id} is outside a configured track")
         elif event_kind in {"music", "row_audio"}:
-            expected_role = "music" if event_kind == "music" else "effects"
-            expected_lane = 5 if expected_role == "music" else 7
+            expected_role = "music" if event_kind == "music" else role
+            if expected_role not in {"music", "effects", "ambience"} or (
+                event_kind == "row_audio" and expected_role == "music"
+            ):
+                raise _error("unsupported row audio role")
+            expected_lane = {"music": 5, "effects": 7, "ambience": 6}[expected_role]
             if (
                 track_id != roles.get(f"{expected_role}TrackId")
                 or role != expected_role
@@ -1586,8 +1590,10 @@ def _validate_music_event(
         != music_event_id(document["id"], span["id"], span["source"]["artifactId"])
     ):
         raise _error(f"music event {event_id} is not bound to its frozen saved span")
-    expected_role = "music" if event["kind"] == "music" else "effects"
-    if span.get("role", "music") != expected_role:
+    expected_role = "music" if event["kind"] == "music" else event["trackRole"]
+    if span.get("role", "music") != expected_role or (
+        event["kind"] == "row_audio" and expected_role not in {"effects", "ambience"}
+    ):
         raise _error("row audio role differs from the signed span")
     source_hash = hashlib.sha256(
         f"music-source:{span['id']}:{span['source']['artifactId']}".encode()
@@ -1712,7 +1718,61 @@ def _validate_music_event(
             "sourceOutFrame": timing["sourceOutFrame"],
             "timelineIn": {"kind": "frame", "frame": record_start},
         }
-    if timing is not None:
+    if expected_role == "ambience":
+        settings = span.get("settings", {})
+        if (
+            matched_visual is not None
+            or not isinstance(timing, dict)
+            or set(timing) != {"sourceInFrame", "timelineIn", "timelineOut"}
+            or any(key not in {"gainDb", "exactEnd"} for key in settings)
+            or settings.get("gainDb", -18) != -18
+            or ("exactEnd" in settings and settings["exactEnd"] is not True)
+        ):
+            raise _error("Ambience requires the signed word span and fixed treatment")
+        for endpoint, row_key, affinity in (
+            ("timelineIn", "startRowId", "before"),
+            ("timelineOut", "endRowId", "after"),
+        ):
+            point = timing[endpoint]
+            if (
+                point.get("kind") != "word"
+                or point["anchor"].get("blockId") != span[row_key]
+                or point["anchor"].get("affinity") != affinity
+            ):
+                raise _error("Ambience requires exact signed spoken-word boundaries")
+        row_ids = [row[0] for row in rows]
+        if span["startRowId"] not in row_ids or span["endRowId"] not in row_ids:
+            raise _error("Ambience references uncompiled row endpoints")
+        run = rows[
+            row_ids.index(span["startRowId"]) : row_ids.index(span["endRowId"]) + 1
+        ]
+        if (
+            not run
+            or any(row[1] != run[0][1] for row in run)
+            or any(a[3] != b[2] for a, b in pairwise(run))
+        ):
+            raise _error("Ambience spans disconnected program rows")
+        start = _music_pin_frame(
+            timing["timelineIn"], document, dependencies, rows, rate
+        )
+        end = _music_pin_frame(
+            timing["timelineOut"], document, dependencies, rows, rate
+        )
+        trim = _safe_frame(timing["sourceInFrame"], "Ambience source trim")
+        actual = min(end - start, available - trim)
+        if (
+            actual <= 0
+            or (settings.get("exactEnd") is True and actual != end - start)
+            or record_start != start
+            or record_end != start + actual
+            or source_start != trim
+            or source_end != trim + actual
+            or requested != end
+        ):
+            raise _error(
+                "Ambience event differs from its signed word span or source trim"
+            )
+    elif timing is not None:
         fixed = {
             key: _music_pin_frame(value, document, dependencies, rows, rate)
             if key in {"timelineIn", "timelineOut"}
@@ -1790,6 +1850,7 @@ def _validate_music_event(
         or (key == "endpointMode" and value == "row_end")
         or (key == "loop" and value is False)
         or (key in {"fadeInFrames", "fadeOutFrames"} and value == 6)
+        or (expected_role == "ambience" and key == "exactEnd" and value is True)
         or key
         == "fadeOutMs"  # independently checked against the delivered duration above
         for key, value in settings.items()
@@ -1799,7 +1860,8 @@ def _validate_music_event(
         or not isinstance(music["gainDb"], (int, float))
         or isinstance(music["gainDb"], bool)
         or not math.isfinite(music["gainDb"])
-        or music["gainDb"] != settings.get("gainDb", -12)
+        or music["gainDb"]
+        != settings.get("gainDb", -18 if expected_role == "ambience" else -12)
         or music["fadeInFrames"] != default_fade
         or _safe_frame(music["fadeOutFrames"], "music fade-out") != fade_out
     ):
