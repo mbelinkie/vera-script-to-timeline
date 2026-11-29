@@ -2,7 +2,7 @@ import { openLiveAuthoring } from "./live-authoring.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
-import { mountNarration, mountVisualConnectors, mountMusicBrackets } from "./narration-editor.js";
+import { changedRange, mountNarration, mountVisualConnectors, mountMusicBrackets } from "./narration-editor.js";
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
@@ -207,7 +207,8 @@ function updateAccountAccess(access) {
     accountHold = true;
     clearTimeout(saveTimer); clearTimeout(renderTimer);
     const notice = element("account-notice");
-    element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" : "You’re now a Viewer";
+    element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" :
+      accountRole === "viewer" ? "You’re now a Viewer" : "Your editing access changed";
     if (notice.hidden) { notice.hidden = false; notice.focus(); }
   }
   if (accountHold) {
@@ -218,7 +219,7 @@ function updateAccountAccess(access) {
     for (const editable of element("script-rows").querySelectorAll('[contenteditable="true"]')) editable.contentEditable = "false";
     for (const control of element("script-rows").querySelectorAll("button, input, select, textarea")) control.disabled = true;
     researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false, true);
-  } else if (previous !== accountRole && scriptDocument) renderEditor();
+  } else if (previous !== accountRole && scriptDocument?.projectId === activeProjectId) renderEditor();
   projectTitle.readOnly = accountRole !== "producer" || accountHold;
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
@@ -473,6 +474,7 @@ async function showScript(projectId) {
   const lifetime = projectLifetime = new AbortController();
   const generationForProject = ++accountGeneration;
   if (activeProjectId !== projectId) {
+    if (accountPanel.accountMode()) authoring.hidden = true;
     accountEnded = false;
     accountHold = false;
     accountAccess = undefined;
@@ -657,6 +659,15 @@ function renderEditor() {
     prefix.selectNodeContents(active);
     prefix.setEnd(selection.endContainer, selection.endOffset);
     caret = prefix.toString().length;
+    if (liveAuthoring && !sortingTrial) {
+      const row = model.activeDraft.blocks.find((item) => item.id === rowId);
+      if (row?.type === "narration" && row.text !== active.textContent) {
+        const edit = changedRange(active.textContent, row.text);
+        if (caret > edit.startOffset) {
+          caret = edit.startOffset + edit.insertedText.length + Math.max(0, caret - edit.endOffset);
+        }
+      }
+    }
   }
   narrationCleanup.forEach((cleanup) => cleanup());
   narrationCleanup = [];
@@ -2984,7 +2995,7 @@ function retryExtrasWrite() {
     const sameBasis = () => activeProjectId === projectId && scriptDocument === prior &&
       documentRevision === body.expectedRevision && documentDigest === digest &&
       !documentSaving && !documentDirty && !pendingDocument;
-    if (!sameBasis()) {
+    if (!sameBasis() && !(pending.uncertain && liveAuthoring?.projectId === projectId)) {
       pendingExtras = undefined;
       extrasFailure = { message: "The open script changed. Reload the saved script.", action: "conflict" };
       conflicted = true;
@@ -3049,9 +3060,13 @@ function retryExtrasWrite() {
         [400, 401, 403, 404, 409].includes(error.status)) {
       pendingExtras = undefined;
       if (error.status === 409) {
-        conflicted = true;
-        undoStack.length = 0;
-        extrasFailure = { message: "A newer script was saved elsewhere. Open the saved script to continue.", action: "conflict" };
+        if (liveAuthoring) {
+          extrasFailure = { message: "The script changed before that Stash edit. Try again after the current script is saved." };
+        } else {
+          conflicted = true;
+          undoStack.length = 0;
+          extrasFailure = { message: "A newer script was saved elsewhere. Open the saved script to continue.", action: "conflict" };
+        }
       } else {
         extrasFailure = { message: "Stash change refused. The saved script was not changed." };
       }

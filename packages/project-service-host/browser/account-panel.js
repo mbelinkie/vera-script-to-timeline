@@ -123,10 +123,15 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
     } catch { feedback.textContent = "Couldn’t add this member. Ask them for their signed-in member code."; }
     finally { button.disabled = false; }
   };
-  async function refresh() {
-    if (mode !== "account" || !projectId || refreshPending) return;
-    const target = projectId;
+  function refresh() {
+    if (mode !== "account" || !projectId) return;
+    if (refreshPending) return refreshPending.task;
     const pending = refreshPending = {};
+    pending.task = refreshProject(projectId, pending);
+    return pending.task;
+  }
+
+  async function refreshProject(target, pending) {
     try {
       const access = await request(`/${target}/access`);
       if (refreshPending !== pending) return;

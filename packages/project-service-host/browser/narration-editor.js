@@ -371,7 +371,7 @@ function directionDelimiterAt(row, start, end, text) {
   return directionRuns(row).some((run) => run.openOffset === start || run.closeOffset === start) ? start : null;
 }
 
-function changedRange(oldText, newText) {
+export function changedRange(oldText, newText) {
   let start = 0;
   while (start < oldText.length && start < newText.length && oldText[start] === newText[start]) start += 1;
   let oldEnd = oldText.length;
