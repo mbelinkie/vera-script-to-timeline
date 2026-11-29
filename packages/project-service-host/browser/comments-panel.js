@@ -255,6 +255,13 @@ export function mountCommentsPanel({ root, ...initial }) {
   render();
   return {
     update(next) {
+      const previousProject = props.view?.projectId;
+      const previousThread = selected;
+      const input = selectedThread() && root.querySelector(".comments-panel__composer textarea");
+      // Only an actively focused reply in the same discussion may regain focus.
+      // A refresh must not pull focus from the authoring surface or action controls.
+      const selection = input && doc.activeElement === input
+        ? [input.selectionStart, input.selectionEnd, input.selectionDirection] : null;
       props = { ...props, ...next };
       if (props.view && projectId !== props.view.projectId) {
         if (projectId !== undefined) { drafts.clear(); selected = null; creating = null; groups.orphaned = groups.resolved = false; }
@@ -262,6 +269,13 @@ export function mountCommentsPanel({ root, ...initial }) {
       }
       if (props.view && selected && !selectedThread()) selected = null;
       render();
+      if (selection && previousProject === props.view?.projectId && previousThread === selected) {
+        const reply = root.querySelector(".comments-panel__composer textarea");
+        if (reply) {
+          reply.focus({ preventScroll: true });
+          reply.setSelectionRange(...selection);
+        }
+      }
     },
     openThread,
     closeThread,
