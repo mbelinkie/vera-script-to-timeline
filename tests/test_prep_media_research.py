@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
+import subprocess
 import threading
+import wave
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -77,6 +81,7 @@ class _ServerState:
     cut_status: int = 200
     cut_body: dict[str, Any] = field(default_factory=dict)
     package_path: Path | None = None
+    package_source: Path | None = None
     requests: list[dict[str, Any]] = field(default_factory=list)
     catalog_reads: int = 0
 
@@ -122,7 +127,10 @@ def _serve(state: _ServerState) -> Iterator[str]:
                 }
             )
             if state.package_path is not None and state.cut_status == 200:
-                state.package_path.mkdir(parents=True, exist_ok=True)
+                if state.package_source is not None:
+                    shutil.copytree(state.package_source, state.package_path)
+                else:
+                    state.package_path.mkdir(parents=True, exist_ok=True)
             self._send(state.cut_status, state.cut_body)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -134,6 +142,183 @@ def _serve(state: _ServerState) -> Iterator[str]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def _generated_audio_cut(
+    folder: Path, snapshot: dict[str, Any], *, audio_seconds: float | None = 3.25
+) -> Path:
+    from vera_timeline_agent.research_cut_binding import cut_identity
+
+    folder.mkdir(parents=True)
+    video = folder / f"{CLIP_ID}.mp4"
+    args = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=64x64:r=24:d=3.25",
+    ]
+    if audio_seconds is not None:
+        args += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={audio_seconds}",
+        ]
+    args += [
+        "-vf",
+        "setsar=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-x264-params",
+        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    ]
+    if audio_seconds is not None:
+        args += ["-c:a", "aac"]
+    subprocess.run([*args, str(video)], check=True)
+    # Verified original-source clock: the decoded cut starts 125 ms before
+    # the saved source range. The binding commits the clock to the cut bytes.
+    version_id = "00000000-0000-4000-8000-000000000055"
+    clock = {
+        "schemaVersion": 1,
+        "transcriptVersionId": version_id,
+        "trackId": TRACK_ID,
+        "trackVersion": snapshot["loggedSelection"]["transcriptVersion"],
+        "trackContentSha256": "a" * 64,
+        "alignmentFingerprint": "b" * 64,
+        "alignmentAudioSha256": "sha256:" + "c" * 64,
+        "firstFrame": {"numerator": 95, "denominator": 8},
+        "frameDuration": {"numerator": 1, "denominator": 24},
+        "frameCount": 78,
+    }
+    canonical = json.dumps(clock, sort_keys=True, separators=(",", ":")).encode()
+    with video.open("ab") as stream:
+        stream.write(
+            (56).to_bytes(4, "big")
+            + b"uuid"
+            + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+            + hashlib.sha256(canonical).digest()
+        )
+    clock["mediaSha256"] = hashlib.sha256(video.read_bytes()).hexdigest()
+    srt = folder / f"{CLIP_ID}.en.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nGenerated caption\n")
+    (folder / f"{CLIP_ID}.json").write_text(
+        json.dumps(
+            {
+                **cut_identity(snapshot),
+                "transcriptVersionId": version_id,
+                "transcriptClock": clock,
+                "artifacts": [
+                    {
+                        "name": path.name,
+                        "byteSize": path.stat().st_size,
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    }
+                    for path in (video, srt)
+                ],
+            }
+        )
+    )
+    return folder
+
+
+@pytest.mark.slow
+def test_authorized_logged_cut_audio_exact_nonzero_source_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = _snapshot()
+    generated = _generated_audio_cut(tmp_path / "generated", snapshot)
+    root = tmp_path / "exports"
+    root.mkdir()
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_body=_cut_response(root),
+        package_path=root / CLIP_ID,
+        package_source=generated,
+    )
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "synthetic-test-bearer")
+    with _serve(state) as origin:
+        cut = adapter.acquire_research_cut(
+            snapshot, root, research_origin=origin, catalog_origin=origin
+        )
+    assert isinstance(cut, Path)
+    assert state.catalog_reads == 2
+    wav = tmp_path / "selection.wav"
+    evidence = adapter.prepare_logged_clip_audio(snapshot, cut, wav)
+    assert evidence["snapshot"] == snapshot
+    assert evidence["firstSample"] == 6000
+    assert evidence["endSample"] == 150000
+    assert evidence["durationSamples"] == 144000
+    reference = tmp_path / "decoded.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(cut / f"{CLIP_ID}.mp4"),
+            "-map",
+            "0:1",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(reference),
+        ],
+        check=True,
+    )
+    with wave.open(str(wav), "rb") as actual, wave.open(str(reference), "rb") as raw:
+        assert (
+            actual.getnchannels(),
+            actual.getframerate(),
+            actual.getsampwidth(),
+            actual.getnframes(),
+        ) == (1, 48000, 2, 144000)
+        raw.setpos(6000)
+        assert actual.readframes(144000) == raw.readframes(144000)
+    assert (
+        evidence["contentHash"]
+        == "sha256:" + hashlib.sha256(wav.read_bytes()).hexdigest()
+    )
+    (cut / f"{CLIP_ID}.mp4").write_bytes(b"wrong hash")
+    with pytest.raises(ValueError, match="byte verification"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, tmp_path / "bad.wav")
+    assert not (tmp_path / "bad.wav").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("audio_seconds", "message"),
+    [(None, "audio is unavailable"), (2.0, "does not cover")],
+)
+def test_logged_cut_refuses_missing_or_short_audio(
+    tmp_path: Path, audio_seconds: float | None, message: str
+) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, audio_seconds=audio_seconds
+    )
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match=message):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
 
 
 def test_existing_package_returns_without_auth_or_http(
