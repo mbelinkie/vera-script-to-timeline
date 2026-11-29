@@ -441,7 +441,9 @@ describe("#585 visuals-only ordered cards", () => {
       rowId: row.id, payloadId: row.payload.payloadId, matchedCueId: null, matchedDurationFrames: null,
       choices: [firstChoice, secondChoice],
     });
-    expect(projection.find((item) => item.payloadId === row.additionalVisuals[0].payload.payloadId)).toBeUndefined();
+    const additional = row.additionalVisuals?.[0];
+    if (!additional) throw new Error("Expected the first additional visual in the fixture");
+    expect(projection.find((item) => item.payloadId === additional.payload.payloadId)).toBeUndefined();
     expect(document).toEqual(before);
     expect(projectPrimarySequenceV2(document).visualAudioMatches).toEqual(projection);
     const session = createRowEditSessionV2(document);
