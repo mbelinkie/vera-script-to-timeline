@@ -1451,8 +1451,15 @@ export function createAuthoringHandler(
         if (record(command) && REVISIONED_ROW_KINDS.has(String(command.kind))) {
           const rowCommand = revisionedRowCommand(command);
           if (!rowCommand || !record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
-              !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0 ||
-              !validateScriptDocumentV2(document).valid) {
+              !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0) {
+            return Response.json({ error: "invalid_command" }, { status: 400 });
+          }
+          const validation = validateScriptDocumentV2(document);
+          // Allow the existing row model to repair a stale music match, but do
+          // not relax document validation for other edits or unrelated errors.
+          const clearingMatch = rowCommand.kind === "set_visual_only_audio_match" && rowCommand.cueId === null;
+          if (!validation.valid && !(clearingMatch && validation.diagnostics.every((item) =>
+              item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
           let needsProjectHold = false;

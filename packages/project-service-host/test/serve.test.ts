@@ -1759,6 +1759,25 @@ describe("development QA service bootstrap and shutdown", () => {
     expect(cleared.document.activeDraft.blocks.find((row) => row.id === blank.id)).toMatchObject({
       visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
     });
+    // A relationship change can leave a still referring to a removed cue.
+    // The author must be able to clear that stale match without weakening
+    // validation for unrelated commands or structurally invalid documents.
+    const orphaned = { ...matched.document, rowAudioSpans: [outside] };
+    const repair = { document: orphaned, expectedRowEditRevision: 2,
+      command: { ...command, cueId: null } };
+    expect((await authorized("command", { ...repair, command })).status).toBe(400);
+    expect((await authorized("command", { ...repair,
+      document: { ...orphaned, schemaVersion: "invalid" } })).status).toBe(400);
+    const staleRepair = await commandResult(await authorized("command", { ...repair, expectedRowEditRevision: 1 }));
+    expect(staleRepair).toMatchObject({ ok: false, document: orphaned });
+    expect(staleRepair.diagnostics[0]?.code).toBe("ROW_REVISION_STALE");
+    const repaired = await commandResult(await authorized("command", repair));
+    expect(repaired.ok, JSON.stringify(repaired.diagnostics)).toBe(true);
+    expect(repaired.document.rowAudioSpans).toEqual([outside]);
+    expect(repaired.document.activeDraft.blocks.find((row) => row.id === blank.id)).toMatchObject({
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    expect(repaired.diagnostics).toContainEqual(expect.objectContaining({ code: "VISUAL_AUDIO_MATCH_CLEARED" }));
   });
 
   it("routes wordless add, reorder, Hold and move through exact row revisions and model refusals", async () => {
