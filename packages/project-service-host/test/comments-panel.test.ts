@@ -96,7 +96,7 @@ it("projects real anchored threads, roles, draft retention, counts and keyboard 
       const path = new URL(route.request().url()).pathname;
       if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
       else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
-      else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
+      else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><button id="outside">Outside panel</button><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
     });
     await page.goto("https://comments.test/");
     await page.waitForFunction(() => !!(window as unknown as Harness).comments);
@@ -128,6 +128,33 @@ it("projects real anchored threads, roles, draft retention, counts and keyboard 
     expect(await page.locator("#root b").count()).toBe(0);
     expect(await page.getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
     expect(await page.locator("[data-comments-action-slot]").count()).toBe(1);
+    const reply = page.getByLabel("Reply");
+    const refreshed = structuredClone(data.view);
+    refreshed.commentRevision++;
+    refreshed.threads[1]!.messages.push({
+      ...refreshed.threads[1]!.messages.at(-1)!, id: "incoming-message", body: "Incoming reply",
+    });
+    const selection = () => reply.evaluate(el => {
+      const input = el as HTMLTextAreaElement;
+      return [input === document.activeElement, input.value, input.selectionStart, input.selectionEnd, input.selectionDirection];
+    });
+    await reply.fill("writing a draft");
+    await reply.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(4, 4, "forward"));
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    expect(await page.getByText("Incoming reply", { exact: true }).count()).toBe(1);
+    expect(await selection()).toEqual([true, "writing a draft", 4, 4, "forward"]);
+    await page.keyboard.type("X");
+    expect(await reply.inputValue()).toBe("writXing a draft");
+    await reply.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(2, 5, "backward"));
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    expect(await selection()).toEqual([true, "writXing a draft", 2, 5, "backward"]);
+    await page.keyboard.type("Y");
+    expect(await reply.inputValue()).toBe("wrYing a draft");
+    const outside = page.getByRole("button", { name: "Outside panel" });
+    await outside.focus();
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    expect(await outside.evaluate(el => el === document.activeElement)).toBe(true);
+    expect(await reply.inputValue()).toBe("wrYing a draft");
     await page.getByLabel("Reply").fill("saved draft");
     await page.getByRole("button", { name: "Post reply" }).click();
     expect(await page.evaluate(() => (window as unknown as Harness).actions)).toEqual([{ kind: "reply", threadId: "thread-1", body: "saved draft" }]);
@@ -190,5 +217,22 @@ it("projects real anchored threads, roles, draft retention, counts and keyboard 
     expect(await page.getByLabel("Reply").count()).toBe(0);
     await page.evaluate(view => (window as unknown as Harness).panel.update({ view: { ...view, threads: [] } }), data.view);
     expect(await page.getByText("No open discussions.").count()).toBe(1);
+
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view, canComment: true, labelForAnchor: () => "Target" }), data.view);
+    await card.click();
+    await reply.fill("disappearing thread draft");
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view: { ...view, threads: view.threads.filter(thread => thread.id !== "thread-1") } }), data.view);
+    expect(await reply.count()).toBe(0);
+    await outside.focus();
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), data.view);
+    expect(await reply.count()).toBe(0);
+    expect(await outside.evaluate(el => el === document.activeElement)).toBe(true);
+    await card.click();
+    expect(await reply.inputValue()).toBe("disappearing thread draft");
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view: { ...view, projectId: "different-project" } }), data.view);
+    expect(await reply.count()).toBe(0);
+    expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("TEXTAREA");
+    await card.click();
+    expect(await reply.inputValue()).toBe("");
   } finally { await browser.close(); }
 }, 30_000);
