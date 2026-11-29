@@ -1,4 +1,4 @@
-import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSpanIntentV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
@@ -142,15 +142,18 @@ function restoreClearedNarration(
 export type StashReturnDestinationV2 = RowGapV2 & { parentRowId: string | null };
 
 /** Serialized request carries intent only; a trusted host supplies the prepared source pin separately. */
-export type PlaceRowAudioV2 = {
+type PlaceRowAudioBaseV2 = {
   kind: "place_row_audio";
-  role: NonNullable<RowAudioSpanIntentV2["role"]>;
   cueId: string;
   expectedRevision: number;
   point: Extract<NonNullable<MusicCueTimingV2["timelineIn"]>, { kind: "word" }>;
   sourceInFrame: number;
-  sourceOutFrame: number;
 };
+export type PlaceRowAudioV2 = PlaceRowAudioBaseV2 & (
+  | { role: "effects"; sourceOutFrame: number }
+  // By default the measured end is a desired boundary; exactEnd opts into strict pin review.
+  | { role: "ambience"; endPoint: Extract<NonNullable<MusicCueTimingV2["timelineOut"]>, { kind: "word" }>; exactEnd?: true }
+);
 
 export type RowEditCommandV2 =
   | ResearchStashCommandV2
@@ -1562,20 +1565,41 @@ export function applyRowEditV2(
     return refused(document, "ROW_COMMAND_INVALID", "Provide a complete row edit command with plain JSON values.");
   }
   if (command.kind === "place_row_audio") {
+    const ambience = command.role === "ambience";
+    const keys = ["kind", "role", "cueId", "expectedRevision", "point", "sourceInFrame",
+      ...(ambience ? ["endPoint", ...(command.exactEnd === undefined ? [] : ["exactEnd"])] : ["sourceOutFrame"])];
     if (!trustedRowAudioSource || !isJsonValue(command) || !isJsonValue(trustedRowAudioSource) ||
-        !exactKeys(command, ["kind", "role", "cueId", "expectedRevision", "point", "sourceInFrame", "sourceOutFrame"]) ||
-        command.role !== "effects" || !plainObject(command.point) || command.point.kind !== "word" ||
+        !exactKeys(command, keys) || (!ambience && command.role !== "effects") ||
+        !plainObject(command.point) || command.point.kind !== "word" ||
         !plainObject(command.point.anchor) || command.point.anchor.affinity !== "before" ||
-        !Number.isSafeInteger(command.sourceInFrame) || !Number.isSafeInteger(command.sourceOutFrame) ||
-        command.sourceInFrame < 0 || command.sourceOutFrame <= command.sourceInFrame) {
-      return refused(document, "ROW_COMMAND_INVALID", "Choose a verified Effects source window and an exact spoken-word start through the authorized host.");
+        !Number.isSafeInteger(command.sourceInFrame) || command.sourceInFrame < 0 ||
+        (ambience ? command.exactEnd !== undefined && command.exactEnd !== true :
+          !Number.isSafeInteger(command.sourceOutFrame) || command.sourceOutFrame <= command.sourceInFrame)) {
+      return refused(document, "ROW_COMMAND_INVALID", ambience ? "Choose a verified Ambience source and exact spoken-word range through the authorized host." : "Choose a verified Effects source window and an exact spoken-word start through the authorized host.");
     }
     if (command.expectedRevision !== expectedRevision || expectedRevision !== (document.rowEditRevision ?? 0)) {
-      return refused(document, "ROW_REVISION_STALE", "The row document changed before the sound effect was placed.");
+      return refused(document, "ROW_REVISION_STALE", ambience ? "The row document changed before Ambience was placed." : "The row document changed before the sound effect was placed.");
     }
-    const row = document.activeDraft.blocks.find((row) => row.id === command.point.anchor.blockId);
+    const blocks = document.activeDraft.blocks;
+    const row = blocks.find((row) => row.id === command.point.anchor.blockId);
     if (row?.version !== command.point.anchor.anchorVersion || !isMusicCuePointCurrentV2(command.point, row)) {
-      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose a current spoken word for the sound effect.");
+      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", ambience ? "Choose a current spoken word for the Ambience start." : "Choose a current spoken word for the sound effect.");
+    }
+    if (ambience) {
+      const end = command.endPoint;
+      if (!plainObject(end) || end.kind !== "word" || !plainObject(end.anchor) || end.anchor.affinity !== "after") {
+        return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose a current audible word end for Ambience.");
+      }
+      const last = blocks.find((block) => block.id === end.anchor.blockId);
+      const firstIndex = blocks.indexOf(row);
+      const lastIndex = last ? blocks.indexOf(last) : -1;
+      if (!last || last.version !== end.anchor.anchorVersion || !isMusicCuePointCurrentV2(end, last) ||
+          lastIndex < firstIndex || blocks.slice(firstIndex, lastIndex + 1).some((block) => block.type === "section") ||
+          (row === last && row?.type === "narration" &&
+            row.tokens.findIndex((token) => token.id === command.point.anchor.tokenId) >
+            row.tokens.findIndex((token) => token.id === end.anchor.tokenId))) {
+        return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose ordered current spoken words within one section for Ambience.");
+      }
     }
   }
   if (command.kind === "move_music_cue_endpoint") {
@@ -1649,9 +1673,12 @@ export function applyRowEditV2(
     }
     const rowId = command.point.anchor.blockId;
     (working.rowAudioSpans ??= []).push({
-      id: command.cueId, role: command.role, startRowId: rowId, endRowId: rowId,
-      source: structuredClone(trustedRowAudioSource!), settings: { gainDb: -12 },
-      timing: { sourceInFrame: command.sourceInFrame, sourceOutFrame: command.sourceOutFrame, timelineIn: structuredClone(command.point) },
+      id: command.cueId, role: command.role, startRowId: rowId,
+      endRowId: command.role === "ambience" ? command.endPoint.anchor.blockId : rowId,
+      source: structuredClone(trustedRowAudioSource!),
+      settings: command.role === "ambience" ? { gainDb: -18, ...(command.exactEnd ? { exactEnd: true } : {}) } : { gainDb: -12 },
+      timing: { sourceInFrame: command.sourceInFrame, timelineIn: structuredClone(command.point),
+        ...(command.role === "ambience" ? { timelineOut: structuredClone(command.endPoint) } : { sourceOutFrame: command.sourceOutFrame }) },
     });
   } else if (command.kind === "add_row_transition" || command.kind === "remove_row_transition") {
     const transitions = working.rowTransitions ?? [];

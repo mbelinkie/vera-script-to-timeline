@@ -165,3 +165,18 @@ export function planPointAudioFrames(
   const fade = Math.min(1, Math.floor((geometry.recordRange.endFrame - geometry.recordRange.startFrame) / 2));
   return { ...geometry, fadeInFrames: fade, fadeOutFrames: fade };
 }
+
+/** A measured Ambience range uses only whole supplied frames; exact ends never truncate. */
+export function planAmbienceFrames(
+  sourceIn: number, start: number, end: number, available: number, timelineLength: number, exactEnd: boolean,
+): MusicSpanFrames | null {
+  if (![sourceIn, start, end, available, timelineLength].every(Number.isSafeInteger) ||
+      sourceIn < 0 || start < 0 || end <= start || end > timelineLength) {
+    throw new RangeError("Choose an ordered measured Ambience range within the program.");
+  }
+  const length = Math.min(end - start, available - sourceIn);
+  if (exactEnd && length < end - start) throw new RangeError("The exact Ambience end pin cannot be met. Choose a longer source or move the end pin.");
+  if (length <= 0) return null;
+  const geometry = planAnchoredMusicFrames(sourceIn, undefined, start, start + length, available, timelineLength);
+  return { ...geometry, requestedEndFrame: end, shorterThanRows: start + length < end };
+}
