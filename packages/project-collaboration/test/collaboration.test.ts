@@ -325,6 +325,12 @@ describe("live collaboration", () => {
     expect(a.status?.buildable).toBe(false);
     expect(a.status?.diagnostics.length).toBeGreaterThan(0);
     const held = await h.documents.getDocument(h.projectId, h.owner);
+    await expect(h.documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: held.revision, clientMutationId: randomUUID(), document: held.document,
+    }, (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision: held.revision,
+      digest: held.digest, liveSequence: a.status!.liveSequence }))).rejects.toMatchObject({
+      status: 409, metadata: { liveHead: "unstorable" },
+    });
     expect(held.revision).toBeGreaterThanOrEqual(start.revision);
     expect((held.document.activeDraft.blocks[1] as NarrationBlockV2).tokens.length).toBeGreaterThan(0);
     expect((held.document.activeDraft.blocks[1] as NarrationBlockV2).unattachedVisuals).toEqual([waiting]);
@@ -486,6 +492,41 @@ describe("live collaboration", () => {
     await expect(h.collaboration.applyUpdate(h.projectId, h.editor, session.writeSessionId!,
       Y.encodeStateAsUpdate(forged, vector))).rejects.toMatchObject({ code: "client_identity_conflict" });
     expect(a.read().forged).toBeUndefined();
+  });
+
+  it("checks a saved-head consumer in the transaction against pending and newer accepted work", async () => {
+    const h = await harness(["hello world"], { materializeDelayMs: 60_000 });
+    const [row] = h.rowIds as [string];
+    const a = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    await settle(la);
+    const start = await h.documents.getDocument(h.projectId, h.owner);
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.owner, {
+      checkpointId, clientMutationId: randomUUID(), name: "Before live edits", sourceRevision: start.revision,
+    });
+    const restore = (revision: number, digest: string, liveSequence: number) => h.documents.restoreCheckpoint(
+      h.projectId, h.owner, checkpointId, { expectedRevision: revision, clientMutationId: randomUUID() },
+      (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision, digest, liveSequence }),
+    );
+    const oldSequence = a.status!.liveSequence;
+    editRow(a, row, (text) => text + " from the live editor");
+    await settle(la);
+    await expect(restore(start.revision, start.digest, oldSequence)).rejects.toMatchObject({
+      status: 409, metadata: { liveHead: "pending" },
+    });
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    await expect(restore(saved.revision, saved.digest, oldSequence)).rejects.toMatchObject({
+      status: 409, metadata: { liveHead: "conflict" },
+    });
+    await expect(restore(saved.revision, saved.digest, a.status!.liveSequence)).resolves.toMatchObject({
+      revision: saved.revision + 1, digest: start.digest,
+    });
+    await h.collaboration.flush(h.projectId);
+    expect(rowText(a, row)).toBe("hello world");
+    expect(a.undoManager.canUndo()).toBe(false);
+    await h.hub.close();
   });
 
   it("can delay writing saved revisions and still be current the moment something asks", async () => {

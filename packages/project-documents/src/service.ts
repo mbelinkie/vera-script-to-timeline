@@ -235,6 +235,15 @@ export interface CreateCheckpointInput {
 export interface ApproveCheckpointInput {
   clientMutationId: string;
 }
+export interface SavedHeadBasis {
+  projectId: string;
+  revision: number;
+  digest: string;
+  liveSequence: number;
+}
+
+export type SavedHeadGuard = (db: SqlClient, basis: SavedHeadBasis) => Promise<void>;
+
 export interface RestoreCheckpointInput {
   expectedRevision: number;
   clientMutationId: string;
@@ -252,6 +261,7 @@ export interface LiveBasis {
   documentUpdatedBy: string;
   ideasRevision: number;
   ideas: IdeaOutlineV1;
+  documentDigest: string;
 }
 
 export interface CreateProjectInput {
@@ -975,6 +985,7 @@ export class ProjectDocumentService {
   async restoreCheckpoint(
     projectIdInput: string, principal: PrincipalRef,
     checkpointIdInput: string, input: RestoreCheckpointInput,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const checkpointId = requireUuid(checkpointIdInput);
@@ -1004,6 +1015,7 @@ export class ProjectDocumentService {
           digest: revision.digest, duplicateDelivery: true };
       }
       const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
@@ -1583,6 +1595,7 @@ export class ProjectDocumentService {
 
   async putDocument(
     projectIdInput: string, principal: PrincipalRef, input: PutDocumentInput,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -1602,6 +1615,7 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: int(prior.rows[0].revision),
           digest: prior.rows[0].content_digest, duplicateDelivery: true };
       }
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
@@ -1710,7 +1724,7 @@ export class ProjectDocumentService {
     } catch { throw unavailable(); }
     const ideas = await this.selectIdeas(db, projectId);
     return { projectId, documentId: current.document_id, documentRevision: int(current.revision),
-      document, documentUpdatedBy: current.updated_by, ideasRevision: ideas.ideasRevision, ideas: ideas.ideas };
+      document, documentDigest: current.content_digest, documentUpdatedBy: current.updated_by, ideasRevision: ideas.ideasRevision, ideas: ideas.ideas };
   }
 
   /** The exact saved script and Ideas at two earlier revisions, for a three-way merge. */
@@ -1821,6 +1835,7 @@ export class ProjectDocumentService {
   /** Extras edits are a locked, authorized document write, never a read-then-PUT. */
   async applyExtrasOperation(
     projectIdInput: string, principal: PrincipalRef, input: ExtrasOperationInput,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -1853,6 +1868,7 @@ export class ProjectDocumentService {
       }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",

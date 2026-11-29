@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
@@ -152,6 +153,18 @@ export function createAccountAuthoringHandler(
       collaborationBundle ??= build({
         entryPoints: [fileURLToPath(new URL("./collaboration-browser.ts", import.meta.url))],
         bundle: true, platform: "browser", format: "esm", write: false, logLevel: "silent",
+        alias: { "node:crypto": fileURLToPath(new URL("./collaboration-browser-crypto.ts", import.meta.url)) },
+        plugins: [{
+          name: "authoring-structure-validator",
+          setup(builder) {
+            builder.onResolve({ filter: new RegExp("authoring-v2-structure\\.js$") }, () =>
+              ({ path: "script-document-v2", namespace: "authoring-schema" }));
+            builder.onLoad({ filter: new RegExp("."), namespace: "authoring-schema" }, () => ({
+              contents: browserStructureValidator(),
+              resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+            }));
+          },
+        }],
       }).then((result) => result.outputFiles[0]!.text).catch((error: unknown) => {
         collaborationBundle = undefined;
         throw error;
@@ -190,14 +203,27 @@ export function createAccountAuthoringHandler(
       }
       if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
+      let authorizedRequest = request;
       if (request.method !== "GET" && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
-        const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
+        const body = await request.clone().json().catch(() => null) as {
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown;
+        } | null;
         const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
         await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
+        if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
+          if (!body?.liveHead) return reply(409, { error: "live_head_required" });
+          // The committing transaction must use the lease that passed this
+          // gateway, even if the original JSON omitted or supplied its own.
+          const headers = new Headers(request.headers);
+          headers.delete("content-length");
+          authorizedRequest = new Request(request, {
+            headers, body: JSON.stringify({ ...body, writeSessionId }),
+          });
+        }
       }
       let cached = handlers.get(session.sessionId);
       if (!cached || cached.authorization !== session.authorization) {
@@ -207,7 +233,7 @@ export function createAccountAuthoringHandler(
           handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true) };
         handlers.set(session.sessionId, cached);
       }
-      return await cached.handler.handle(request);
+      return await cached.handler.handle(authorizedRequest);
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "account_provider_unavailable" });
