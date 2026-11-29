@@ -1,9 +1,13 @@
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { PrincipalRef } from "@vera/contracts";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
+import {
+  BROWSER_COLLABORATION_PATH, BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CLOSE_ACCOUNT_SESSION_ENDED,
+} from "./browser-socket.js";
 import type { CollaborationClient } from "./client.js";
 import type { CollaborationHub } from "./hub.js";
 
@@ -23,59 +27,133 @@ function refuse(socket: Duplex, status: number, reason: string): void {
   }
 }
 
+interface BrowserUpgradeGrant {
+  principal: PrincipalRef;
+  assertCurrent: () => Promise<void>;
+  signedOut: AbortSignal;
+  release: () => void;
+}
+
+export interface BrowserCollaborationUpgrade {
+  origin: string;
+  redeem(request: Request, projectId: string, ticket: string): Promise<BrowserUpgradeGrant>;
+}
+
 export interface CollaborationSocketDeps {
   identity: SuiteIdentityPort;
   authorization: ProjectAuthorizationService;
   hub: CollaborationHub;
   /** The exact Host header this listener answers to, e.g. `127.0.0.1:43112`. */
   expectedHost: string;
+  browser?: BrowserCollaborationUpgrade;
 }
 
-/**
- * Handle WebSocket upgrades for `/v1/projects/:id/collaboration`. The upgrade
- * request is signed in exactly like every other API request before any
- * collaboration byte is exchanged. Returns the handler for `server.on("upgrade")`.
- */
+function bridge(
+  webSocket: WebSocket, hub: CollaborationHub, projectId: string, principal: PrincipalRef,
+  browser?: BrowserUpgradeGrant,
+): void {
+  const early: Uint8Array[] = [];
+  let earlyBytes = 0;
+  let deliver = (data: Uint8Array): void => {
+    earlyBytes += data.byteLength;
+    if (earlyBytes > MAX_MESSAGE_BYTES || early.length >= 64) {
+      webSocket.close(1009, "setup_limit");
+      return;
+    }
+    early.push(data);
+  };
+  let closed = false;
+  let disconnected = (): void => { closed = true; };
+  const signedOut = () => {
+    disconnected();
+    webSocket.close(CLOSE_ACCOUNT_SESSION_ENDED, "account_session_ended");
+  };
+  webSocket.on("message", (data, binary) => {
+    if (!browser || binary) deliver(bytes(data));
+    else webSocket.close(1003, "binary_required");
+  });
+  webSocket.on("close", () => {
+    browser?.signedOut.removeEventListener("abort", signedOut);
+    disconnected();
+  });
+  webSocket.on("error", () => { webSocket.terminate(); });
+  browser?.signedOut.addEventListener("abort", signedOut, { once: true });
+  if (browser?.signedOut.aborted) { signedOut(); return; }
+  void hub.connect(projectId, principal, {
+    send: (data) => { if (webSocket.readyState === WebSocket.OPEN) webSocket.send(data); },
+    close: (code, reason) => { webSocket.close(code, reason); },
+  }, browser?.assertCurrent).then((connection) => {
+    if (closed || webSocket.readyState !== WebSocket.OPEN) { connection.disconnected(); return; }
+    disconnected = () => { connection.disconnected(); };
+    deliver = (data) => { connection.receive(data); };
+    for (const data of early) connection.receive(data);
+  }).catch(() => { webSocket.close(1011, "unavailable"); });
+}
+
+/** Keep the bearer upgrade separate from the cookie + one-use browser upgrade. */
 export function createCollaborationUpgradeHandler(
   deps: CollaborationSocketDeps,
 ): (request: IncomingMessage, socket: Duplex, head: Buffer) => void {
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
+  const rawSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
+  const browserSockets = new WebSocketServer({
+    noServer: true, maxPayload: MAX_MESSAGE_BYTES, handleProtocols: () => BROWSER_COLLABORATION_PROTOCOL,
+  });
   return (request, socket, head) => {
+    socket.on("error", () => { socket.destroy(); });
     void (async () => {
-      const match = PATH.exec(request.url ?? "");
-      if (!match || request.headers.host !== deps.expectedHost) { refuse(socket, 404, "Not Found"); return; }
-      const headers = new Headers();
-      for (const [key, value] of Object.entries(request.headers)) {
-        if (typeof value === "string") headers.set(key, value);
+      const target = request.url ?? "";
+      const rawPath = PATH.exec(target);
+      const browserPath = deps.browser && BROWSER_COLLABORATION_PATH.exec(target);
+      if ((!rawPath && !browserPath) || request.headers.host !== deps.expectedHost) {
+        refuse(socket, 404, "Not Found"); return;
       }
-      let principal;
+      let grant: BrowserUpgradeGrant | undefined;
+      let principal: PrincipalRef;
       try {
-        principal = await deps.authorization.authenticateRequest(
-          new Request(`http://${deps.expectedHost}${request.url}`, { headers }), deps.identity);
-        await deps.hub.service.assertMayView(match[1]!, principal);
+        if (browserPath && deps.browser) {
+          const hostCount = request.rawHeaders.filter((header, i) =>
+            i % 2 === 0 && header.toLowerCase() === "host").length;
+          // Chromium sends Origin on WebSockets and omits Fetch Metadata.
+          const site = request.headers["sec-fetch-site"];
+          if (hostCount !== 1 || request.headers.origin !== deps.browser.origin ||
+              (site !== undefined && site !== "same-origin") || request.headers.authorization !== undefined) {
+            refuse(socket, 403, "Forbidden"); return;
+          }
+          const offered = request.headers["sec-websocket-protocol"]?.split(",").map((p) => p.trim()) ?? [];
+          const proof = offered[1]?.slice(BROWSER_TICKET_PREFIX.length);
+          if (offered.length !== 2 || offered[0] !== BROWSER_COLLABORATION_PROTOCOL ||
+              !offered[1]?.startsWith(BROWSER_TICKET_PREFIX) || !proof || !/^[a-zA-Z0-9_-]{43}$/u.test(proof)) {
+            refuse(socket, 403, "Forbidden"); return;
+          }
+          // The trusted account port receives the cookie and origin context only.
+          // Do not forward the proof or a claimed identity to the provider.
+          const accountRequest = new Request(deps.browser.origin + target, {
+            headers: { cookie: request.headers.cookie ?? "", origin: deps.browser.origin,
+              ...(site !== undefined && { "sec-fetch-site": site }) },
+          });
+          grant = await deps.browser.redeem(accountRequest, browserPath[1]!, proof);
+          principal = grant.principal;
+        } else {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(request.headers)) {
+            if (typeof value === "string") headers.set(key, value);
+          }
+          principal = await deps.authorization.authenticateRequest(
+            new Request(`http://${deps.expectedHost}${target}`, { headers }), deps.identity);
+          await deps.hub.service.assertMayView(rawPath![1]!, principal);
+        }
       } catch (error) {
         const status = error instanceof ProjectAuthError ? error.status : 503;
-        refuse(socket, status, status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Service Unavailable");
+        const reason = status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" :
+          status === 409 ? "Conflict" : "Service Unavailable";
+        refuse(socket, status, reason);
         return;
       }
+      if (socket.destroyed) { grant?.release(); return; }
+      if (grant) socket.once("close", grant.release);
+      const sockets = grant ? browserSockets : rawSockets;
       sockets.handleUpgrade(request, socket, head, (webSocket) => {
-        // Messages that arrive while the connection is being set up are kept in order.
-        const early: Uint8Array[] = [];
-        let deliver = (data: Uint8Array): void => { early.push(data); };
-        let closed = false;
-        let onClose = (): void => { closed = true; };
-        webSocket.on("message", (data) => { deliver(bytes(data)); });
-        webSocket.on("close", () => { onClose(); });
-        webSocket.on("error", () => { webSocket.terminate(); });
-        void deps.hub.connect(match[1]!, principal, {
-          send: (data) => { if (webSocket.readyState === WebSocket.OPEN) webSocket.send(data); },
-          close: (code, reason) => { webSocket.close(code, reason); },
-        }).then((connection) => {
-          if (closed) { connection.disconnected(); return; }
-          onClose = () => { connection.disconnected(); };
-          deliver = (data) => { connection.receive(data); };
-          for (const data of early) connection.receive(data);
-        }).catch(() => { webSocket.close(1011, "unavailable"); });
+        bridge(webSocket, deps.hub, (browserPath ?? rawPath)![1]!, principal, grant);
       });
     })().catch(() => { socket.destroy(); });
   };

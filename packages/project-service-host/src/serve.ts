@@ -100,7 +100,7 @@ export async function startQaServer(
   try {
     const qaIdentity = await loadQaIdentity(config.identityFile, protectedCheckoutRoots());
     const accountIdentity = infrastructure.accountMode?.identity;
-    // Account cookies are consumed ONLY by the CSRF-protected browser gateway.
+    // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
     const identity = accountIdentity ? { authenticate: async (request: Request) =>
       await accountIdentity.authenticate(new Request(request.url, { headers: {
@@ -157,8 +157,8 @@ export async function startQaServer(
       const response = await route(request);
       // A save or membership change made here reaches the people editing live.
       if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
-        await collaboration.flush(projectId).catch(() => undefined);
         await live.revalidate(projectId).catch(() => undefined);
+        await collaboration.flush(projectId).catch(() => undefined);
       }
       return response;
     };
@@ -184,8 +184,9 @@ export async function startQaServer(
       origin, infrastructure.accountMode, auth, handleApi,
     );
     server = await listenQaHttp(config.bindHost, config.port,
-      async (request) => await accountAuthoring?.(request) ?? await authoring?.handle(request) ?? await handleApi(request),
-      createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host }));
+      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
+      createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }));
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
