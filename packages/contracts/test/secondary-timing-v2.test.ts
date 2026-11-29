@@ -661,6 +661,17 @@ describe("#797 trusted Effects point occurrences", () => {
     expect(overlap.report.status).toBe("blocked");
     expect(overlap.report.diagnostics.some((item) => item.message.includes("overlaps"))).toBe(true);
   });
+  it("refuses to stash the row containing an Effects word pin", () => {
+    const { doc, command, add } = fixture();
+    const place = command(103, 1, 2, 8);
+    const changed = add(doc, place);
+    const result = applyRowEditV2(changed, 1, {
+      kind: "stash_rows", rowIds: [place.point.anchor.blockId], bundleId: id(104),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map((item) => item.code)).toEqual(["AUDIO_REVIEW_REQUIRED"]);
+    expect(result.document).toBe(changed);
+  });
   it("blocks a fixed window with no full source frame or a section/program overrun", () => {
     const { doc, deps, command, add } = fixture();
     const changed = add(doc, command(103, 1, 0, 1));

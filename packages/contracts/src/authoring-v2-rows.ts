@@ -1224,7 +1224,6 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     return timings.some((timing) => timing.matchAudioDuration?.cueId === cueId) ? [block.id] : [];
   });
   for (const [index, span] of spans.entries()) {
-    if ((span.role ?? "music") !== "music") continue;
     const oldRows = covered(priorLocations, span.startRowId, span.endRowId);
     const nextRows = covered(nextLocations, span.startRowId, span.endRowId);
     const oldFlat = flattenedCoverage(before, span.startRowId, span.endRowId);
@@ -1233,6 +1232,7 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     if (!touches) continue;
     const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This audio-span edit has no adopted audible policy. Review it explicitly before moving these rows.");
     if (!oldRows || command.kind === "stash_rows" || command.kind === "stash_group_rows" || command.kind === "restore_stash" || command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") return problem();
+    if ((span.role ?? "music") !== "music") continue;
     const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
     if (overlaps) return problem();
     if (JSON.stringify(oldRows) === JSON.stringify(nextRows)) continue;
