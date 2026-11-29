@@ -356,7 +356,9 @@ def test_effects_signed_word_point_and_native_refusal(
     assert "#646 qualification" in json.dumps(result)
 
 
-@pytest.mark.parametrize("mutation", [None, "track", "geometry", "source", "fade", "ack"])
+@pytest.mark.parametrize(
+    "mutation", [None, "track", "geometry", "source", "fade", "ack"]
+)
 def test_dialogue_signed_word_range_and_native_refusal(
     tmp_path: Path, mutation: str | None
 ) -> None:
