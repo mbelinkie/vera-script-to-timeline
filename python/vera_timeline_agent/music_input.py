@@ -253,7 +253,7 @@ def resolve_music_bindings(
         effective["musicBindings"] = bindings
     lanes = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
     for role in sorted(ready_roles, key=lambda value: lanes.get(value, 99)):
-        if role not in {"music", "effects", "dialogue"}:
+        if role not in {"music", "effects", "dialogue", "ambience"}:
             raise BuildJobError("row audio role is reserved but not implemented")
         index = lanes[role]
         roles = effective["roles"]

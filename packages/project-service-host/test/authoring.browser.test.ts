@@ -73,6 +73,7 @@ interface SavedDocument {
 
 interface BrowserVisualTestApi {
   queueVisualCommand(intent: unknown, label: string): Promise<boolean>;
+  queueCommand(intent: unknown, label: string, options: { structural: boolean }): Promise<boolean>;
   queueResearchClipInsert(request: { researchProjectId: string; clipId: string; clipVersion: number;
     placement: unknown }): Promise<boolean>;
   queueResearchStillInsert(request: { researchProjectId: string; itemId: string; itemVersion: number;
@@ -99,7 +100,7 @@ declare global {
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
+    await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
 
@@ -4319,6 +4320,114 @@ describe("browser authoring over the local project service", () => {
       ?.primaryVisualSequence?.slots.length).toBeGreaterThan(1);
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#767 saves exact still music matches, fallback and Undo at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      try {
+        const projectId = await createProject(page, origin, "Still music lifecycle");
+        const { document } = JSON.parse(readFileSync(VISUAL_ONLY_FIXTURE, "utf8")) as { document: ScriptDocumentV2 };
+        const first = document.activeDraft.blocks[0];
+        if (first?.type !== "visual_only") throw new Error("missing still");
+        const clone = (orderKey: string) => ({
+          ...structuredClone(first), id: randomUUID(), orderKey,
+          payload: { ...first.payload, payloadId: randomUUID() },
+        });
+        const multi = clone("a1");
+        multi.visualOnlyTiming.durationOverrideMs = 5500;
+        const outside = clone("a2");
+        document.activeDraft.blocks.push(multi, outside);
+        await saveDocumentFixture(page, projectId, document);
+        await exposeVisualTestApi(page);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const saved = async () => {
+          const result = await appRequest(page, `/authoring/projects/${projectId}/document`);
+          expect(result.status).toBe(200);
+          return result.body as SavedDocument;
+        };
+        const timing = async (id: string) => {
+          const row = (await saved()).document.activeDraft.blocks.find((block) => block.id === id);
+          return row?.type === "visual_only" ? row.visualOnlyTiming : null;
+        };
+        const card = (id: string) => page.locator(`[data-row-id="${id}"] .visual-card`);
+        const match = (row: typeof first) => card(row.id).locator(`[data-audio-match="${row.payload.payloadId}"]`);
+        const fixed = (row: typeof first) => card(row.id).locator(`[data-visual-hold="${row.payload.payloadId}"]`);
+        const matched = (row: typeof first) => card(row.id).locator(`[data-matched-hold="${row.payload.payloadId}"]`);
+        await fixed(first).waitFor({ state: "visible" });
+        const initialHold = await fixed(first).inputValue();
+        expect(await match(first).count()).toBe(0);
+        expect(await fixed(multi).inputValue()).toBe("5.5");
+        const cue = (rowId: string, duration: number) => ({
+          id: randomUUID(), startRowId: rowId, endRowId: rowId,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+            contentHash: `sha256:${"b".repeat(64)}` },
+          settings: { gainDb: -12 },
+          timing: { sourceInFrame: 12, sourceOutFrame: 12 + duration,
+            timelineIn: { kind: "row_edge" as const, blockId: rowId, edge: "start" as const } },
+        });
+        const one = cue(first.id, 72);
+        const a = cue(multi.id, 96);
+        const b = cue(multi.id, 144);
+        // Seed saved cues; the source picker belongs to #764.
+        const beforeCues = await saved();
+        await saveDocumentFixture(page, projectId, { ...beforeCues.document, rowAudioSpans: [one, a, b] });
+        await page.reload();
+        await match(first).waitFor({ state: "visible" });
+        expect(await fixed(first).inputValue()).toBe(initialHold);
+        expect(await fixed(multi).inputValue()).toBe("5.5");
+        expect(await match(outside).count()).toBe(0);
+        expect(await match(first).isChecked()).toBe(false);
+        expect(await match(multi).locator("option").evaluateAll(options =>
+          options.map(option => (option as HTMLOptionElement).value))).toEqual(["", a.id, b.id]);
+        await match(first).check();
+        await expect.poll(() => timing(first.id)).toMatchObject({
+          durationOverrideMs: 4000, matchAudioDuration: { cueId: one.id },
+        });
+        await expect.poll(() => matched(first).inputValue()).toBe("72");
+        expect(await matched(first).evaluate(node => (node as HTMLInputElement).readOnly)).toBe(true);
+        await match(multi).selectOption(b.id);
+        await expect.poll(() => timing(multi.id)).toMatchObject({
+          durationOverrideMs: 5500, matchAudioDuration: { cueId: b.id },
+        });
+        await expect.poll(() => matched(multi).inputValue()).toBe("144");
+        expect(await matched(multi).evaluate(node => (node as HTMLInputElement).readOnly)).toBe(true);
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a, b]);
+        expect((await saved()).document.activeDraft.blocks[2]).toEqual(outside);
+        await page.reload();
+        await expect.poll(() => match(multi).inputValue()).toBe(b.id);
+        expect(await match(first).isChecked()).toBe(true);
+        expect(await matched(multi).inputValue()).toBe("144");
+        await match(multi).selectOption("");
+        await expect.poll(() => timing(multi.id)).toEqual({ kind: "visual_only", durationOverrideMs: 5500 });
+        await expect.poll(() => fixed(multi).inputValue()).toBe("5.5");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("restored the fixed hold");
+        await page.getByRole("button", { name: "Undo Clear audio duration match" }).click();
+        await expect.poll(() => timing(multi.id)).toMatchObject({ matchAudioDuration: { cueId: b.id } });
+        await expect.poll(() => matched(multi).inputValue()).toBe("144");
+        // Real serialized command; no duplicate removal UI before #764 lands.
+        const remove = await page.evaluate(cueId => window.__veraVisualTest!.queueCommand(
+          { kind: "delete_row_audio_span", cueId }, "Remove music cue", { structural: true }), b.id);
+        expect(remove).toBe(true);
+        await expect.poll(() => timing(multi.id)).toEqual({ kind: "visual_only", durationOverrideMs: 5500 });
+        await expect.poll(() => fixed(multi).inputValue()).toBe("5.5");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("Removed the music cue");
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a]);
+        await page.getByRole("button", { name: "Undo Remove music cue" }).click();
+        await expect.poll(() => timing(multi.id)).toMatchObject({ matchAudioDuration: { cueId: b.id } });
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a, b]);
+        await match(first).uncheck();
+        await expect.poll(() => timing(first.id)).toEqual({ kind: "visual_only", durationOverrideMs: 4000 });
+        await expect.poll(() => fixed(first).inputValue()).toBe("4.0");
+        await page.reload();
+        await expect.poll(() => fixed(first).inputValue()).toBe("4.0");
+        expect(await match(multi).inputValue()).toBe(b.id);
+      } finally {
+        await page.close();
+      }
+    }, 120_000,
+  );
 
   it("#725 shows implicit Hold, preserves it on append and saves, builds and undoes an edited Hold", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

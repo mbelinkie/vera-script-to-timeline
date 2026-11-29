@@ -39,6 +39,8 @@ import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { onCameraFramingV2, type OnCameraFramingV2 } from "./authoring-v2-coverage.js";
 
+import { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
+
 type ProjectionTiming = NarrationTokenTimingMapV2 | NarrationBoundaryEvidenceV1;
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
 type RootSlot = ContentSlot & {
@@ -82,7 +84,8 @@ export function projectPrimarySequenceV2(
     if (block.type !== "narration" || block.state !== "active") return [];
     return [projectRow(document, block, validation.diagnostics, options)];
   });
-  return { rows, diagnostics: validation.diagnostics };
+  const visualAudioMatches = validation.valid ? projectVisualAudioMatchesV2(document) : [];
+  return { rows, diagnostics: validation.diagnostics, ...(visualAudioMatches.length ? { visualAudioMatches } : {}) };
 }
 
 function projectRow(

@@ -180,7 +180,7 @@ describe("prepared Speech command", () => {
     const command = JSON.parse(JSON.stringify({ kind: "place_row_audio", role: "dialogue", cueId: timelineId,
       expectedRevision: revision, point: { kind: "word", anchor: { ...anchor, affinity: "before" } },
       endPoint: { kind: "word", anchor: { ...anchor, affinity: "after" } },
-      sourceInFrame: 12, sourceOutFrame: 24 })) as PlaceRowAudioV2;
+      sourceInFrame: 12, sourceOutFrame: 24 })) as Extract<PlaceRowAudioV2, { role: "dialogue" }>;
     const warning = placePreparedRowAudioV2(document, revision, command, source);
     expect(warning.ok).toBe(false);
     expect(warning.diagnostics).toMatchObject([{ code: "SPEECH_NARRATION_OVERLAP", severity: "warning" }]);

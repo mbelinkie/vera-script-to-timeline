@@ -1709,6 +1709,77 @@ describe("development QA service bootstrap and shutdown", () => {
     expect(projects).not.toHaveBeenCalled();
   });
 
+  it("projects and saves only eligible exact music cue matches through the row command", async () => {
+    const { document, source, blank } = pictureMoveFixture();
+    const { authorized } = await authoringRequests();
+    const payloadId = randomUUID();
+    const added = await commandResult(await authorized("command", {
+      document, expectedRowEditRevision: 0,
+      command: { kind: "add_visual_to_wordless_row", rowId: blank.id, payloadId,
+        slotId: randomUUID(), visualType: "onscreen_placeholder" },
+    }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    const cue = (rowId: string) => ({
+      id: randomUUID(), startRowId: rowId, endRowId: rowId,
+      source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+        contentHash: `sha256:${"b".repeat(64)}` },
+      settings: { gainDb: -12 },
+      timing: { sourceInFrame: 12, sourceOutFrame: 84,
+        timelineIn: { kind: "row_edge" as const, blockId: rowId, edge: "start" as const } },
+    });
+    const eligible = cue(blank.id);
+    const outside = cue(source.id);
+    const saved = { ...added.document, rowAudioSpans: [eligible, outside] };
+    const command = { kind: "set_visual_only_audio_match", rowId: blank.id, payloadId, cueId: eligible.id };
+    const envelope = { document: saved, expectedRowEditRevision: 1, command };
+    const response = await authorized("projection", { document: saved });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ projection: { visualAudioMatches: [{
+      rowId: blank.id, payloadId, matchedCueId: null,
+      choices: [{ cueId: eligible.id, ordinal: 1, durationFrames: 72 }],
+    }] } });
+    for (const bad of [outside.id, randomUUID()]) {
+      const refused = await commandResult(await authorized("command", { ...envelope, command: { ...command, cueId: bad } }));
+      expect(refused).toMatchObject({ ok: false, document: saved });
+      expect(refused.diagnostics[0]?.code).toBe("VISUAL_AUDIO_MATCH_INVALID");
+    }
+    const stale = await commandResult(await authorized("command", { ...envelope, expectedRowEditRevision: 0 }));
+    expect(stale).toMatchObject({ ok: false, document: saved });
+    expect(stale.diagnostics[0]?.code).toBe("ROW_REVISION_STALE");
+    const matched = await commandResult(await authorized("command", envelope));
+    expect(matched.ok, JSON.stringify(matched.diagnostics)).toBe(true);
+    expect(matched.document.activeDraft.blocks.find((row) => row.id === blank.id)).toMatchObject({
+      visualOnlyTiming: { durationOverrideMs: 4000, matchAudioDuration: { cueId: eligible.id } },
+    });
+    expect(matched.document.rowAudioSpans).toEqual(saved.rowAudioSpans);
+    const cleared = await commandResult(await authorized("command", { document: matched.document,
+      expectedRowEditRevision: 2, command: { ...command, cueId: null } }));
+    expect(cleared.ok, JSON.stringify(cleared.diagnostics)).toBe(true);
+    expect(cleared.diagnostics).toContainEqual(expect.objectContaining({ code: "VISUAL_AUDIO_MATCH_CLEARED" }));
+    expect(cleared.document.activeDraft.blocks.find((row) => row.id === blank.id)).toMatchObject({
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    // A relationship change can leave a still referring to a removed cue.
+    // The author must be able to clear that stale match without weakening
+    // validation for unrelated commands or structurally invalid documents.
+    const orphaned = { ...matched.document, rowAudioSpans: [outside] };
+    const repair = { document: orphaned, expectedRowEditRevision: 2,
+      command: { ...command, cueId: null } };
+    expect((await authorized("command", { ...repair, command })).status).toBe(400);
+    expect((await authorized("command", { ...repair,
+      document: { ...orphaned, schemaVersion: "invalid" } })).status).toBe(400);
+    const staleRepair = await commandResult(await authorized("command", { ...repair, expectedRowEditRevision: 1 }));
+    expect(staleRepair).toMatchObject({ ok: false, document: orphaned });
+    expect(staleRepair.diagnostics[0]?.code).toBe("ROW_REVISION_STALE");
+    const repaired = await commandResult(await authorized("command", repair));
+    expect(repaired.ok, JSON.stringify(repaired.diagnostics)).toBe(true);
+    expect(repaired.document.rowAudioSpans).toEqual([outside]);
+    expect(repaired.document.activeDraft.blocks.find((row) => row.id === blank.id)).toMatchObject({
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    expect(repaired.diagnostics).toContainEqual(expect.objectContaining({ code: "VISUAL_AUDIO_MATCH_CLEARED" }));
+  });
+
   it("routes wordless add, reorder, Hold and move through exact row revisions and model refusals", async () => {
     const { document, source, blank } = pictureMoveFixture();
     const { authorized, projects } = await authoringRequests();

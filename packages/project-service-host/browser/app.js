@@ -33,7 +33,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "set_visual_only_audio_match"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -754,6 +754,7 @@ function renderEditor() {
     projection: editorProjection(), visualCommand: queueVisualCommand, reselect: beginReselect,
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
+    matchAudio: sortingTrial ? undefined : matchVisualAudio,
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
     quoteBoxRangeEdit: sortingTrial ? undefined : queueQuoteBoxRangeEdit,
     quoteBoxStash: sortingTrial ? undefined : captureQuoteBox,
@@ -937,6 +938,19 @@ function addWordlessVisual(rowId, visualType) {
     }
     return { kind: "add_visual_to_wordless_row", rowId, payloadId, slotId, visualType };
   }, "Add visual", { structural: true });
+}
+
+function matchVisualAudio(rowId, payloadId, cueId, previousCueId) {
+  const projectId = activeProjectId;
+  return queueCommand((latest) => {
+    if (activeProjectId !== projectId) throw new Error("The project changed before matching the hold.");
+    const row = latest.activeDraft.blocks.find((item) => item.id === rowId && item.type === "visual_only");
+    const visual = row && [row, ...(row.additionalVisuals ?? [])].find((item) => item.payload.payloadId === payloadId);
+    if (!visual || (visual.visualOnlyTiming.matchAudioDuration?.cueId ?? null) !== previousCueId) {
+      throw new Error("The picture or its music match changed. Choose again.");
+    }
+    return { kind: "set_visual_only_audio_match", rowId, payloadId, cueId };
+  }, cueId === null ? "Clear audio duration match" : "Match audio duration", { structural: true });
 }
 
 function mountWordlessControls(root) {
@@ -3455,8 +3469,10 @@ function queueCommand(command, label, options = {}) {
     const previousProjection = visualProjection;
     adoptCommandDocument(prior, result.document, !plainTyping);
     invalidateProjection(false);
-    visualFeedback = Array.isArray(result.evidence?.dropped) && result.evidence.dropped.length
-      ? result.evidence.dropped.map((item) => item.message).join(" ") : "";
+    visualFeedback = [
+      ...(result.evidence?.dropped ?? []),
+      ...(result.diagnostics ?? []).filter((item) => item.code === "VISUAL_AUDIO_MATCH_CLEARED"),
+    ].map((item) => item.message).join(" ");
     lastSplit = resolved.kind === "split_row" && typeof result.splitProof === "string" ? {
       proof: result.splitProof, newRowId: resolved.newRowId, originalRowId: resolved.rowId,
       revision: scriptDocument.rowEditRevision, caret: options.splitCaret,
