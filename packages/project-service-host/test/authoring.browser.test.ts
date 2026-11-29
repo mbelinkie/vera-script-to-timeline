@@ -73,6 +73,7 @@ interface SavedDocument {
 
 interface BrowserVisualTestApi {
   queueVisualCommand(intent: unknown, label: string): Promise<boolean>;
+  queueCommand(intent: unknown, label: string, options: { structural: boolean }): Promise<boolean>;
   queueResearchClipInsert(request: { researchProjectId: string; clipId: string; clipVersion: number;
     placement: unknown }): Promise<boolean>;
   queueResearchStillInsert(request: { researchProjectId: string; itemId: string; itemVersion: number;
@@ -99,7 +100,7 @@ declare global {
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
+    await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
 
@@ -4345,6 +4346,114 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#767 saves exact still music matches, fallback and Undo at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      try {
+        const projectId = await createProject(page, origin, "Still music lifecycle");
+        const { document } = JSON.parse(readFileSync(VISUAL_ONLY_FIXTURE, "utf8")) as { document: ScriptDocumentV2 };
+        const first = document.activeDraft.blocks[0];
+        if (first?.type !== "visual_only") throw new Error("missing still");
+        const clone = (orderKey: string) => ({
+          ...structuredClone(first), id: randomUUID(), orderKey,
+          payload: { ...first.payload, payloadId: randomUUID() },
+        });
+        const multi = clone("a1");
+        multi.visualOnlyTiming.durationOverrideMs = 5500;
+        const outside = clone("a2");
+        document.activeDraft.blocks.push(multi, outside);
+        await saveDocumentFixture(page, projectId, document);
+        await exposeVisualTestApi(page);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const saved = async () => {
+          const result = await appRequest(page, `/authoring/projects/${projectId}/document`);
+          expect(result.status).toBe(200);
+          return result.body as SavedDocument;
+        };
+        const timing = async (id: string) => {
+          const row = (await saved()).document.activeDraft.blocks.find((block) => block.id === id);
+          return row?.type === "visual_only" ? row.visualOnlyTiming : null;
+        };
+        const card = (id: string) => page.locator(`[data-row-id="${id}"] .visual-card`);
+        const match = (row: typeof first) => card(row.id).locator(`[data-audio-match="${row.payload.payloadId}"]`);
+        const fixed = (row: typeof first) => card(row.id).locator(`[data-visual-hold="${row.payload.payloadId}"]`);
+        const matched = (row: typeof first) => card(row.id).locator(`[data-matched-hold="${row.payload.payloadId}"]`);
+        await fixed(first).waitFor({ state: "visible" });
+        const initialHold = await fixed(first).inputValue();
+        expect(await match(first).count()).toBe(0);
+        expect(await fixed(multi).inputValue()).toBe("5.5");
+        const cue = (rowId: string, duration: number) => ({
+          id: randomUUID(), startRowId: rowId, endRowId: rowId,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+            contentHash: `sha256:${"b".repeat(64)}` },
+          settings: { gainDb: -12 },
+          timing: { sourceInFrame: 12, sourceOutFrame: 12 + duration,
+            timelineIn: { kind: "row_edge" as const, blockId: rowId, edge: "start" as const } },
+        });
+        const one = cue(first.id, 72);
+        const a = cue(multi.id, 96);
+        const b = cue(multi.id, 144);
+        // Seed saved cues; the source picker belongs to #764.
+        const beforeCues = await saved();
+        await saveDocumentFixture(page, projectId, { ...beforeCues.document, rowAudioSpans: [one, a, b] });
+        await page.reload();
+        await match(first).waitFor({ state: "visible" });
+        expect(await fixed(first).inputValue()).toBe(initialHold);
+        expect(await fixed(multi).inputValue()).toBe("5.5");
+        expect(await match(outside).count()).toBe(0);
+        expect(await match(first).isChecked()).toBe(false);
+        expect(await match(multi).locator("option").evaluateAll(options =>
+          options.map(option => (option as HTMLOptionElement).value))).toEqual(["", a.id, b.id]);
+        await match(first).check();
+        await expect.poll(() => timing(first.id)).toMatchObject({
+          durationOverrideMs: 4000, matchAudioDuration: { cueId: one.id },
+        });
+        await expect.poll(() => matched(first).inputValue()).toBe("72");
+        expect(await matched(first).evaluate(node => (node as HTMLInputElement).readOnly)).toBe(true);
+        await match(multi).selectOption(b.id);
+        await expect.poll(() => timing(multi.id)).toMatchObject({
+          durationOverrideMs: 5500, matchAudioDuration: { cueId: b.id },
+        });
+        await expect.poll(() => matched(multi).inputValue()).toBe("144");
+        expect(await matched(multi).evaluate(node => (node as HTMLInputElement).readOnly)).toBe(true);
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a, b]);
+        expect((await saved()).document.activeDraft.blocks[2]).toEqual(outside);
+        await page.reload();
+        await expect.poll(() => match(multi).inputValue()).toBe(b.id);
+        expect(await match(first).isChecked()).toBe(true);
+        expect(await matched(multi).inputValue()).toBe("144");
+        await match(multi).selectOption("");
+        await expect.poll(() => timing(multi.id)).toEqual({ kind: "visual_only", durationOverrideMs: 5500 });
+        await expect.poll(() => fixed(multi).inputValue()).toBe("5.5");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("restored the fixed hold");
+        await page.getByRole("button", { name: "Undo Clear audio duration match" }).click();
+        await expect.poll(() => timing(multi.id)).toMatchObject({ matchAudioDuration: { cueId: b.id } });
+        await expect.poll(() => matched(multi).inputValue()).toBe("144");
+        // Real serialized command; no duplicate removal UI before #764 lands.
+        const remove = await page.evaluate(cueId => window.__veraVisualTest!.queueCommand(
+          { kind: "delete_row_audio_span", cueId }, "Remove music cue", { structural: true }), b.id);
+        expect(remove).toBe(true);
+        await expect.poll(() => timing(multi.id)).toEqual({ kind: "visual_only", durationOverrideMs: 5500 });
+        await expect.poll(() => fixed(multi).inputValue()).toBe("5.5");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("Removed the music cue");
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a]);
+        await page.getByRole("button", { name: "Undo Remove music cue" }).click();
+        await expect.poll(() => timing(multi.id)).toMatchObject({ matchAudioDuration: { cueId: b.id } });
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a, b]);
+        await match(first).uncheck();
+        await expect.poll(() => timing(first.id)).toEqual({ kind: "visual_only", durationOverrideMs: 4000 });
+        await expect.poll(() => fixed(first).inputValue()).toBe("4.0");
+        await page.reload();
+        await expect.poll(() => fixed(first).inputValue()).toBe("4.0");
+        expect(await match(multi).inputValue()).toBe(b.id);
+      } finally {
+        await page.close();
+      }
+    }, 120_000,
+  );
+
   it("#725 shows implicit Hold, preserves it on append and saves, builds and undoes an edited Hold", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -6026,6 +6135,122 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(() => page.locator(".music-bracket-review").textContent()).toContain("start anchor needs review");
         expect(await start.count()).toBe(0);
         expect(await cue()).toEqual(stale.rowAudioSpans![0]);
+      } finally { await page.close(); }
+    }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#818 independently reaches touching music endpoints at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Touching music ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one two three four", "five six seven eight"]);
+        const first = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[0]);
+        const last = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[1]);
+        const hold = seeded.document.activeDraft.blocks.find(row => row.type === "visual_only");
+        if (first?.type !== "narration" || last?.type !== "narration" || hold?.type !== "visual_only") throw new Error("missing fixture rows");
+        delete hold.additionalVisuals;
+        hold.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+        seeded.document.activeDraft.blocks = [first, hold, last];
+        const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
+          kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
+            quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+        });
+        const shared = { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
+        const source = { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+          contentHash: `sha256:${createHash("sha256").update("generated touching music").digest("hex")}` };
+        const left = { id: randomUUID(), startRowId: first.id, endRowId: hold.id, source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: pin(first, 0, "before"), timelineOut: shared } };
+        const right = { id: randomUUID(), startRowId: hold.id, endRowId: last.id, source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: shared, timelineOut: pin(last, 3, "after") } };
+        seeded.document.rowAudioSpans = [left, right];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const commands: unknown[] = [];
+        page.on("request", request => {
+          if (new URL(request.url()).pathname === "/authoring/command" && request.method() === "POST") {
+            commands.push((request.postDataJSON() as { command: unknown }).command);
+          }
+        });
+        await page.goto(`${origin}/?project=${projectId}`);
+        const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const leftEnd = page.locator(`[data-music-cue="${left.id}"][data-music-endpoint="timelineOut"]`);
+        const rightStart = page.locator(`[data-music-cue="${right.id}"][data-music-endpoint="timelineIn"]`);
+        await leftEnd.waitFor({ state: "visible" });
+        await rightStart.waitFor({ state: "visible" });
+        const original = await load();
+        expect(original.document.rowAudioSpans).toEqual([left, right]);
+
+        const hitCenter = async (handle: Locator) => {
+          await handle.scrollIntoViewIfNeeded();
+          return handle.evaluate(node => {
+            const box = node.getBoundingClientRect();
+            const x = box.left + box.width / 2, y = box.top + box.height / 2;
+            return { x, y, hit: document.elementFromPoint(x, y)?.closest(".music-bracket") === node };
+          });
+        };
+        for (const [handle, name, key] of [[leftEnd, "Music cue 1 ends at the start of", "ArrowLeft"],
+          [rightStart, "Music cue 2 starts at the start of", "ArrowRight"]] as const) {
+          expect(await handle.getAttribute("aria-label")).toContain(name);
+          expect(await handle.getAttribute("aria-keyshortcuts")).toBe("ArrowLeft ArrowRight Home End Enter Escape");
+          expect(await handle.getAttribute("data-music-row")).toBe(hold.id);
+          expect(await handle.getAttribute("data-music-affinity")).toBe("start");
+          expect((await hitCenter(handle)).hit, name).toBe(true);
+          await handle.focus();
+          await handle.press(key);
+          expect(await handle.getAttribute("data-pending")).toBe("true");
+          await handle.press("Escape");
+          expect(await handle.getAttribute("data-music-affinity")).toBe("start");
+          expect(await load()).toEqual(original);
+        }
+        expect(commands).toEqual([]);
+
+        const holdCell = page.locator(`[data-row-id="${hold.id}"] .narration-cell`);
+        const firstEditor = page.locator(`[data-row-id="${first.id}"] [data-narration-editor]`);
+        const leftTarget = pin(first, 1, "after");
+        const rightTarget = { ...shared, edge: "end" as const };
+        const wordTarget = () => firstEditor.evaluate((node, offset) => {
+          const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          let remaining = offset, text = walker.nextNode();
+          while (text && remaining > (text.textContent?.length ?? 0)) {
+            remaining -= text.textContent?.length ?? 0; text = walker.nextNode();
+          }
+          if (!text) throw new Error("missing pointer target");
+          const range = node.ownerDocument.createRange();
+          range.setStart(text, remaining); range.collapse(true);
+          const box = range.getBoundingClientRect();
+          return { x: box.left, y: box.top + box.height / 2 };
+        }, first.tokens[1]!.endOffset);
+        const edgeTarget = () => holdCell.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          return { x: box.right - 24, y: box.top + 20 };
+        });
+        for (const [handle, cue, endpoint, point, target] of [
+          [leftEnd, left, "timelineOut", leftTarget, wordTarget],
+          [rightStart, right, "timelineIn", rightTarget, edgeTarget],
+        ] as const) {
+          const before = await load();
+          const count = commands.length;
+          const start = await hitCenter(handle);
+          expect(start.hit).toBe(true);
+          const end = await target();
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 10 });
+          expect(await handle.getAttribute("data-pending")).toBe("true");
+          expect(await load()).toEqual(before);
+          expect(commands).toHaveLength(count);
+          await page.mouse.up();
+          await expect.poll(async () => (await load()).document.rowAudioSpans).toEqual(
+            [left, right].map(span => span.id === cue.id ? { ...span, timing: { ...span.timing, [endpoint]: point } } : span));
+          expect(commands.slice(count)).toEqual([{ kind: "move_music_cue_endpoint", cueId: cue.id, endpoint,
+            point, expectedRevision: before.document.rowEditRevision ?? 0 }]);
+          expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Adjust music bracket"]);
+          await page.getByRole("button", { name: "Undo Adjust music bracket" }).click();
+          await expect.poll(async () => (await load()).document.rowAudioSpans).toEqual([left, right]);
+          await expect.poll(() => handle.getAttribute("data-music-affinity")).toBe("start");
+          expect(await page.locator("#undo").isDisabled()).toBe(true);
+        }
       } finally { await page.close(); }
     }, 90_000);
 

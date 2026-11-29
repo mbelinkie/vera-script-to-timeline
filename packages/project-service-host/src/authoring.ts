@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import type { ResearchQuotePictureV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
@@ -323,7 +323,7 @@ const VISUAL_KINDS = new Set([
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
-  "add_row_transition", "remove_row_transition", "move_music_cue_endpoint",
+  "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "set_visual_only_audio_match",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -432,6 +432,11 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
     case "reorder_visual_only":
       if (!exact(value, ["kind", "rowId", "payloadIds"]) || !uuid(value.rowId) ||
           !Array.isArray(value.payloadIds) || !value.payloadIds.every(uuid)) return null;
+      break;
+    case "set_visual_only_audio_match":
+      if (!exact(value, ["kind", "rowId", "payloadId", "cueId"]) ||
+          !uuid(value.rowId) || !uuid(value.payloadId) ||
+          value.cueId !== null && !uuid(value.cueId)) return null;
       break;
     case "set_visual_only_hold":
       if (!exact(value, ["kind", "rowId", "payloadId", "holdSeconds"]) ||
@@ -1483,8 +1488,15 @@ export function createAuthoringHandler(
         if (record(command) && REVISIONED_ROW_KINDS.has(String(command.kind))) {
           const rowCommand = revisionedRowCommand(command);
           if (!rowCommand || !record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
-              !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0 ||
-              !validateScriptDocumentV2(document).valid) {
+              !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0) {
+            return Response.json({ error: "invalid_command" }, { status: 400 });
+          }
+          const validation = validateScriptDocumentV2(document);
+          // Allow the existing row model to repair a stale music match, but do
+          // not relax document validation for other edits or unrelated errors.
+          const clearingMatch = rowCommand.kind === "set_visual_only_audio_match" && rowCommand.cueId === null;
+          if (!validation.valid && !(clearingMatch && validation.diagnostics.every((item) =>
+              item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
           let needsProjectHold = false;
@@ -1498,6 +1510,15 @@ export function createAuthoringHandler(
               destination?.type === "narration" && destination.text === "";
             needsProjectHold = usesProjectVisualHold(destination) ||
               wordlessDestination && usesProjectVisualHold(source) && source.payload.payloadId === rowCommand.payloadId;
+          }
+          if (rowCommand.kind === "set_visual_only_audio_match" && rowCommand.cueId !== null &&
+              body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
+            const match = projectVisualAudioMatchesV2(document).find((item) =>
+              item.rowId === rowCommand.rowId && item.payloadId === rowCommand.payloadId);
+            if (!match?.choices.some((choice) => choice.cueId === rowCommand.cueId)) {
+              return Response.json({ ok: false, document, diagnostics: [{ code: "VISUAL_AUDIO_MATCH_INVALID",
+                jsonPath: "/rowAudioSpans", message: "Choose an eligible saved music cue spanning this visual row." }] });
+            }
           }
           const projectHoldMs = needsProjectHold ? await projectVisualHoldMs(document.projectId) : undefined;
           const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs);

@@ -1625,3 +1625,22 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
   text-decoration: underline;
   text-underline-offset: .16em;
 }
+
+.visual-card__audio-match {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  color: #555f67;
+  font-size: 0.76rem;
+}
+
+.visual-card__audio-match select {
+  max-width: 100%;
+  font: inherit;
+}
+
+.visual-card__hold-input[readonly] {
+  width: 5rem;
+  background: #eef1f2;
+}
