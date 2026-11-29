@@ -52,6 +52,7 @@ import { isWordAnchorCurrentV2, validateScriptDocumentV2 } from "./authoring-v2-
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { decideTransitionBoundary, requestedTransitionFrames } from "./transition-boundary-v2.js";
+import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planPointAudioFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
 
 export interface CompileDiagnosticV2 {
@@ -941,7 +942,14 @@ const qualifiedCrossDissolve: TransitionPlanV2["effectIdentity"] = {
 function freezeRowTransitions(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requireVerifiedMusicBinding = true): {
   pairs: FrozenTransitionPair[]; handles: Map<string, TransitionHandles>;
 } {
-  const activePairs = (document.rowTransitions ?? []).filter((pair) => pair.state === "active" && pair.effect !== "cut");
+  // Document validation accepts an intact pair on either the Draft or one
+  // Stash bundle. Only the former participates in this build. Never suppress
+  // opening fades or a split pair merely because one endpoint is parked.
+  const draftIds = new Set(document.activeDraft.blocks.map((row) => row.id));
+  const activePairs = (document.rowTransitions ?? []).filter((pair) =>
+    pair.state === "active" && pair.effect !== "cut" &&
+    !(pair.fromRowId !== undefined && !draftIds.has(pair.fromRowId) && !draftIds.has(pair.toRowId) &&
+      document.stash?.some((bundle) => rowTransitionDividerV2(bundle.rows, pair.fromRowId, pair.toRowId))));
   if (!activePairs.length) return { pairs: [], handles: new Map() };
   const rows = buildTimedRows(document, dependencies, requireVerifiedMusicBinding).rows;
   const pairs: FrozenTransitionPair[] = [];

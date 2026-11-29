@@ -833,7 +833,9 @@ def test_issue817_parked_pair_is_not_part_of_draft_transition_accounting() -> No
     assert validate_signed_transitions(document, {}, draft, report) == ()
     assert document["rowTransitions"] == [pair]
 
-    document["activeDraft"]["blocks"] = original_rows + document["activeDraft"]["blocks"]
+    document["activeDraft"]["blocks"] = (
+        original_rows + document["activeDraft"]["blocks"]
+    )
     del document["stash"]
     assert validate_signed_transitions(document, deps, original_plan, report) == tuple(
         original_plan["transitions"]
