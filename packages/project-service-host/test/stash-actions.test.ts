@@ -349,6 +349,26 @@ describe("existing authenticated browser command endpoint", () => {
   });
 });
 
+describe("compact Research Stash actions", () => {
+  it("queues one exact move or deletion and refuses an obsolete model", async () => {
+    const { document } = fixture();
+    let current = document;
+    const queue = vi.fn((command: (model: ScriptDocumentV2) => unknown) => {
+      command(current);
+      return Promise.resolve(true);
+    });
+    const actions = createStashActions(queue, () => current);
+    const location = { sectionId: null, noteRowId: null, afterItemId: null };
+    expect(await actions.moveResearch(id(900), location, document)).toBe(true);
+    expect(queue.mock.calls[0]![0](document)).toEqual({ kind: "move_stash_research_item", itemId: id(900), ...location });
+    expect(await actions.deleteResearch(id(900), document)).toBe(true);
+    expect(queue.mock.calls[1]![0](document)).toEqual({ kind: "delete_stash_research_item", itemId: id(900) });
+    current = structuredClone(document);
+    expect(await actions.moveResearch(id(900), location, document)).toBe(false);
+    expect(queue).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("#691 private selected Stash transfer", () => {
   it("guards the queued range and source, composes the real transforms, and discards failed or stale scratch", async () => {
     const { document, source, target } = fixture();
