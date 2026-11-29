@@ -970,11 +970,12 @@ def _validate_view(
                 else None
             )
             pinned = frozen.get("source") if isinstance(frozen, Mapping) else None
+            role = original.get("trackRole")
+            admitted = {"music": 5} if event_kind == "music" else {"effects": 7, "dialogue": 8}
             if (
                 track_kind != "audio"
-                or track.get("index") != (5 if event_kind == "music" else 7)
-                or original.get("trackRole")
-                != ("music" if event_kind == "music" else "effects")
+                or role not in admitted
+                or track.get("index") != admitted[role]
                 or delivery_source.get("kind") != "audio"
                 or picture is not None
                 or not isinstance(music, Mapping)
@@ -1363,7 +1364,10 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
     kinds = {event.get("kind") for event in view["events"]}
     for event_kind, kind, prefix, target in (
         ("music", "audio", "A", 5),
-        ("row_audio", "audio", "A", 7),
+        ("row_audio", "audio", "A", 8 if any(
+            event.get("kind") == "row_audio" and event.get("v2Event", {}).get("trackRole") == "dialogue"
+            for event in view["events"]
+        ) else 7),
         ("quote_box", "video", "V", 4),
         (
             "still_credit",
