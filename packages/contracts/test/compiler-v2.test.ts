@@ -1453,10 +1453,18 @@ describe("#590 transition dividers", () => {
 
     const heading = { type: "section" as const, id: id(201), title: "Act two", orderKey: "section-2", version: 1 };
     doc.activeDraft.blocks.splice(1, 0, heading);
+    const [from, , to] = doc.activeDraft.blocks;
+    delete doc.rowTransitions;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
+      expectedFromVersion: from!.version, expectedToVersion: to!.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
       sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
-    const section = compileTimelineV2(doc, deps);
-    expect(resolveMediaRequirementsV2(doc, needs).ok).toBe(true);
+    const section = compileTimelineV2(authored.document, deps);
+    expect(resolveMediaRequirementsV2(authored.document, needs).ok).toBe(true);
     expect(section.ok, JSON.stringify(section)).toBe(true);
     if (!section.ok) return;
 
@@ -1477,7 +1485,14 @@ describe("#590 transition dividers", () => {
     expect(ordinary.ok).toBe(true);
     if (!ordinary.ok) return;
 
-    doc.rowTransitions!.push(fade);
+    const first = doc.activeDraft.blocks[0]!;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: fade.id, toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    expect(authored.document.rowTransitions?.at(-1)).toEqual(fade);
+    doc.rowTransitions = authored.document.rowTransitions!;
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
       sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
     expect(resolveMediaRequirementsV2(doc, needs).ok).toBe(true);
@@ -1491,19 +1506,19 @@ describe("#590 transition dividers", () => {
       [{ durationFrames: 98 }, /cover the full opening fade/],
       [{ durationFrames: 12 }, /support 24 frames at 24 fps/],
     ] as const) {
-      doc.rowTransitions![1] = { ...fade, settings };
+      doc.rowTransitions[1] = { ...fade, settings };
       const result = compileTimelineV2(doc, deps);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(message);
     }
 
     for (const intent of [{ ...fade, state: "needs_review" as const }, { ...fade, effect: "cut" }]) {
-      doc.rowTransitions![1] = intent;
+      doc.rowTransitions[1] = intent;
       const result = compileTimelineV2(doc, deps);
       expect(result.ok && result.manifest.transitions).toEqual(ordinary.manifest.transitions);
     }
 
-    doc.rowTransitions![1] = fade;
+    doc.rowTransitions[1] = fade;
     const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
     slot.payload.sourceUsage = { sourceInFrame: 24 };

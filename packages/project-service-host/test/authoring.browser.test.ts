@@ -6834,6 +6834,119 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#768 opening and section transition lifecycle at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Opening and section transitions");
+      const seeded = multiNarrationDocumentFixture(projectId, ["Opening clip", "Closing act one", "Opening act two", "Next clip"]);
+      const [a, b, c, d] = seeded.rowIds as [string, string, string, string];
+      const blocks = seeded.document.activeDraft.blocks;
+      const heading = (title: string) => ({ type: "section" as const, id: randomUUID(), title, orderKey: title, version: 1 });
+      blocks.splice(blocks.findIndex((block) => block.id === c), 0, heading("Empty act"), heading("Act two"));
+      blocks.splice(blocks.findIndex((block) => block.id === a), 0, heading("Act one"));
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const before = await read();
+      await page.goto(`${origin}/?project=${projectId}`);
+      const opening = page.locator(`[data-row-gap][data-before-row-id="${a}"]`);
+      const cross = page.locator(`[data-row-gap][data-before-row-id="${c}"]`);
+      const outgoing = page.locator(`[data-row-gap][data-after-row-id="${b}"]:not([data-before-row-id])`);
+      const ordinary = page.locator(`[data-row-gap][data-after-row-id="${a}"][data-before-row-id="${b}"]`);
+      const next = page.locator(`[data-row-gap][data-before-row-id="${d}"]`);
+      const add = (gap: Locator) => gap.getByRole("button", { name: /^Add transition /u });
+      const remove = (gap: Locator) => gap.getByRole("button", { name: /^Remove transition /u });
+      await add(opening).waitFor({ state: "visible" });
+      expect(await add(opening).textContent()).toContain("from black");
+      expect(await add(opening).getAttribute("title")).toContain("Build refuses unsupported fades");
+      expect(await add(cross).count()).toBe(1);
+      expect(await outgoing.locator("[data-row-transition]").count()).toBe(0);
+      expect(await ordinary.locator("[data-row-add-options]").count()).toBe(1);
+      for (const gap of [opening, cross, outgoing, ordinary]) {
+        expect(await gap.getByRole("button", { name: "Add row", exact: true }).count()).toBe(1);
+      }
+      let puts = 0;
+      page.on("request", (request) => {
+        if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
+      });
+      const revision = async (delta: number) => {
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + delta);
+        const result = await read();
+        expect(result.document.activeDraft).toEqual(before.document.activeDraft);
+        return result.document.rowTransitions ?? [];
+      };
+      await add(opening).focus();
+      await add(opening).press("Enter");
+      const [openIntent] = await revision(1);
+      expect(typeof openIntent?.id).toBe("string");
+      expect(openIntent).toEqual({ id: openIntent?.id, toRowId: a, effect: "Cross Dissolve",
+        settings: { durationFrames: 24, alignment: "right" }, state: "active" });
+      expect(await add(ordinary).count()).toBe(1);
+      await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
+      expect(await revision(2)).toEqual([]);
+      await add(opening).click();
+      const [openingSaved] = await revision(3);
+      await add(cross).click();
+      const [openingAgain, crossSaved] = await revision(4);
+      expect(openingAgain).toEqual(openingSaved);
+      expect(typeof crossSaved?.id).toBe("string");
+      expect(crossSaved).toEqual({ id: crossSaved?.id, fromRowId: b, toRowId: c, effect: "Cross Dissolve",
+        settings: { durationFrames: 24, alignment: "center" }, state: "active" });
+      expect(await add(ordinary).count()).toBe(0);
+      expect(await add(next).count()).toBe(0);
+      await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
+      expect(await revision(5)).toEqual([openingSaved]);
+      await add(cross).click();
+      const both = await revision(6);
+      await page.reload();
+      await remove(opening).waitFor({ state: "visible" });
+      expect(await opening.locator("[data-row-transition-id]").textContent()).toContain("from black");
+      expect(await cross.locator("[data-row-transition-id]").count()).toBe(1);
+      expect(await page.locator("[data-row-transition-id]").count()).toBe(2);
+      await remove(cross).click();
+      expect(await revision(7)).toEqual([openingSaved]);
+      await page.getByRole("button", { name: "Undo Remove transition", exact: true }).click();
+      expect(await revision(8)).toEqual(both);
+      await remove(opening).click();
+      expect(await revision(9)).toEqual([both[1]]);
+      await page.getByRole("button", { name: "Undo Remove transition", exact: true }).click();
+      expect(await revision(10)).toEqual(both);
+      await page.reload();
+      await remove(cross).waitFor({ state: "visible" });
+      expect(await page.locator("[data-row-transition-id]").count()).toBe(2);
+      const current = await read();
+      const row = current.document.activeDraft.blocks.find((block) => block.id === c)!;
+      const from = current.document.activeDraft.blocks.find((block) => block.id === b)!;
+      const rejected = async (command: unknown, code: string) => {
+        const response = await appRequest(page, "/authoring/command", "POST", {
+          document: current.document, expectedRowEditRevision: current.document.rowEditRevision ?? 0, command,
+        });
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({ ok: false, document: current.document, diagnostics: [{ code }] });
+      };
+      await rejected({ kind: "remove_row_transition", transitionId: both[1]!.id, fromRowId: b, toRowId: c,
+        expectedFromVersion: from.version, expectedToVersion: row.version + 1 }, "ROW_TRANSITION_STALE");
+      await rejected({ kind: "add_row_transition", transitionId: randomUUID(), fromRowId: b, toRowId: c,
+        expectedFromVersion: from.version, expectedToVersion: row.version }, "ROW_TRANSITION_PAIR_OCCUPIED");
+      await rejected({ kind: "add_row_transition", transitionId: randomUUID(), toRowId: c,
+        expectedToVersion: row.version }, "ROW_TRANSITION_PAIR_INVALID");
+      expect(await read()).toEqual(current);
+      expect(puts).toBe(10);
+      expect(await page.locator("#undo").isEnabled()).toBe(false);
+      // A section-edge gap still inserts an ordinary row in its own section.
+      await outgoing.getByRole("button", { name: "Add row", exact: true }).click();
+      await expect.poll(async () => (await read()).revision).toBe(before.revision + 11);
+      const inserted = await read();
+      const at = inserted.document.activeDraft.blocks.findIndex((block) => block.id === b);
+      expect(inserted.document.activeDraft.blocks[at + 1]?.type).toBe("narration");
+      expect(inserted.document.activeDraft.blocks[at + 2]?.type).toBe("section");
+      await page.getByRole("button", { name: "Undo Add row", exact: true }).click();
+      expect(await revision(12)).toEqual(both);
+      await page.close();
+    }, 120_000);
+
   it("#677 transition uses current row versions after typing and can remove a separated reviewed intent", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
