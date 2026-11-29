@@ -1,5 +1,5 @@
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 
 import { sameJson } from "./tree.js";
 
@@ -71,9 +71,17 @@ function object(value: unknown): Fields | undefined {
 function textEvidence(value: Fields): ContributionText | null {
   const text = typeof value.text === "string" ? value.text : value.title;
   if (typeof text !== "string") return null;
-  const tokens = (Array.isArray(value.tokens) ? value.tokens as {
-    id: string; startOffset: number; endOffset: number;
-  }[] : []).map(({ id, startOffset, endOffset }) => ({ id, startOffset, endOffset }));
+  const tokens: ContributionText["tokens"] = [];
+  if (value.tokens !== undefined && !Array.isArray(value.tokens)) throw new Error("Invalid contribution tokens");
+  for (const raw of (value.tokens ?? []) as unknown[]) {
+    const { id, startOffset, endOffset } = object(raw) ?? {};
+    if (typeof id !== "string" || !id || typeof startOffset !== "number" || typeof endOffset !== "number" ||
+        !Number.isSafeInteger(startOffset) || !Number.isSafeInteger(endOffset) ||
+        startOffset < 0 || endOffset <= startOffset || endOffset > text.length) {
+      throw new Error("Invalid contribution text interval");
+    }
+    tokens.push({ id, startOffset, endOffset });
+  }
   return { value: text, tokens };
 }
 
@@ -85,6 +93,9 @@ function entities(document: ScriptDocumentV2): Map<string, Entity> {
     parentId: string | null = null, sectionId: string | null = null, textSource?: object,
   ): void {
     if (result.size >= maxEntities) throw new EvidenceLimitError();
+    if ([parentId, sectionId].some((location) => location !== null && typeof location !== "string")) {
+      throw new Error("Invalid contribution location");
+    }
     const entries = Object.entries(value).filter(([key]) => !ignoredFields.has(key));
     const payload = object((value as Fields).payload);
     const contentId = typeof payload?.payloadId === "string" && uuid.test(payload.payloadId) ? payload.payloadId : null;
@@ -104,13 +115,15 @@ function entities(document: ScriptDocumentV2): Map<string, Entity> {
   function row(
     value: Row, surface: ContributionLocation["surface"], parentId: string | null, sectionId: string | null,
   ): void {
-    const { overlayEvents, primaryVisualSequence, ...fields } = value as Row & {
-      overlayEvents?: { id: string }[];
-      primaryVisualSequence?: { slots: { id: string }[] };
-    };
+    const { overlayEvents, primaryVisualSequence, unattachedVisuals, attachedFootage, additionalVisuals, ...fields } =
+      value as Row & Partial<Pick<NarrationBlockV2, "overlayEvents" | "primaryVisualSequence" | "unattachedVisuals" |
+        "attachedFootage"> & Pick<VisualOnlyBlockV2, "additionalVisuals">>;
     add(surface, "row", value.id, fields, parentId, sectionId, value);
     for (const card of primaryVisualSequence?.slots ?? []) add(surface, "visual", card.id, card, value.id);
     for (const card of overlayEvents ?? []) add(surface, "overlay", card.id, card, value.id);
+    for (const card of unattachedVisuals ?? []) add(surface, "visual", card.slotId, card, value.id);
+    for (const card of additionalVisuals ?? []) add(surface, "visual", card.payload.payloadId, card, value.id);
+    if (attachedFootage) row(attachedFootage.clip, surface, value.id, sectionId);
   }
 
   add("script", "document", document.id, { title: document.title, scriptSettings: document.scriptSettings },

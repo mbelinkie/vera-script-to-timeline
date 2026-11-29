@@ -414,4 +414,27 @@ describe("authorized contribution evidence", () => {
         beforeContentId: originalId, afterContentId: replacementId, after: { parentId: row.id } } },
     ]);
   });
+
+  it("reports a malformed live interval without delivering it as attributed text", async () => {
+    const h = await project();
+    const { writeSessionId } = await h.collaboration.open(h.projectId, h.editor);
+    const doc = new Y.Doc();
+    documents.push(doc);
+    Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
+    const basis = Y.encodeStateVector(doc);
+    const script = doc.getMap("vera").get("document") as Y.Map<unknown>;
+    const draft = script.get("activeDraft") as Y.Map<unknown>;
+    const blocks = draft.get("blocks") as Y.Map<unknown>;
+    const row = blocks.get(h.rowIds[0]!) as Y.Map<unknown>;
+    doc.transact(() => {
+      row.set("state", "excluded");
+      row.set("\u0000pin", { text: "hello world", tokens: [{ id: randomUUID(), startOffset: 0, endOffset: 500 }] });
+    });
+    await h.collaboration.applyUpdate(h.projectId, h.editor, writeSessionId!, Y.encodeStateAsUpdate(doc, basis));
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(records).toMatchObject([{ origin: "system", changeKind: "seed" }]);
+    expect(final).toMatchObject({ coverage: "partial", gaps: [
+      { stream: "live", position: 2, reason: "invalid_history" },
+    ] });
+  });
 });
