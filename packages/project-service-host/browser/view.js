@@ -326,7 +326,18 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(attach);
     }
   }
-  if (options.holdSeconds !== undefined) {
+  if (options.audioMatch?.matchedCueId) {
+    const hold = makeElement(document, "label", "visual-card__hold", "Hold");
+    const input = makeElement(document, "input", "visual-card__hold-input");
+    input.type = "text";
+    input.readOnly = true;
+    input.dataset.matchedHold = options.payloadId;
+    input.value = options.audioMatch.matchedDurationFrames === null
+      ? "Unavailable" : String(options.audioMatch.matchedDurationFrames);
+    input.setAttribute("aria-label", `Matched hold in frames for ${label}`);
+    hold.append(input, makeElement(document, "span", "visual-card__hold-unit", "frames"));
+    meta.append(hold);
+  } else if (options.holdSeconds !== undefined) {
     const hold = makeElement(document, "label", "visual-card__hold", "Hold");
     const input = makeElement(document, "input", "visual-card__hold-input");
     input.type = "text";
@@ -338,6 +349,56 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
     const unit = makeElement(document, "span", "visual-card__hold-unit", "s");
     hold.append(input, unit);
     meta.append(hold);
+  }
+  if (options.audioMatch && options.matchAudio) {
+    const { choices, matchedCueId, rowId, payloadId } = options.audioMatch;
+    const change = (cueId, control) => {
+      control.disabled = true;
+      void options.matchAudio(rowId, payloadId, cueId, matchedCueId).then((ok) => {
+        if (control.isConnected) {
+          control.disabled = false;
+          if (!ok) {
+            if (control.type === "checkbox") control.checked = Boolean(matchedCueId);
+            else control.value = matchedCueId ?? "";
+          }
+        }
+      });
+    };
+    const hasChoice = choices.length > 1 ||
+      Boolean(matchedCueId && choices.some((choice) => choice.cueId !== matchedCueId));
+    if (hasChoice) {
+      const control = makeElement(document, "label", "visual-card__audio-match", "Match audio duration");
+      const select = makeElement(document, "select");
+      select.setAttribute("aria-label", `Match audio duration for ${label}`);
+      select.dataset.audioMatch = payloadId;
+      const fixed = makeElement(document, "option", "", "Keep fixed hold");
+      fixed.value = "";
+      select.append(fixed);
+      if (matchedCueId && !choices.some((choice) => choice.cueId === matchedCueId)) {
+        const current = makeElement(document, "option", "", "Current cue (review)");
+        current.value = matchedCueId;
+        select.append(current);
+      }
+      for (const choice of choices) {
+        const option = makeElement(document, "option", "", `Music cue ${choice.ordinal} · ${choice.durationFrames} frames`);
+        option.value = choice.cueId;
+        select.append(option);
+      }
+      select.value = matchedCueId ?? "";
+      select.addEventListener("change", () => change(select.value || null, select));
+      control.append(select);
+      meta.append(control);
+    } else if (matchedCueId || choices.length === 1) {
+      const control = makeElement(document, "label", "visual-card__audio-match", "Match audio duration");
+      const checkbox = makeElement(document, "input");
+      checkbox.type = "checkbox";
+      checkbox.checked = Boolean(matchedCueId);
+      checkbox.dataset.audioMatch = payloadId;
+      checkbox.setAttribute("aria-label", `Match audio duration for ${label}`);
+      checkbox.addEventListener("change", () => change(checkbox.checked ? choices[0]?.cueId ?? null : null, checkbox));
+      control.prepend(checkbox);
+      meta.append(control);
+    }
   }
   if (reselect && blockId && slotId && payload?.kind === "visual") {
     // Keep the menu stationary: exposing the separate hover/focus action may
@@ -477,7 +538,7 @@ function quoteBoxRangeLabel(row, event) {
   return start >= 0 && end >= start ? `Range · words ${start + 1}–${end + 1}` : "Range · words need review";
 }
 
-function renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture) {
+function renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, audioMatches, matchAudio) {
   const cell = makeElement(document, "section", "visuals-cell");
   cell.setAttribute("aria-label", "Visuals");
   const list = makeElement(document, "div", "visuals-list");
@@ -575,11 +636,17 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
     const implicitHoldMs = block.additionalVisuals?.length ? 4000 : projectVisualHoldMs;
     for (const visual of [block, ...(block.additionalVisuals ?? [])]) {
       const timing = visual.visualOnlyTiming;
+      const audioMatch = audioMatches?.find((item) => item.rowId === block.id && item.payloadId === visual.payload.payloadId);
+      // Keep a saved match read-only even when a projection is temporarily unavailable.
+      const savedMatch = timing?.matchAudioDuration?.cueId;
       list.append(renderVisualCard(document, visual.payload, visual.researchClip, {
         payloadId: visual.payload.payloadId, draggable: Boolean(visualCommand),
         footagePlacementId: visual === block ? block.id : visual.payload.payloadId,
         frameBinding: visual.frameBinding,
         selectedSourceRange: timing?.selectedSourceRange,
+        audioMatch: audioMatch ?? (savedMatch ? { matchedCueId: savedMatch, matchedDurationFrames: null, choices: [],
+          rowId: block.id, payloadId: visual.payload.payloadId } : undefined),
+        matchAudio: audioMatch || savedMatch ? matchAudio : undefined,
         holdSeconds: visualCommand && timing && !timing.matchAudioDuration && !timing.selectedSourceRange &&
           visual.payload.pictureKind !== "clip" ? (timing.durationOverrideMs ?? implicitHoldMs) / 1000 : undefined,
       }));
@@ -664,7 +731,7 @@ function shortContent(text, fallback) {
   return clean.length > 96 ? clean.slice(0, 93) + "…" : clean;
 }
 
-function renderRow(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture) {
+function renderRow(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, audioMatches, matchAudio) {
   const row = makeElement(document, "article", "script-row");
   row.dataset.rowId = block.id || "";
   row.dataset.rowKind = block.type;
@@ -689,11 +756,11 @@ function renderRow(document, block, projectedRow, flashIds, visualCommand, resel
   }
 
   row.append(narration);
-  row.append(renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture));
+  row.append(renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, audioMatches, matchAudio));
   return row;
 }
 
-export function renderRows(root, document, { projection, flashIds = new Set(), visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs = 3000, allowStash = false, quoteBoxEdit, quoteBoxRangeEdit, quotePicture } = {}) {
+export function renderRows(root, document, { projection, flashIds = new Set(), visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs = 3000, allowStash = false, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, matchAudio } = {}) {
   if (!root || !root.ownerDocument) return;
   const ownerDocument = root.ownerDocument;
   const blocks = document && document.activeDraft && Array.isArray(document.activeDraft.blocks)
@@ -715,7 +782,7 @@ export function renderRows(root, document, { projection, flashIds = new Set(), v
       continue;
     }
     if (block.type === "narration" || block.type === "direction" || block.type === "note_draft" || block.type === "visual_only") {
-      root.append(renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture));
+      root.append(renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, projection?.visualAudioMatches, matchAudio));
       rowCount += 1;
     }
   }

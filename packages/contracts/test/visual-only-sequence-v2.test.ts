@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
+import { projectVisualAudioMatchesV2 } from "../src/authoring-v2-music-cues.js";
+import { projectPrimarySequenceV2 } from "../src/authoring-v2-projection.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import { createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import { indexResearchClipUsageV2 } from "../src/research-clip-usage-v2.js";
@@ -410,6 +412,51 @@ describe("#585 visuals-only ordered cards", () => {
     expect(bad.ok).toBe(false);
     expect(bad.diagnostics.map((item) => item.code)).toContain("VISUAL_ID_DUPLICATE");
   });
+  it("projects only spanning fixed-source cues, exact frame duration, and independent payload ownership", () => {
+    const { document } = sequence();
+    const row = document.activeDraft.blocks[0] as VisualOnlyBlockV2;
+    const other: VisualOnlyBlockV2 = {
+      type: "visual_only", id: id(92001), orderKey: "z0", version: 1,
+      payload: { ...row.payload, payloadId: id(92002) },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    };
+    document.activeDraft.blocks.push(other);
+    const first = musicCue(92010, row.id);
+    const second = musicCue(92020, row.id);
+    const outside = musicCue(92030, other.id);
+    const untrimmed = musicCue(92040, row.id);
+    delete untrimmed.timing;
+    const stale = musicCue(92050, row.id);
+    stale.timing!.timelineIn = { kind: "row_edge", blockId: id(99990), edge: "start" };
+    const afterRow = musicCue(92060, row.id);
+    afterRow.timing!.timelineIn = { kind: "row_edge", blockId: row.id, edge: "end" };
+    second.endRowId = other.id;
+    document.rowAudioSpans = [first, second, outside, untrimmed, stale, afterRow];
+    const before = structuredClone(document);
+    const projection = projectVisualAudioMatchesV2(document);
+    const firstChoice = { cueId: first.id, ordinal: 1, durationFrames: 72 };
+    const secondChoice = { cueId: second.id, ordinal: 2, durationFrames: 72 };
+    expect(projection.find((item) => item.payloadId === row.payload.payloadId)).toEqual({
+      rowId: row.id, payloadId: row.payload.payloadId, matchedCueId: null, matchedDurationFrames: null,
+      choices: [firstChoice, secondChoice],
+    });
+    expect(projection.find((item) => item.payloadId === row.additionalVisuals![0]!.payload.payloadId)).toBeUndefined();
+    expect(document).toEqual(before);
+    expect(projectPrimarySequenceV2(document).visualAudioMatches).toEqual(projection);
+    const session = createRowEditSessionV2(document);
+    const matched = session.apply({ kind: "set_visual_only_audio_match", rowId: row.id,
+      payloadId: row.payload.payloadId, cueId: second.id });
+    expect(matched.ok, JSON.stringify(matched.diagnostics)).toBe(true);
+    const after = projectVisualAudioMatchesV2(matched.document);
+    expect(after.find((item) => item.payloadId === row.payload.payloadId)).toMatchObject({
+      matchedCueId: second.id, matchedDurationFrames: 72, choices: [firstChoice, secondChoice],
+    });
+    expect(after.find((item) => item.payloadId === row.additionalVisuals![1]!.payload.payloadId)?.choices)
+      .toEqual([firstChoice]);
+    expect(after.find((item) => item.payloadId === other.payload.payloadId)?.choices.map((item) => item.cueId))
+      .toEqual([outside.id]);
+  });
+
   it("stores an explicit selected music cue, keeps the fixed hold, and makes it read-only", () => {
     const { document } = sequence();
     const row = document.activeDraft.blocks[0] as VisualOnlyBlockV2;

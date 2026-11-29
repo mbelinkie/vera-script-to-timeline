@@ -183,6 +183,7 @@ export interface PrimarySequenceRowProjectionV2 {
 }
 
 export interface PrimarySequenceProjectionV2 {
+  visualAudioMatches?: import("./authoring-v2-music-cues.js").VisualAudioMatchProjectionV2[];
   rows: PrimarySequenceRowProjectionV2[];
   diagnostics: AuthoringDiagnosticV2[];
 }
@@ -547,3 +548,5 @@ export {
   placementAnchorKeyV2,
   resolveTimedPlacementV2,
 } from "./authoring-v2-placement.js";
+
+export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
