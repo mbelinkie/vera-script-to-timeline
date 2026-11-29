@@ -85,7 +85,7 @@ function fixedSourceDuration(span: RowAudioSpanIntentV2): number | null {
  */
 export function projectVisualAudioMatchesV2(document: ScriptDocumentV2): VisualAudioMatchProjectionV2[] {
   const blocks = document.activeDraft.blocks;
-  const spans = document.rowAudioSpans ?? [];
+  const spans = (document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music");
   const owners = new Map<string, string>();
   for (const block of [...blocks, ...(document.stash ?? []).flatMap((bundle) => bundle.rows)]) {
     if (block.type !== "visual_only") continue;
@@ -99,7 +99,6 @@ export function projectVisualAudioMatchesV2(document: ScriptDocumentV2): VisualA
   return blocks.flatMap((row, index) => {
     if (row.type !== "visual_only") return [];
     const choices = spans.flatMap((span, ordinal) => {
-      if ((span.role ?? "music") !== "music") return [];
       const durationFrames = fixedSourceDuration(span);
       const start = active(span.startRowId);
       const end = active(span.endRowId);
