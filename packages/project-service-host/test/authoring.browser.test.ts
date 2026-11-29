@@ -629,7 +629,8 @@ describe("browser authoring over the local project service", () => {
           const fixture = musicFixture;
           if (!fixture || projectId !== fixture.selection.researchProjectId) return Promise.resolve({ music: [], nextOffset: null });
           if (offset === 0) return Promise.resolve({ music: [], nextOffset: 1 });
-          const { sourceVersion, playbackHash, ...base } = fixture.selection;
+          const { researchProjectId, sourceId, itemVersion, startMs, endMs } = fixture.selection;
+          const base = { researchProjectId, sourceId, itemVersion, startMs, endMs };
           return Promise.resolve({ music: [
             { status: "candidate" as const, selection: structuredClone(fixture.selection) },
             { status: "relink_required" as const, selection: { ...base, itemId: researchId(711091), title: "File preview" } },

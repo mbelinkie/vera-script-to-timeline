@@ -1452,7 +1452,7 @@ export function createAuthoringHandler(
           try {
             const { source } = await resolveResearchMusicSource(research, researchMedia, document.projectId,
               selector.selection.researchProjectId, selector.selection);
-            const result = applyRowEditV2(document, body.expectedRowEditRevision as number, {
+            const result = applyRowEditV2(document, body.expectedRowEditRevision, {
               kind: "create_row_audio_span", cueId: command.cueId, rowId: command.rowId,
               expectedRowVersion: command.expectedRowVersion, source,
             }, undefined, undefined, [source]);
