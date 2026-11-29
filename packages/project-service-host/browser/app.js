@@ -1,7 +1,8 @@
+import { openLiveAuthoring } from "./live-authoring.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
-import { mountNarration, mountVisualConnectors } from "./narration-editor.js";
+import { changedRange, mountNarration, mountVisualConnectors, mountMusicBrackets } from "./narration-editor.js";
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
@@ -32,7 +33,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "set_visual_only_audio_match"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "set_visual_only_audio_match"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -92,12 +93,171 @@ let researchStillPanel;
 let sortingTrial = null;
 let stashPanel;
 let stashScriptDrag = null;
+let researchStashDrag = null;
+let stashPickerLocation = null;
+let stashNarrationTarget = null;
+const savedResearchDragType = "application/x-vera-saved-research";
+const libraryResearchDragType = "application/x-vera-library-stash-research";
+
+function queueResearchStash(body, expected, label) {
+  if (!expected || sortingTrial || editorDocument() !== expected) {
+    setSaveStatus("The script or Stash changed. Close the picker and choose again.");
+    return Promise.resolve(false);
+  }
+  return queueCommand((latest) => {
+    if (latest !== expected) throw new Error("The script or Stash changed. Choose again.");
+    return typeof body === "function" ? body(latest) : body;
+  }, label, { structural: true, researchStash: true, expectedProjectId: expected.projectId });
+}
+
+function captureLibraryResearch(source, location, expected = editorDocument()) {
+  return queueResearchStash({ action: source.kind === "quote" ? "capture_quote" : "capture_still",
+    researchProjectId: source.researchProjectId, itemId: source.itemId, itemVersion: source.itemVersion,
+    location }, expected, "Add Research item to Stash");
+}
+
+function appendResearchLocation(model, location) {
+  const last = model?.stashResearchItems?.filter((item) =>
+    item.sectionId === location.sectionId && item.noteRowId === location.noteRowId).at(-1);
+  return { ...location, afterItemId: last?.id ?? null };
+}
+
+function captureQuoteBox(request) {
+  const expected = editorDocument();
+  return queueResearchStash({ action: "capture_quote_box", ...request,
+    location: appendResearchLocation(expected, { sectionId: null, noteRowId: null }) }, expected, "Stash quote box")
+    .then((ok) => { if (ok && activeProjectId === expected.projectId) stashPanel.open(); return ok; });
+}
+
+function placeSavedResearch(item, placement, expected) {
+  return queueResearchStash((latest) => {
+    const target = placement(latest);
+    if (item.kind === "still" && !["selected_words", "unattached"].includes(target.kind)) throw new Error("Choose current narration for the saved still.");
+    return { action: "place", itemId: item.id, placement: target };
+  }, expected, "Place saved Research item");
+}
+
+function startResearchStashDrag(event, source, panel = source.kind === "quote" ? "footage-panel" : "research-still-panel") {
+  if (!event.dataTransfer || sortingTrial || !editorDocument()) return;
+  researchStashDrag = { source, model: editorDocument(), panel };
+  event.dataTransfer.setData(libraryResearchDragType, source.itemId);
+}
+
+function openResearchStashPicker(kind, location, from) {
+  if (sortingTrial || !editorDocument()) return;
+  if (kind === "still") {
+    researchPanel.close();
+    stashPickerLocation = { location, model: editorDocument() };
+    void researchStillPanel.open({ from, placement: null });
+  } else {
+    researchStillPanel.close();
+    stashPickerLocation = { location, model: editorDocument() };
+    void researchPanel.open({ from });
+  }
+}
+
+function addPickerResearch(source) {
+  const intent = stashPickerLocation;
+  const expected = intent?.model ?? editorDocument();
+  const location = intent?.location ?? { sectionId: null, noteRowId: null, afterItemId: null };
+  return captureLibraryResearch(source, appendResearchLocation(expected, location), expected).then((ok) => {
+    if (ok && activeProjectId === expected.projectId && intent === stashPickerLocation) {
+      stashPickerLocation = intent ? { location, model: editorDocument() } : null;
+      stashPanel.open();
+    }
+    return ok;
+  });
+}
+
 
 let accountRole = null;
 let accountWriteSession = "";
 let accountHold = false;
 let accountEnded = false;
 let accountGeneration = 0;
+let accountAccess;
+let projectLifetime;
+let liveAuthoring;
+let liveSavedHead;
+let readingLiveHead;
+let applyingLiveChange = false;
+let liveReadReady = false;
+
+function closeLiveAuthoring() {
+  projectLifetime?.abort();
+  projectLifetime = undefined;
+  liveAuthoring?.close();
+  liveAuthoring = liveSavedHead = readingLiveHead = undefined;
+  liveReadReady = false;
+}
+
+function adoptCommandDocument(basis, next, separateUndo = false) {
+  if (accountPanel.accountMode()) {
+    applyingLiveChange = true;
+    try {
+      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, separateUndo)) {
+        throw new Error("The script changed while that edit was being prepared. Try again on the current script.");
+      }
+      scriptDocument = liveAuthoring.read().document;
+    } finally { applyingLiveChange = false; }
+  } else {
+    scriptDocument = next;
+    documentDirty = true;
+  }
+}
+
+export function currentLiveAuthoring() { return liveAuthoring; }
+
+export function acknowledgedSavedHead() {
+  const live = liveAuthoring?.read();
+  return {
+    head: liveHeadReady() && liveSavedHead ? { ...liveSavedHead } : null,
+    materialization: live?.status?.materialization ?? "unavailable",
+    pending: Boolean(live?.hasUnsyncedChanges || composingRows.size || commandsPending),
+    refused: Boolean(editRefused || accountHold || live?.failure),
+  };
+}
+
+function liveHeadReady() {
+  if (!accountPanel.accountMode()) return true;
+  const live = liveAuthoring?.read();
+  return Boolean(live?.state === "synced" && !live.hasUnsyncedChanges &&
+    live.status?.materialization === "current" && liveSavedHead?.liveSequence === live.status.liveSequence &&
+    liveSavedHead.revision === live.status.documentRevision);
+}
+
+function observeLiveAuthoring(binding) {
+  if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
+  const live = binding.read();
+  if (live.document && (!liveReadReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
+    liveReadReady = true;
+    scriptDocument = live.document;
+    lastSplit = null;
+    clearPreparedPrompter("Save your script before exporting.");
+    void refreshProjection(scriptDocument, true, visualProjection);
+    scheduleRender(true);
+  }
+  const status = live.status;
+  if (status?.materialization === "current" && status.documentRevision !== liveSavedHead?.revision &&
+      status.documentRevision !== readingLiveHead) {
+    readingLiveHead = status.documentRevision;
+    void api(`/${binding.projectId}/document`).then((saved) => {
+      const current = binding.read().status;
+      if (binding !== liveAuthoring || current?.materialization !== "current" || saved.revision !== current.documentRevision) return;
+      documentRevision = saved.revision;
+      documentDigest = saved.digest;
+      liveSavedHead = { projectId: binding.projectId, revision: saved.revision, digest: saved.digest,
+        liveSequence: current.liveSequence, materialization: current.materialization, buildable: current.buildable };
+      setSaveStatus();
+    }).catch(() => undefined).finally(() => {
+      if (binding === liveAuthoring && readingLiveHead === status.documentRevision) readingLiveHead = undefined;
+    });
+  } else if (status?.materialization === "current" && status.documentRevision === liveSavedHead?.revision) {
+    liveSavedHead = { ...liveSavedHead, liveSequence: status.liveSequence, buildable: status.buildable };
+  }
+  updateUndo();
+  setSaveStatus();
+}
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
 const accountPanel = mountAccountPanel({
@@ -110,6 +270,7 @@ const accountPanel = mountAccountPanel({
 function updateAccountAccess(access) {
   const previous = accountRole;
   accountRole = access.role;
+  if (access.membershipVersion !== undefined) accountAccess = access;
   if (access.denied && !accountEnded) {
     accountEnded = true; accountHold = true; accountGeneration += 1;
     clearTimeout(saveTimer); clearTimeout(renderTimer);
@@ -122,17 +283,19 @@ function updateAccountAccess(access) {
     accountHold = true;
     clearTimeout(saveTimer); clearTimeout(renderTimer);
     const notice = element("account-notice");
-    element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" : "You’re now a Viewer";
+    element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" :
+      accountRole === "viewer" ? "You’re now a Viewer" : "Your editing access changed";
     if (notice.hidden) { notice.hidden = false; notice.focus(); }
   }
   if (accountHold) {
+    closeLiveAuthoring();
     selectedDropDrag?.reset();
     narrationCleanup.forEach((cleanup) => cleanup()); narrationCleanup = [];
     rowsCleanup?.(); rowsCleanup = undefined;
     for (const editable of element("script-rows").querySelectorAll('[contenteditable="true"]')) editable.contentEditable = "false";
     for (const control of element("script-rows").querySelectorAll("button, input, select, textarea")) control.disabled = true;
     researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false, true);
-  } else if (previous !== accountRole && scriptDocument) renderEditor();
+  } else if (previous !== accountRole && scriptDocument?.projectId === activeProjectId) renderEditor();
   projectTitle.readOnly = accountRole !== "producer" || accountHold;
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
@@ -163,13 +326,15 @@ async function accountFetch(path, options = {}) {
     throw new ApiError(403, { error: "action_not_allowed" });
   }
   const generation = accountGeneration;
-  const response = await fetch(path, { ...options, headers: { ...options.headers, ...accountPanel.headers(), "X-VERA-Write-Session": accountWriteSession } });
+  const signal = projectLifetime && !path.endsWith("/access") ?
+    AbortSignal.any([projectLifetime.signal, ...(options.signal ? [options.signal] : [])]) : options.signal;
+  const response = await fetch(path, { ...options, signal, headers: { ...options.headers, ...accountPanel.headers(), "X-VERA-Write-Session": accountWriteSession } });
+  if (accountPanel.accountMode() && generation !== accountGeneration) {
+    throw new ApiError(409, { error: "access_changed" });
+  }
   if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
     if (options.method && options.method !== "GET") updateAccountAccess({ role: accountRole, unavailable: true });
     void accountPanel.refresh();
-  }
-  if (options.method && options.method !== "GET" && generation !== accountGeneration) {
-    throw new ApiError(403, { error: "access_changed" });
   }
   return response;
 }
@@ -184,7 +349,7 @@ async function api(path, method = "GET", data) {
   if (data) headers["Content-Type"] = "application/json";
   const response = await accountFetch(`/authoring/projects${path}`, {
     method, headers, body: data && JSON.stringify(accountPanel.accountMode() &&
-      (method === "PUT" && path.endsWith("/document") || method === "POST" && path.endsWith("/extras-operations") ||
+      (method === "PUT" && path.endsWith("/document") || method === "POST" && /\/(?:extras-operations|restore)$/u.test(path) ||
        method === "PATCH" && /^\/[a-f0-9-]{36}$/iu.test(path))
       ? { ...data, writeSessionId: accountWriteSession } : data),
     signal: AbortSignal.timeout(12_000),
@@ -208,7 +373,7 @@ function prompterReady() {
     Number.isSafeInteger(documentRevision) && savedDigestPattern.test(documentDigest ?? "") &&
     !opening && !saving && !pendingName && !pendingCreate && !conflicted && !editRefused &&
     !documentSaving && !documentDirty && !pendingDocument && !pendingExtras && !commandsPending &&
-    !composingRows.size && !sortingTrial && projectTitle.value.trim() === project.title);
+    liveHeadReady() && !composingRows.size && !sortingTrial && projectTitle.value.trim() === project.title);
 }
 
 function currentPrompterPair() {
@@ -381,6 +546,18 @@ function readProjectId(text) {
 async function showScript(projectId) {
   selectedDropDrag?.reset();
   await connecting;
+  closeLiveAuthoring();
+  const lifetime = projectLifetime = new AbortController();
+  const generationForProject = ++accountGeneration;
+  if (activeProjectId !== projectId) {
+    if (accountPanel.accountMode()) authoring.hidden = true;
+    accountEnded = false;
+    accountHold = false;
+    accountAccess = undefined;
+    accountRole = null;
+    element("account-notice").hidden = true;
+    element("account-access-ended").hidden = true;
+  }
   activeProjectId = projectId;
   await accountPanel.setProject(projectId);
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
@@ -395,7 +572,22 @@ async function showScript(projectId) {
   const [{ project: savedProject }, savedScript, { milliseconds }] = await Promise.all([
     api(`/${projectId}`), api(`/${projectId}/document`), api(`/${projectId}/visual-hold-default`),
   ]);
+  lifetime.signal.throwIfAborted();
   scriptDocument = savedScript.document;
+  if (accountPanel.accountMode()) {
+    const binding = await openLiveAuthoring({ ...accountAccess, projectId,
+      csrfToken: accountPanel.headers()["X-VERA-CSRF"] }, generationForProject, {
+      signal: lifetime.signal,
+      onAccessEnded(denied) {
+        updateAccountAccess({ role: denied ? null : accountRole, denied, changed: !denied });
+        void accountPanel.refresh();
+      },
+    });
+    lifetime.signal.throwIfAborted();
+    liveAuthoring = binding;
+    liveSavedHead = { projectId, revision: savedScript.revision, digest: savedScript.digest };
+    binding.subscribe(() => observeLiveAuthoring(binding));
+  }
   lastQuoteTarget = null;
   projectVisualHoldMs = milliseconds;
   flashVisualIds = new Set();
@@ -426,6 +618,9 @@ async function showScript(projectId) {
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false, true);
+  stashPickerLocation = null;
+  researchStashDrag = null;
+  stashNarrationTarget = null;
   renderEditor();
   updateUndo();
   project = savedProject;
@@ -437,6 +632,7 @@ async function showScript(projectId) {
   history.replaceState(null, "", projectLink(projectId));
   home.hidden = true;
   authoring.hidden = false;
+  if (liveAuthoring) observeLiveAuthoring(liveAuthoring);
   setSaveStatus("Saved");
   if (accountPanel.accountMode()) updateAccountAccess({ role: accountRole });
   element("script-title").focus();
@@ -498,7 +694,7 @@ function renderEditor() {
   stashPanel?.update();
   const root = element("script-rows");
   const model = editorDocument();
-  if (sortingTrial?.preview || !canEditAccount()) {
+  if (sortingTrial?.preview || !canEditAccount() || accountPanel.accountMode() && !liveReadReady) {
     narrationCleanup.forEach((cleanup) => cleanup());
     narrationCleanup = [];
     rowsCleanup?.();
@@ -525,6 +721,9 @@ function renderEditor() {
     slotId: active.dataset.rangeSlot,
     edge: active.dataset.rangeEdge,
   } : null;
+  const musicFocus = active?.matches("[data-music-cue]") ? {
+    cueId: active.dataset.musicCue, endpoint: active.dataset.musicEndpoint,
+  } : null;
   const reselectFocus = active?.matches("[data-reselect-open]") ? {
     rowId: active.closest("[data-row-id]")?.dataset.rowId,
     slotId: active.closest("[data-slot-id]")?.dataset.slotId,
@@ -539,6 +738,15 @@ function renderEditor() {
     prefix.selectNodeContents(active);
     prefix.setEnd(selection.endContainer, selection.endOffset);
     caret = prefix.toString().length;
+    if (liveAuthoring && !sortingTrial) {
+      const row = model.activeDraft.blocks.find((item) => item.id === rowId);
+      if (row?.type === "narration" && row.text !== active.textContent) {
+        const edit = changedRange(active.textContent, row.text);
+        if (caret > edit.startOffset) {
+          caret = edit.startOffset + edit.insertedText.length + Math.max(0, caret - edit.endOffset);
+        }
+      }
+    }
   }
   narrationCleanup.forEach((cleanup) => cleanup());
   narrationCleanup = [];
@@ -549,6 +757,7 @@ function renderEditor() {
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
     quoteBoxRangeEdit: sortingTrial ? undefined : queueQuoteBoxRangeEdit,
+    quoteBoxStash: sortingTrial ? undefined : captureQuoteBox,
     quotePicture: researchPlacedQuotePictureGet,
     flashIds: flashVisualIds,
   });
@@ -608,6 +817,8 @@ function renderEditor() {
     }));
   });
   if (sortingTrial) decorateSortingRows(root, model);
+  else narrationCleanup.push(mountMusicBrackets(root, model,
+    (command, label) => queueCommand(command, label, { structural: true })));
   if (requestedCardFocus) {
     const row = [...root.querySelectorAll("[data-row-id]")]
       .find((item) => item.dataset.rowId === requestedCardFocus.rowId);
@@ -651,6 +862,8 @@ function renderEditor() {
       item.closest("[data-row-id]")?.dataset.rowId === bracketFocus.rowId);
     handle?.focus();
   }
+  if (musicFocus) [...root.querySelectorAll("[data-music-cue]")].find(button =>
+    button.dataset.musicCue === musicFocus.cueId && button.dataset.musicEndpoint === musicFocus.endpoint)?.focus();
   if (reselectFocus) focusReselectOpener(reselectFocus);
   if (transitionFocus) {
     const divider = [...root.querySelectorAll("[data-row-gap]")]
@@ -1052,7 +1265,7 @@ function scheduleRender(force = false) {
   if (renderTimer) return;
   renderTimer = setTimeout(() => {
     renderTimer = undefined;
-    if (!renderRequested || pendingExtras || editRefused || conflicted || commandsPending ||
+    if (!renderRequested || pendingExtras || editRefused || conflicted || accountHold || commandsPending ||
         sortingTrial?.pending || sortingTrial?.busy || composingRows.size) return;
     const root = element("script-rows");
     const selection = document.getSelection();
@@ -1082,6 +1295,7 @@ document.addEventListener("selectionchange", () => {
 
 function saveDocument() {
   if (documentSaveTask) return documentSaveTask;
+  if (accountPanel.accountMode()) return;
   if (!canEditAccount() || !project || pendingExtras || conflicted || (!documentDirty && !pendingDocument)) return;
   clearPreparedPrompter("Save your script before exporting.");
   if (!pendingDocument) {
@@ -1117,6 +1331,7 @@ function saveDocument() {
 }
 
 async function waitForDocumentSave() {
+  if (accountPanel.accountMode()) return liveHeadReady();
   while (project && !documentSaveFailure && !conflicted && !pendingExtras) {
     if (!documentSaving && !documentDirty && !pendingDocument) return true;
     await saveDocument();
@@ -1142,6 +1357,11 @@ async function updateQuoteDisplayDefaultAfterSave({ projectId, rowId, overlayId,
 }
 
 async function applyBrowserCommand(document, command, splitProof, expectedSequenceVersion) {
+  if (liveAuthoring && command.kind === "edit_narration_text") {
+    const result = liveAuthoring.editRow(document, document.rowEditRevision ?? 0, command, projectVisualHoldMs);
+    if (!result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
+    return result;
+  }
   const response = await accountFetch("/authoring/command", {
     method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify({ document, command, ...(splitProof ? { splitProof } : {}),
@@ -1161,11 +1381,12 @@ async function authoringVisualPost(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(path === "research-replace" ? 250_000 : 12_000),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
-    throw new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied.");
+    throw Object.assign(new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied."),
+      { status: response.status });
   }
   return result;
 }
@@ -1287,6 +1508,44 @@ function trimBasisCurrent(basis) {
 function trimEnvelope(basis) {
   return { timelineProjectId: basis.projectId, expectedRevision: basis.revision,
     expectedDigest: basis.digest, expectedRowEditRevision: basis.document.rowEditRevision ?? 0 };
+}
+
+async function saveFootageEdit(basis, intent, undo = false) {
+  if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
+  const clientMutationId = crypto.randomUUID();
+  try {
+    const saved = await authoringVisualPost(undo ? "research-replace/undo" : "research-replace", {
+      timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
+      ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
+      clientMutationId, ...intent,
+    });
+    if (!trimBasisCurrent(basis)) return null;
+    if (saved.clientMutationId !== clientMutationId || saved.revision !== basis.revision + 1 ||
+        !savedDigestPattern.test(saved.digest) || saved.document?.projectId !== basis.projectId ||
+        saved.document.id !== basis.document.id || (!undo && !/^[0-9a-f]{64}$/u.test(saved.undoProof))) {
+      throw new Error("Could not confirm the Footage save.");
+    }
+    return saved;
+  } catch (error) {
+    if (trimBasisCurrent(basis) && (!error.status || error.status >= 500)) {
+      conflicted = true;
+      documentSaveFailure = { message: "The Footage save could not be confirmed. Open the saved script to continue.", action: "conflict" };
+    }
+    throw error;
+  }
+}
+
+function adoptFootageSave(saved) {
+  const previousProjection = visualProjection;
+  typingGroup = null;
+  lastSplit = null;
+  scriptDocument = saved.document;
+  documentRevision = saved.revision;
+  documentDigest = saved.digest;
+  updateUndo();
+  researchPanel?.update();
+  void refreshProjection(scriptDocument, true, previousProjection);
+  void refreshMusicWarnings();
 }
 
 // Phase 3 captures this at gesture start and passes it back on commit.
@@ -1447,6 +1706,7 @@ function queueQuoteBoxRangeEdit({ rowId, overlayId, expectedRowVersion, expected
 }
 
 function openFootageForWords({ rowId, text, selection, seed, from }) {
+  stashPickerLocation = null;
   stashPanel.close(false);
   const selectedRow = scriptDocument?.activeDraft?.blocks.find((item) => item.id === rowId);
   const expectedRowVersion = selectedRow?.type === "narration" ? selectedRow.version : null;
@@ -1466,6 +1726,7 @@ function openFootageForWords({ rowId, text, selection, seed, from }) {
 }
 
 function openStashClipPicker({ sectionId = null, noteRowId = null, from }) {
+  stashPickerLocation = null;
   const projectId = activeProjectId;
   const expected = editorDocument();
   const snapshot = documentStashSnapshot(expected);
@@ -1487,6 +1748,7 @@ function openStashClipPicker({ sectionId = null, noteRowId = null, from }) {
 }
 
 function openLibraryAtCaret(snapshot, from) {
+  stashPickerLocation = null;
   stashPanel.close(false);
   void researchPanel.open({ quick: true, from, placement: quotePlacementFromSelection(snapshot),
     stillPlacement: stillPlacementFromTarget(snapshot) });
@@ -1835,6 +2097,7 @@ function placeLibraryStill(still, destination) {
 }
 
 function openStillForWords({ rowId, text, selection, from }) {
+  stashPickerLocation = null;
   occurrenceFootage?.close(false);
   stashPanel.close(false);
   void researchStillPanel.open({ from, placement: (latest) => {
@@ -1886,9 +2149,10 @@ function mountResearchDragging(root) {
   let target = null;
   let cue = null;
   let quoteSelection = null;
+  let savedPreview = null;
   const ownerDocument = root.ownerDocument;
   const clear = () => {
-    target?.classList.remove("script-row--footage-target", "row-divider--footage-target");
+    target?.classList.remove("script-row--footage-target", "row-divider--footage-target", "visual-card--replace-footage");
     cue?.remove();
     target = null;
     cue = null;
@@ -1896,7 +2160,28 @@ function mountResearchDragging(root) {
   const destinationNode = (event) => event.target.closest?.("[data-row-gap], .script-row[data-row-kind='narration']");
   const draggingFootage = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-clip");
   const draggingStill = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-still");
-  const draggingQuote = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-quote");
+  const draggingSavedResearch = (event) => [...(event.dataTransfer?.types ?? [])].includes(savedResearchDragType);
+  const draggingQuote = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-quote") || draggingSavedResearch(event);
+  const savedSource = () => researchStashDrag?.model === editorDocument() ? researchStashDrag.source : null;
+  const replacementDestination = (event) => {
+    if (!draggingFootage(event) || !canEditAccount() || sortingTrial) return null;
+    const card = event.target.closest?.("[data-footage-placement]");
+    const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
+    const placementId = card?.dataset.footagePlacement;
+    const row = scriptDocument?.activeDraft.blocks.find((item) => item.id === rowId);
+    if (!row || scriptDocument.stashGroups?.some((group) => group.rowIds.includes(row.id))) return null;
+    let payloadId;
+    if (row.type === "visual_only") {
+      const visual = placementId === row.id ? row : row.additionalVisuals?.find((item) => item.payload.payloadId === placementId);
+      if (visual?.researchClip && !visual.visualOnlyTiming.matchAudioDuration) payloadId = visual.payload.payloadId;
+    } else if (row.type === "narration" && row.state === "active" && !row.attachedFootage) {
+      const slot = row.primaryVisualSequence?.slots.find((item) => item.id === placementId);
+      if (slot?.kind === "content" && slot.playoutPolicy === "match_structural_interval" && slot.payload.researchClip) {
+        payloadId = slot.payload.payloadId;
+      }
+    }
+    return payloadId ? { card, target: { rowId, rowVersion: row.version, placementId, payloadId } } : null;
+  };
   const exactDestination = (event) => {
     const next = selectedDropDrag.target(event);
     if (!next?.hit || next.source.panel !== "footage-panel") return null;
@@ -1954,26 +2239,29 @@ function mountResearchDragging(root) {
     }
     return { target: rowNode, mode: token ? "attach" : "waiting", placement: stillPlacementFromTarget(snapshot) };
   };
-  const showCue = (next, mode, still = false) => {
+  const showCue = (next, mode, kind = "quote") => {
     clear();
     target = next;
     target.classList.add(target.matches("[data-row-gap]") ? "row-divider--footage-target" : "script-row--footage-target");
     cue = ownerDocument.createElement("span");
     cue.className = "research-quote-drop-cue";
     cue.dataset.quoteDropMode = mode;
-    cue.textContent = still ? (mode === "attach" ? "Attach still · narration unchanged" : "Add still waiting for words") :
-      mode === "attach" ? "Attach quote · narration unchanged" :
+    cue.textContent = kind === "still" && mode === "waiting" ? "Add still waiting for words" :
+      mode === "attach" ? `Attach ${kind} · narration unchanged` :
       target.matches("[data-row-gap]") ? "Insert quote as new row" : "Insert quote";
     cue.setAttribute("role", "status");
     cue.setAttribute("aria-live", "polite");
     (target.matches("[data-row-gap]") ? target : target.querySelector(".narration-cell"))?.append(cue);
   };
   const captureQuoteSelection = (event) => {
-    quoteSelection = draggingStill(event) ? selectedNarrationTarget() ?? lastQuoteTarget : null;
+    quoteSelection = (draggingSavedResearch(event) || draggingStill(event)) ? selectedNarrationTarget() ?? (draggingSavedResearch(event) ? stashNarrationTarget : lastQuoteTarget) : null;
   };
   const rememberQuoteTarget = (event) => {
     const targetNode = event.target?.nodeType === Node.ELEMENT_NODE ? event.target : event.target?.parentElement;
     if (targetNode?.closest?.(".visual-card__quote-editor, [data-quote-box-range-edit]")) return;
+    if (targetNode?.closest?.("#open-stash, #stash-panel")) {
+      stashNarrationTarget = selectedNarrationTarget() ?? stashNarrationTarget;
+    } else if (targetNode?.closest?.("[data-narration-editor]")) stashNarrationTarget = null;
     const target = targetNode?.closest?.("#open-footage, #footage-panel, [data-narration-editor]");
     if (target?.matches("#open-footage")) {
       lastQuoteTarget = selectedNarrationTarget();
@@ -1982,9 +2270,26 @@ function mountResearchDragging(root) {
         ? selectedNarrationTarget() ?? lastQuoteTarget : null;
     } else lastQuoteTarget = null;
   };
-  const endDrag = () => { clear(); quoteSelection = null; };
+  const endDrag = () => { clear(); quoteSelection = null; savedPreview = null; researchStashDrag = null; };
   const over = (event) => {
-    const exact = (draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
+    const replacement = replacementDestination(event);
+    if (replacement) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (target !== replacement.card) {
+        clear();
+        target = replacement.card;
+        target.classList.add("visual-card--replace-footage");
+        cue = ownerDocument.createElement("span");
+        cue.className = "research-quote-drop-cue";
+        cue.setAttribute("role", "status");
+        cue.textContent = "Replace footage";
+        target.append(cue);
+      }
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      return;
+    }
+    const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
     if (exact) {
       clear();
       event.preventDefault();
@@ -1997,17 +2302,24 @@ function mountResearchDragging(root) {
       if (!next) { clear(); return; }
       event.preventDefault();
       event.stopPropagation();
-      showCue(next.target, next.mode, true);
+      showCue(next.target, next.mode, "still");
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       return;
     }
     if (draggingQuote(event)) {
-      const next = quoteDestination(event);
+      const saved = draggingSavedResearch(event) ? savedSource() : null;
+      const next = saved?.kind === "still" ? stillDestination(event) : quoteDestination(event);
+      if (draggingSavedResearch(event)) {
+        savedPreview = null;
+        if (!saved || !next) { clear(); return; }
+        try { savedPreview = JSON.stringify(next.placement(editorDocument())); }
+        catch { clear(); return; }
+      }
       if (!next) { clear(); return; }
       event.preventDefault();
       event.stopPropagation();
-      showCue(next.target, next.mode);
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      showCue(next.target, next.mode, saved?.kind);
+      if (event.dataTransfer) event.dataTransfer.dropEffect = saved ? "move" : "copy";
       return;
     }
     if (!draggingFootage(event)) return;
@@ -2021,7 +2333,22 @@ function mountResearchDragging(root) {
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
   };
   const drop = (event) => {
-    const exact = (draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
+    const replacement = replacementDestination(event);
+    if (replacement) {
+      endDrag();
+      event.preventDefault();
+      event.stopPropagation();
+      const clip = researchPanel.dropClip(event.dataTransfer?.getData("application/x-vera-research-clip"));
+      const basis = trimBasis();
+      if (!clip || !basis) {
+        setSaveStatus("Choose a current Library clip and a saved Footage card.");
+        return;
+      }
+      void queueCommand({ researchProjectId: clip.projectId, clipId: clip.id, clipVersion: clip.version,
+        target: replacement.target }, "Replace footage", { structural: true, replaceResearch: basis });
+      return;
+    }
+    const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
     if (exact) {
       clear();
       quoteSelection = null;
@@ -2058,7 +2385,22 @@ function mountResearchDragging(root) {
       return;
     }
     if (draggingQuote(event)) {
-      const next = quoteDestination(event);
+      const source = draggingSavedResearch(event) ? savedSource() : null;
+      const next = source?.kind === "still" ? stillDestination(event) : quoteDestination(event);
+      if (draggingSavedResearch(event)) {
+        const expected = researchStashDrag?.model;
+        clear();
+        quoteSelection = null;
+        let exact = false;
+        try { exact = Boolean(next && savedPreview && savedPreview === JSON.stringify(next.placement(editorDocument()))); }
+        catch { /* The preview is no longer current. */ }
+        savedPreview = null;
+        if (!exact || !source || event.dataTransfer.getData(savedResearchDragType) !== source.id) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void placeSavedResearch(source, next.placement, expected);
+        return;
+      }
       const quote = researchPanel.dropQuote(event.dataTransfer?.getData("application/x-vera-research-quote"));
       clear();
       quoteSelection = null;
@@ -2360,7 +2702,7 @@ function queueSortingCommand(command, label, options) {
       }
       const additions = prepared.rowCommands.map((item) => ({ kind: "command", command: item }));
       latest = await apply(additions.length === 1 ? additions[0] : { kind: "batch", operations: additions });
-    } else if (options.research || options.researchStill) {
+    } else if (options.research || options.researchStill || options.researchStash) {
       throw new Error("Choose existing Stash material while Sorting.");
     } else if (options.paste) {
       const pasted = await applyPlainPaste(before, resolved, async (_model, part) => {
@@ -2431,6 +2773,16 @@ export async function acceptSortingTrial(outcome = "all") {
       const result = await sortingRequest(trial, trial.operations, "accept", outcome);
       if (!sortingBaselineCurrent(trial)) return false;
       if (!result.changed) { sortingTrial = null; return true; }
+      if (liveAuthoring) {
+        const previousProjection = visualProjection;
+        adoptCommandDocument(trial.baseline, result.document, true);
+        sortingTrial = null;
+        invalidateProjection(false);
+        updateUndo();
+        setSaveStatus();
+        void refreshProjection(scriptDocument, true, previousProjection);
+        return true;
+      }
       trial.acceptance = { body: { expectedRevision: trial.revision, clientMutationId: crypto.randomUUID(),
         document: result.document }, receipt: null };
     }
@@ -2747,7 +3099,8 @@ function startExtrasWrite(resolve, label, isUndo, sortingBasis) {
     return Promise.resolve(false);
   }
   const body = Object.freeze({ expectedRevision: documentRevision, clientMutationId: crypto.randomUUID(),
-    ...(isUndo ? { document: operation } : { operation }) });
+    ...(isUndo ? { document: operation } : { operation }),
+    ...(liveSavedHead && { liveHead: { digest: liveSavedHead.digest, liveSequence: liveSavedHead.liveSequence } }) });
   pendingExtras = { projectId: activeProjectId, prior, body, digest: documentDigest,
     label, isUndo, sortingBasis, receipt: null, uncertain: false };
   clearPreparedPrompter("Save your script before exporting.");
@@ -2769,7 +3122,7 @@ function retryExtrasWrite() {
     const sameBasis = () => activeProjectId === projectId && scriptDocument === prior &&
       documentRevision === body.expectedRevision && documentDigest === digest &&
       !documentSaving && !documentDirty && !pendingDocument;
-    if (!sameBasis()) {
+    if (!sameBasis() && !(pending.uncertain && liveAuthoring?.projectId === projectId)) {
       pendingExtras = undefined;
       extrasFailure = { message: "The open script changed. Reload the saved script.", action: "conflict" };
       conflicted = true;
@@ -2782,6 +3135,10 @@ function retryExtrasWrite() {
         throw new Error("The saved Stash receipt could not be verified.");
       }
       pending.receipt = receipt;
+    }
+    if (liveAuthoring) {
+      pendingExtras = undefined;
+      return true;
     }
     const saved = await api(path);
     if (!sameBasis() || saved.document?.projectId !== projectId || saved.document.id !== prior.id ||
@@ -2830,9 +3187,13 @@ function retryExtrasWrite() {
         [400, 401, 403, 404, 409].includes(error.status)) {
       pendingExtras = undefined;
       if (error.status === 409) {
-        conflicted = true;
-        undoStack.length = 0;
-        extrasFailure = { message: "A newer script was saved elsewhere. Open the saved script to continue.", action: "conflict" };
+        if (liveAuthoring) {
+          extrasFailure = { message: "The script changed before that Stash edit. Try again after the current script is saved." };
+        } else {
+          conflicted = true;
+          undoStack.length = 0;
+          extrasFailure = { message: "A newer script was saved elsewhere. Open the saved script to continue.", action: "conflict" };
+        }
       } else {
         extrasFailure = { message: "Stash change refused. The saved script was not changed." };
       }
@@ -2859,13 +3220,14 @@ function queueCommand(command, label, options = {}) {
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
   if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
+  const generation = accountGeneration;
   const inputAt = performance.now();
   commandsPending += 1;
   clearPreparedPrompter("Save your script before exporting.");
   setSaveStatus();
   let commandError;
   commandQueue = commandQueue.then(async () => {
-    if (!canEditAccount() || conflicted || editRefused) return false;
+    if (generation !== accountGeneration || !canEditAccount() || conflicted || editRefused) return false;
     // Input arriving during a Tab split occupies its normal place in this
     // queue, but must be resolved against the accepted destination row.
     if (options.prepareSplitInput) {
@@ -2919,7 +3281,7 @@ function queueCommand(command, label, options = {}) {
       }
       typingGroup = null;
       lastSplit = null;
-      undoStack.push({ document: basis.document, label });
+      if (!liveAuthoring) undoStack.push({ document: basis.document, label });
       const previousProjection = visualProjection;
       scriptDocument = saved.document;
       documentRevision = saved.revision;
@@ -2927,6 +3289,16 @@ function queueCommand(command, label, options = {}) {
       updateUndo();
       void refreshProjection(scriptDocument, true, previousProjection);
       void refreshMusicWarnings();
+      return true;
+    }
+    if (options.replaceResearch) {
+      const basis = options.replaceResearch;
+      const saved = await saveFootageEdit(basis, resolved);
+      if (!saved) return false;
+      undoStack.push({ document: basis.document, label, footageUndo: {
+        originalRevision: basis.revision, undoProof: saved.undoProof,
+      } });
+      adoptFootageSave(saved);
       return true;
     }
     if (options.trim) {
@@ -2938,22 +3310,21 @@ function queueCommand(command, label, options = {}) {
         throw new Error("The saved script changed or the trim did not change the footage.");
       }
       typingGroup = null;
-      undoStack.push({ document: basis.document, label });
+      if (!liveAuthoring) undoStack.push({ document: basis.document, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(basis.document, result.document, true);
       lastSplit = null;
       updateUndo();
-      documentDirty = true;
       // saveDocument uses the same expectedRevision, never a refreshed head.
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       return true;
     }
-    if (options.research || options.researchStill || options.researchQuote) {
+    if (options.research || options.researchStill || options.researchQuote || options.researchStash) {
       typingGroup = null;
       const prior = scriptDocument;
       const quote = options.researchQuote === true;
-      const path = quote ? "research-quote-insert" :
+      const path = options.researchStash ? "research-stash" : quote ? "research-quote-insert" :
         options.researchStill ? "research-still-insert" : "research-insert";
       const result = await authoringVisualPost(path, {
         timelineProjectId: options.expectedProjectId, document: prior,
@@ -2965,14 +3336,14 @@ function queueCommand(command, label, options = {}) {
       if (JSON.stringify(result.document) === JSON.stringify(prior)) {
         throw new Error(`${quote ? "Quote" : options.researchStill ? "Still" : "Footage"} insertion did not change the script.`);
       }
-      undoStack.push({ document: prior, label });
+      if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       researchPanel?.update();
       researchStillPanel?.update();
+      stashPanel?.update();
       lastSplit = null;
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       return true;
@@ -2990,13 +3361,12 @@ function queueCommand(command, label, options = {}) {
         throw new Error("The quote box edit did not change the script.");
       }
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       const undoEntry = { document: prior, label };
-      undoStack.push(undoEntry);
+      if (!liveAuthoring) undoStack.push(undoEntry);
       researchPanel?.update();
       lastSplit = null;
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       if (typeof resolved.edit?.displayText === "string") {
@@ -3016,9 +3386,9 @@ function queueCommand(command, label, options = {}) {
       if (JSON.stringify(result.document) === JSON.stringify(prior)) {
         throw new Error("This visual edit did not change the script.");
       }
-      undoStack.push({ document: prior, label });
+      if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       lastSplit = null;
       ++projectionGeneration;
       clearTimeout(projectionTimer);
@@ -3026,7 +3396,6 @@ function queueCommand(command, label, options = {}) {
       flashVisualIds = visualProjection ? changedCueIds(previousProjection, visualProjection) : new Set();
       if (!visualProjection) invalidateProjection();
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       scheduleRender(true);
       return true;
@@ -3040,21 +3409,21 @@ function queueCommand(command, label, options = {}) {
     })() : undefined;
     if (options.paste) {
       typingGroup = null;
-      const result = await applyPlainPaste(scriptDocument, resolved);
-      if (result.document === scriptDocument) {
+      const prior = scriptDocument;
+      const result = await applyPlainPaste(prior, resolved);
+      if (result.document === prior && prior === scriptDocument) {
         options.onSplitApplied?.(scriptDocument, structuralFocus);
         scheduleRender(true);
         return true;
       }
-      undoStack.push({ document: scriptDocument, label });
+      if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       invalidateProjection(false);
       lastSplit = null;
       structuralFocus = result.focusAfter;
       options.onSplitApplied?.(scriptDocument, structuralFocus);
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       return true;
@@ -3091,14 +3460,14 @@ function queueCommand(command, label, options = {}) {
     const merge = !!(editKind && last && last.kind === editKind && adjacent &&
       last.rowId === resolved.rowId && last.session === options.typingSession &&
       last.boundary === options.typingBoundary && inputAt >= last.at && inputAt - last.at <= 1000);
-    if (!merge) undoStack.push({ document: scriptDocument, label });
+    if (!liveAuthoring && !merge) if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
     typingGroup = editKind ? {
       kind: editKind, rowId: resolved.rowId, startOffset: resolved.startOffset,
       endOffset: resolved.startOffset + resolved.insertedText.length,
       session: options.typingSession, boundary: options.typingBoundary, at: inputAt,
     } : null;
     const previousProjection = visualProjection;
-    scriptDocument = result.document;
+    adoptCommandDocument(prior, result.document, !plainTyping);
     invalidateProjection(false);
     visualFeedback = [
       ...(result.evidence?.dropped ?? []),
@@ -3115,7 +3484,6 @@ function queueCommand(command, label, options = {}) {
     options.onSplitApplied?.(scriptDocument, structuralFocus);
     if (options.cardFocus) cardFocus = options.cardFocus;
     updateUndo();
-    documentDirty = true;
     void saveDocument();
     // Clearing narration can change the row's controls while its editor still has focus.
     const clearedNarration = resolved.kind === "edit_narration_text" && resolved.insertedText === "" &&
@@ -3148,6 +3516,14 @@ function queueCommand(command, label, options = {}) {
 
 function updateUndo() {
   const button = element("undo");
+  if (liveAuthoring) {
+    button.disabled = !liveAuthoring.read().canUndo || !canEditAccount();
+    button.textContent = "↶ Undo";
+    button.setAttribute("aria-label", "Undo");
+    button.title = "Undo your last edit";
+    element("undo-history").replaceChildren();
+    return;
+  }
   button.disabled = Boolean(pendingExtras) || undoStack.length === 0;
   button.textContent = undoStack.length ? `↶ Undo ${undoStack[undoStack.length - 1].label}` : "↶ Undo";
   button.setAttribute("aria-label", undoStack.length ? `Undo ${undoStack[undoStack.length - 1].label}` : "Undo");
@@ -3168,6 +3544,7 @@ function updateUndo() {
 function undo() {
   if (!canEditAccount()) return;
   if (pendingExtras || sortingTrial || prompterDialog.open || composingRows.size) return;
+  if (liveAuthoring) { liveAuthoring.undo(); return; }
   const entry = undoStack.at(-1);
   if (entry?.durable) {
     if (entry.durable.revision !== documentRevision || entry.durable.digest !== documentDigest) {
@@ -3182,12 +3559,25 @@ function undo() {
   typingGroup = null;
   commandsPending += 1;
   setSaveStatus();
+  let undoError;
   commandQueue = commandQueue.then(async () => {
     // Earlier requests may have completed after Undo was queued, restoring
     // a typing group. Undo is a history boundary at *execution* as well.
     typingGroup = null;
     if (conflicted || editRefused || !undoStack.length || undoStack.at(-1)?.durable) return;
     const undone = undoStack.at(-1);
+    if (undone.footageUndo) {
+      try {
+        const saved = await saveFootageEdit({
+          projectId: activeProjectId, document: scriptDocument, revision: documentRevision, digest: documentDigest,
+        }, undone.footageUndo, true);
+        if (saved && undoStack.at(-1) === undone) {
+          undoStack.pop();
+          adoptFootageSave(saved);
+        }
+      } catch (error) { undoError = error.message; }
+      return;
+    }
     const restoreQuoteDefault = await undone.quoteDefault;
     if (conflicted || editRefused || undoStack.at(-1) !== undone) return;
     const previousProjection = visualProjection;
@@ -3215,7 +3605,7 @@ function undo() {
     }
   }).finally(() => {
     commandsPending -= 1;
-    setSaveStatus();
+    setSaveStatus(undoError);
     if (editRefused && commandsPending === 0) element("discard-edit").disabled = false;
     if (renderRequested) scheduleRender();
   });
@@ -3239,6 +3629,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && activeAttach) {
     event.preventDefault();
     cancelAttach();
+    return;
+  }
+  if (liveAuthoring && canEditAccount() && !composingRows.size && !event.isComposing &&
+      (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "z") {
+    event.preventDefault();
+    liveAuthoring.redo();
     return;
   }
   if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
@@ -3374,6 +3770,12 @@ function setSaveStatus(message = "Saved") {
     else if (project && !projectTitle.value.trim()) message = "Project name is required. Your change is unsaved.";
     else if (pendingDocument || documentDirty || pendingName || composingRows.size ||
         (project && projectTitle.value.trim() !== project.title)) message = "Unsaved changes";
+    else if (liveAuthoring) {
+      const live = liveAuthoring.read();
+      message = live.status?.materialization === "unstorable" ? "Live changes cannot be saved yet" :
+        live.state === "synced" ? liveHeadReady() ? "Saved" : "Saving…" : live.state;
+      if (live.state === "sync failed" || live.state === "offline") action = "retry";
+    }
     else if (visualFeedback) message = `Saved · ${visualFeedback}`;
   }
   saveStatus.textContent = message;
@@ -3458,12 +3860,14 @@ retrySave.addEventListener("click", () => {
   if (pendingExtras) void retryExtrasWrite();
   else if (documentSaveFailure) void saveDocument();
   else if (nameSaveFailure) void saveName();
+  else liveAuthoring?.retry();
 });
 
 function hasPendingDraft() {
   return Boolean(sortingTrial?.operations.length || sortingTrial?.pending || sortingTrial?.busy ||
     sortingTrial?.acceptance || pendingExtras || pendingCreate || pendingName || pendingDocument || documentDirty ||
     documentSaving || commandsPending || editRefused || accountHold || composingRows.size ||
+    liveAuthoring?.read().hasUnsyncedChanges ||
     project && projectTitle.value.trim() !== project.title);
 }
 function protectDraft(event) {
@@ -3511,13 +3915,33 @@ stashPanel = mountStashPanel({
   },
   selectedDropTarget: (event) => selectedDropDrag?.target(event),
   getScriptDrag: () => stashScriptDrag, clearScriptDrag: () => { stashScriptDrag = null; },
-  onOpen: () => {
-    occurrenceFootage?.close(false);
-    if (!element("footage-panel").hidden) researchPanel.close();
-    if (!element("research-still-panel").hidden) researchStillPanel.close();
+  onOpen: () => occurrenceFootage?.close(false),
+  pickResearch: openResearchStashPicker,
+  startResearchDrag: (event, source, model) => {
+    researchStashDrag = { source, model };
+    event.dataTransfer.setData(savedResearchDragType, source.id);
+    event.dataTransfer.effectAllowed = "move";
+  },
+  getResearchDrag: () => {
+    const source = researchStashDrag;
+    if (!source?.panel) return source;
+    if (element(source.panel).hidden) return null;
+    const project = source.panel === "footage-panel" ? researchPanel.currentProject() : researchStillPanel.currentProject();
+    return project === source.source.researchProjectId ? source : null;
+  },
+  captureResearch: captureLibraryResearch,
+  placeResearch: (item, gap, model) => {
+    const selection = selectedNarrationTarget() ?? stashNarrationTarget;
+    const placement = item.kind === "still" ? selection && !gap ? stillPlacementFromTarget(selection) : null :
+      gap ? quoteGapPlacement(gap) : selection ? quotePlacementFromSelection(selection) : null;
+    if (!placement) {
+      setSaveStatus("Choose current narration or spoken words first.");
+      return Promise.resolve(false);
+    }
+    return placeSavedResearch(item, placement, model);
   },
 });
-element("open-footage").addEventListener("click", () => stashPanel.close(false));
+element("open-footage").addEventListener("click", () => { stashPickerLocation = null; });
 occurrenceFootage = mountOccurrenceFootage({
   root: element("occurrence-footage"), getDocument: () => scriptDocument,
   getBasis: researchTrimBasis, commit: queueResearchTrim, excerpt: cueExcerpt,
@@ -3547,19 +3971,31 @@ researchPanel = mountResearchPanel({
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
+  stashQuote: (quote) => addPickerResearch({ kind: "quote", researchProjectId: quote.researchProjectId,
+    itemId: quote.itemId, itemVersion: quote.itemVersion }),
+  dragQuote: (event, quote) => startResearchStashDrag(event, { kind: "quote",
+    researchProjectId: quote.researchProjectId, itemId: quote.itemId, itemVersion: quote.itemVersion }),
+  stashStill: (still) => addPickerResearch({ kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }),
+  dragStill: (event, still) => startResearchStashDrag(event, { kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }, "footage-panel"),
   gapChoices: availableGaps, rowChoices: availableNarrationRows,
   onStatus: (message) => setSaveStatus(message),
+  onClose: () => { stashPickerLocation = null; },
 });
 researchStillPanel = mountResearchStillPanel({
   root: element("research-still-panel"),
   catalog: async (researchProjectId, offset) => researchProjectId === undefined
     ? await researchCatalogGet() : await researchStillCatalogGet(researchProjectId, offset),
   thumbnail: researchStillThumbnailGet,
+  stashStill: (still, researchProjectId) => addPickerResearch({ kind: "still", researchProjectId,
+    itemId: still.itemId, itemVersion: still.itemVersion }),
+  dragStill: (event, still, researchProjectId) => startResearchStashDrag(event, { kind: "still",
+    researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }),
   insert: (still, placement, researchProjectId) => queueResearchStillInsert({
     researchProjectId,
     itemId: still.itemId, itemVersion: still.itemVersion, placement,
   }),
   onStatus: (message) => setSaveStatus(message),
+  onClose: () => { stashPickerLocation = null; },
 });
 selectedDropDrag = mountSelectedDropDragging(element("script-rows"));
 const initialProject = new URLSearchParams(location.search).get("project");

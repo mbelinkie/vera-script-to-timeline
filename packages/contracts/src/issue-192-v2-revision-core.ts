@@ -103,6 +103,7 @@ export function prepareRevisionInputsV2(
       equal(descriptor.selectedSourceRange, { startFrame: trim.expectedSelectedRange.startFrame,
         endFrame: trim.expectedSelectedRange.startFrame + trim.expectedSelectedRange.durationFrames }), "trim occurrence owner/range differs");
     block.visualOnlyTiming.selectedSourceRange = { startFrame: trim.expectedSelectedRange.startFrame, durationFrames: trim.durationFrames };
+    delete block.visualOnlyTiming.placementDuration;
     block.version = next(block.version);
     markStashOriginEditedV2(block);
     descriptor.selectedSourceRange = { startFrame: trim.expectedSelectedRange.startFrame, endFrame: trim.expectedSelectedRange.startFrame + trim.durationFrames };

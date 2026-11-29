@@ -196,3 +196,77 @@ def test_a5_is_never_silently_reassigned(tmp_path: Path) -> None:
     )
     with pytest.raises(BuildJobError, match="A5 is already occupied"):
         resolve_music_bindings(document, dependencies, paths)
+
+
+@pytest.mark.parametrize(
+    "damage,reason",
+    [
+        ("missing", "missing"),
+        ("no-locator", "missing"),
+        ("changed", "hash mismatch"),
+        ("truncated", "truncated"),
+        ("profile", "48kHz mono PCM16"),
+        ("range", "saved range"),
+    ],
+)
+def test_saved_research_cue_refuses_with_actionable_identity(
+    tmp_path: Path, damage: str, reason: str
+) -> None:
+    document, dependencies, paths, wav = _fixture(tmp_path)
+    span = document["rowAudioSpans"][0]
+    source = span["source"]
+    source["researchSelection"] = {
+        "title": "Generated saved cue",
+        "startMs": 1000,
+        "endMs": 2000,
+    }
+    assert resolve_music_bindings(document, dependencies, paths).pins
+    if damage == "missing":
+        wav.unlink()
+    elif damage == "no-locator":
+        paths.clear()
+    elif damage == "changed":
+        wav.write_bytes(wav.read_bytes()[:-2] + b"AB")
+    elif damage == "truncated":
+        wav.write_bytes(wav.read_bytes()[:-2])
+    elif damage == "profile":
+        _wav(wav, rate=44100)
+    elif damage == "range":
+        source["researchSelection"]["endMs"] += 1
+    before = copy.deepcopy((document, dependencies, paths))
+    with pytest.raises(BuildJobError, match=reason) as error:
+        resolve_music_bindings(document, dependencies, paths)
+    message = str(error.value)
+    assert "Generated saved cue" in message
+    assert span["id"] in message
+    assert "Resolve the saved selection again" in message
+    assert str(tmp_path) not in message
+    assert wav.name not in message
+    assert (document, dependencies, paths) == before
+
+
+def test_repeated_saved_cue_identity_and_pin_recheck(tmp_path: Path) -> None:
+    document, dependencies, paths, wav = _fixture(tmp_path)
+    first = document["rowAudioSpans"][0]
+    first["source"]["researchSelection"] = {
+        "title": "Repeated selection",
+        "startMs": 0,
+        "endMs": 1000,
+    }
+    second = {**first, "id": "00000000-0000-4000-8000-000000000015"}
+    document["rowAudioSpans"].append(second)
+    key = "event:" + music_event_id(
+        document["id"], second["id"], second["source"]["artifactId"]
+    )
+    with pytest.raises(BuildJobError, match="missing") as error:
+        resolve_music_bindings(document, dependencies, paths)
+    assert f"cue 2 (span {second['id']})" in str(error.value)
+    paths[key] = str(wav)
+    result = resolve_music_bindings(document, dependencies, paths)
+    verify_music_pins(result)
+    wav.write_bytes(wav.read_bytes()[:-2] + b"AB")
+    with pytest.raises(BuildJobError, match="bytes changed") as error:
+        verify_music_pins(result)
+    assert "Repeated selection" in str(error.value)
+    assert f"cue 1 (span {first['id']})" in str(error.value)
+    assert wav.name not in str(error.value)

@@ -82,7 +82,7 @@ export function toWordlessPlacementV2(payload: NarratedVisualPayloadV2): Convert
 export function toNarratedPlacementV2(placement: WordlessPlacementV2): Converted<NarratedVisualPayloadV2> {
   const { payload, visualOnlyTiming, researchClip, frameBinding } = placement;
   if (payload.audioPolicy === "full" || visualOnlyTiming.matchAudioDuration ||
-      hasNondefaultAuthoredHoldV2(visualOnlyTiming)) {
+      visualOnlyTiming.placementDuration || hasNondefaultAuthoredHoldV2(visualOnlyTiming)) {
     return problem("WORDLESS_TIMING_UNSUPPORTED", "Clear custom hold, matched music or full source audio before moving this picture onto narration.");
   }
   const range = visualOnlyTiming.selectedSourceRange;

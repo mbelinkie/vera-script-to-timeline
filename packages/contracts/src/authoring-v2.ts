@@ -485,7 +485,7 @@ export {
   type NarrationTextIdentityV2,
   type NarrationTextSpliceResultV2,
 } from "./authoring-v2-narration-text.js";
-export { LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
+export { defaultWordlessHoldV2, LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
 export { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 export {
   prepareResearchQuotePlacementV2,
@@ -532,6 +532,7 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type PlaceRowAudioV2,
   type StashFootageCommandV2,
   type StashGroupCommandV2,
   type RowEditResultV2,
@@ -550,3 +551,4 @@ export {
 } from "./authoring-v2-placement.js";
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
+export { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";

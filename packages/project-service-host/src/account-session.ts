@@ -1,4 +1,9 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
+import type { PrincipalRef } from "@vera/contracts";
+import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { createAuthoringHandler } from "./authoring.js";
 
@@ -28,6 +33,107 @@ function matches(a: string | null, b: string): boolean {
     timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
+const TICKET_PATH = /^\/authoring\/projects\/([a-f0-9-]{36})\/collaboration-ticket$/u;
+const TICKET_LIFETIME_MS = 15_000;
+const MAX_TICKETS = 1_000;
+
+interface TicketAccess {
+  sessionId: string;
+  actorId: string;
+  projectId: string;
+  membershipVersion: number;
+}
+interface Ticket extends TicketAccess {
+  expiresAt: number;
+}
+
+async function verifiedSession(
+  request: Request, origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
+) {
+  const session = await mode.sessions?.session(request);
+  if (!session) throw new ProjectAuthError("authentication_required", 401);
+  if (!session.sessionId || !/^Bearer \S+$/u.test(session.authorization) ||
+      !/^[a-zA-Z0-9_-]{32,256}$/u.test(session.csrfToken)) {
+    throw new ProjectAuthError("authorization_unavailable", 503);
+  }
+  const principal = await auth.authenticateRequest(new Request(origin, {
+    headers: { authorization: session.authorization },
+  }), mode.identity);
+  return { session, principal };
+}
+
+function createBrowserCollaboration(origin: string, mode: AccountMode, auth: ProjectAuthorizationService) {
+  const tickets = new Map<string, Ticket>();
+  const connections = new Map<string, Set<AbortController>>();
+  const assertMembership = async (access: TicketAccess, principal: PrincipalRef): Promise<void> => {
+    const current = await auth.authorizeRequest(access.projectId, principal, "view_document");
+    if (current.membershipVersion !== access.membershipVersion) throw new ProjectAuthError("version_conflict", 409);
+  };
+  const issue = async (request: Request, sessionId: string, principal: PrincipalRef, projectId: string) => {
+    const input = await request.json().catch(() => null) as { actorId?: unknown; membershipVersion?: unknown } | null;
+    const version = input?.membershipVersion;
+    if (typeof input?.actorId !== "string" || typeof version !== "number" ||
+        !Number.isSafeInteger(version) || version < 1) return reply(400, { error: "invalid_access_snapshot" });
+    if (input.actorId !== principal.principalId) throw new ProjectAuthError("version_conflict", 409);
+    const access = { sessionId, actorId: principal.principalId, projectId, membershipVersion: version };
+    await assertMembership(access, principal);
+
+    const now = Date.now();
+    for (const [key, ticket] of tickets) if (ticket.expiresAt <= now) tickets.delete(key);
+    if (tickets.size >= MAX_TICKETS) return reply(503, { error: "collaboration_unavailable" });
+    const ticket = randomBytes(32).toString("base64url");
+    tickets.set(ticket, { ...access, expiresAt: now + TICKET_LIFETIME_MS });
+    // This identifier only lets the browser recognize the same binding on
+    // reconnect. It is independent of the one-use upgrade credential.
+    const bindingId = createHmac("sha256", sessionId)
+      .update(JSON.stringify(["vera-collaboration-v1", access.actorId, projectId, version])).digest("base64url");
+    return reply(200, { ticket, bindingId });
+  };
+  const upgrade: BrowserCollaborationUpgrade = {
+    origin,
+    async redeem(request, projectId, proof) {
+      const ticket = tickets.get(proof);
+      if (!ticket || ticket.projectId !== projectId || ticket.expiresAt <= Date.now()) {
+        throw new ProjectAuthError("action_not_allowed", 403);
+      }
+      const verify = async () => {
+        const { session, principal } = await verifiedSession(request, origin, mode, auth);
+        if (session.sessionId !== ticket.sessionId || principal.principalId !== ticket.actorId) {
+          throw new ProjectAuthError("authentication_required", 401);
+        }
+        await assertMembership(ticket, principal);
+        return principal;
+      };
+      const principal = await verify();
+      // Verify can suspend. A parallel upgrade or sign-out may have removed
+      // the ticket in the meantime, so consume and register synchronously.
+      if (tickets.get(proof) !== ticket || ticket.expiresAt <= Date.now()) {
+        throw new ProjectAuthError("action_not_allowed", 403);
+      }
+      tickets.delete(proof);
+      const controller = new AbortController();
+      const active = connections.get(ticket.sessionId) ?? new Set<AbortController>();
+      active.add(controller);
+      connections.set(ticket.sessionId, active);
+      return {
+        principal,
+        signedOut: controller.signal,
+        assertCurrent: async () => { await verify(); },
+        release: () => {
+          active.delete(controller);
+          if (active.size === 0 && connections.get(ticket.sessionId) === active) connections.delete(ticket.sessionId);
+        },
+      };
+    },
+  };
+  const endSession = (sessionId: string) => {
+    for (const [key, ticket] of tickets) if (ticket.sessionId === sessionId) tickets.delete(key);
+    for (const controller of connections.get(sessionId) ?? []) controller.abort();
+    connections.delete(sessionId);
+  };
+  return { issue, upgrade, endSession };
+}
+
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
 export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
@@ -35,11 +141,39 @@ export function createAccountAuthoringHandler(
 ) {
   const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
+  const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
+  let collaborationBundle: Promise<string> | undefined;
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const account = url.pathname === "/authoring/account";
     const signIn = url.pathname === "/authoring/account/sign-in";
     const signOut = url.pathname === "/authoring/account/sign-out";
+    const ticket = TICKET_PATH.exec(url.pathname);
+    if (request.method === "GET" && url.pathname === "/collaboration-client.js" && !url.search && collaboration) {
+      collaborationBundle ??= build({
+        entryPoints: [fileURLToPath(new URL("./collaboration-browser.ts", import.meta.url))],
+        bundle: true, platform: "browser", format: "esm", write: false, logLevel: "silent",
+        alias: { "node:crypto": fileURLToPath(new URL("./collaboration-browser-crypto.ts", import.meta.url)) },
+        plugins: [{
+          name: "authoring-structure-validator",
+          setup(builder) {
+            builder.onResolve({ filter: new RegExp("authoring-v2-structure\\.js$") }, () =>
+              ({ path: "script-document-v2", namespace: "authoring-schema" }));
+            builder.onLoad({ filter: new RegExp("."), namespace: "authoring-schema" }, () => ({
+              contents: browserStructureValidator(),
+              resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+            }));
+          },
+        }],
+      }).then((result) => result.outputFiles[0]!.text).catch((error: unknown) => {
+        collaborationBundle = undefined;
+        throw error;
+      });
+      return new Response(await collaborationBundle, { headers: {
+        "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
+      } });
+    }
     if (!url.pathname.startsWith("/authoring/")) return await assets.handle(request);
     if (url.origin !== origin || url.search || request.headers.get("sec-fetch-site") !== "same-origin" ||
         request.headers.get("x-vera-authoring") !== "1" ||
@@ -47,39 +181,49 @@ export function createAccountAuthoringHandler(
         (request.method !== "GET" && request.headers.get("origin") !== origin)) {
       return reply(403, { error: "same_origin_required" });
     }
-    if ((account && request.method !== "GET") || ((signIn || signOut) && request.method !== "POST")) {
+    if ((account && request.method !== "GET") || ((signIn || signOut || ticket) && request.method !== "POST")) {
       return reply(404, { error: "not_found" });
     }
     if (!mode.sessions) return reply(503, { mode: "account", error: "account_provider_unavailable" });
     try {
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
       if (signIn) return await mode.sessions.signIn(request);
-      const session = await mode.sessions.session(request);
-      if (!session) return reply(401, { mode: "account", error: "authentication_required" });
-      if (!session.sessionId || !/^Bearer \S+$/u.test(session.authorization) ||
-          !/^[a-zA-Z0-9_-]{32,256}$/u.test(session.csrfToken)) {
-        return reply(503, { error: "account_provider_unavailable" });
-      }
-      const principal = await auth.authenticateRequest(new Request(origin, {
-        headers: { authorization: session.authorization },
-      }), mode.identity);
+      const { session, principal } = await verifiedSession(request, origin, mode, auth);
       if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
       if (signOut) {
         handlers.delete(session.sessionId);
-        return await mode.sessions.signOut(request);
+        const response = await mode.sessions.signOut(request);
+        if (response.ok || (response.status >= 300 && response.status < 400)) {
+          collaboration?.endSession(session.sessionId);
+        }
+        return response;
       }
+      if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
+      let authorizedRequest = request;
       if (request.method !== "GET" && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
-        const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
+        const body = await request.clone().json().catch(() => null) as {
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown;
+        } | null;
         const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
         await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
+        if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
+          if (!body?.liveHead) return reply(409, { error: "live_head_required" });
+          // The committing transaction must use the lease that passed this
+          // gateway, even if the original JSON omitted or supplied its own.
+          const headers = new Headers(request.headers);
+          headers.delete("content-length");
+          authorizedRequest = new Request(request, {
+            headers, body: JSON.stringify({ ...body, writeSessionId }),
+          });
+        }
       }
       let cached = handlers.get(session.sessionId);
       if (!cached || cached.authorization !== session.authorization) {
@@ -89,13 +233,13 @@ export function createAccountAuthoringHandler(
           handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true) };
         handlers.set(session.sessionId, cached);
       }
-      return await cached.handler.handle(request);
+      return await cached.handler.handle(authorizedRequest);
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "account_provider_unavailable" });
     }
   };
-  return async (request: Request): Promise<Response | undefined> => {
+  const handleNoStore = async (request: Request): Promise<Response | undefined> => {
     const response = await handle(request);
     if (response && new URL(request.url).pathname.startsWith("/authoring/")) {
       response.headers.set("Cache-Control", "no-store");
@@ -103,4 +247,5 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade };
 }
