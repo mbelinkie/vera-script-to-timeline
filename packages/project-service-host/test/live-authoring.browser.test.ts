@@ -29,13 +29,13 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
-    const document = structuredClone(h.document);
-    const firstRow = document.activeDraft.blocks[0];
+    const seed = structuredClone(h.document);
+    const firstRow = seed.activeDraft.blocks[0];
     const base = firstRow?.type === "narration" ? firstRow.primaryVisualSequence?.slots[0] : undefined;
     if (base?.kind !== "content") throw new Error("Expected the fixture’s base card");
     base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
     await h.documents.putDocument(h.projectId, h.actors.owner!, {
-      expectedRevision: 0, clientMutationId: randomUUID(), document,
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
     });
     browser = await chromium.launch();
     const owner = await editorPage(browser, h, "owner");
