@@ -1595,7 +1595,7 @@ export function applyRowEditV2(
         return refused(document, "ROW_COMMAND_INVALID", "Choose the audible end of the last spoken word for Speech.");
       }
       const last = blocks.find((block) => block.id === end.anchor.blockId);
-      const from = blocks.indexOf(row!);
+      const from = blocks.indexOf(row);
       const through = last ? blocks.indexOf(last) : -1;
       if (last?.version !== end.anchor.anchorVersion || !isMusicCuePointCurrentV2(end, last) ||
           through < from || blocks.slice(from, through + 1).some((block) => block.type === "section") ||

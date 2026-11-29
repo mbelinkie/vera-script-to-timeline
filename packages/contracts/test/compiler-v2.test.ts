@@ -3694,7 +3694,7 @@ describe("#799 measured Speech placement", () => {
       sourceRange: { startFrame: 12, endFrame: 42 }, recordRange: { startFrame: 48, endFrame: 78 },
       music: { requestedEndFrame: 126 },
     });
-    expect(compiled.report.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "MUSIC_SOURCE_SHORTER", message: expect.stringContaining("48 frames are uncovered") })]));
+    expect(compiled.report.diagnostics.some((item) => item.code === "MUSIC_SOURCE_SHORTER" && item.message.includes("48 frames are uncovered"))).toBe(true);
     const tooLong = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 91 }, undefined, source);
     expect(tooLong.ok).toBe(true);
     const blocked = compile(tooLong.document);
