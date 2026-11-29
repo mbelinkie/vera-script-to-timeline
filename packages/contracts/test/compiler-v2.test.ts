@@ -1510,8 +1510,10 @@ describe("#817 parked transition pairs", () => {
     const invalid = structuredClone(split.document);
     invalid.rowTransitions![0]!.state = "active";
     expect(validateScriptDocumentV2(invalid).valid).toBe(false);
-    expect(compileTimelineV2(invalid, deps)).toMatchObject({ ok: false,
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "ROW_REFERENCE_INVALID" })]) });
+    const rejected = compileTimelineV2(invalid, deps);
+    expect(rejected.ok).toBe(false);
+    if (rejected.ok) throw new Error("Invalid active pair compiled");
+    expect(rejected.diagnostics.some((diagnostic) => diagnostic.code === "ROW_REFERENCE_INVALID")).toBe(true);
   });
 });
 
