@@ -357,7 +357,7 @@ def test_effects_signed_word_point_and_native_refusal(
 
 
 @pytest.mark.parametrize(
-    "mutation", [None, "track", "geometry", "source", "fade", "ack"]
+    "mutation", [None, "track", "geometry", "source_shift", "source", "fade", "ack"]
 )
 def test_dialogue_signed_word_range_and_native_refusal(
     tmp_path: Path, mutation: str | None
@@ -408,6 +408,9 @@ def test_dialogue_signed_word_range_and_native_refusal(
             item["tracks"][-1]["index"] = 6
     elif mutation == "geometry":
         event["sourceRange"] = {"startFrame": 9, "endFrame": 15}
+    elif mutation == "source_shift":
+        # Preserve duration so only the signed source-window comparison can reject it.
+        event["sourceRange"] = {"startFrame": 9, "endFrame": 33}
     elif mutation == "source":
         event["provenance"]["deliveredSourceHash"] = "sha256:" + "b" * 64
     elif mutation == "fade":
@@ -428,6 +431,7 @@ def test_dialogue_signed_word_range_and_native_refusal(
             match={
                 "track": "dedicated audio A8",
                 "geometry": "signed source and measured word range",
+                "source_shift": "signed source and measured word range",
                 "source": "verified PCM identity",
                 "fade": "fade",
                 "ack": "affirmative narration overlap",
