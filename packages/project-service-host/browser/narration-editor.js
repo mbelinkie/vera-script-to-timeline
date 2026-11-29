@@ -617,7 +617,7 @@ function mountRangeBrackets(surface, editor, row, projectedRow, visualCommand) {
 
 /** Saved music pins are an overlay over the whole Draft, not narration text. */
 export function mountMusicBrackets(root, model, command) {
-  const spans = model.rowAudioSpans ?? [];
+  const spans = (model.rowAudioSpans ?? []).filter(span => (span.role ?? "music") === "music");
   if (!spans.length) return () => undefined;
   const doc = root.ownerDocument;
   const overlay = element(doc, "div", "music-bracket-overlay");

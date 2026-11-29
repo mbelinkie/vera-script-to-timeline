@@ -316,6 +316,9 @@ class RowAudioReviewV2(TypedDict):
     ]
 
 
+type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
+
+
 class Settings(TypedDict):
     gainDb: NotRequired[float]
     fadeOutMs: NotRequired[NonNegativeSafeInteger]
@@ -752,6 +755,7 @@ class RowAudioSpanIntentV2(TypedDict):
     startRowId: EntityId
     endRowId: EntityId
     source: RowAudioSourceV2
+    role: NotRequired[RowAudioRoleV2]
     settings: Settings
     timing: NotRequired[MusicCueTimingV2]
     review: NotRequired[RowAudioReviewV2]

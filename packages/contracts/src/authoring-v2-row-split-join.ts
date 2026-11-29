@@ -458,6 +458,11 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     pair.toRowId = to as string;
   }
   for (const span of working.rowAudioSpans ?? []) {
+    if (span.role === "effects" && span.timing?.timelineIn?.kind === "word") {
+      retargetAnchors(span.timing.timelineIn.anchor, move);
+      span.startRowId = span.endRowId = span.timing.timelineIn.anchor.blockId;
+      continue;
+    }
     const start = follow(edges.leading, span.startRowId);
     const end = follow(edges.trailing, span.endRowId);
     const previousEnd = span.review ? follow(edges.trailing, span.review.previousEndRowId) : undefined;
@@ -542,6 +547,7 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
 function musicBoundary(working: ScriptDocumentV2, firstRowId: string, secondRowId: string): Problem | null {
   const rows = working.activeDraft.blocks.filter((block) => block.type !== "section").map((block) => block.id);
   for (const span of working.rowAudioSpans ?? []) {
+    if ((span.role ?? "music") !== "music") continue;
     const start = rows.indexOf(span.startRowId);
     const end = rows.indexOf(span.endRowId);
     if (start < 0 || end < 0) continue;

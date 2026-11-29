@@ -864,7 +864,7 @@ def _validate_view(
             | (
                 {"musicTreatment"}
                 if isinstance(event_value, Mapping)
-                and event_value.get("kind") == "music"
+                and event_value.get("kind") in {"music", "row_audio"}
                 else set()
             ),
             "delivery event",
@@ -954,7 +954,7 @@ def _validate_view(
             raise WorkflowV2Error(
                 "delivery picture treatment differs from the v2 event"
             )
-        if event_kind == "music":
+        if event_kind in {"music", "row_audio"}:
             music = original.get("music")
             manifest_source_record = next(
                 (
@@ -972,7 +972,9 @@ def _validate_view(
             pinned = frozen.get("source") if isinstance(frozen, Mapping) else None
             if (
                 track_kind != "audio"
-                or track.get("index") != 5
+                or track.get("index") != (5 if event_kind == "music" else 7)
+                or original.get("trackRole")
+                != ("music" if event_kind == "music" else "effects")
                 or delivery_source.get("kind") != "audio"
                 or picture is not None
                 or not isinstance(music, Mapping)
@@ -1130,6 +1132,7 @@ def _validate_view(
             "quote_box",
             "still_credit",
             "music",
+            "row_audio",
         }:
             raise WorkflowV2Error("delivery event has no native source range")
 
@@ -1360,6 +1363,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
     kinds = {event.get("kind") for event in view["events"]}
     for event_kind, kind, prefix, target in (
         ("music", "audio", "A", 5),
+        ("row_audio", "audio", "A", 7),
         ("quote_box", "video", "V", 4),
         (
             "still_credit",
@@ -3984,6 +3988,13 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        if action == "build" and any(
+            event.get("kind") == "row_audio" for event in view["events"]
+        ):
+            result["refusal"] = (
+                "native row-audio lanes await separate #646 qualification"
+            )
+            raise WorkflowV2Error(result["refusal"])
         has_quote_boxes = any(
             event.get("kind") == "quote_box" for event in view["events"]
         )

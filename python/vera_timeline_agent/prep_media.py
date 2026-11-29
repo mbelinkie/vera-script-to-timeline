@@ -396,8 +396,12 @@ def prepare_project(
         if kept_stills or raw_document.get("rowAudioSpans")
         else None
     )
-    if document is not None and locate_research_music(
-        document, media_root, media_paths
+    if document is not None and (
+        locate_research_music(document, media_root, media_paths)
+        or any(
+            span.get("role", "music") != "music"
+            for span in document.get("rowAudioSpans", [])
+        )
     ):
         music = resolve_music_bindings(raw_document, dependencies, media_paths)
         dependencies, media_paths = music.dependencies, music.media_paths

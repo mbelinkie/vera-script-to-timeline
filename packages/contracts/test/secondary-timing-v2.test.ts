@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { compareSecondaryTimingV2, previewSecondaryTimingReconcileV2, SecondaryTimingComparisonErrorV2 } from "../src/authoring-v2.js";
+import { applyRowEditV2, compareSecondaryTimingV2, previewSecondaryTimingReconcileV2, SecondaryTimingComparisonErrorV2, type PlaceRowAudioV2 } from "../src/authoring-v2.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import * as secondaryTiming from "../src/secondary-timing-v2.js";
 import type {
@@ -594,5 +594,101 @@ describe("#391 fail-closed secondary timing reconciliation", () => {
       kind: "visual_only_duration", blockId: id(30), expectedBlockVersion: 1,
       expectedRange: clipManifest.events[0]!.recordRange, durationOverrideMs: 1084,
     })).toMatchObject({ ok: false, code: "UNSUPPORTED_TIMING_EDIT" });
+  });
+});
+
+describe("#797 trusted Effects point occurrences", () => {
+  function fixture() {
+    const { doc, deps } = cutawayOverlayFixture();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const source = { mediaReferenceId: id(101), artifactId: id(102), artifactVersion: 1, contentHash: digest("generated effect") };
+    const command = (n: number, tokenIndex: number, start: number, end: number, revision = 0): PlaceRowAudioV2 => ({
+      kind: "place_row_audio", role: "effects", cueId: id(n), expectedRevision: revision,
+      point: { kind: "word", anchor: { blockId: row.id, tokenId: row.tokens[tokenIndex]!.id, quotedWord: row.tokens[tokenIndex]!.value,
+        anchorVersion: row.version, affinity: "before" } }, sourceInFrame: start, sourceOutFrame: end,
+    });
+    deps.tracks.push({ id: "effects-a7", kind: "audio", index: 7, name: "A7 Effects" });
+    deps.roles.effectsTrackId = "effects-a7";
+    function add(input: ScriptDocumentV2, cmd: PlaceRowAudioV2) {
+      const result = applyRowEditV2(input, input.rowEditRevision ?? 0, cmd, undefined, source);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      (deps.musicBindings ??= []).push({ spanId: cmd.cueId, source, status: "ready", displayFilename: "effect.wav", sampleRate: 48000, channels: 1, durationSamples: 48000 * 3 });
+      return result.document;
+    }
+    return { doc, deps, command, source, add };
+  }
+  it("places a trimmed occurrence at the measured second word without changing the program", () => {
+    const { doc, deps, command, add } = fixture();
+    const baseline = compiled(doc, deps);
+    const changed = add(doc, command(103, 1, 2, 8));
+    expect(changed.activeDraft).toEqual(doc.activeDraft);
+    const result = compileTimelineV2(changed, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("ready");
+    const event = result.manifest.events.find((item) => item.kind === "row_audio");
+    expect(event).toMatchObject({ trackId: "effects-a7", trackRole: "effects",
+      recordRange: { startFrame: 36, endFrame: 42 }, sourceRange: { startFrame: 2, endFrame: 8 },
+      music: { gainDb: -12, fadeInFrames: 1, fadeOutFrames: 1, requestedEndFrame: 42 } });
+    expect(result.manifest.events.filter((item) => item.kind !== "row_audio")).toEqual(baseline.events);
+  });
+  it("refuses untrusted, stale revision, and stale word requests without changing the document", () => {
+    const { doc, command, source } = fixture();
+    const cmd = command(103, 1, 2, 8);
+    for (const [request, pin] of [
+      [cmd, undefined], [{ ...cmd, expectedRevision: 1 }, source],
+      [{ ...cmd, point: { ...cmd.point, anchor: { ...cmd.point.anchor, quotedWord: "deleted" } } }, source],
+      [{ ...cmd, point: { ...cmd.point, anchor: { ...cmd.point.anchor, anchorVersion: 2 } } }, source],
+    ] as const) {
+      const result = applyRowEditV2(doc, 0, request, undefined, pin);
+      expect(result.ok).toBe(false);
+      expect(result.document).toBe(doc);
+    }
+  });
+  it("uses actual half-open ranges, accepts adjacency, and blocks overlaps", () => {
+    const { doc, deps, command, add } = fixture();
+    const first = add(doc, command(103, 1, 0, 24));
+    const adjacent = add(first, command(104, 2, 2, 4, 1));
+    const result = compileTimelineV2(adjacent, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("ready");
+    const events = result.manifest.events.filter((item) => item.kind === "row_audio");
+    expect(events).toHaveLength(2);
+    expect(events[0]!.recordRange.endFrame).toBe(events[1]!.recordRange.startFrame);
+    expect(events[0]!.eventId).not.toBe(events[1]!.eventId);
+    adjacent.rowAudioSpans![0]!.timing!.sourceOutFrame = 25;
+    const overlap = compileTimelineV2(adjacent, deps);
+    if (!overlap.ok) throw new Error(JSON.stringify(overlap.diagnostics));
+    expect(overlap.report.status).toBe("blocked");
+    expect(overlap.report.diagnostics.some((item) => item.message.includes("overlaps"))).toBe(true);
+  });
+  it("refuses to stash the row containing an Effects word pin", () => {
+    const { doc, command, add } = fixture();
+    const place = command(103, 1, 2, 8);
+    const changed = add(doc, place);
+    const result = applyRowEditV2(changed, 1, {
+      kind: "stash_rows", rowIds: [place.point.anchor.blockId], bundleId: id(104),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map((item) => item.code)).toEqual(["AUDIO_REVIEW_REQUIRED"]);
+    expect(result.document).toBe(changed);
+  });
+  it("blocks a fixed window with no full source frame or a section/program overrun", () => {
+    const { doc, deps, command, add } = fixture();
+    const changed = add(doc, command(103, 1, 0, 1));
+    const binding = deps.musicBindings![0]!;
+    if (binding.status !== "ready") throw new Error("ready fixture");
+    binding.durationSamples = 1999;
+    const short = compileTimelineV2(changed, deps);
+    if (!short.ok) throw new Error(JSON.stringify(short.diagnostics));
+    expect(short.report.status).toBe("blocked");
+    expect(short.manifest.events.some((item) => item.kind === "row_audio")).toBe(false);
+    binding.durationSamples = 48000 * 10;
+    const single = compileTimelineV2(changed, deps);
+    if (!single.ok) throw new Error(JSON.stringify(single.diagnostics));
+    expect(single.manifest.events.find((item) => item.kind === "row_audio")?.music).toMatchObject({ fadeInFrames: 0, fadeOutFrames: 0 });
+    changed.rowAudioSpans![0]!.timing!.sourceOutFrame = 200;
+    const overlong = compileTimelineV2(changed, deps);
+    if (!overlong.ok) throw new Error(JSON.stringify(overlong.diagnostics));
+    expect(overlong.report.status).toBe("blocked");
   });
 });

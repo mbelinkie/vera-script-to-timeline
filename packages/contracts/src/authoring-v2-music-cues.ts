@@ -30,7 +30,7 @@ export function editMusicCueV2(
   const spans = document.rowAudioSpans ?? [];
   const index = spans.findIndex((span) => span.id === edit.cueId);
   const span = spans[index];
-  if (!span) return refuse("MUSIC_CUE_MISSING", "Select an existing music cue.");
+  if (!span || (span.role ?? "music") !== "music") return refuse("MUSIC_CUE_MISSING", "Select an existing music cue.");
   const path = `/rowAudioSpans/${index}`;
   const settings = { ...span.settings };
   if (edit.fadeOutMs !== undefined) {
@@ -77,7 +77,7 @@ export function moveMusicCueEndpointV2(
     return refuse("ROW_REVISION_STALE", "The script changed during the music bracket gesture. Choose the endpoint again.");
   }
   const span = document.rowAudioSpans?.find((item) => item.id === command.cueId);
-  if (!span) return refuse("MUSIC_CUE_MISSING", "Select an existing music cue.");
+  if (!span || (span.role ?? "music") !== "music") return refuse("MUSIC_CUE_MISSING", "Select an existing music cue.");
   // A legacy row span implicitly starts at source zero. Promote only on an
   // explicit changed bracket; do not infer the length of the source.
   const timing: MusicCueTimingV2 = span.timing ?? { sourceInFrame: 0,

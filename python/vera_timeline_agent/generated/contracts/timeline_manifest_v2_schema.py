@@ -254,6 +254,7 @@ class TimelineEventV2(TypedDict):
         "still_credit",
         "source_audio",
         "music",
+        "row_audio",
         "placeholder",
         "script_marker",
     ]
@@ -266,6 +267,9 @@ class TimelineEventV2(TypedDict):
         "narration",
         "source_audio",
         "music",
+        "ambience",
+        "effects",
+        "dialogue",
         "placeholder",
         "marker",
         "subtitle",

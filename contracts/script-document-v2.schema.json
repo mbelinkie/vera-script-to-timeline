@@ -3295,6 +3295,7 @@
         }
       }
     },
+    "RowAudioRoleV2": { "enum": ["music", "ambience", "effects", "dialogue"] },
     "RowAudioSpanIntentV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3318,6 +3319,7 @@
         "source": {
           "$ref": "#/$defs/RowAudioSourceV2"
         },
+        "role": { "$ref": "#/$defs/RowAudioRoleV2" },
         "settings": {
           "type": "object",
           "description": "Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
