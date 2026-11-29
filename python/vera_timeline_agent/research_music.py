@@ -12,7 +12,12 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from .build_jobs import BuildJobError, publish_immutable_output
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaTools
-from .music_input import inspect_music, music_event_id
+from .music_input import (
+    inspect_music,
+    music_event_id,
+    research_music_cue,
+    research_music_error,
+)
 
 _DEMUXERS = {
     "audio/mpeg": "mp3",
@@ -136,7 +141,7 @@ def locate_research_music(
 ) -> bool:
     """Find project-owned event locators for the existing PCM verifier."""
     found = False
-    for span in document.get("rowAudioSpans", []):
+    for ordinal, span in enumerate(document.get("rowAudioSpans", []), 1):
         source = span["source"]
         selection = source.get("researchSelection")
         if selection is None:
@@ -156,9 +161,9 @@ def locate_research_music(
                 "Research Music locator differs from its project artifact"
             )
         if not path.is_file():
-            raise BuildJobError(
-                "Prepared Research Music is missing from this project's Media. "
-                "Resolve the saved selection again."
+            raise research_music_error(
+                research_music_cue(span, ordinal),
+                "Prepared Research Music is missing from this project's Media",
             )
         paths[key] = str(path)
     return found

@@ -244,6 +244,33 @@ export type StandaloneVisualPayloadV2 = {
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
 };
+export type VisualOnlyTimingV2 = {
+  [k: string]: unknown;
+} & {
+  kind: "visual_only";
+  durationOverrideMs?: number;
+  /**
+   * Exact hold in seconds, retained independently of the source range when replacing a wordless clip.
+   */
+  placementDuration?: {
+    numerator: number;
+    denominator: number;
+  };
+  /**
+   * The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.
+   */
+  systemPreservedDefaultHold?: true;
+  /**
+   * Explicit opt-in to match this untimed visual's duration to one saved music cue. The fixed hold remains the fallback if the match is cleared.
+   */
+  matchAudioDuration?: {
+    cueId: string;
+  };
+  selectedSourceRange?: {
+    startFrame: number;
+    durationFrames: number;
+  };
+};
 export type VisualOnlyAdditionalV2 = {
   [k: string]: unknown;
 } & {
@@ -1195,24 +1222,6 @@ export interface StashChecklistV2 {
 }
 export interface AttachedFootageV2 {
   clip: VisualOnlyBlockV2;
-}
-export interface VisualOnlyTimingV2 {
-  kind: "visual_only";
-  durationOverrideMs?: number;
-  /**
-   * The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.
-   */
-  systemPreservedDefaultHold?: true;
-  /**
-   * Explicit opt-in to match this untimed visual's duration to one saved music cue. The fixed hold remains the fallback if the match is cleared.
-   */
-  matchAudioDuration?: {
-    cueId: string;
-  };
-  selectedSourceRange?: {
-    startFrame: number;
-    durationFrames: number;
-  };
 }
 export interface UnattachedVisualV2 {
   /**

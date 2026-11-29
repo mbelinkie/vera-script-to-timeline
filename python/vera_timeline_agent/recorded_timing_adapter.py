@@ -249,7 +249,10 @@ def _timeline_rows(document: Json, deps: Json) -> list[Json]:
             duration = frames_for_audio(maps[block["id"]]["audio"], rate)
         elif block["type"] == "visual_only":
             timing = block["visualOnlyTiming"]
-            if "selectedSourceRange" in timing:
+            if "placementDuration" in timing:
+                hold = timing["placementDuration"]
+                seconds = Fraction(hold["numerator"], hold["denominator"])
+            elif "selectedSourceRange" in timing:
                 d = descriptors[block["payload"]["payloadId"]]
                 source_rate = d["logicalSourceBounds"]["frameRate"]
                 seconds = Fraction(

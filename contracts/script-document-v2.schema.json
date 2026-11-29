@@ -2280,6 +2280,16 @@
         "durationOverrideMs": {
           "$ref": "#/$defs/PositiveSafeInteger"
         },
+        "placementDuration": {
+          "description": "Exact hold in seconds, retained independently of the source range when replacing a wordless clip.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["numerator", "denominator"],
+          "properties": {
+            "numerator": { "$ref": "#/$defs/PositiveSafeInteger" },
+            "denominator": { "$ref": "#/$defs/PositiveSafeInteger" }
+          }
+        },
         "systemPreservedDefaultHold": {
           "description": "The fixed hold was materialized from the prior effective system default to keep wordless playout unchanged. Omitted for custom or unknown-origin fixed holds.",
           "const": true
@@ -2312,18 +2322,23 @@
           }
         }
       },
-      "if": {
-        "properties": { "systemPreservedDefaultHold": {} },
-        "required": ["systemPreservedDefaultHold"]
-      },
-      "then": {
-        "properties": { "durationOverrideMs": {} },
-        "required": ["durationOverrideMs"],
-        "not": {
-          "properties": { "selectedSourceRange": {} },
-          "required": ["selectedSourceRange"]
+      "allOf": [
+        {
+          "if": { "properties": { "systemPreservedDefaultHold": {} }, "required": ["systemPreservedDefaultHold"] },
+          "then": {
+            "properties": { "durationOverrideMs": {} },
+            "required": ["durationOverrideMs"],
+            "not": { "properties": { "selectedSourceRange": {} }, "required": ["selectedSourceRange"] }
+          }
+        },
+        {
+          "if": { "properties": { "placementDuration": {} }, "required": ["placementDuration"] },
+          "then": {
+            "properties": { "selectedSourceRange": {} },
+            "required": ["selectedSourceRange"]
+          }
         }
-      }
+      ]
     },
     "StandaloneVisualPayloadV2": {
       "type": "object",

@@ -26,6 +26,18 @@ def music_event_id(document_id: str, span_id: str, artifact_id: str) -> str:
     )
 
 
+def research_music_cue(span: dict[str, Any], ordinal: int) -> str:
+    selection = span["source"]["researchSelection"]
+    return f"{selection['title']!r}, cue {ordinal} (span {span['id']})"
+
+
+def research_music_error(cue: str, reason: str) -> BuildJobError:
+    return BuildJobError(
+        f"{reason}: saved Research Music {cue}. "
+        "Resolve the saved selection again, or fix the source/profile."
+    )
+
+
 def _plain_music_path(raw: str) -> Path:
     path = Path(raw)
     if not path.is_absolute():
@@ -36,25 +48,44 @@ def _plain_music_path(raw: str) -> Path:
     return path
 
 
-def inspect_music(path: Path, expected_hash: str) -> int:
+def inspect_music(
+    path: Path, expected_hash: str, *, research_cue: str | None = None
+) -> int:
     """Verify bytes and exact 48-kHz, mono, 16-bit PCM frame count."""
-    path = _plain_music_path(str(path))
+
+    def failure(reason: str) -> BuildJobError:
+        if research_cue is not None:
+            if reason == "music content hash mismatch":
+                reason = "Prepared WAV bytes changed (music content hash mismatch)"
+            return research_music_error(research_cue, reason)
+        return BuildJobError(f"{reason}: {path.name}")
+
+    try:
+        path = _plain_music_path(str(path))
+    except BuildJobError:
+        if research_cue is not None:
+            raise research_music_error(
+                research_cue, "Prepared Research Music locator is not safe"
+            ) from None
+        raise
     try:
         descriptor = os.open(
             path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
         )
     except OSError as error:
-        raise BuildJobError(
-            f"music file cannot be opened safely: {path.name}"
-        ) from error
+        if research_cue is not None and isinstance(error, FileNotFoundError):
+            raise research_music_error(
+                research_cue, "Prepared Research Music is missing"
+            ) from None
+        raise failure("music file cannot be opened safely") from error
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
-        raise BuildJobError(f"music file must be regular: {path.name}")
+        raise failure("music file must be regular")
     try:
         with os.fdopen(descriptor, "rb") as stream:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode):
-                raise BuildJobError(f"music file must be regular: {path.name}")
+                raise failure("music file must be regular")
             try:
                 with wave.open(stream, "rb") as wav:
                     if (
@@ -64,22 +95,18 @@ def inspect_music(path: Path, expected_hash: str) -> int:
                         or wav.getsampwidth() != 2
                         or wav.getnframes() < 1
                     ):
-                        raise BuildJobError(
-                            f"music file requires 48kHz mono PCM16 WAV: {path.name}"
-                        )
+                        raise failure("music file requires 48kHz mono PCM16 WAV")
                     sample_count = wav.getnframes()
                     total = 0
                     while total < sample_count:
                         chunk = wav.readframes(min(65536, sample_count - total))
                         if not chunk or len(chunk) % wav.getsampwidth():
-                            raise BuildJobError(
-                                f"music WAV data is truncated: {path.name}"
-                            )
+                            raise failure("music WAV data is truncated")
                         total += len(chunk) // wav.getsampwidth()
                     if total != sample_count:
-                        raise BuildJobError(f"music WAV data is truncated: {path.name}")
+                        raise failure("music WAV data is truncated")
             except (EOFError, wave.Error, OSError) as error:
-                raise BuildJobError(f"invalid music WAV file: {path.name}") from error
+                raise failure("invalid music WAV file") from error
             stream.seek(0)
             digest = hashlib.sha256()
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -91,17 +118,17 @@ def inspect_music(path: Path, expected_hash: str) -> int:
                 after.st_size,
                 after.st_mtime_ns,
             ):
-                raise BuildJobError(f"music file changed while reading: {path.name}")
+                raise failure("music file changed while reading")
             if (path.stat().st_ino, path.stat().st_dev) != (
                 before.st_ino,
                 before.st_dev,
             ):
-                raise BuildJobError(f"music file was replaced: {path.name}")
+                raise failure("music file was replaced")
             if f"sha256:{digest.hexdigest()}" != expected_hash:
-                raise BuildJobError(f"music content hash mismatch: {path.name}")
+                raise failure("music content hash mismatch")
             return sample_count
     except OSError as error:
-        raise BuildJobError(f"music file read failed: {path.name}") from error
+        raise failure("music file read failed") from error
 
 
 @dataclass(frozen=True)
@@ -110,6 +137,7 @@ class MusicResolution:
     media_paths: dict[str, str]
     pins: tuple[tuple[Path, str, int], ...]
     missing_paths: tuple[Path, ...]
+    research_cues: tuple[str | None, ...]
 
 
 def resolve_music_bindings(
@@ -136,9 +164,10 @@ def resolve_music_bindings(
     bindings: list[dict[str, Any]] = []
     pins: list[tuple[Path, str, int]] = []
     missing: list[Path] = []
+    research_cues: list[str | None] = []
     used: set[str] = set()
     ready_roles: set[str] = set()
-    for span in spans:
+    for ordinal, span in enumerate(spans, 1):
         if not isinstance(span, dict) or not isinstance(span.get("source"), dict):
             raise BuildJobError("invalid frozen music source")
         span_id = span.get("id")
@@ -157,13 +186,30 @@ def resolve_music_bindings(
         raw = paths.get(key)
         if raw is not None and not isinstance(raw, str):
             raise BuildJobError("invalid music locator")
-        path = _plain_music_path(raw) if raw is not None else None
+        selection = source.get("researchSelection")
+        cue = research_music_cue(span, ordinal) if selection is not None else None
+        try:
+            path = _plain_music_path(raw) if raw is not None else None
+        except BuildJobError:
+            if cue is not None:
+                raise research_music_error(
+                    cue, "Prepared Research Music locator is not safe"
+                ) from None
+            raise
         filename = (
             path.name
             if path is not None
             else (old or {}).get("displayFilename", source["artifactId"])
         )
         if path is None or not path.exists():
+            if cue is not None:
+                reason = (
+                    "Prepared Research Music is missing "
+                    "(previously ready music disappeared)"
+                    if old and old.get("status") == "ready"
+                    else "Prepared Research Music is missing"
+                )
+                raise research_music_error(cue, reason)
             if old and old.get("status") == "ready":
                 raise BuildJobError(f"previously ready music disappeared: {filename}")
             if path is not None:
@@ -176,14 +222,13 @@ def resolve_music_bindings(
                 "status": "missing",
             }
         else:
-            samples = inspect_music(path, source["contentHash"])
-            selection = source.get("researchSelection")
+            samples = inspect_music(path, source["contentHash"], research_cue=cue)
             if (
-                selection is not None
+                cue is not None
                 and samples != (selection["endMs"] - selection["startMs"]) * 48
             ):
-                raise BuildJobError(
-                    "Prepared Research Music duration differs from its saved range"
+                raise research_music_error(
+                    cue, "Prepared Research Music duration differs from its saved range"
                 )
             binding = {
                 "spanId": span_id,
@@ -196,7 +241,10 @@ def resolve_music_bindings(
             }
             pins.append((path, source["contentHash"], samples))
             ready_roles.add(span.get("role", "music"))
+            research_cues.append(cue)
         if old and old != binding:
+            if cue is not None:
+                raise research_music_error(cue, "Prepared music binding changed")
             raise BuildJobError(f"prepared music binding changed: {filename}")
         bindings.append(binding)
     if set(prior) - used:
@@ -245,12 +293,22 @@ def resolve_music_bindings(
                 }
             )
         roles[key] = track_id
-    return MusicResolution(effective, paths, tuple(pins), tuple(missing))
+    return MusicResolution(
+        effective, paths, tuple(pins), tuple(missing), tuple(research_cues)
+    )
 
 
 def verify_music_pins(resolution: MusicResolution) -> None:
-    for path, expected_hash, expected_samples in resolution.pins:
-        if inspect_music(path, expected_hash) != expected_samples:
+    for (path, expected_hash, expected_samples), cue in zip(
+        resolution.pins, resolution.research_cues, strict=True
+    ):
+        if cue is not None and not path.exists():
+            raise research_music_error(cue, "Prepared Research Music is missing")
+        if inspect_music(path, expected_hash, research_cue=cue) != expected_samples:
+            if cue is not None:
+                raise research_music_error(
+                    cue, "Prepared Research Music duration changed"
+                )
             raise BuildJobError(f"music sample duration changed: {path.name}")
     for path in resolution.missing_paths:
         if path.exists() or path.is_symlink():

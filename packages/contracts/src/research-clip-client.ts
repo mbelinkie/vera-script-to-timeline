@@ -4,6 +4,7 @@
  * included in errors or returned values.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ResearchClipSnapshotV2, ResearchQuotePictureV2, ResearchStillAssetV2 } from "./generated/contracts-v2.js";
 import {
   snapshotResearchCandidateV2,
@@ -11,7 +12,8 @@ import {
 } from "./authoring-v2-research-snapshot.js";
 import { readResearchLibraryItem, readResearchLibrarySource, type ResearchLibraryItemKind } from "./research-library-records.js";
 import {
-  MAX_RESEARCH_AUDIO_BYTES, readMusicAsset, readMusicSelection,
+  MAX_RESEARCH_AUDIO_BYTES, readAudioAsset, readAudioSelection, readMusicAsset, readMusicSelection,
+  type AudioSelection, type ResearchAudioChoice,
   type MusicSelection, type ResearchMusicChoice,
 } from "./research-music-records.js";
 import { describeResearchQuote, readResearchQuote, type ResearchQuoteRecord } from "./research-quote-records.js";
@@ -19,6 +21,8 @@ import {
   readKeptOriginalAsset, readKeptStillManifest, readStillItem, readStillChoice,
   UnsupportedKeptStillError, type ResearchStillChoice,
 } from "./research-still-records.js";
+
+export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
 
 export { publicResearchQuote, type ResearchQuoteChoice, type ResearchQuoteRecord } from "./research-quote-records.js";
 
@@ -202,20 +206,64 @@ export function createResearchClient(options: {
     }
   }
 
-  async function musicAsset(selection: MusicSelection) {
+  async function audioAsset<T extends MusicSelection>(selection: T, fullManifest: boolean) {
     const { researchProjectId, sourceId } = selection;
     const path = libraryPath(researchProjectId, "audio", sourceId);
-    const [sourceRecord, asset] = await Promise.all([
-      get(libraryPath(researchProjectId, "sources", sourceId)), get(path),
-    ]);
+    const [sourceRecord, asset] = fullManifest
+      ? [await get(libraryPath(researchProjectId, "sources", sourceId)), await get(path)]
+      : await Promise.all([get(libraryPath(researchProjectId, "sources", sourceId)), get(path)]);
     readResearchLibrarySource(sourceRecord, researchProjectId, sourceId);
     if (!record(sourceRecord) || sourceRecord.kind !== "audio" ||
         typeof sourceRecord.version !== "number" || !Number.isSafeInteger(sourceRecord.version) || sourceRecord.version < 1) {
       throw new ResearchReadError(422, "Research Music has no valid audio source.");
     }
-    const manifest = readMusicAsset(asset, selection);
+    const manifest = fullManifest ? readAudioAsset(asset, selection) : readMusicAsset(asset, selection);
     if (manifest.status !== "candidate") return manifest;
     return { ...manifest, selection: { ...selection, sourceVersion: sourceRecord.version, playbackHash: manifest.playbackHash } };
+  }
+
+  async function audioPlayback(projectId: string, sourceId: string, mimeType: string, playbackHash: string) {
+    const response = await send(libraryPath(projectId, "audio", sourceId) + "/playback", mimeType, undefined, 60_000);
+    const reader = response.body?.getReader();
+    if (!reader) throw new ResearchReadError(422, "Missing kept Research audio.");
+    const chunks: Uint8Array[] = [];
+    const hash = createHash("sha256");
+    let byteCount = 0;
+    try {
+      if (response.status !== 200 || response.headers.get("content-type") !== mimeType ||
+          Number(response.headers.get("content-length")) > MAX_RESEARCH_AUDIO_BYTES) {
+        throw new ResearchReadError(422, "Invalid kept Research audio headers.");
+      }
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        byteCount += value.length;
+        if (byteCount > MAX_RESEARCH_AUDIO_BYTES) throw new ResearchReadError(422, "Kept Research audio exceeds its size limit.");
+        hash.update(value);
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    if (byteCount === 0 || "sha256:" + hash.digest("hex") !== playbackHash) {
+      throw new ResearchReadError(422, "Kept Research audio did not match its verified hash.");
+    }
+    return Buffer.concat(chunks, byteCount);
+  }
+
+  // Do not return playback bytes or grant placement to unassigned selections.
+  async function verifiedAudioChoice(selection: AudioSelection): Promise<ResearchAudioChoice> {
+    const asset = await audioAsset(selection, true);
+    if (asset.status !== "candidate") return { status: asset.status, selection };
+    if (selection.role === undefined) return { status: "unassigned", selection };
+    await audioPlayback(selection.researchProjectId, selection.sourceId, asset.mimeType, asset.playbackHash);
+    const current = readAudioSelection(await get(libraryPath(selection.researchProjectId, "items", selection.itemId)),
+      selection.researchProjectId, selection.itemId);
+    if (!isDeepStrictEqual(current, selection) ||
+        !isDeepStrictEqual(await audioAsset(selection, true), asset)) {
+      throw new ResearchReadError(409, "The saved Audio selection changed.");
+    }
+    return { status: "candidate", selection: { ...asset.selection, role: selection.role } };
   }
 
   function validatedCandidate(input: unknown): ResearchLoggedCandidateInputV2 {
@@ -453,6 +501,42 @@ export function createResearchClient(options: {
       return clip;
     },
 
+    async audioSelection(projectId: string, itemId: string, expectedVersion?: number): Promise<ResearchAudioChoice> {
+      const selection = readAudioSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
+      if (!selection || expectedVersion !== undefined && selection.itemVersion !== expectedVersion) {
+        throw new ResearchReadError(409, "The saved Audio selection changed.");
+      }
+      return verifiedAudioChoice(selection);
+    },
+
+    async audioSelections(projectId: string, offset: number): Promise<{ audio: ResearchAudioChoice[]; nextOffset: number | null }> {
+      if (!UUID.test(projectId) || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_LIBRARY_OFFSET) {
+        throw new Error("Invalid Research Audio page.");
+      }
+      const items = await get("/api/projects/" + projectId + "/items?kind=audio&limit=" + (MUSIC_PAGE_SIZE + 1) + "&offset=" + offset);
+      if (!Array.isArray(items) || items.length > MUSIC_PAGE_SIZE + 1) throw new Error("Invalid Research Audio page.");
+      const audio: ResearchAudioChoice[] = [];
+      // Sequential verification bounds retained playback bytes to one selection.
+      for (const entry of items.slice(0, MUSIC_PAGE_SIZE)) {
+        if (!record(entry) || !validId(entry.id)) continue;
+        let selection: AudioSelection | null;
+        try {
+          selection = readAudioSelection(entry, projectId, entry.id);
+        } catch {
+          continue;
+        }
+        if (!selection) continue;
+        try {
+          audio.push(await verifiedAudioChoice(selection));
+        } catch (error) {
+          if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
+          audio.push({ status: "unavailable", selection });
+        }
+      }
+      const more = offset + MUSIC_PAGE_SIZE;
+      return { audio, nextOffset: items.length > MUSIC_PAGE_SIZE && more <= MAX_LIBRARY_OFFSET ? more : null };
+    },
+
     async musicSelections(projectId: string, offset: number): Promise<{ music: ResearchMusicChoice[]; nextOffset: number | null }> {
       if (!UUID.test(projectId) || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_LIBRARY_OFFSET) {
         throw new Error("Invalid Research Music page.");
@@ -469,7 +553,7 @@ export function createResearchClient(options: {
         }
         if (!selection) return null;
         try {
-          const asset = await musicAsset(selection);
+          const asset = await audioAsset(selection, false);
           return asset.status === "candidate" ? { status: "candidate", selection: asset.selection } :
             { status: asset.status, selection };
         } catch (error) {
@@ -485,40 +569,13 @@ export function createResearchClient(options: {
     async musicSelection(projectId: string, itemId: string) {
       const selection = readMusicSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
       if (!selection) throw new ResearchReadError(409, "This is no longer a named Music selection.");
-      const asset = await musicAsset(selection);
+      const asset = await audioAsset(selection, false);
       if (asset.status !== "candidate") throw new ResearchReadError(422, asset.status === "relink_required" ?
         "Relink the original audio file before building." : "The saved Music selection has no kept original.");
       return asset;
     },
 
-    async musicPlayback(projectId: string, sourceId: string, mimeType: string, playbackHash: string) {
-      const response = await send(libraryPath(projectId, "audio", sourceId) + "/playback", mimeType, undefined, 60_000);
-      const reader = response.body?.getReader();
-      if (!reader) throw new ResearchReadError(422, "Missing kept Research audio.");
-      const chunks: Uint8Array[] = [];
-      const hash = createHash("sha256");
-      let byteCount = 0;
-      try {
-        if (response.status !== 200 || response.headers.get("content-type") !== mimeType ||
-            Number(response.headers.get("content-length")) > MAX_RESEARCH_AUDIO_BYTES) {
-          throw new ResearchReadError(422, "Invalid kept Research audio headers.");
-        }
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          byteCount += value.length;
-          if (byteCount > MAX_RESEARCH_AUDIO_BYTES) throw new ResearchReadError(422, "Kept Research audio exceeds its size limit.");
-          hash.update(value);
-          chunks.push(value);
-        }
-      } finally {
-        await reader.cancel().catch(() => undefined);
-      }
-      if (byteCount === 0 || "sha256:" + hash.digest("hex") !== playbackHash) {
-        throw new ResearchReadError(422, "Kept Research audio did not match its verified hash.");
-      }
-      return Buffer.concat(chunks, byteCount);
-    },
+    musicPlayback: audioPlayback,
 
     async stills(projectId: string, offset: number): Promise<{ stills: ResearchStillChoice[]; nextOffset: number | null }> {
       if (!UUID.test(projectId) || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
