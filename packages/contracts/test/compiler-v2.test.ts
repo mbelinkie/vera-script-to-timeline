@@ -1451,6 +1451,70 @@ describe("#88 frozen row-to-row transition compilation", () => {
   });
 });
 
+describe("#817 parked transition pairs", () => {
+  it("keeps an intact saved pair out of Draft requirements and restores its original plan", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const slate = intentionalSlateBlock(1000);
+    slate.orderKey = "z0";
+    doc.activeDraft.blocks.push(slate);
+    const [from, to] = doc.activeDraft.blocks;
+    const original = compileTimelineV2(doc, deps);
+    expect(original.ok, JSON.stringify(original)).toBe(true);
+    const parked = applyRowEditV2(doc, 0, {
+      kind: "stash_rows", rowIds: [from!.id, to!.id], bundleId: id(2032),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    if (!parked.ok || !original.ok) throw new Error("Invalid fixture");
+    const saved = JSON.parse(JSON.stringify(parked.document)) as ScriptDocumentV2;
+    expect(validateScriptDocumentV2(saved).valid).toBe(true);
+    expect(saved.rowTransitions).toEqual(doc.rowTransitions);
+    expect(saved.stash?.[0]?.rows.map((row) => row.id)).toEqual([from!.id, to!.id]);
+
+    const baseline = visualOnlyDocument(structuredClone(slate));
+    const draftDeps = visualOnlyDependencies();
+    const media = (value: ScriptDocumentV2) => resolveMediaRequirementsV2(value, {
+      timing: draftDeps.narrationTimingMaps, defaults: draftDeps.authoringDefaults,
+      sourceDescriptors: draftDeps.occurrenceResolutions, frameRate: draftDeps.timeline.frameRate,
+    });
+    const expectedNeeds = media(baseline);
+    expect(expectedNeeds.ok).toBe(true);
+    expect(media(saved)).toEqual(expectedNeeds);
+    const expected = compileTimelineV2(baseline, draftDeps);
+    const compiled = compileTimelineV2(saved, draftDeps);
+    expect(expected.ok, JSON.stringify(expected)).toBe(true);
+    expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
+    if (!expected.ok || !compiled.ok) throw new Error("Draft failed to compile");
+    expect(compiled.manifestJson).toBe(expected.manifestJson);
+    expect(compiled.reportJson).toBe(expected.reportJson);
+    expect(compiled.manifest.transitions).toBeUndefined();
+
+    const restored = applyRowEditV2(saved, saved.rowEditRevision ?? 0, {
+      kind: "restore_stash", bundleId: id(2032),
+      destination: { sectionId: null, afterRowId: null, beforeRowId: slate.id },
+    });
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.rowTransitions).toEqual(doc.rowTransitions);
+    const rebuilt = compileTimelineV2(restored.document, deps);
+    expect(rebuilt.ok, JSON.stringify(rebuilt)).toBe(true);
+    if (rebuilt.ok) expect(rebuilt.manifest.transitions).toEqual(original.manifest.transitions);
+  });
+
+  it("keeps a split pair in review and refuses an invalid active pair", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const [from] = doc.activeDraft.blocks;
+    const split = applyRowEditV2(doc, 0, {
+      kind: "stash_rows", rowIds: [from!.id], bundleId: id(2033),
+    });
+    expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+    expect(split.document.rowTransitions?.[0]?.state).toBe("needs_review");
+    const invalid = structuredClone(split.document);
+    invalid.rowTransitions![0]!.state = "active";
+    expect(validateScriptDocumentV2(invalid).valid).toBe(false);
+    expect(compileTimelineV2(invalid, deps)).toMatchObject({ ok: false,
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "ROW_REFERENCE_INVALID" })]) });
+  });
+});
+
 describe("#590 transition dividers", () => {
   it("emits the ordinary exact picture transition and a marker at the section cut", () => {
     const { doc, deps } = transitionRowsFixture("apply");

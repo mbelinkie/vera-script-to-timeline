@@ -820,6 +820,38 @@ def _issue88_signed_case() -> tuple[
     return document, dependencies, manifest, report
 
 
+def test_issue817_parked_pair_is_not_part_of_draft_transition_accounting() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = copy.deepcopy(document["rowTransitions"][0])
+    original_rows = copy.deepcopy(document["activeDraft"]["blocks"])
+    original_plan = copy.deepcopy(manifest)
+    document["stash"] = [{"rows": original_rows}]
+    document["activeDraft"]["blocks"] = [{"id": "slate", "type": "visual_only"}]
+    document = json.loads(json.dumps(document))
+    draft = {**manifest, "events": [], "sources": []}
+    draft.pop("transitions")
+    assert validate_signed_transitions(document, {}, draft, report) == ()
+    assert document["rowTransitions"] == [pair]
+
+    document["activeDraft"]["blocks"] = original_rows + document["activeDraft"]["blocks"]
+    del document["stash"]
+    assert validate_signed_transitions(document, deps, original_plan, report) == tuple(
+        original_plan["transitions"]
+    )
+
+
+def test_issue817_split_pair_requires_review_before_draft_accounting() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    rows = document["activeDraft"]["blocks"]
+    document["stash"] = [{"rows": [rows.pop(0)]}]
+    draft = {**manifest, "events": [], "sources": []}
+    draft.pop("transitions")
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, deps, draft, report)
+    document["rowTransitions"][0]["state"] = "needs_review"
+    assert validate_signed_transitions(document, deps, draft, report) == ()
+
+
 def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles() -> (
     None
 ):
