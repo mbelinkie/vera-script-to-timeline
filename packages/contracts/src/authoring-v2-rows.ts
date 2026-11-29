@@ -1281,10 +1281,11 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   return null;
 }
 
-function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>): boolean {
+function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>, musicOnly = false): boolean {
   const activeRows = document.activeDraft.blocks.filter((block): block is Row => block.type !== "section");
   const places = locations(document);
   return (document.rowAudioSpans ?? []).some((span) => {
+    if (musicOnly && (span.role ?? "music") !== "music") return false;
     if (selected.has(span.startRowId) || selected.has(span.endRowId)) return true;
     if ([span.timing?.timelineIn, span.timing?.timelineOut].some((point) =>
       point?.kind === "word" ? selected.has(point.anchor.blockId) : point?.kind === "row_edge" && selected.has(point.blockId))) return true;
@@ -2116,7 +2117,7 @@ export function applyRowEditV2(
         [source.mediaReferenceId, source.artifactId].some((id) => id.toLowerCase() === command.cueId.toLowerCase())) {
       return refused(document, "MUSIC_CUE_ID_OCCUPIED", "Use a new music cue ID.");
     }
-    if (audioSpanTouchesRows(document, new Set([row.id]))) {
+    if (audioSpanTouchesRows(document, new Set([row.id]), true)) {
       return refused(document, "MUSIC_CUE_ROW_OCCUPIED", "Review the existing music cue on this row before adding another.");
     }
     // Initial intent uses the existing bounded row-span planner: from the

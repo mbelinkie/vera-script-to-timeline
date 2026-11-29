@@ -15,7 +15,7 @@ import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
 import { boundPrimaryFixture, researchCandidate, researchId, researchNestedNote, researchNote, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
-import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ResearchMusicSelectionV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import {
@@ -596,6 +596,7 @@ describe("browser authoring over the local project service", () => {
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
   let researchClips = [loggedClip];
   let researchMedia: ResearchMediaConfig | undefined;
+  let musicFixture: { selection: ResearchMusicSelectionV2; wav: Buffer<ArrayBuffer>; stale: boolean } | undefined;
   let transcriptWorkspace: unknown;
   let directory: string;
   let databaseDirectory: string;
@@ -623,6 +624,29 @@ describe("browser authoring over the local project service", () => {
             return Promise.reject(new ResearchReadError(403, "The Research clip is no longer accessible."));
           }
           return Promise.resolve(structuredClone(clip));
+        },
+        musicSelections: (projectId, offset) => {
+          const fixture = musicFixture;
+          if (!fixture || projectId !== fixture.selection.researchProjectId) return Promise.resolve({ music: [], nextOffset: null });
+          if (offset === 0) return Promise.resolve({ music: [], nextOffset: 1 });
+          const { sourceVersion, playbackHash, ...base } = fixture.selection;
+          return Promise.resolve({ music: [
+            { status: "candidate" as const, selection: structuredClone(fixture.selection) },
+            { status: "relink_required" as const, selection: { ...base, itemId: researchId(711091), title: "File preview" } },
+          ], nextOffset: null });
+        },
+        musicSelection: (projectId, itemId) => {
+          const fixture = musicFixture;
+          if (!fixture || projectId !== fixture.selection.researchProjectId || itemId !== fixture.selection.itemId) {
+            return Promise.reject(new ResearchReadError(404, "Music unavailable."));
+          }
+          const selection = structuredClone(fixture.selection);
+          if (fixture.stale) selection.itemVersion++;
+          return Promise.resolve({ status: "candidate" as const, selection, mimeType: "audio/wav", playbackHash: selection.playbackHash });
+        },
+        musicPlayback: () => {
+          if (!musicFixture) return Promise.reject(new ResearchReadError(404, "Music unavailable."));
+          return Promise.resolve(musicFixture.wav);
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
         stills: (projectId) => {
@@ -6929,7 +6953,7 @@ describe("browser authoring over the local project service", () => {
   }, 90_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
-    "#764 cancels unavailable music and removes exact saved cues at $width × $height", async (viewport) => {
+    "#764 creates, cancels, reloads, removes and undoes Research Music at $width × $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();
       try {
@@ -6937,15 +6961,24 @@ describe("browser authoring over the local project service", () => {
         const projectId = await createProject(page, origin, "Saved music cue project");
         const seeded = multiNarrationDocumentFixture(projectId, ["First music row", "Second music row"]);
         const visualOnly = seeded.document.activeDraft.blocks.find((block) => block.type === "visual_only")!;
-        const cue = (rowId: string) => ({
-          id: randomUUID(), startRowId: rowId, endRowId: rowId,
+        const unrelated = { id: randomUUID(), startRowId: seeded.rowIds[0]!, endRowId: seeded.rowIds[0]!,
           source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
-            contentHash: `sha256:${"a".repeat(64)}` },
-          settings: { gainDb: -12 },
-        });
-        const cues = [cue(seeded.rowIds[0]!), cue(visualOnly.id)];
-        seeded.document.rowAudioSpans = cues;
+            contentHash: `sha256:${"a".repeat(64)}` }, settings: { gainDb: -12 } };
+        seeded.document.rowAudioSpans = [unrelated];
         await saveDocumentFixture(page, projectId, seeded.document);
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        const selection = { researchProjectId: loggedClip.projectId, sourceId: researchId(711089),
+          itemId: researchId(711090), itemVersion: 3, sourceVersion: 2, title: "Harbor score",
+          startMs: 1000, endMs: 4000, playbackHash: "sha256:" + createHash("sha256").update(wav).digest("hex") };
+        musicFixture = { selection, wav, stale: false };
+        researchMedia = { projectId, mediaRoot: await realpath(directory),
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python"), cwd: REPOSITORY_ROOT };
+        await restartHostAndDatabase();
         const path = `/authoring/projects/${projectId}/document`;
         const read = async () => {
           const response = await appRequest(page, path);
@@ -6958,7 +6991,7 @@ describe("browser authoring over the local project service", () => {
         page.on("request", (request) => {
           if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
         });
-        for (const [id, escape] of [[seeded.rowIds[1]!, false], [visualOnly.id, true]] as const) {
+        const open = async (id: string) => {
           const row = page.locator(`[data-row-id="${id}"].script-row`);
           const trigger = row.locator("[data-row-action-trigger]");
           await trigger.focus();
@@ -6966,7 +6999,12 @@ describe("browser authoring over the local project service", () => {
           await row.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
           const dialog = page.getByRole("dialog", { name: /Add audio bed at the start of/u });
           await dialog.waitFor();
-          expect(await dialog.textContent()).toContain("Music sources are unavailable");
+          await dialog.getByRole("button", { name: /Harbor score/u }).waitFor();
+          expect(await dialog.textContent()).toContain("File preview · 1–4 s · Relink original required");
+          return { dialog, trigger };
+        };
+        for (const [id, escape] of [[seeded.rowIds[1]!, false], [visualOnly.id, true]] as const) {
+          const { dialog, trigger } = await open(id);
           const cancel = dialog.getByRole("button", { name: "Cancel" });
           expect(await cancel.evaluate((node) => node === document.activeElement)).toBe(true);
           if (escape) await cancel.press("Escape");
@@ -6977,27 +7015,68 @@ describe("browser authoring over the local project service", () => {
         expect(await read()).toEqual(before);
         expect(puts).toBe(0);
         expect(await page.locator("#undo").isDisabled()).toBe(true);
+        const stale = await appRequest(page, "/authoring/command", "POST", {
+          document: before.document, expectedRowEditRevision: before.document.rowEditRevision ?? 0,
+          command: { kind: "create_row_audio_span", cueId: randomUUID(), rowId: visualOnly.id,
+            expectedRowVersion: visualOnly.version + 1, selection },
+        });
+        expect(stale.status).toBe(409);
+        expect(await read()).toEqual(before);
         const face = (id: string) => page.locator(`[data-music-cue-id="${id}"]`);
-        await face(cues[0]!.id).getByRole("button", { name: "Remove audio bed" }).click();
-        await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
-        expect((await read()).document.rowAudioSpans).toEqual([cues[1]]);
-        expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
-        await page.getByRole("button", { name: "Undo Remove audio bed", exact: true }).click();
-        await expect.poll(async () => (await read()).revision).toBe(before.revision + 2);
-        expect((await read()).document.rowAudioSpans).toEqual(cues);
-        await page.reload();
-        await face(cues[0]!.id).waitFor();
-        await face(cues[1]!.id).getByRole("button", { name: "Remove audio bed" }).click();
-        await expect.poll(async () => (await read()).revision).toBe(before.revision + 3);
-        await page.reload();
-        await face(cues[0]!.id).waitFor();
-        expect(await face(cues[1]!.id).count()).toBe(0);
-        expect((await read()).document.rowAudioSpans).toEqual([cues[0]]);
-        expect(puts).toBe(3);
+        for (const rowId of [seeded.rowIds[1]!, visualOnly.id]) {
+          const head = await read();
+          const { dialog } = await open(rowId);
+          await dialog.getByRole("button", { name: /Harbor score/u }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
+          const created = await read();
+          const spans = created.document.rowAudioSpans!;
+          expect(spans).toHaveLength(2);
+          expect(spans[0]).toEqual(unrelated);
+          const added = spans[1]!;
+          expect(added).toMatchObject({ startRowId: rowId, endRowId: rowId, settings: { gainDb: -12 },
+            source: { researchSelection: selection } });
+          expect(created.document.activeDraft).toEqual(before.document.activeDraft);
+          await face(added.id).waitFor();
+          expect(await face(added.id).textContent()).toContain("Harbor score");
+          await page.getByRole("button", { name: "Undo Add audio bed", exact: true }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 2);
+          expect((await read()).document.rowAudioSpans).toEqual([unrelated]);
+          const again = await open(rowId);
+          await again.dialog.getByRole("button", { name: /Harbor score/u }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 3);
+          const retained = (await read()).document.rowAudioSpans![1]!;
+          await page.reload();
+          await face(retained.id).waitFor();
+          expect((await read()).document.rowAudioSpans![1]).toEqual(retained);
+          await face(retained.id).getByRole("button", { name: "Remove audio bed" }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 4);
+          expect((await read()).document.rowAudioSpans).toEqual([unrelated]);
+          await page.getByRole("button", { name: "Undo Remove audio bed", exact: true }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 5);
+          expect((await read()).document.rowAudioSpans).toEqual([unrelated, retained]);
+          await face(retained.id).getByRole("button", { name: "Remove audio bed" }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 6);
+          await page.reload();
+          await face(unrelated.id).waitFor();
+          expect(await face(retained.id).count()).toBe(0);
+        }
+        expect(puts).toBe(12);
+        const final = await read();
+        expect(final.document.rowAudioSpans).toEqual([unrelated]);
+        expect(final.document.activeDraft).toEqual(before.document.activeDraft);
+        const { dialog } = await open(visualOnly.id);
+        musicFixture.stale = true;
+        await dialog.getByRole("button", { name: /Harbor score/u }).click();
+        await expect.poll(() => page.locator("body").textContent()).toContain("The saved Music selection changed");
+        expect(await read()).toEqual(final);
+        expect(puts).toBe(12);
       } finally {
+        musicFixture = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
         await page.close();
       }
-    });
+    }, 120_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

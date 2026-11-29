@@ -21,6 +21,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { resolveResearchMusicSource } from "./research-music-authoring.js";
 import { handleResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 
@@ -1428,6 +1429,42 @@ export function createAuthoringHandler(
         const body = await request.json() as { document: ScriptDocumentV2; command: RowEditCommandV2;
           splitProof?: string; expectedSequenceVersion?: unknown; expectedRowEditRevision?: unknown };
         const { command, document, splitProof } = body;
+        if (record(command) && command.kind === "create_row_audio_span") {
+          const selector: Record<string, unknown> = command;
+          // The browser sends the candidate DTO, never a prepared pin.
+          if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
+              !exact(selector, ["kind", "cueId", "rowId", "expectedRowVersion", "selection"]) ||
+              !uuid(command.cueId) || !uuid(command.rowId) ||
+              !Number.isSafeInteger(command.expectedRowVersion) || command.expectedRowVersion <= 0 ||
+              !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0 ||
+              !record(selector.selection) || !uuid(selector.selection.researchProjectId) ||
+              !validateScriptDocumentV2(document).valid) {
+            return researchResponse(400, { error: "invalid_command" });
+          }
+          const row = document.activeDraft.blocks.find((block) => block.id === command.rowId);
+          if (body.expectedRowEditRevision !== (document.rowEditRevision ?? 0) ||
+              row?.version !== command.expectedRowVersion) {
+            return researchResponse(409, { ok: false, diagnostics: [{
+              message: "The script row changed. Reopen the saved script and choose Music again.",
+            }] });
+          }
+          if (!research) return researchResponse(503, { ok: false, diagnostics: [{ message: "Research Music is unavailable." }] });
+          try {
+            const { source } = await resolveResearchMusicSource(research, researchMedia, document.projectId,
+              selector.selection.researchProjectId, selector.selection);
+            const result = applyRowEditV2(document, body.expectedRowEditRevision as number, {
+              kind: "create_row_audio_span", cueId: command.cueId, rowId: command.rowId,
+              expectedRowVersion: command.expectedRowVersion, source,
+            }, undefined, undefined, [source]);
+            if (result.ok) lastSplit = null;
+            return researchResponse(200, result);
+          } catch (error) {
+            if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+            if (error instanceof ResearchReadError) return researchResponse(error.status, { ok: false,
+              diagnostics: [{ message: error.message }] });
+            return researchResponse(503, { ok: false, diagnostics: [{ message: "Research Music is unavailable." }] });
+          }
+        }
         if (record(command) && VISUAL_KINDS.has(String(command.kind))) {
           const visual = visualCommand(command);
           if (!visual || !record(body) || !exact(body, ["document", "command", "expectedSequenceVersion"]) ||
