@@ -1,0 +1,630 @@
+import { Buffer } from "node:buffer";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+import type { PrincipalRef } from "@vera/contracts";
+import { deserializeAuthoringDocumentV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
+import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
+import * as Y from "yjs";
+
+import { documentContributionFacts, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
+import { readRoot } from "./tree.js";
+
+export type {
+  ContributionChangeKind, ContributionEvidence, ContributionLocation, ContributionTargetKind, ContributionText,
+} from "./contribution-evidence-normalize.js";
+
+export type ContributionStream = "live" | "document" | "comment";
+export interface ContributionCutoff {
+  /** null denotes a stream the project has never opened/initialized. */
+  liveSequence: number | null;
+  documentRevision: number;
+  commentRevision: number | null;
+}
+export interface ContributionBoundary {
+  cutoff: ContributionCutoff;
+  boundaryToken: string;
+}
+export interface ContributionRecord extends ContributionFact {
+  sourceCursor: { stream: ContributionStream; position: number; ordinal: number };
+  actorId: string | null;
+  occurredAt: string;
+  origin: "user" | "system" | "unknown";
+}
+export interface ContributionGap {
+  stream: ContributionStream;
+  /** First affected position for this reason in the requested window. */
+  position: number;
+  reason: "missing_history" | "invalid_history" | "payload_limit" | "replay_limit" |
+    "unlinked_reconciliation" | "unresolved_live_dependencies";
+}
+export interface ContributionPage extends ContributionBoundary {
+  records: ContributionRecord[];
+  /** Coverage is cumulative. Read through nextPageToken === null for the whole window. */
+  coverage: "complete" | "partial" | "unavailable";
+  gaps: ContributionGap[];
+  nextPageToken: string | null;
+}
+export interface ContributionPageRequest {
+  boundaryToken: string;
+  /** Exclusive lower cutoff from trusted server state (e.g. the reviewed cursor). */
+  after?: ContributionCutoff;
+  pageToken?: string;
+  /** Maximum source rows to inspect. One source row may yield several facts. */
+  limit?: number;
+}
+
+type Position = Record<ContributionStream, number>;
+interface BoundaryData {
+  type: "contribution-boundary/v1";
+  projectId: string;
+  documentId: string;
+  actorId: string;
+  membershipVersion: number;
+  cutoff: ContributionCutoff;
+}
+type ActorScope = Pick<BoundaryData, "actorId" | "membershipVersion">;
+interface PageData {
+  type: "contribution-page/v1";
+  boundary: string;
+  after: Position;
+  position: Position;
+  gaps: ContributionGap[];
+  verified: boolean;
+}
+
+interface LiveRow {
+  position: string;
+  actor_id: string;
+  occurred_at: Date | string;
+  origin: string;
+  payload: string | null;
+  limited: boolean;
+}
+interface DocumentRow {
+  position: string;
+  expected: string | null;
+  actor_id: string;
+  occurred_at: Date | string;
+  payload: string | null;
+  content_digest: string;
+}
+interface CommentRow {
+  position: string;
+  expected: string;
+  document_revision: string;
+  actor_id: string;
+  occurred_at: Date | string;
+  client_mutation_id: string;
+  payload: string | null;
+  request_digest: string;
+}
+
+const streams = ["live", "document", "comment"] as const;
+const maxPageRows = 16;
+const maxRowBytes = 2 * 1024 * 1024;
+const maxCommentStateBytes = 8 * 1024 * 1024;
+const maxFactBytes = 64 * 1024;
+const maxReplayRows = 512;
+const maxReplayBytes = 8 * 1024 * 1024;
+const maxBasisBytes = 4 * 1024 * 1024;
+const maxLiveTextUnits = 128 * 1024;
+const maxCachedBases = 8;
+const maxTokenChars = 8192;
+
+const unavailable = (): ProjectDocumentError => new ProjectDocumentError("service_unavailable", 503);
+const invalidCursor = (): ContributionCursorError => new ContributionCursorError();
+
+export class ContributionCursorError extends Error {
+  constructor() {
+    super("Invalid contribution cursor.");
+    this.name = "ContributionCursorError";
+  }
+}
+
+function number(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw unavailable();
+  return parsed;
+}
+
+function positions(cutoff?: ContributionCutoff): Position {
+  return { live: cutoff?.liveSequence ?? 0, document: cutoff?.documentRevision ?? 0, comment: cutoff?.commentRevision ?? 0 };
+}
+
+function gap(page: PageData, stream: ContributionStream, position: number, reason: ContributionGap["reason"]): void {
+  if (!page.gaps.some((entry) => entry.stream === stream && entry.reason === reason)) {
+    page.gaps.push({ stream, position, reason });
+  }
+}
+
+function appendFacts(
+  page: PageData, records: ContributionRecord[], stream: ContributionStream, position: number,
+  row: { actor_id: string; occurred_at: Date | string }, origin: ContributionRecord["origin"],
+  facts: ContributionFact[],
+): void {
+  // One source operation is atomic across pages, even if it has many targets.
+  const bytes = Buffer.byteLength(JSON.stringify(facts), "utf8");
+  if (bytes > maxFactBytes) {
+    gap(page, stream, position, "payload_limit");
+    return;
+  }
+  const occurredAt = new Date(row.occurred_at).toISOString();
+  page.verified ||= origin !== "unknown";
+  for (const [ordinal, fact] of facts.entries()) {
+    records.push({ ...fact, actorId: origin === "user" ? row.actor_id : null, origin, occurredAt,
+      sourceCursor: { stream, position, ordinal } });
+  }
+}
+
+function savedDocument(row: DocumentRow, projectId: string, documentId: string): ScriptDocumentV2 | null {
+  if (row.payload === null || sha256(row.payload) !== row.content_digest) return null;
+  try {
+    const decoded = deserializeAuthoringDocumentV2(row.payload);
+    return decoded.ok && decoded.document.projectId.toLowerCase() === projectId &&
+      decoded.document.id.toLowerCase() === documentId ? decoded.document : null;
+  } catch {
+    return null;
+  }
+}
+
+function liveDocument(doc: Y.Doc, projectId: string, documentId: string): ScriptDocumentV2 {
+  // Before projecting rows/derived tokens, bound visible shared text and the
+  // serialized state. Accepted updates can build up a large cumulative state.
+  let textUnits = 0;
+  for (const structs of doc.store.clients.values()) {
+    for (const struct of structs) {
+      if (struct instanceof Y.Item && !struct.deleted && struct.content instanceof Y.ContentString) {
+        textUnits += struct.length;
+        if (textUnits > maxLiveTextUnits) throw new EvidenceLimitError();
+      }
+    }
+  }
+  if (Y.encodeStateAsUpdate(doc).byteLength > maxBasisBytes) throw new EvidenceLimitError();
+  try {
+    const value = readRoot(doc).document as unknown as ScriptDocumentV2;
+    // Live state can be temporarily unstorable. Still require its root identity
+    // and traverse only known fields in the evidence normalizer.
+    if (value?.projectId.toLowerCase() !== projectId || value.id.toLowerCase() !== documentId || !value.activeDraft) {
+      throw unavailable();
+    }
+    return value;
+  } catch {
+    throw unavailable();
+  }
+}
+
+function applyLive(doc: Y.Doc, row: LiveRow): void {
+  if (row.payload === null) throw new EvidenceLimitError();
+  const update = Buffer.from(row.payload, "base64");
+  if (update.toString("base64") !== row.payload) throw unavailable();
+  try {
+    Y.applyUpdate(doc, update);
+  } catch {
+    throw unavailable();
+  }
+}
+
+function hasPending(doc: Y.Doc): boolean {
+  return doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
+}
+
+async function readCutoff(db: SqlClient, projectId: string): Promise<Pick<BoundaryData, "documentId" | "cutoff">> {
+  const { rows } = await db.query<{ document_id: string; live: string | null; document: string; comment: string | null }>(
+    "SELECT d.document_id,l.live_sequence::text AS live,d.revision::text AS document,c.comment_revision::text AS comment " +
+    "FROM stt_document_heads d LEFT JOIN stt_live_heads l ON l.project_id=d.project_id " +
+    "LEFT JOIN stt_comment_heads c ON c.project_id=d.project_id WHERE d.project_id=$1", [projectId],
+  );
+  const row = rows[0];
+  if (!row) throw new ProjectDocumentError("not_found", 404);
+  return { documentId: row.document_id, cutoff: {
+    liveSequence: row.live === null ? null : number(row.live), documentRevision: number(row.document),
+    commentRevision: row.comment === null ? null : number(row.comment),
+  } };
+}
+
+async function documentRow(db: SqlClient, projectId: string, lower: number, upper: number): Promise<DocumentRow | undefined> {
+  return (await db.query<DocumentRow>(
+    "SELECT revision::text AS position,expected_revision::text AS expected,actor_id,created_at AS occurred_at," +
+    " CASE WHEN octet_length(document_json)<=$4 THEN document_json END AS payload,content_digest " +
+    "FROM stt_document_revisions WHERE project_id=$1 AND revision>$2 AND revision<=$3 ORDER BY revision LIMIT 1",
+    [projectId, lower, upper, maxRowBytes],
+  )).rows[0];
+}
+
+async function liveRows(db: SqlClient, projectId: string, lower: number, upper: number, limit: number, budget: number) {
+  return (await db.query<LiveRow>(
+    "WITH bounded AS (SELECT live_sequence,actor_id,created_at,origin,update_base64,octet_length(update_base64) AS bytes " +
+    "FROM stt_live_updates WHERE project_id=$1 AND live_sequence>$2 AND live_sequence<=$3 ORDER BY live_sequence LIMIT $4) " +
+    "SELECT live_sequence::text AS position,actor_id,created_at AS occurred_at,origin," +
+    " CASE WHEN bytes<=$5 AND sum(bytes) OVER (ORDER BY live_sequence)<=$6 THEN update_base64 END AS payload," +
+    " bytes>$5 AS limited FROM bounded ORDER BY live_sequence",
+    [projectId, lower, upper, limit, maxRowBytes, budget],
+  )).rows;
+}
+
+function commentFact(row: CommentRow): ContributionFact | null {
+  if (row.payload === null) return null;
+  const operation = JSON.parse(row.payload) as CommentOperationV2;
+  if (operation?.actorId !== row.actor_id || operation.id !== row.client_mutation_id ||
+      fingerprint({ expectedCommentRevision: number(row.expected), operation }) !== row.request_digest) return null;
+  if (operation.kind === "replace_document" || operation.kind === "undo_document" ||
+      typeof operation.threadId !== "string") return null;
+  const evidence: ContributionFact["evidence"] = { kind: "comment", documentRevision: number(row.document_revision) };
+  switch (operation.kind) {
+    case "create":
+    case "reply":
+      evidence.message = { id: operation.messageId, body: operation.body, mentionActorIds: operation.mentionActorIds };
+      break;
+    case "reattach":
+    case "resolve":
+    case "reopen":
+      break;
+    default:
+      return null;
+  }
+  if (operation.kind === "create" || operation.kind === "reattach") evidence.anchor = operation.anchor;
+  return { targetKind: "comment", semanticId: operation.threadId, changeKind: operation.kind, evidence };
+}
+
+/** Only the application event table counts for discussion. Verify actual gaps
+ * against the bounded state history, which also includes internal replaces. */
+async function commentHistory(db: SqlClient, projectId: string): Promise<{
+  operations: { kind: string }[] | null;
+  reason: ContributionGap["reason"];
+}> {
+  const { rows } = await db.query<{ payload: string | null; state_digest: string; revision: string }>(
+    "SELECT comment_revision::text AS revision,state_digest," +
+    " CASE WHEN octet_length(state_json)<=$2 THEN state_json END AS payload FROM stt_comment_heads WHERE project_id=$1",
+    [projectId, maxCommentStateBytes],
+  );
+  const row = rows[0];
+  if (!row) return { operations: null, reason: "missing_history" };
+  if (row.payload === null) return { operations: null, reason: "payload_limit" };
+  try {
+    if (sha256(row.payload) !== row.state_digest) throw unavailable();
+    const { operations } = JSON.parse(row.payload) as { operations?: { kind: string }[] };
+    if (!Array.isArray(operations) || operations.length !== number(row.revision) ||
+        operations.length > MAX_COMMENT_OPERATIONS) throw unavailable();
+    return { operations, reason: "missing_history" };
+  } catch {
+    return { operations: null, reason: "invalid_history" };
+  }
+}
+
+/** Trusted server reader. Authenticate the PrincipalRef at the host boundary.
+ * Inject the same stable, secret 32+ byte signing key on every API instance.
+ * Tokens carry positions and identity only, and grant no access on their own.
+ */
+export class ContributionEvidenceReader {
+  private readonly key: Buffer;
+  // A bounded process cache of replay bases. Losing it affects replay cost
+  // only. Every access still rechecks current project authority.
+  private readonly bases = new Map<string, { position: number; update: Uint8Array }>();
+
+  constructor(private readonly auth: ProjectAuthorizationService, signingKey: Uint8Array) {
+    if (signingKey.byteLength < 32) throw new Error("A contribution cursor key requires at least 32 bytes.");
+    this.key = Buffer.from(signingKey);
+  }
+
+  private sign(data: BoundaryData | PageData): string {
+    const body = Buffer.from(JSON.stringify(data)).toString("base64url");
+    return body + "." + createHmac("sha256", this.key).update(body).digest("base64url");
+  }
+
+  private decode(token: string): BoundaryData | PageData {
+    if (typeof token !== "string" || token.length > maxTokenChars || !/^[\w-]+\.[\w-]{43}$/u.test(token)) throw invalidCursor();
+    const [body, signature] = token.split(".") as [string, string];
+    const expected = createHmac("sha256", this.key).update(body).digest();
+    const candidate = Buffer.from(signature, "base64url");
+    if (candidate.toString("base64url") !== signature || !timingSafeEqual(candidate, expected)) throw invalidCursor();
+    return JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as BoundaryData | PageData;
+  }
+
+  private boundary(projectId: string, actor: ActorScope, token: string): BoundaryData {
+    const data = this.decode(token);
+    if (data.type !== "contribution-boundary/v1" || data.projectId !== projectId || data.actorId !== actor.actorId ||
+        data.membershipVersion !== actor.membershipVersion) {
+      throw invalidCursor();
+    }
+    return data;
+  }
+
+  private async scope(db: SqlClient, projectId: string, principal: PrincipalRef): Promise<ActorScope> {
+    const decision = await this.auth.authorizeInTransaction(db, projectId, principal, "view_history");
+    await this.auth.authorizeInTransaction(db, projectId, principal, "view_comments");
+    const { membershipVersion } = decision;
+    if (membershipVersion === undefined || !Number.isSafeInteger(membershipVersion)) throw unavailable();
+    return { actorId: requireUuid(decision.principal.principalId), membershipVersion };
+  }
+
+  private async authorized<T>(
+    projectId: string, principal: PrincipalRef, read: (db: SqlClient, actor: ActorScope) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db) => {
+          return await read(db, await this.scope(db, projectId, principal));
+        });
+      } catch (error) {
+        if (!(error instanceof ProjectSerializationConflictError) || attempt >= 3) throw error;
+      }
+    }
+  }
+
+  async capture(projectIdInput: string, principal: PrincipalRef): Promise<ContributionBoundary> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, async (db, actor) => {
+      const state = await readCutoff(db, projectId);
+      return { cutoff: state.cutoff,
+        boundaryToken: this.sign({ type: "contribution-boundary/v1", projectId, ...actor, ...state }) };
+    });
+  }
+
+  /** Use from a trusted transaction that advances this actor's reviewed
+   * position. This rechecks membership and returns the original frozen cutoffs. */
+  async verifyBoundaryInTransaction(
+    db: SqlClient, projectIdInput: string, principal: PrincipalRef, boundaryToken: string,
+  ): Promise<ContributionCutoff> {
+    const projectId = requireUuid(projectIdInput);
+    await this.auth.authorizeInTransaction(db, projectId, principal, "view_document");
+    const frozen = this.boundary(projectId, await this.scope(db, projectId, principal), boundaryToken);
+    const current = await readCutoff(db, projectId);
+    const upper = positions(frozen.cutoff);
+    const head = positions(current.cutoff);
+    if (frozen.documentId !== current.documentId || streams.some((stream) => upper[stream] > head[stream])) {
+      throw invalidCursor();
+    }
+    return frozen.cutoff;
+  }
+
+  private async readLive(
+    db: SqlClient, projectId: string, documentId: string, page: PageData, upper: number, limit: number,
+    records: ContributionRecord[],
+  ): Promise<number> {
+    const doc = new Y.Doc();
+    const start = page.position.live;
+    let replaying = true;
+    try {
+      const cached = this.bases.get(projectId);
+      let basis = 0;
+      if (cached && cached.position <= start) {
+        Y.applyUpdate(doc, cached.update);
+        basis = cached.position;
+      }
+      if (start - basis > maxReplayRows) throw new EvidenceLimitError();
+      const baseRows = await liveRows(db, projectId, basis, start, maxReplayRows, maxReplayBytes);
+      for (const row of baseRows) {
+        if (number(row.position) !== basis + 1) break;
+        applyLive(doc, row);
+        basis++;
+      }
+      if (basis !== start) {
+        gap(page, "live", basis + 1, "missing_history");
+        page.position.live = upper;
+        return 1;
+      }
+
+      const rows = await liveRows(db, projectId, start, upper, limit, limit * maxRowBytes);
+      let before = start === 0 ? null : liveDocument(doc, projectId, documentId);
+      replaying = false;
+      for (const row of rows) {
+        const position = number(row.position);
+        if (position !== page.position.live + 1) break;
+        const seed = position === 1 && row.origin === "seed";
+        if (!seed && row.origin !== "client" && row.origin !== "document_save") throw unavailable();
+        if (row.limited) {
+          gap(page, "live", position, "payload_limit");
+          page.position.live = upper;
+          return position - start;
+        }
+        const pendingBefore = hasPending(doc);
+        applyLive(doc, row);
+        const after = liveDocument(doc, projectId, documentId);
+        const previous = before;
+        before = after;
+        page.position.live = position;
+        if (pendingBefore || hasPending(doc)) {
+          gap(page, "live", position, "unresolved_live_dependencies");
+          continue;
+        }
+        if (seed) {
+          appendFacts(page, records, "live", position, row, "system", [{
+            targetKind: "project", semanticId: projectId, changeKind: "seed", evidence: { kind: "system", reason: "seed" },
+          }]);
+          continue;
+        }
+        try {
+          const facts = documentContributionFacts(previous!, after);
+          if (row.origin === "client") {
+            appendFacts(page, records, "live", position, row, "user", facts);
+            continue;
+          }
+          if (!facts.length) {
+            page.verified = true;
+            continue;
+          }
+          gap(page, "live", position, "unlinked_reconciliation");
+          appendFacts(page, records, "live", position, row, "unknown", [{
+            targetKind: "project", semanticId: projectId, changeKind: "unattributed",
+            evidence: { kind: "unknown", reason: "unlinked_reconciliation" },
+          }]);
+        } catch (error) {
+          gap(page, "live", position, error instanceof EvidenceLimitError ? "payload_limit" : "invalid_history");
+        }
+      }
+      const scanned = page.position.live - start;
+      if (scanned < limit && page.position.live < upper) {
+        gap(page, "live", page.position.live + 1, "missing_history");
+        page.position.live = upper;
+        return scanned + 1;
+      }
+      if (scanned > 0) {
+        const update = Y.encodeStateAsUpdate(doc);
+        if (update.byteLength <= maxBasisBytes) {
+          this.bases.delete(projectId);
+          this.bases.set(projectId, { position: page.position.live, update });
+          if (this.bases.size > maxCachedBases) this.bases.delete(this.bases.keys().next().value!);
+        }
+      }
+      return scanned;
+    } catch (error) {
+      if (!(error instanceof EvidenceLimitError) && !(error instanceof ProjectDocumentError)) throw error;
+      const limitReason = replaying ? "replay_limit" : "payload_limit";
+      gap(page, "live", page.position.live + 1, error instanceof EvidenceLimitError ? limitReason : "invalid_history");
+      const scanned = page.position.live - start;
+      page.position.live = upper;
+      return scanned + 1;
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  private async readDocuments(
+    db: SqlClient, projectId: string, documentId: string, page: PageData, upper: number, liveUpper: number,
+    limit: number, records: ContributionRecord[],
+  ): Promise<number> {
+    const start = page.position.document;
+    let previous = await documentRow(db, projectId, start - 1, start);
+    let before = previous && savedDocument(previous, projectId, documentId);
+    let scanned = 0;
+    while (page.position.document < upper && scanned < limit) {
+      const expected = page.position.document;
+      const row = await documentRow(db, projectId, expected, upper);
+      scanned++;
+      if (!row) {
+        gap(page, "document", expected + 1, "missing_history");
+        page.position.document = upper;
+        break;
+      }
+      const position = number(row.position);
+      page.position.document = position;
+      const after = savedDocument(row, projectId, documentId);
+      if (position !== expected + 1 || !previous || row.expected !== String(expected)) {
+        gap(page, "document", expected + 1, "missing_history");
+      } else if (row.payload === null || previous.payload === null) {
+        gap(page, "document", position, "payload_limit");
+      } else if (!before || !after) {
+        gap(page, "document", position, "invalid_history");
+      } else {
+        const stamp = after.liveHeadSequence;
+        let materialized = false;
+        if (stamp > 0 && stamp <= liveUpper) {
+          const link = await db.query(
+            "SELECT 1 FROM stt_live_materializations WHERE project_id=$1 AND live_sequence=$2 AND document_revision=$3",
+            [projectId, stamp, position],
+          );
+          materialized = link.rows.length > 0;
+        }
+        if (materialized) {
+          // The live operations already carry their own actors and evidence.
+          page.verified = true;
+        } else {
+          try {
+            const facts = documentContributionFacts(before, after);
+            if (facts.length && stamp > 0 && stamp !== before.liveHeadSequence) {
+              // A fresh live stamp without its matching link does not prove a
+              // direct authored save. An unchanged stamp can be carried forward.
+              gap(page, "document", position, "missing_history");
+            } else {
+              appendFacts(page, records, "document", position, row, "user", facts);
+            }
+          } catch (error) {
+            gap(page, "document", position, error instanceof EvidenceLimitError ? "payload_limit" : "invalid_history");
+          }
+        }
+      }
+      previous = row;
+      before = after;
+    }
+    return scanned;
+  }
+
+  private async readComments(
+    db: SqlClient, projectId: string, page: PageData, upper: number, limit: number, records: ContributionRecord[],
+  ): Promise<void> {
+    const lower = page.position.comment;
+    const { rows } = await db.query<CommentRow>(
+      "SELECT comment_revision::text AS position,expected_comment_revision::text AS expected,document_revision::text," +
+      " actor_id,created_at AS occurred_at,client_mutation_id,request_digest," +
+      " CASE WHEN octet_length(operation_json)<=$5 THEN operation_json END AS payload " +
+      "FROM stt_comment_events WHERE project_id=$1 AND comment_revision>$2 AND comment_revision<=$3 " +
+      "ORDER BY comment_revision LIMIT $4", [projectId, lower, upper, limit, maxRowBytes],
+    );
+    let history: Awaited<ReturnType<typeof commentHistory>> | undefined;
+    async function checkGap(from: number, to: number): Promise<void> {
+      if (from > to) return;
+      history ??= await commentHistory(db, projectId);
+      if (!history.operations || to > history.operations.length) {
+        gap(page, "comment", from, history.reason);
+        return;
+      }
+      for (let i = from; i <= to; i++) {
+        const kind = history.operations[i - 1]?.kind;
+        if (kind !== "replace_document" && kind !== "undo_document") {
+          gap(page, "comment", i, "missing_history");
+          return;
+        }
+      }
+      page.verified = true;
+    }
+    for (const row of rows) {
+      const position = number(row.position);
+      await checkGap(page.position.comment + 1, position - 1);
+      page.position.comment = position;
+      if (row.payload === null) {
+        gap(page, "comment", position, "payload_limit");
+        continue;
+      }
+      try {
+        const fact = commentFact(row);
+        if (!fact || row.expected !== String(position - 1)) throw unavailable();
+        appendFacts(page, records, "comment", position, row, "user", [fact]);
+      } catch {
+        gap(page, "comment", position, "invalid_history");
+      }
+    }
+    if (rows.length < limit) {
+      await checkGap(page.position.comment + 1, upper);
+      page.position.comment = upper;
+    }
+  }
+
+  async readPage(projectIdInput: string, principal: PrincipalRef, request: ContributionPageRequest): Promise<ContributionPage> {
+    const projectId = requireUuid(projectIdInput);
+    const limit = request.limit ?? maxPageRows;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPageRows) throw invalidCursor();
+    return await this.authorized(projectId, principal, async (db, actor) => {
+      const { cutoff, documentId } = this.boundary(projectId, actor, request.boundaryToken);
+      const upper = positions(cutoff);
+      const lower = positions(request.after);
+      if (streams.some((stream) => !Number.isSafeInteger(lower[stream]) || lower[stream] < 0 || lower[stream] > upper[stream])) {
+        throw invalidCursor();
+      }
+      const initial: PageData = { type: "contribution-page/v1", boundary: request.boundaryToken,
+        after: lower, position: { ...lower }, gaps: [], verified: false };
+      const page = request.pageToken === undefined ? initial : this.decode(request.pageToken);
+      if (page.type !== "contribution-page/v1" || page.boundary !== request.boundaryToken ||
+          (request.after !== undefined && streams.some((stream) => page.after[stream] !== lower[stream]))) {
+        throw invalidCursor();
+      }
+
+      const records: ContributionRecord[] = [];
+      let remaining = limit;
+      if (page.position.live < upper.live) {
+        remaining -= await this.readLive(db, projectId, documentId, page, upper.live, remaining, records);
+      }
+      if (remaining > 0 && page.position.document < upper.document) {
+        remaining -= await this.readDocuments(db, projectId, documentId, page, upper.document, upper.live, remaining, records);
+      }
+      if (remaining > 0 && page.position.comment < upper.comment) {
+        await this.readComments(db, projectId, page, upper.comment, remaining, records);
+      }
+      const more = streams.some((stream) => page.position[stream] < upper[stream]);
+      return { cutoff, boundaryToken: request.boundaryToken, records, gaps: page.gaps,
+        coverage: page.gaps.length === 0 ? "complete" : (page.verified || more ? "partial" : "unavailable"),
+        nextPageToken: more ? this.sign(page) : null };
+    });
+  }
+}

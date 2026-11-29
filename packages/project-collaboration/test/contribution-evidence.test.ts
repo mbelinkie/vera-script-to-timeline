@@ -1,0 +1,417 @@
+import { randomUUID } from "node:crypto";
+
+import type { PrincipalRef } from "@vera/contracts";
+import { applyRowEditV2, captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
+import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { ProjectAuthorizationService, type SqlPool } from "@vera/project-authorization";
+import { ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+
+import {
+  ContributionCursorError, ContributionEvidenceReader, findDraftRowText, ProjectCollaborationService,
+  type ContributionBoundary, type ContributionCutoff, type ContributionPage,
+} from "../src/index.js";
+import { harness, server } from "./helpers.js";
+
+const key = new Uint8Array(32).fill(9);
+type Fixture = Awaited<ReturnType<typeof harness>>;
+const documents: Y.Doc[] = [];
+const services: Fixture["collaboration"][] = [];
+
+afterEach(async () => {
+  for (const doc of documents.splice(0)) doc.destroy();
+  for (const service of services.splice(0)) await service.close();
+});
+
+async function project(texts = ["hello world"]) {
+  const h = await harness(texts, { materializeDelayMs: 60_000 });
+  // PGlite has one connection. Lease it across each whole transaction so
+  // overlapping service requests cannot share each other's BEGIN/COMMIT.
+  let tail = Promise.resolve();
+  const pool: SqlPool = { async connect() {
+    const previous = tail;
+    let release!: () => void;
+    tail = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    return { query: <R>(sql: string, parameters?: readonly unknown[]) => h.db.query<R>(sql, parameters?.slice()),
+      release };
+  } };
+  const auth = new ProjectAuthorizationService(pool);
+  const documents = new ProjectDocumentService(pool, auth);
+  const collaboration = new ProjectCollaborationService(pool, auth, documents, { materializeDelayMs: 60_000 });
+  services.push(collaboration);
+  return { ...h, pool, auth, documents, collaboration, reader: new ContributionEvidenceReader(auth, key),
+    comments: new ProjectCommentService(pool, auth) };
+}
+
+async function writer(h: Fixture, principal: PrincipalRef) {
+  const { writeSessionId } = await h.collaboration.open(h.projectId, principal);
+  const doc = new Y.Doc();
+  documents.push(doc);
+  Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
+  return {
+    async change(edit: (text: Y.Text) => void) {
+      const before = Y.encodeStateVector(doc);
+      doc.transact(() => { edit(findDraftRowText(doc, h.rowIds[0]!)!); });
+      return await h.collaboration.applyUpdate(h.projectId, principal, writeSessionId!, Y.encodeStateAsUpdate(doc, before));
+    },
+    async refresh() {
+      Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId, Y.encodeStateVector(doc)));
+    },
+  };
+}
+
+async function allPages(
+  h: Fixture & { reader: ContributionEvidenceReader }, boundary: ContributionBoundary,
+  after?: ContributionCutoff, limit = 1,
+): Promise<{ pages: ContributionPage[]; records: ContributionPage["records"]; final: ContributionPage }> {
+  const pages: ContributionPage[] = [];
+  let token: string | null = null;
+  do {
+    if (pages.length === 30) throw new Error("Pagination did not finish.");
+    const page: ContributionPage = await h.reader.readPage(h.projectId, h.viewer, {
+      boundaryToken: boundary.boundaryToken, limit, ...(after !== undefined && { after }),
+      ...(token !== null && { pageToken: token }),
+    });
+    expect(page.boundaryToken).toBe(boundary.boundaryToken);
+    expect(page.cutoff).toEqual(boundary.cutoff);
+    pages.push(page);
+    token = page.nextPageToken;
+  } while (token !== null);
+  return { pages, records: pages.flatMap(({ records }) => records), final: pages.at(-1)! };
+}
+
+function typedText(document: ScriptDocumentV2, text: string): void {
+  const row = document.activeDraft.blocks[1] as NarrationBlockV2;
+  row.text = text;
+  row.tokens = [...text.matchAll(/\S+/gu)].map((part) => ({
+    id: randomUUID(), startOffset: part.index, endOffset: part.index + part[0].length, value: part[0],
+  }));
+}
+
+describe("authorized contribution evidence", () => {
+  it("reads accepted edits from both writers within one materialization and retains overwritten words", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    const b = await writer(h, h.editor);
+    await a.change((text) => { text.insert(6, "wet "); });
+    await b.refresh();
+    const live = await b.change((text) => { text.delete(6, 3); text.insert(6, "dry"); });
+    expect(live).toMatchObject({ liveSequence: 3, documentRevision: 0, materialization: "pending" });
+    await h.collaboration.flush(h.projectId);
+
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    expect(boundary.cutoff).toEqual({ liveSequence: 3, documentRevision: 1, commentRevision: null });
+    const { records, final } = await allPages(h, boundary);
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    expect(records.map(({ actorId, sourceCursor, origin, changeKind }) => ({ actorId, sourceCursor, origin, changeKind })))
+      .toEqual([
+        { actorId: null, sourceCursor: { stream: "live", position: 1, ordinal: 0 }, origin: "system", changeKind: "seed" },
+        { actorId: h.owner.principalId, sourceCursor: { stream: "live", position: 2, ordinal: 0 },
+          origin: "user", changeKind: "modified" },
+        { actorId: h.editor.principalId, sourceCursor: { stream: "live", position: 3, ordinal: 0 },
+          origin: "user", changeKind: "modified" },
+      ]);
+    expect(records[1]).toMatchObject({ targetKind: "script", semanticId: h.rowIds[0], evidence: {
+      beforeText: { value: "hello world" }, afterText: { value: "hello wet world" },
+    } });
+    expect(records[2]).toMatchObject({ evidence: { beforeText: {
+      value: "hello wet world", tokens: [{ startOffset: 0, endOffset: 5 }, { startOffset: 6, endOffset: 9 },
+        { startOffset: 10, endOffset: 15 }],
+    }, afterText: { value: "hello dry world" } } });
+    const before = records[2]?.evidence;
+    const inserted = records[1]?.evidence;
+    expect(before?.kind === "entity" && before.beforeText?.tokens[1]?.id)
+      .toBe(inserted?.kind === "entity" && inserted.afterText?.tokens[1]?.id);
+
+    const { pages } = await allPages(h, boundary);
+    const coldReader = new ContributionEvidenceReader(h.auth, key);
+    const resumed = await coldReader.readPage(h.projectId, h.viewer, {
+      boundaryToken: boundary.boundaryToken, pageToken: pages[1]!.nextPageToken!, limit: 1,
+    });
+    expect(resumed.records).toEqual([records[2]]);
+  });
+
+  it("counts direct saved Script and Stash changes exactly once and flags ambiguous reconciliations", async () => {
+    const h = await project();
+    const rowId = h.rowIds[0]!;
+    const sectionId = h.document.activeDraft.blocks[0]!.id;
+    const bundleId = randomUUID();
+    await h.collaboration.open(h.projectId, h.owner);
+    const stashed = await h.documents.applyExtrasOperation(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "stash_rows", rowIds: [rowId], bundleId },
+    });
+    await h.collaboration.flush(h.projectId);
+
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    const identical = await h.documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    const section = randomUUID();
+    const sectioned = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0,
+      { kind: "create_stash_section", sectionId: section, title: "Later" });
+    const moved = applyRowEditV2(sectioned.document, sectioned.document.rowEditRevision!,
+      { kind: "move_stash_rows", rowIds: [rowId], sectionId: section });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const edited = await h.documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: identical.revision, clientMutationId: randomUUID(), document: moved.document,
+    });
+    const returned = await h.documents.applyExtrasOperation(h.projectId, h.editor, {
+      expectedRevision: edited.revision, clientMutationId: randomUUID(),
+      operation: { kind: "restore_stash", bundleId, destination: { sectionId, afterRowId: null, beforeRowId: null } },
+    });
+    await h.collaboration.flush(h.projectId);
+
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(final).toMatchObject({ coverage: "partial", gaps: [
+      { stream: "live", position: 2, reason: "unlinked_reconciliation" },
+    ] });
+    expect(records.filter(({ origin }) => origin === "unknown")).not.toHaveLength(0);
+    expect(records.filter(({ origin }) => origin === "unknown").every(({ actorId }) => actorId === null)).toBe(true);
+    const moves = records.filter(({ semanticId }) => semanticId === rowId);
+    expect(moves).toMatchObject([
+      { actorId: h.editor.principalId, targetKind: "stash", changeKind: "moved",
+        sourceCursor: { stream: "document", position: stashed.revision },
+        evidence: { before: { surface: "script" }, after: { surface: "stash" } } },
+      { actorId: h.owner.principalId, targetKind: "stash", changeKind: "moved",
+        sourceCursor: { stream: "document", position: edited.revision }, evidence: { after: { sectionId: section } } },
+      { actorId: h.editor.principalId, targetKind: "script", changeKind: "moved",
+        sourceCursor: { stream: "document", position: returned.revision },
+        evidence: { before: { surface: "stash" }, after: { surface: "script" } } },
+    ]);
+    expect(records.some(({ sourceCursor }) => sourceCursor.stream === "document" &&
+      sourceCursor.position === identical.revision)).toBe(false);
+    expect(records.filter(({ origin }) => origin === "user").every(({ sourceCursor }) =>
+      sourceCursor.stream === "document")).toBe(true);
+  });
+
+  it("freezes all three stream positions and authenticates each paged read and transactional verification", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change((text) => { text.insert(11, " one"); });
+    const thread = randomUUID();
+    const rootMessage = randomUUID();
+    const first = await h.comments.applyOperation(h.projectId, h.viewer, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: thread, messageId: rootMessage, body: "First comment",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    await h.collaboration.flush(h.projectId); // This adds a comment revision with no application event.
+    const commentHead = await h.comments.getComments(h.projectId, h.viewer);
+    expect(commentHead.commentRevision).toBe(first.commentRevision + 1);
+    const reply = await h.comments.applyOperation(h.projectId, h.editor, {
+      expectedCommentRevision: commentHead.commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "reply", threadId: thread, messageId: randomUUID(), body: "Second comment",
+        mentionActorIds: [] },
+    });
+    const resolved = await h.comments.applyOperation(h.projectId, h.owner, {
+      expectedCommentRevision: reply.commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "resolve", threadId: thread },
+    });
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    expect(boundary.cutoff).toEqual({ liveSequence: 2, documentRevision: 1, commentRevision: 4 });
+    const firstPage = await h.reader.readPage(h.projectId, h.viewer, { ...boundary, limit: 1 });
+
+    // Both requests overlap and use the same already-captured boundary.
+    const raced = await Promise.all([
+      h.reader.readPage(h.projectId, h.viewer, { ...boundary, pageToken: firstPage.nextPageToken!, limit: 1 }),
+      (async () => {
+        await a.change((text) => { text.insert(15, " two"); });
+        await h.collaboration.flush(h.projectId);
+        const head = await h.comments.getComments(h.projectId, h.viewer);
+        await h.comments.applyOperation(h.projectId, h.owner, {
+          expectedCommentRevision: head.commentRevision, clientMutationId: randomUUID(),
+          operation: { kind: "reopen", threadId: thread },
+        });
+      })(),
+    ]);
+    expect(raced[0].cutoff).toEqual(boundary.cutoff);
+    const fresh = await h.reader.capture(h.projectId, h.viewer);
+    expect(fresh.cutoff).toEqual({ liveSequence: 3, documentRevision: 2, commentRevision: 6 });
+    const readback = await h.auth.withAuthorizedMutation(h.projectId, h.viewer, "view_document",
+      async (db) => await h.reader.verifyBoundaryInTransaction(db, h.projectId, h.viewer, boundary.boundaryToken));
+    expect(readback).toEqual(boundary.cutoff);
+
+    const { records, final } = await allPages(h, boundary, { liveSequence: 1, documentRevision: 0, commentRevision: null });
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    expect(records.map(({ sourceCursor, changeKind }) => [sourceCursor.stream, sourceCursor.position, changeKind]))
+      .toEqual([["live", 2, "modified"], ["comment", 1, "create"], ["comment", 3, "reply"], ["comment", 4, "resolve"]]);
+    expect(records[1]).toMatchObject({ actorId: h.viewer.principalId, semanticId: thread,
+      evidence: { kind: "comment", documentRevision: 0, message: { id: rootMessage, body: "First comment" },
+        anchor: { kind: "block", blockId: h.rowIds[0] } } });
+    const reopened = await allPages(h, fresh, boundary.cutoff);
+    expect(reopened.records.map(({ changeKind }) => changeKind)).toEqual(["modified", "reopen"]);
+
+    await expect(h.reader.readPage(h.projectId, h.viewer, { ...fresh, pageToken: firstPage.nextPageToken! }))
+      .rejects.toBeInstanceOf(ContributionCursorError);
+    await expect(h.reader.readPage(h.projectId, h.owner, boundary)).rejects.toBeInstanceOf(ContributionCursorError);
+    await expect(h.reader.readPage(h.projectId, h.viewer, {
+      ...boundary, boundaryToken: boundary.boundaryToken + "a",
+    })).rejects.toBeInstanceOf(ContributionCursorError);
+    await expect(h.reader.readPage(h.projectId, h.viewer, { ...boundary, limit: 17 }))
+      .rejects.toBeInstanceOf(ContributionCursorError);
+    const other = await project();
+    await expect(h.reader.readPage(other.projectId, h.viewer, boundary)).rejects.toBeInstanceOf(ContributionCursorError);
+    await expect(h.reader.capture(randomUUID(), h.viewer)).rejects.toMatchObject({ status: 403 });
+    await h.auth.changeMembership(h.projectId, h.owner, h.viewer.principalId, null);
+    await expect(h.reader.readPage(h.projectId, h.viewer, { ...boundary, pageToken: firstPage.nextPageToken! }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(h.auth.withAuthorizedMutation(h.projectId, h.owner, "view_document", async (db) =>
+      await h.reader.verifyBoundaryInTransaction(db, h.projectId, h.viewer, boundary.boundaryToken)))
+      .rejects.toMatchObject({ status: 403 });
+    await h.auth.changeMembership(h.projectId, h.owner, h.viewer.principalId, "viewer");
+    await expect(h.reader.readPage(h.projectId, h.viewer, boundary)).rejects.toBeInstanceOf(ContributionCursorError);
+    await expect(h.reader.capture(h.projectId, h.viewer)).resolves.toMatchObject({ cutoff: fresh.cutoff });
+    expect(resolved.commentRevision).toBe(boundary.cutoff.commentRevision);
+  });
+
+  it("reads older projects with absent streams and reports missing revision bases as unavailable", async () => {
+    const h = await project();
+    const baseline = await h.reader.capture(h.projectId, h.viewer);
+    expect(baseline.cutoff).toEqual({ liveSequence: null, documentRevision: 0, commentRevision: null });
+    expect(await h.reader.readPage(h.projectId, h.viewer, baseline)).toMatchObject({
+      records: [], coverage: "complete", nextPageToken: null,
+    });
+
+    const document = structuredClone(h.document);
+    typedText(document, "direct saved prose");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document,
+    });
+    const saved = await h.reader.capture(h.projectId, h.viewer);
+    expect((await allPages(h, saved, baseline.cutoff)).records).toMatchObject([{
+      actorId: h.editor.principalId, origin: "user", sourceCursor: { stream: "document", position: 1 },
+      evidence: { beforeText: { value: "hello world" }, afterText: { value: "direct saved prose" } },
+    }]);
+
+    // Model unavailable history on the disposable fixture, preserving the captured head.
+    await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER tr_stt_document_revision_immutable");
+    try {
+      await h.db.query("DELETE FROM stt_document_revisions WHERE project_id=$1 AND revision=0", [h.projectId]);
+    } finally {
+      await h.db.exec("ALTER TABLE stt_document_revisions ENABLE TRIGGER tr_stt_document_revision_immutable");
+    }
+    expect(await h.reader.readPage(h.projectId, h.viewer, saved)).toMatchObject({
+      records: [], coverage: "unavailable", nextPageToken: null,
+      gaps: [{ stream: "document", position: 1, reason: "missing_history" }],
+    });
+  });
+
+  it("retains other streams when live evidence is oversized and detects a missing application comment event", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change((text) => { text.insert(0, "live "); });
+    await h.comments.applyOperation(h.projectId, h.owner, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: randomUUID(), messageId: randomUUID(), body: "Missing event",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    const saved = structuredClone(h.document);
+    saved.title = "Saved while live is pending";
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: saved,
+    });
+    const frozen = await h.reader.capture(h.projectId, h.viewer);
+    await h.db.exec("ALTER TABLE stt_live_updates DISABLE TRIGGER tr_stt_live_update_immutable");
+    await h.db.exec("ALTER TABLE stt_comment_events DISABLE TRIGGER tr_stt_comment_event_immutable");
+    try {
+      await h.db.query("UPDATE stt_live_updates SET update_base64=repeat('A', 2097156) WHERE project_id=$1 AND live_sequence=2",
+        [h.projectId]);
+      await h.db.query("DELETE FROM stt_comment_events WHERE project_id=$1 AND comment_revision=1", [h.projectId]);
+    } finally {
+      await h.db.exec("ALTER TABLE stt_live_updates ENABLE TRIGGER tr_stt_live_update_immutable");
+      await h.db.exec("ALTER TABLE stt_comment_events ENABLE TRIGGER tr_stt_comment_event_immutable");
+    }
+    const { records, final } = await allPages(h, frozen, { liveSequence: 1, documentRevision: 0, commentRevision: null });
+    expect(final).toMatchObject({ coverage: "partial", gaps: [
+      { stream: "live", position: 2, reason: "payload_limit" },
+      { stream: "comment", position: 1, reason: "missing_history" },
+    ] });
+    expect(records).toMatchObject([{ targetKind: "script", actorId: h.editor.principalId,
+      sourceCursor: { stream: "document", position: 1 } }]);
+  });
+
+  it("ignores legacy row housekeeping and same-content revision saves", async () => {
+    const h = await project();
+    await h.collaboration.open(h.projectId, h.owner);
+    const doc = new Y.Doc();
+    documents.push(doc);
+    Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
+    const root = doc.getMap<Y.Map<unknown>>("vera");
+    root.get("document")!.delete("\u0000stashPresent");
+    const legacy = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
+    await h.db.exec("ALTER TABLE stt_live_updates DISABLE TRIGGER tr_stt_live_update_immutable");
+    try {
+      await h.db.query("UPDATE stt_live_updates SET update_base64=$2 WHERE project_id=$1 AND live_sequence=1", [h.projectId, legacy]);
+    } finally {
+      await h.db.exec("ALTER TABLE stt_live_updates ENABLE TRIGGER tr_stt_live_update_immutable");
+    }
+    await h.db.query("UPDATE stt_live_heads SET state_base64=$2 WHERE project_id=$1", [h.projectId, legacy]);
+    const restarted = server(h.db);
+    services.push(restarted.collaboration);
+    await restarted.collaboration.flush(h.projectId);
+    expect(await restarted.collaboration.history(h.projectId, h.owner)).toMatchObject([
+      { origin: "seed" }, { origin: "document_save" },
+    ]);
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: h.document,
+    });
+    await restarted.collaboration.flush(h.projectId);
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(records).toMatchObject([{ origin: "system", actorId: null, changeKind: "seed" }]);
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+  });
+
+  it("reports a saved Research occurrence without exposing its linked project or source snapshot", async () => {
+    const h = await project();
+    const occurrenceId = randomUUID();
+    const researchProjectId = randomUUID();
+    const title = "Synthetic title visible only in the stored Research snapshot";
+    const captured = captureResearchStashItemV2(h.document, 0, {
+      id: occurrenceId, kind: "still", sectionId: null, noteRowId: null,
+      still: { researchProjectId, itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), title,
+        provenance: { kind: "url", sourceUrl: "https://research.invalid/private", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "b".repeat(64), byteCount: 4096,
+          mimeType: "image/png", width: 640, height: 480 } },
+    });
+    expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: captured.document,
+    });
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(final.coverage).toBe("complete");
+    expect(records).toMatchObject([{ targetKind: "stash", semanticId: occurrenceId, changeKind: "added",
+      evidence: { kind: "entity", after: { collection: "research_item" }, afterText: null } }]);
+    expect(JSON.stringify(records)).not.toContain(researchProjectId);
+    expect(JSON.stringify(records)).not.toContain(title);
+    expect(JSON.stringify(records)).not.toContain("research.invalid");
+  });
+
+  it("distinguishes a card property edit from replacement at the same semantic slot", async () => {
+    const h = await project();
+    const next = structuredClone(h.document);
+    const row = next.activeDraft.blocks[1] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a Footage card fixture.");
+    const originalId = slot.payload.payloadId;
+    slot.payload.framingPolicy = "cover";
+    const edited = await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: next,
+    });
+    const replacementId = randomUUID();
+    slot.payload.payloadId = replacementId;
+    await h.documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: edited.revision, clientMutationId: randomUUID(), document: next,
+    });
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(final.coverage).toBe("complete");
+    expect(records).toMatchObject([
+      { semanticId: slot.id, actorId: h.editor.principalId, evidence: { fields: ["payload.framingPolicy"],
+        beforeContentId: originalId, afterContentId: originalId, after: { parentId: row.id } } },
+      { semanticId: slot.id, actorId: h.owner.principalId, evidence: { fields: ["payload.payloadId"],
+        beforeContentId: originalId, afterContentId: replacementId, after: { parentId: row.id } } },
+    ]);
+  });
+});
