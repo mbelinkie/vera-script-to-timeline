@@ -29,6 +29,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
+  ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
@@ -577,6 +578,8 @@ export function createAuthoringHandler(
     }
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
+    const accountRestore = trustedAccountBrowser && request.method === "POST" &&
+      /^\/projects\/[0-9a-f-]{36}\/checkpoints\/[0-9a-f-]{36}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -608,10 +611,10 @@ export function createAuthoringHandler(
     const isQuoteInsert = path === "/research-quote-insert" && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
-    const allowed = accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
-      (researchRoute && request.method === "GET" && request.body === null);
+      (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isStillInsert && !isQuoteInsert &&

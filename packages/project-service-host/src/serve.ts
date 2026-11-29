@@ -128,15 +128,16 @@ export async function startQaServer(
       submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector) });
-    const projects = createProjectApiHandler({ identity, authorization: auth, documents,
-      comments: new ProjectCommentService(pool, auth),
-      subtitleCopies: new SubtitleCopyService(pool, auth, documents) });
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
     const collaboration = new ProjectCollaborationService(pool, auth, documents, { materializeDelayMs: 2_000 });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
+    const projects = createProjectApiHandler({ identity, authorization: auth, documents,
+      comments: new ProjectCommentService(pool, auth),
+      subtitleCopies: new SubtitleCopyService(pool, auth, documents),
+      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
     const route = (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
       if (path === "/v1/agent-pairing/consume" ||
@@ -151,9 +152,14 @@ export async function startQaServer(
     const handleApi = async (request: Request) => {
       const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(new URL(request.url).pathname)?.[1];
       if (!projectId) return await route(request);
-      // Readers and builds see the live text. This only runs while live text is
-      // waiting to be written, so an unauthenticated request never reaches the database.
-      if (collaboration.hasPending(projectId)) await collaboration.flush(projectId).catch(() => undefined);
+      // Guarded writes must observe pending state inside their transaction.
+      // Unguarded API consumers retain the existing flush-before-read behavior.
+      if (collaboration.hasPending(projectId)) {
+        const scoped = request.method !== "GET" &&
+          /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
+        const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
+        if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
+      }
       const response = await route(request);
       // A save or membership change made here reaches the people editing live.
       if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {

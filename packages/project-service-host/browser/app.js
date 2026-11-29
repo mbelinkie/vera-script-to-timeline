@@ -1,3 +1,4 @@
+import { openLiveAuthoring } from "./live-authoring.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
@@ -98,6 +99,89 @@ let accountWriteSession = "";
 let accountHold = false;
 let accountEnded = false;
 let accountGeneration = 0;
+let accountAccess;
+let projectLifetime;
+let liveAuthoring;
+let liveSavedHead;
+let readingLiveHead;
+let applyingLiveChange = false;
+let liveReadReady = false;
+
+function closeLiveAuthoring() {
+  projectLifetime?.abort();
+  projectLifetime = undefined;
+  liveAuthoring?.close();
+  liveAuthoring = liveSavedHead = readingLiveHead = undefined;
+  liveReadReady = false;
+}
+
+function adoptCommandDocument(basis, next, separateUndo = false) {
+  if (accountPanel.accountMode()) {
+    applyingLiveChange = true;
+    try {
+      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, separateUndo)) {
+        throw new Error("The script changed while that edit was being prepared. Try again on the current script.");
+      }
+      scriptDocument = liveAuthoring.read().document;
+    } finally { applyingLiveChange = false; }
+  } else {
+    scriptDocument = next;
+    documentDirty = true;
+  }
+}
+
+export function currentLiveAuthoring() { return liveAuthoring; }
+
+export function acknowledgedSavedHead() {
+  const live = liveAuthoring?.read();
+  return {
+    head: liveHeadReady() && liveSavedHead ? { ...liveSavedHead } : null,
+    materialization: live?.status?.materialization ?? "unavailable",
+    pending: Boolean(live?.hasUnsyncedChanges || composingRows.size || commandsPending),
+    refused: Boolean(editRefused || accountHold || live?.failure),
+  };
+}
+
+function liveHeadReady() {
+  if (!accountPanel.accountMode()) return true;
+  const live = liveAuthoring?.read();
+  return Boolean(live?.state === "synced" && !live.hasUnsyncedChanges &&
+    live.status?.materialization === "current" && liveSavedHead?.liveSequence === live.status.liveSequence &&
+    liveSavedHead.revision === live.status.documentRevision);
+}
+
+function observeLiveAuthoring(binding) {
+  if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
+  const live = binding.read();
+  if (live.document && (!liveReadReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
+    liveReadReady = true;
+    scriptDocument = live.document;
+    lastSplit = null;
+    clearPreparedPrompter("Save your script before exporting.");
+    void refreshProjection(scriptDocument, true, visualProjection);
+    scheduleRender(true);
+  }
+  const status = live.status;
+  if (status?.materialization === "current" && status.documentRevision !== liveSavedHead?.revision &&
+      status.documentRevision !== readingLiveHead) {
+    readingLiveHead = status.documentRevision;
+    void api(`/${binding.projectId}/document`).then((saved) => {
+      const current = binding.read().status;
+      if (binding !== liveAuthoring || current?.materialization !== "current" || saved.revision !== current.documentRevision) return;
+      documentRevision = saved.revision;
+      documentDigest = saved.digest;
+      liveSavedHead = { projectId: binding.projectId, revision: saved.revision, digest: saved.digest,
+        liveSequence: current.liveSequence, materialization: current.materialization, buildable: current.buildable };
+      setSaveStatus();
+    }).catch(() => undefined).finally(() => {
+      if (binding === liveAuthoring && readingLiveHead === status.documentRevision) readingLiveHead = undefined;
+    });
+  } else if (status?.materialization === "current" && status.documentRevision === liveSavedHead?.revision) {
+    liveSavedHead = { ...liveSavedHead, liveSequence: status.liveSequence, buildable: status.buildable };
+  }
+  updateUndo();
+  setSaveStatus();
+}
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
 const accountPanel = mountAccountPanel({
@@ -110,6 +194,7 @@ const accountPanel = mountAccountPanel({
 function updateAccountAccess(access) {
   const previous = accountRole;
   accountRole = access.role;
+  if (access.membershipVersion !== undefined) accountAccess = access;
   if (access.denied && !accountEnded) {
     accountEnded = true; accountHold = true; accountGeneration += 1;
     clearTimeout(saveTimer); clearTimeout(renderTimer);
@@ -126,6 +211,7 @@ function updateAccountAccess(access) {
     if (notice.hidden) { notice.hidden = false; notice.focus(); }
   }
   if (accountHold) {
+    closeLiveAuthoring();
     selectedDropDrag?.reset();
     narrationCleanup.forEach((cleanup) => cleanup()); narrationCleanup = [];
     rowsCleanup?.(); rowsCleanup = undefined;
@@ -163,13 +249,15 @@ async function accountFetch(path, options = {}) {
     throw new ApiError(403, { error: "action_not_allowed" });
   }
   const generation = accountGeneration;
-  const response = await fetch(path, { ...options, headers: { ...options.headers, ...accountPanel.headers(), "X-VERA-Write-Session": accountWriteSession } });
+  const signal = projectLifetime && !path.endsWith("/access") ?
+    AbortSignal.any([projectLifetime.signal, ...(options.signal ? [options.signal] : [])]) : options.signal;
+  const response = await fetch(path, { ...options, signal, headers: { ...options.headers, ...accountPanel.headers(), "X-VERA-Write-Session": accountWriteSession } });
+  if (accountPanel.accountMode() && generation !== accountGeneration) {
+    throw new ApiError(409, { error: "access_changed" });
+  }
   if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
     if (options.method && options.method !== "GET") updateAccountAccess({ role: accountRole, unavailable: true });
     void accountPanel.refresh();
-  }
-  if (options.method && options.method !== "GET" && generation !== accountGeneration) {
-    throw new ApiError(403, { error: "access_changed" });
   }
   return response;
 }
@@ -184,7 +272,7 @@ async function api(path, method = "GET", data) {
   if (data) headers["Content-Type"] = "application/json";
   const response = await accountFetch(`/authoring/projects${path}`, {
     method, headers, body: data && JSON.stringify(accountPanel.accountMode() &&
-      (method === "PUT" && path.endsWith("/document") || method === "POST" && path.endsWith("/extras-operations") ||
+      (method === "PUT" && path.endsWith("/document") || method === "POST" && /\/(?:extras-operations|restore)$/u.test(path) ||
        method === "PATCH" && /^\/[a-f0-9-]{36}$/iu.test(path))
       ? { ...data, writeSessionId: accountWriteSession } : data),
     signal: AbortSignal.timeout(12_000),
@@ -208,7 +296,7 @@ function prompterReady() {
     Number.isSafeInteger(documentRevision) && savedDigestPattern.test(documentDigest ?? "") &&
     !opening && !saving && !pendingName && !pendingCreate && !conflicted && !editRefused &&
     !documentSaving && !documentDirty && !pendingDocument && !pendingExtras && !commandsPending &&
-    !composingRows.size && !sortingTrial && projectTitle.value.trim() === project.title);
+    liveHeadReady() && !composingRows.size && !sortingTrial && projectTitle.value.trim() === project.title);
 }
 
 function currentPrompterPair() {
@@ -381,6 +469,17 @@ function readProjectId(text) {
 async function showScript(projectId) {
   selectedDropDrag?.reset();
   await connecting;
+  closeLiveAuthoring();
+  const lifetime = projectLifetime = new AbortController();
+  const generationForProject = ++accountGeneration;
+  if (activeProjectId !== projectId) {
+    accountEnded = false;
+    accountHold = false;
+    accountAccess = undefined;
+    accountRole = null;
+    element("account-notice").hidden = true;
+    element("account-access-ended").hidden = true;
+  }
   activeProjectId = projectId;
   await accountPanel.setProject(projectId);
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
@@ -395,7 +494,22 @@ async function showScript(projectId) {
   const [{ project: savedProject }, savedScript, { milliseconds }] = await Promise.all([
     api(`/${projectId}`), api(`/${projectId}/document`), api(`/${projectId}/visual-hold-default`),
   ]);
+  lifetime.signal.throwIfAborted();
   scriptDocument = savedScript.document;
+  if (accountPanel.accountMode()) {
+    const binding = await openLiveAuthoring({ ...accountAccess, projectId,
+      csrfToken: accountPanel.headers()["X-VERA-CSRF"] }, generationForProject, {
+      signal: lifetime.signal,
+      onAccessEnded(denied) {
+        updateAccountAccess({ role: denied ? null : accountRole, denied, changed: !denied });
+        void accountPanel.refresh();
+      },
+    });
+    lifetime.signal.throwIfAborted();
+    liveAuthoring = binding;
+    liveSavedHead = { projectId, revision: savedScript.revision, digest: savedScript.digest };
+    binding.subscribe(() => observeLiveAuthoring(binding));
+  }
   lastQuoteTarget = null;
   projectVisualHoldMs = milliseconds;
   flashVisualIds = new Set();
@@ -437,6 +551,7 @@ async function showScript(projectId) {
   history.replaceState(null, "", projectLink(projectId));
   home.hidden = true;
   authoring.hidden = false;
+  if (liveAuthoring) observeLiveAuthoring(liveAuthoring);
   setSaveStatus("Saved");
   if (accountPanel.accountMode()) updateAccountAccess({ role: accountRole });
   element("script-title").focus();
@@ -498,7 +613,7 @@ function renderEditor() {
   stashPanel?.update();
   const root = element("script-rows");
   const model = editorDocument();
-  if (sortingTrial?.preview || !canEditAccount()) {
+  if (sortingTrial?.preview || !canEditAccount() || accountPanel.accountMode() && !liveReadReady) {
     narrationCleanup.forEach((cleanup) => cleanup());
     narrationCleanup = [];
     rowsCleanup?.();
@@ -1045,7 +1160,7 @@ function scheduleRender(force = false) {
   if (renderTimer) return;
   renderTimer = setTimeout(() => {
     renderTimer = undefined;
-    if (!renderRequested || pendingExtras || editRefused || conflicted || commandsPending ||
+    if (!renderRequested || pendingExtras || editRefused || conflicted || accountHold || commandsPending ||
         sortingTrial?.pending || sortingTrial?.busy || composingRows.size) return;
     const root = element("script-rows");
     const selection = document.getSelection();
@@ -1075,6 +1190,7 @@ document.addEventListener("selectionchange", () => {
 
 function saveDocument() {
   if (documentSaveTask) return documentSaveTask;
+  if (accountPanel.accountMode()) return;
   if (!canEditAccount() || !project || pendingExtras || conflicted || (!documentDirty && !pendingDocument)) return;
   clearPreparedPrompter("Save your script before exporting.");
   if (!pendingDocument) {
@@ -1135,6 +1251,11 @@ async function updateQuoteDisplayDefaultAfterSave({ projectId, rowId, overlayId,
 }
 
 async function applyBrowserCommand(document, command, splitProof, expectedSequenceVersion) {
+  if (liveAuthoring && command.kind === "edit_narration_text") {
+    const result = liveAuthoring.editRow(document, document.rowEditRevision ?? 0, command, projectVisualHoldMs);
+    if (!result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
+    return result;
+  }
   const response = await accountFetch("/authoring/command", {
     method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify({ document, command, ...(splitProof ? { splitProof } : {}),
@@ -2514,6 +2635,16 @@ export async function acceptSortingTrial(outcome = "all") {
       const result = await sortingRequest(trial, trial.operations, "accept", outcome);
       if (!sortingBaselineCurrent(trial)) return false;
       if (!result.changed) { sortingTrial = null; return true; }
+      if (liveAuthoring) {
+        const previousProjection = visualProjection;
+        adoptCommandDocument(trial.baseline, result.document, true);
+        sortingTrial = null;
+        invalidateProjection(false);
+        updateUndo();
+        setSaveStatus();
+        void refreshProjection(scriptDocument, true, previousProjection);
+        return true;
+      }
       trial.acceptance = { body: { expectedRevision: trial.revision, clientMutationId: crypto.randomUUID(),
         document: result.document }, receipt: null };
     }
@@ -2830,7 +2961,8 @@ function startExtrasWrite(resolve, label, isUndo, sortingBasis) {
     return Promise.resolve(false);
   }
   const body = Object.freeze({ expectedRevision: documentRevision, clientMutationId: crypto.randomUUID(),
-    ...(isUndo ? { document: operation } : { operation }) });
+    ...(isUndo ? { document: operation } : { operation }),
+    ...(liveSavedHead && { liveHead: { digest: liveSavedHead.digest, liveSequence: liveSavedHead.liveSequence } }) });
   pendingExtras = { projectId: activeProjectId, prior, body, digest: documentDigest,
     label, isUndo, sortingBasis, receipt: null, uncertain: false };
   clearPreparedPrompter("Save your script before exporting.");
@@ -2865,6 +2997,10 @@ function retryExtrasWrite() {
         throw new Error("The saved Stash receipt could not be verified.");
       }
       pending.receipt = receipt;
+    }
+    if (liveAuthoring) {
+      pendingExtras = undefined;
+      return true;
     }
     const saved = await api(path);
     if (!sameBasis() || saved.document?.projectId !== projectId || saved.document.id !== prior.id ||
@@ -2942,13 +3078,14 @@ function queueCommand(command, label, options = {}) {
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
   if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
+  const generation = accountGeneration;
   const inputAt = performance.now();
   commandsPending += 1;
   clearPreparedPrompter("Save your script before exporting.");
   setSaveStatus();
   let commandError;
   commandQueue = commandQueue.then(async () => {
-    if (!canEditAccount() || conflicted || editRefused) return false;
+    if (generation !== accountGeneration || !canEditAccount() || conflicted || editRefused) return false;
     // Input arriving during a Tab split occupies its normal place in this
     // queue, but must be resolved against the accepted destination row.
     if (options.prepareSplitInput) {
@@ -3002,7 +3139,7 @@ function queueCommand(command, label, options = {}) {
       }
       typingGroup = null;
       lastSplit = null;
-      undoStack.push({ document: basis.document, label });
+      if (!liveAuthoring) undoStack.push({ document: basis.document, label });
       const previousProjection = visualProjection;
       scriptDocument = saved.document;
       documentRevision = saved.revision;
@@ -3031,12 +3168,11 @@ function queueCommand(command, label, options = {}) {
         throw new Error("The saved script changed or the trim did not change the footage.");
       }
       typingGroup = null;
-      undoStack.push({ document: basis.document, label });
+      if (!liveAuthoring) undoStack.push({ document: basis.document, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(basis.document, result.document, true);
       lastSplit = null;
       updateUndo();
-      documentDirty = true;
       // saveDocument uses the same expectedRevision, never a refreshed head.
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
@@ -3058,14 +3194,13 @@ function queueCommand(command, label, options = {}) {
       if (JSON.stringify(result.document) === JSON.stringify(prior)) {
         throw new Error(`${quote ? "Quote" : options.researchStill ? "Still" : "Footage"} insertion did not change the script.`);
       }
-      undoStack.push({ document: prior, label });
+      if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       researchPanel?.update();
       researchStillPanel?.update();
       lastSplit = null;
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       return true;
@@ -3083,13 +3218,12 @@ function queueCommand(command, label, options = {}) {
         throw new Error("The quote box edit did not change the script.");
       }
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       const undoEntry = { document: prior, label };
-      undoStack.push(undoEntry);
+      if (!liveAuthoring) undoStack.push(undoEntry);
       researchPanel?.update();
       lastSplit = null;
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       if (typeof resolved.edit?.displayText === "string") {
@@ -3109,9 +3243,9 @@ function queueCommand(command, label, options = {}) {
       if (JSON.stringify(result.document) === JSON.stringify(prior)) {
         throw new Error("This visual edit did not change the script.");
       }
-      undoStack.push({ document: prior, label });
+      if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       lastSplit = null;
       ++projectionGeneration;
       clearTimeout(projectionTimer);
@@ -3119,7 +3253,6 @@ function queueCommand(command, label, options = {}) {
       flashVisualIds = visualProjection ? changedCueIds(previousProjection, visualProjection) : new Set();
       if (!visualProjection) invalidateProjection();
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       scheduleRender(true);
       return true;
@@ -3133,21 +3266,21 @@ function queueCommand(command, label, options = {}) {
     })() : undefined;
     if (options.paste) {
       typingGroup = null;
-      const result = await applyPlainPaste(scriptDocument, resolved);
-      if (result.document === scriptDocument) {
+      const prior = scriptDocument;
+      const result = await applyPlainPaste(prior, resolved);
+      if (result.document === prior && prior === scriptDocument) {
         options.onSplitApplied?.(scriptDocument, structuralFocus);
         scheduleRender(true);
         return true;
       }
-      undoStack.push({ document: scriptDocument, label });
+      if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
       const previousProjection = visualProjection;
-      scriptDocument = result.document;
+      adoptCommandDocument(prior, result.document, true);
       invalidateProjection(false);
       lastSplit = null;
       structuralFocus = result.focusAfter;
       options.onSplitApplied?.(scriptDocument, structuralFocus);
       updateUndo();
-      documentDirty = true;
       void saveDocument();
       void refreshProjection(scriptDocument, true, previousProjection);
       return true;
@@ -3184,14 +3317,14 @@ function queueCommand(command, label, options = {}) {
     const merge = !!(editKind && last && last.kind === editKind && adjacent &&
       last.rowId === resolved.rowId && last.session === options.typingSession &&
       last.boundary === options.typingBoundary && inputAt >= last.at && inputAt - last.at <= 1000);
-    if (!merge) undoStack.push({ document: scriptDocument, label });
+    if (!liveAuthoring && !merge) if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
     typingGroup = editKind ? {
       kind: editKind, rowId: resolved.rowId, startOffset: resolved.startOffset,
       endOffset: resolved.startOffset + resolved.insertedText.length,
       session: options.typingSession, boundary: options.typingBoundary, at: inputAt,
     } : null;
     const previousProjection = visualProjection;
-    scriptDocument = result.document;
+    adoptCommandDocument(prior, result.document, !plainTyping);
     invalidateProjection(false);
     visualFeedback = Array.isArray(result.evidence?.dropped) && result.evidence.dropped.length
       ? result.evidence.dropped.map((item) => item.message).join(" ") : "";
@@ -3206,7 +3339,6 @@ function queueCommand(command, label, options = {}) {
     options.onSplitApplied?.(scriptDocument, structuralFocus);
     if (options.cardFocus) cardFocus = options.cardFocus;
     updateUndo();
-    documentDirty = true;
     void saveDocument();
     // Clearing narration can change the row's controls while its editor still has focus.
     const clearedNarration = resolved.kind === "edit_narration_text" && resolved.insertedText === "" &&
@@ -3239,6 +3371,14 @@ function queueCommand(command, label, options = {}) {
 
 function updateUndo() {
   const button = element("undo");
+  if (liveAuthoring) {
+    button.disabled = !liveAuthoring.read().canUndo || !canEditAccount();
+    button.textContent = "↶ Undo";
+    button.setAttribute("aria-label", "Undo");
+    button.title = "Undo your last edit";
+    element("undo-history").replaceChildren();
+    return;
+  }
   button.disabled = Boolean(pendingExtras) || undoStack.length === 0;
   button.textContent = undoStack.length ? `↶ Undo ${undoStack[undoStack.length - 1].label}` : "↶ Undo";
   button.setAttribute("aria-label", undoStack.length ? `Undo ${undoStack[undoStack.length - 1].label}` : "Undo");
@@ -3259,6 +3399,7 @@ function updateUndo() {
 function undo() {
   if (!canEditAccount()) return;
   if (pendingExtras || sortingTrial || prompterDialog.open || composingRows.size) return;
+  if (liveAuthoring) { liveAuthoring.undo(); return; }
   const entry = undoStack.at(-1);
   if (entry?.durable) {
     if (entry.durable.revision !== documentRevision || entry.durable.digest !== documentDigest) {
@@ -3343,6 +3484,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && activeAttach) {
     event.preventDefault();
     cancelAttach();
+    return;
+  }
+  if (liveAuthoring && canEditAccount() && !composingRows.size && !event.isComposing &&
+      (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "z") {
+    event.preventDefault();
+    liveAuthoring.redo();
     return;
   }
   if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
@@ -3478,6 +3625,12 @@ function setSaveStatus(message = "Saved") {
     else if (project && !projectTitle.value.trim()) message = "Project name is required. Your change is unsaved.";
     else if (pendingDocument || documentDirty || pendingName || composingRows.size ||
         (project && projectTitle.value.trim() !== project.title)) message = "Unsaved changes";
+    else if (liveAuthoring) {
+      const live = liveAuthoring.read();
+      message = live.status?.materialization === "unstorable" ? "Live changes cannot be saved yet" :
+        live.state === "synced" ? liveHeadReady() ? "Saved" : "Saving…" : live.state;
+      if (live.state === "sync failed" || live.state === "offline") action = "retry";
+    }
     else if (visualFeedback) message = `Saved · ${visualFeedback}`;
   }
   saveStatus.textContent = message;
@@ -3562,12 +3715,14 @@ retrySave.addEventListener("click", () => {
   if (pendingExtras) void retryExtrasWrite();
   else if (documentSaveFailure) void saveDocument();
   else if (nameSaveFailure) void saveName();
+  else liveAuthoring?.retry();
 });
 
 function hasPendingDraft() {
   return Boolean(sortingTrial?.operations.length || sortingTrial?.pending || sortingTrial?.busy ||
     sortingTrial?.acceptance || pendingExtras || pendingCreate || pendingName || pendingDocument || documentDirty ||
     documentSaving || commandsPending || editRefused || accountHold || composingRows.size ||
+    liveAuthoring?.read().hasUnsyncedChanges ||
     project && projectTitle.value.trim() !== project.title);
 }
 function protectDraft(event) {

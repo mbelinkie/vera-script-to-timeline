@@ -119,7 +119,7 @@ async function openPage(browser: Browser, h: Fixture, who: string): Promise<Page
 }
 
 async function startClient(page: Page, projectId: string) {
-  const html = await page.goto(`/?project=${projectId}`);
+  const html = await page.goto("/");
   // A real authoring page applies its normal CSP to the module and socket.
   expect(html?.headers()["content-security-policy"]).toContain("connect-src 'self'");
   // Keep the native import in Chromium instead of Vitest's SSR transform.

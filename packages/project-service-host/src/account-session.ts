@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
@@ -152,6 +153,18 @@ export function createAccountAuthoringHandler(
       collaborationBundle ??= build({
         entryPoints: [fileURLToPath(new URL("./collaboration-browser.ts", import.meta.url))],
         bundle: true, platform: "browser", format: "esm", write: false, logLevel: "silent",
+        alias: { "node:crypto": fileURLToPath(new URL("./collaboration-browser-crypto.ts", import.meta.url)) },
+        plugins: [{
+          name: "authoring-structure-validator",
+          setup(builder) {
+            builder.onResolve({ filter: new RegExp("authoring-v2-structure\\.js$") }, () =>
+              ({ path: "script-document-v2", namespace: "authoring-schema" }));
+            builder.onLoad({ filter: new RegExp("."), namespace: "authoring-schema" }, () => ({
+              contents: browserStructureValidator(),
+              resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+            }));
+          },
+        }],
       }).then((result) => result.outputFiles[0]!.text).catch((error: unknown) => {
         collaborationBundle = undefined;
         throw error;
@@ -193,11 +206,15 @@ export function createAccountAuthoringHandler(
       if (request.method !== "GET" && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
-        const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
+        const body = await request.clone().json().catch(() => null) as {
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown;
+        } | null;
         const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
         await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
+        if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname) &&
+            !body?.liveHead) return reply(409, { error: "live_head_required" });
       }
       let cached = handlers.get(session.sessionId);
       if (!cached || cached.authorization !== session.authorization) {

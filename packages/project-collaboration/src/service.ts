@@ -12,9 +12,11 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
+  ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
   type ProjectDocumentService,
+  type SavedHeadBasis,
 } from "@vera/project-documents";
 import * as Y from "yjs";
 
@@ -37,6 +39,7 @@ export interface LiveStatus {
   /** Newest saved script revision. This is the only thing a build may freeze. */
   documentRevision: number;
   ideasRevision: number;
+  restoreRevision?: number;
   materialization: Materialization;
   /** True only when the saved revision holds the live text and passes script validation. */
   buildable: boolean;
@@ -90,6 +93,7 @@ interface Room {
   documentRevision: number;
   ideasRevision: number;
   materializedSequence: number;
+  restoreRevision: number | undefined;
   materialization: Materialization;
   diagnostics: LiveDiagnostic[];
   lastActor: string;
@@ -101,6 +105,7 @@ interface HeadRow {
   document_revision: string;
   ideas_revision: string;
   materialized_sequence: string;
+  restore_revision: string | null;
   materialization: Materialization;
   diagnostics_json: string;
   last_actor_id: string;
@@ -220,6 +225,7 @@ export class ProjectCollaborationService {
       stateVector: base64(Y.encodeStateVector(room.doc)),
       documentRevision: room.documentRevision,
       ideasRevision: room.ideasRevision,
+      ...(room.restoreRevision !== undefined && { restoreRevision: room.restoreRevision }),
       materialization: room.materialization,
       buildable: room.materialization === "current" && room.diagnostics.length === 0,
       diagnostics: room.diagnostics,
@@ -267,8 +273,10 @@ export class ProjectCollaborationService {
   private async load(db: SqlClient, projectId: string, create: boolean): Promise<{ room: Room; created: boolean } | null> {
     const stored = await db.query<HeadRow>(
       "SELECT live_sequence::text,state_base64,document_revision::text,ideas_revision::text," +
-        "materialized_sequence::text,materialization,diagnostics_json,last_actor_id" +
-        " FROM stt_live_heads WHERE project_id=$1 FOR UPDATE",
+        "materialized_sequence::text,materialization,diagnostics_json,last_actor_id," +
+        " (SELECT max(new_revision)::text FROM stt_document_restores" +
+        " WHERE project_id=h.project_id AND new_revision<=h.document_revision) AS restore_revision" +
+        " FROM stt_live_heads h WHERE project_id=$1 FOR UPDATE",
       [projectId],
     );
     const row = stored.rows[0];
@@ -286,6 +294,7 @@ export class ProjectCollaborationService {
         documentRevision: Number(row.document_revision),
         ideasRevision: Number(row.ideas_revision),
         materializedSequence: Number(row.materialized_sequence),
+        restoreRevision: row.restore_revision === null ? undefined : Number(row.restore_revision),
         materialization: row.materialization,
         diagnostics: JSON.parse(row.diagnostics_json) as LiveDiagnostic[],
         lastActor: row.last_actor_id,
@@ -302,7 +311,7 @@ export class ProjectCollaborationService {
     const room: Room = {
       doc, liveSequence: 0,
       documentRevision: basis.documentRevision, ideasRevision: basis.ideasRevision,
-      materializedSequence: 1, materialization: "current",
+      materializedSequence: 1, materialization: "current", restoreRevision: undefined,
       diagnostics: diagnosticsFor(basis.document), lastActor: basis.documentUpdatedBy,
     };
     await this.log(db, projectId, room, basis.documentUpdatedBy, "seed", Y.encodeStateAsUpdate(doc), [doc.clientID]);
@@ -346,6 +355,15 @@ export class ProjectCollaborationService {
     if (!saved) {
       if (room.materialization === "current") room.materializedSequence = room.liveSequence;
       return;
+    }
+    if (basis.documentRevision !== room.documentRevision) {
+      const restored = await db.query<{ revision: string | null }>(
+        "SELECT max(new_revision)::text AS revision FROM stt_document_restores" +
+          " WHERE project_id=$1 AND new_revision>$2 AND new_revision<=$3",
+        [projectId, room.documentRevision, basis.documentRevision],
+      );
+      const revision = restored.rows[0]?.revision;
+      if (revision != null) room.restoreRevision = Number(revision);
     }
     room.documentRevision = basis.documentRevision;
     room.ideasRevision = basis.ideasRevision;
@@ -560,6 +578,26 @@ export class ProjectCollaborationService {
       }, writeSessionId);
       return this.finish(projectId, result.room, updates, result.changed, source, update);
     }));
+  }
+
+  /**
+   * Call inside the transaction that consumes the saved head, before taking
+   * the document lock. Live writes take these same locks in the same order.
+   */
+  async assertSavedHead(db: SqlClient, basis: SavedHeadBasis): Promise<void> {
+    const projectId = requireUuid(basis.projectId);
+    const loaded = await this.load(db, projectId, false);
+    if (!loaded) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
+    const room = loaded.room;
+    if (room.materialization !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { liveHead: room.materialization });
+    }
+    const saved = await this.documents.readLiveBasis(db, projectId);
+    if (saved.documentRevision !== basis.revision || saved.documentDigest !== basis.digest ||
+        room.documentRevision !== basis.revision || room.liveSequence !== basis.liveSequence ||
+        room.materializedSequence !== basis.liveSequence) {
+      throw new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" });
+    }
   }
 
   /**

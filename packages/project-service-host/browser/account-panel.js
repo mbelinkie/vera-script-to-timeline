@@ -4,7 +4,7 @@ const roleName = (role) => role[0].toUpperCase() + role.slice(1);
 
 /** No identity credential is stored here. Capabilities are display hints only. */
 export function mountAccountPanel({ root, request, onAccess, onSessionEnded, beforeSignOut }) {
-  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, refreshPending = false;
+  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, refreshPending;
   root.className = "account-panel";
   const status = node("span", "", { role: "status" });
   const member = node("span", "");
@@ -125,9 +125,11 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
   };
   async function refresh() {
     if (mode !== "account" || !projectId || refreshPending) return;
-    refreshPending = true;
+    const target = projectId;
+    const pending = refreshPending = {};
     try {
-      const access = await request(`/${projectId}/access`);
+      const access = await request(`/${target}/access`);
+      if (refreshPending !== pending) return;
       // Never let a changed login adopt the previous actor's pending edits.
       if (access.actorId !== actorId) { onSessionEnded(); return; }
       role = access.role;
@@ -136,19 +138,24 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       if (manage.hidden && dialog.open) dialog.close();
       const changed = membershipVersion !== undefined && membershipVersion !== access.membershipVersion;
       membershipVersion = access.membershipVersion;
-      onAccess({ role, actorId, changed });
+      onAccess({ role, actorId, membershipVersion, changed });
     } catch (error) {
+      if (refreshPending !== pending || membershipVersion !== undefined && error.status === undefined) return;
       manage.hidden = true;
       if (dialog.open) dialog.close();
       roster.replaceChildren();
       onAccess({ role: null, denied: error.status === 401 || error.status === 403,
         unavailable: error.status !== 401 && error.status !== 403 });
-    } finally { refreshPending = false; }
+    } finally { if (refreshPending === pending) refreshPending = undefined; }
   }
   const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 1000);
   timer.unref?.();
   window.addEventListener("focus", () => { void refresh(); });
-  return { connect, refresh, setProject: async (id) => { projectId = id; await refresh(); },
+  return { connect, refresh, setProject: async (id) => {
+      if (projectId !== id) { membershipVersion = undefined; refreshPending = undefined; }
+      projectId = id;
+      await refresh();
+    },
     headers: () => mode === "account" ? { "X-VERA-CSRF": csrfToken } : {},
     accountMode: () => mode === "account" };
 }

@@ -1,14 +1,5 @@
-import {
-  Ajv2020,
-  type ErrorObject,
-} from "ajv/dist/2020.js";
-import * as formatsModule from "ajv-formats";
-import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with {
-  type: "json",
-};
-import projectSettingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with {
-  type: "json",
-};
+import type { ErrorObject } from "ajv/dist/2020.js";
+import { validateStructure } from "./authoring-v2-structure.js";
 import type {
   ContentSlot,
   NarratedVisualPayloadV2,
@@ -37,11 +28,6 @@ import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
-
-const ajv = new Ajv2020({ allErrors: true, strict: true });
-formatsModule.default.default(ajv);
-ajv.addSchema(projectSettingsSchema);
-const validateStructure = ajv.compile<ScriptDocumentV2>(scriptDocumentSchema);
 
 /** Validate v2 serialization and authored semantics without repair or inference. */
 export function validateScriptDocumentV2(

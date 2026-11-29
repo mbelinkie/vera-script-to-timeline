@@ -14,7 +14,7 @@ import {
   requireUuid,
 } from "./model.js";
 import type { ProjectCommentService } from "./comments.js";
-import type { ProjectDocumentService } from "./service.js";
+import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
@@ -126,6 +126,20 @@ export interface ProjectApiDependencies {
   secondaryTiming?: SecondaryTimingReadService;
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
   subtitleCopies?: SubtitleCopyService;
+  savedHeadGuard?: SavedHeadGuard;
+}
+
+function savedHeadCheck(
+  guard: SavedHeadGuard | undefined, projectId: string, revision: number, value: unknown,
+) {
+  if (value === undefined) return undefined;
+  if (!guard) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
+  const { digest, liveSequence } = fields(value, ["digest", "liveSequence"], ["digest", "liveSequence"]);
+  if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(digest)) {
+    throw new ProjectDocumentInputError("Invalid saved head digest.");
+  }
+  const basis = { projectId, revision, digest, liveSequence: requireRevision(liveSequence) };
+  return (db: Parameters<SavedHeadGuard>[0]) => guard(db, basis);
 }
 
 /** Unmounted Request -> Response handler. Hosting and identity implementation are outside #380. */
@@ -352,13 +366,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           }
           if (operation === "restore") {
             const data = fields(await jsonBody(request),
-              ["expectedRevision", "clientMutationId", "writeSessionId"],
+              ["expectedRevision", "clientMutationId", "writeSessionId", "liveHead"],
               ["expectedRevision", "clientMutationId"]);
             return response(200, await deps.documents.restoreCheckpoint(id, principal, checkpointId, {
               expectedRevision: data.expectedRevision as number,
               clientMutationId: data.clientMutationId as string,
               ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-            }));
+            }, savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
           }
         }
         return response(404, { error: "not_found" });
@@ -437,14 +451,14 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
         const data = fields(await jsonBody(request),
-          ["expectedRevision", "clientMutationId", "operation", "writeSessionId"],
+          ["expectedRevision", "clientMutationId", "operation", "writeSessionId", "liveHead"],
           ["expectedRevision", "clientMutationId", "operation"]);
         return response(200, await deps.documents.applyExtrasOperation(extras[1]!, principal, {
           expectedRevision: data.expectedRevision as number,
           clientMutationId: data.clientMutationId as string,
           operation: data.operation,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-        }));
+        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
       }
       const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
@@ -468,14 +482,14 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
       }
       if (request.method === "PUT" && resource === "document") {
         const body = fields(await jsonBody(request),
-          ["expectedRevision", "clientMutationId", "document", "writeSessionId"],
+          ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead"],
           ["expectedRevision", "clientMutationId", "document"]);
         return response(200, await deps.documents.putDocument(id, principal, {
           expectedRevision: body.expectedRevision as number,
           clientMutationId: body.clientMutationId as string,
           document: body.document as ScriptDocumentV2,
           ...(Object.hasOwn(body, "writeSessionId") ? { writeSessionId: body.writeSessionId as string } : {}),
-        }));
+        }, savedHeadCheck(deps.savedHeadGuard, id, body.expectedRevision as number, body.liveHead)));
       }
       if (request.method === "PUT" && resource === "settings") {
         const body = fields(await jsonBody(request),

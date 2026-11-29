@@ -160,6 +160,9 @@ export class CollaborationClient {
     } else if (message.type === "awareness") {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, REMOTE);
     } else if (message.type === "status") {
+      if ((message.body.status.restoreRevision ?? -1) > (this.status?.restoreRevision ?? -1)) {
+        this.undoManager.clear();
+      }
       this.status = message.body.status;
       this.actorId = message.body.actorId;
       this.canEdit = message.body.canEdit;
