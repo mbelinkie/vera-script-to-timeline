@@ -5728,7 +5728,12 @@ describe("browser authoring over the local project service", () => {
           source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: `sha256:${createHash("sha256").update("generated music").digest("hex")}` },
           settings: { gainDb: -12, fadeOutMs: 500 },
           timing: { sourceInFrame: 12, timelineIn: pin(first, 1, "before"), timelineOut: pin(last, 0, "after") } };
-        seeded.document.rowAudioSpans = [original];
+        const effectId = randomUUID();
+        seeded.document.rowAudioSpans = [original, {
+          id: effectId, role: "effects", startRowId: first.id, endRowId: first.id,
+          source: original.source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 2, sourceOutFrame: 8, timelineIn: pin(first, 0, "before") },
+        }];
         await saveDocumentFixture(page, projectId, seeded.document);
         await page.goto(`${origin}/?project=${projectId}`);
         const start = page.locator(`[data-music-cue="${cueId}"][data-music-endpoint="timelineIn"]`);
@@ -5738,6 +5743,7 @@ describe("browser authoring over the local project service", () => {
         const cue = async () => (await load()).document.rowAudioSpans![0];
         await expect.poll(() => start.getAttribute("data-music-token")).toBe(first.tokens[1]!.id);
         await expect.poll(() => end.getAttribute("data-music-token")).toBe(last.tokens[0]!.id);
+        expect(await page.locator(`[data-music-cue="${effectId}"]`).count()).toBe(0);
         expect(await editorText(editor)).toBe(first.text);
         await end.focus();
         expect(await end.getAttribute("aria-label")).toContain("ends at after “five”");
