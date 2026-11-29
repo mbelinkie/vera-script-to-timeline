@@ -40,8 +40,8 @@ export function readAudioSelection(value: unknown, projectId: string, itemId: st
 export function readMusicSelection(value: unknown, projectId: string, itemId: string): MusicSelection | null {
   const audio = readAudioSelection(value, projectId, itemId);
   if (!audio || audio.role !== "music") return null;
-  const { role: _role, ...selection } = audio;
-  return selection;
+  const { researchProjectId, sourceId, itemId: selectionId, itemVersion, title, startMs, endMs } = audio;
+  return { researchProjectId, sourceId, itemId: selectionId, itemVersion, title, startMs, endMs };
 }
 
 /** The generic reader checks the complete #83 manifest; Music retains its shipped projection. */

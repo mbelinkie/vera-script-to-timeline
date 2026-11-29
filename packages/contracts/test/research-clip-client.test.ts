@@ -520,7 +520,7 @@ describe("verified Research #83 Audio selections", () => {
       if (path.endsWith("/items")) return Response.json(options.entries ?? [options.entry ?? item]);
       if (path.includes("/items/")) {
         const listed = options.entries?.find((entry) => typeof entry === "object" && entry !== null &&
-          "id" in entry && path.endsWith("/" + entry.id));
+          "id" in entry && typeof entry.id === "string" && path.endsWith("/" + entry.id));
         return Response.json(played && options.afterPlayback ? options.afterPlayback : options.entry ?? listed ?? item);
       }
       if (path.includes("/sources/")) return Response.json(options.sourceRecord ?? source);
