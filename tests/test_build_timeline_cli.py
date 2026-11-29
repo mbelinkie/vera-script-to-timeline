@@ -264,9 +264,10 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
 ) -> None:
     options = _inputs(tmp_path / "inputs", "narrated-image-still-holds")
     wav = _add_music(options)
-    assert options.inputs is not None
-    deps_path = options.inputs / "compiler-dependencies.json"
-    paths_path = options.inputs / "media-paths.json"
+    inputs = options.inputs
+    assert inputs is not None
+    deps_path = inputs / "compiler-dependencies.json"
+    paths_path = inputs / "media-paths.json"
     doc = json.loads(options.script.read_bytes())
     deps = json.loads(deps_path.read_bytes())
     paths = json.loads(paths_path.read_bytes())
@@ -324,7 +325,7 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     def prepare() -> Path:
         return prepare_project(
             options.script,
-            options.inputs,
+            inputs,
             tmp_path,
             acquire=lambda _: pytest.fail("unexpected acquisition"),
             narration=lambda *_: None,
