@@ -140,6 +140,115 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
   }
 }, 120_000);
 
+it.each([false, true])("#825 settles an uncertain Stash retry (original committed: %s)", async (committed) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    // Begin with two already-storable narration rows. The compiler fixture's
+    // external footage and a live Add row are not part of this retry scenario.
+    const seed = structuredClone(h.document);
+    const first = seed.activeDraft.blocks[0];
+    if (first?.type !== "narration") throw new Error("Expected a narration row");
+    const base = first.primaryVisualSequence?.slots[0];
+    if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
+    base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
+    const second = structuredClone(first);
+    second.id = randomUUID();
+    second.orderKey = "a1";
+    second.tokens = second.tokens.map((token) => ({ ...token, id: randomUUID() }));
+    const sequence = second.primaryVisualSequence;
+    if (!sequence) throw new Error("Expected the fixture's visual sequence");
+    sequence.id = randomUUID();
+    sequence.slots = sequence.slots.map((slot) => ({ ...slot, id: randomUUID() }));
+    seed.activeDraft.blocks.push(second);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+    });
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const rows = (page: Page) => page.locator("[data-narration-editor]");
+    for (const page of [owner, editor]) {
+      await expect.poll(() => rows(page).count()).toBe(2);
+      await expect.poll(() => page.locator("#open-prompter").isEnabled(), { timeout: 15_000 }).toBe(true);
+    }
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const id = before.document.activeDraft.blocks.find((block) => block.type === "narration")!.id;
+    const target = editor.locator(`#script-rows [data-row-id="${id}"]`);
+    const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
+    const bodies: Array<string | null> = [];
+    type Receipt = { projectId: string; clientMutationId: string; revision: number; digest: string; duplicateDelivery: boolean };
+    let original: Receipt | undefined;
+    await editor.route(`**${path}`, async (route) => {
+      const request = route.request();
+      bodies.push(request.postData());
+      if (bodies.length === 1) {
+        if (committed) {
+          // Deliver through the disposable account fixture, then lose the response.
+          const result = await h.request(path, "editor", { method: "POST", body: request.postData(),
+            headers: { "content-type": "application/json",
+              "x-vera-write-session": request.headers()["x-vera-write-session"]! } });
+          expect(result.status).toBe(200);
+          original = await result.json() as Receipt;
+        }
+        await route.abort();
+      } else if (bodies.length === 2) {
+        // An untyped conflict does not establish whether the original committed.
+        await route.fulfill({ status: 409, json: { error: "version_conflict" } });
+      } else await route.continue();
+    });
+    const locked = () => editor.locator("#script-rows").evaluate((el) => (el as HTMLElement).inert);
+    const status = editor.locator("#save-status");
+    const retry = editor.locator("#retry-save");
+    await target.hover();
+    await target.locator("[data-row-action-trigger]").click();
+    await target.getByRole("menuitem", { name: "Stash row" }).click();
+    await expect.poll(() => status.innerText()).toContain("delivery is unconfirmed");
+    expect(await locked()).toBe(true);
+    await retry.click();
+    await expect.poll(() => bodies.length).toBe(2);
+    await expect.poll(() => status.innerText()).toContain("delivery is unconfirmed");
+    expect(await locked()).toBe(true);
+
+    // Advance the real saved head while the editor retains the original request.
+    if (committed) await expect.poll(() => rows(owner).count()).toBe(1);
+    await rows(owner).last().fill("Independent row changed while Stash was uncertain.");
+    await rows(owner).last().blur();
+    await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => owner.locator("#open-prompter").isEnabled(), { timeout: 15_000 }).toBe(true);
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks.some((block) => block.type === "narration" &&
+        block.text === "Independent row changed while Stash was uncertain.")).toBe(true);
+    const advanced = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(advanced.revision).toBeGreaterThan(before.revision);
+    const reply = editor.waitForResponse((response) => response.url().endsWith(path) && response.request().method() === "POST");
+    await retry.click();
+    const response = await reply;
+    expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
+    if (committed) {
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toEqual({ ...original, duplicateDelivery: true });
+      expect(advanced.document.stash?.flatMap((entry) => entry.rows).filter((row) => row.id === id)).toHaveLength(1);
+    } else {
+      expect(response.status()).toBe(409);
+      expect(await response.json()).toMatchObject({ error: "version_conflict", liveHead: "conflict" });
+      await expect.poll(() => status.innerText()).toContain("script changed before that Stash edit");
+      expect(advanced.document.stash).toEqual(before.document.stash);
+    }
+    await expect.poll(locked).toBe(false);
+    expect(await retry.isHidden()).toBe(true);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(advanced);
+    await expect.poll(() => target.count()).toBe(committed ? 0 : 1);
+    // The released lane must allow another ordinary edit.
+    await rows(editor).last().fill("Edited after the retry settled.");
+    await rows(editor).last().blur();
+    await expect.poll(() => rows(owner).last().innerText()).toContain("Edited after the retry settled.");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
+
 it("observes acknowledged saved heads without forcing materialization while typing", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
