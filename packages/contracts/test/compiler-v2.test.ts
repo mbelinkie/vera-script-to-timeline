@@ -3773,13 +3773,32 @@ describe("#799 measured Speech placement", () => {
     binding.durationSamples = 96000;
     const built = compile(result.document);
     expect(built.report.status).toBe("ready");
-    expect(built.manifest.events.filter(event => event.kind === "row_audio")).toHaveLength(1);
-    expect(built.manifest.events.filter(event => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
+    const audio = built.manifest.events.filter(event => event.kind === "row_audio");
+    expect(audio).toHaveLength(1);
+    expect(audio[0]).toMatchObject({ trackId: "dialogue-a8", trackRole: "dialogue",
+      sourceRange: { startFrame: 0, endFrame: 48 }, recordRange: { startFrame: 48, endFrame: 96 },
+      music: { requestedEndFrame: 126, audioHash: logged.contentHash } });
+    // The two-second clip ends 30 frames before the selected word span.
+    // Preserve the existing Speech warning rather than mistaking it for picture use.
+    const warnings = built.manifest.events.filter(event => event.kind === "script_marker" &&
+      event.marker?.supportingItemId === command.cueId);
+    const message = "Speech selection synthetic.wav ends early at timeline frame 96; 30 frames are uncovered. Choose a longer source or shorten the word range if needed.";
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ trackRole: "marker", recordRange: { startFrame: 96, endFrame: 97 },
+      marker: { supportingItemId: command.cueId, text: message }, sourceRange: null });
+    expect(built.report.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: "MUSIC_SOURCE_SHORTER", message,
+    })]));
+    expect(built.manifest.events.filter(event => event.kind !== "row_audio" && event.eventId !== warnings[0]!.eventId)).toEqual(baseline.manifest.events);
     const second = { ...command, cueId: id(8110), expectedRevision: 1 };
     const collision = applyRowEditV2(result.document, 1, second, undefined, source);
     expect(collision.ok).toBe(true);
     bind(second.cueId);
-    expect(compile(collision.document).report.status).toBe("blocked");
+    const blocked = compile(collision.document);
+    expect(blocked.report.status).toBe("blocked");
+    expect(blocked.report.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: "MUSIC_SPAN_INVALID", message: expect.stringMatching(/Dialogue cue .* overlaps Dialogue cue .* on track dialogue-a8/),
+    })]));
   });
 
   it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
