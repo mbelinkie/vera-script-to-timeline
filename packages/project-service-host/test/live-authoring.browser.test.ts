@@ -197,6 +197,47 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
   }
 }, 60_000);
 
+it("#827 undoes Stash before preceding narration and preserves a peer's accepted edit", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const rows = (page: Page) => page.locator("[data-narration-editor]");
+    const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
+      { timeout: 15_000 }).toBe(true);
+    await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
+    await expect.poll(() => rows(owner).count()).toBe(2);
+    await rows(owner).last().fill("Row to stash.");
+    await rows(owner).last().blur();
+    await saved(owner);
+    await expect.poll(() => rows(editor).last().innerText()).toBe("Row to stash.");
+    const original = await firstNarration(editor).innerText();
+    await setOffsets(editor, original.length, original.length, " Editor.");
+    await firstNarration(editor).blur();
+    await saved(editor);
+    const target = editor.locator("#script-rows [data-row-id]").filter({ hasText: "Row to stash." });
+    await target.hover();
+    await target.locator("[data-row-action-trigger]").click();
+    await target.getByRole("menuitem", { name: "Stash row" }).click();
+    await expect.poll(() => rows(owner).count()).toBe(1);
+    await setOffsets(owner, 0, 0, "Peer. ");
+    await firstNarration(owner).blur();
+    await expect.poll(() => firstNarration(editor).innerText()).toBe("Peer. " + original + " Editor.");
+    await saved(editor);
+
+    await editor.locator("#undo").click();
+    await expect.poll(async () => ({
+      first: await firstNarration(owner).innerText(), count: await rows(owner).count(),
+    })).toEqual({ first: "Peer. " + original + " Editor.", count: 2 });
+    await expect.poll(() => rows(owner).last().innerText()).toBe("Row to stash.");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
 it("merges offline and disjoint editor changes and refuses a stale structural command", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
