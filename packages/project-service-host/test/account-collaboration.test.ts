@@ -292,9 +292,10 @@ it("captures comment evidence only from the acknowledged, current browser docume
         return { capture, wrongBasis, closed };
       } finally { lifetime.abort(); }
     })()`);
+    const characterDigest: unknown = expect.stringMatching(/^[0-9a-f]{64}$/u);
     expect(result).toMatchObject({ wrongBasis: null, closed: null, capture: {
       projectId: h.projectId, documentRevision: 0, liveSequence: 1,
-      liveText: { quote: "hello", characterDigest: expect.stringMatching(/^[0-9a-f]{64}$/u) },
+      liveText: { quote: "hello", characterDigest },
     } });
   } finally { await browser?.close(); await h.stop(); }
 }, 45_000);
