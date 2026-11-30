@@ -66,6 +66,24 @@ describe("bounded sequential S03 comments", () => {
     expect(document).toEqual(createCommentStateV2(document).document);
   });
 
+  it("round-trips live selection evidence without using a saved snapshot to infer CRDT identity", () => {
+    const { document, first, anchors } = fixture();
+    const anchor = anchors[0]!;
+    const anchorCapture = { projectId: document.projectId, documentRevision: 1, liveSequence: 2, anchor,
+      liveText: { startRelative: "AA==", endRelative: "AQ==", quote: "blue world", characterDigest: "a".repeat(64) } };
+    const initial = createCommentStateV2(document);
+    let state = apply(initial, { ...create(anchor, 0), anchorCapture });
+    const moved = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(moved.ok).toBe(true);
+    state = apply(state, { id: "stash", actorId, kind: "replace_document", document: moved.document });
+    expect(state.threads[0]?.attachment.anchorCapture).toEqual(anchorCapture);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+    const invalid = applyCommentOperationV2(initial, 0, {
+      ...create(anchor, 0), anchorCapture: { ...anchorCapture, projectId: id(501) },
+    });
+    expect(invalid).toMatchObject({ ok: false, state: initial });
+  });
+
   it("keeps stable range/card/block IDs through text edits and a real whole-row move, but stales a broken gap", () => {
     const { document, first, second, anchors } = fixture();
     let state = createCommentStateV2(document);

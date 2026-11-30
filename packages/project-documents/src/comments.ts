@@ -4,6 +4,7 @@ import {
   createCommentStateV2,
   deserializeCommentStateV2,
   serializeCommentStateV2,
+  type CommentAnchorCaptureV2,
   type CommentStateV2,
   type CommentThreadV2,
 } from "@vera/contracts/authoring-v2";
@@ -22,6 +23,7 @@ import {
   fingerprint,
   ProjectDocumentError,
   ProjectDocumentInputError,
+  requireHistoryLimit,
   requireRevision,
   requireUuid,
   sha256,
@@ -51,6 +53,20 @@ interface EventRow {
   operation_json: string;
 }
 
+/** Acquired under the transaction's live-head lock, before its saved document lock. */
+export interface CommentLiveHead {
+  documentRevision: number;
+  liveSequence: number;
+  materialized: boolean;
+  matches(capture: CommentAnchorCaptureV2, documentId: string): Promise<boolean>;
+}
+export type CommentAnchorResolver = (db: SqlClient, projectId: string) => Promise<CommentLiveHead | null>;
+
+export interface CommentMentionPage {
+  targets: { actorId: string }[];
+  nextAfterActorId: string | null;
+}
+
 export interface CommentView {
   projectId: string;
   documentRevision: number;
@@ -61,6 +77,8 @@ export interface CommentMutationInput {
   expectedCommentRevision: number;
   clientMutationId: string;
   operation: unknown;
+  /** Issued by the existing editing session service, for editing actions only. */
+  writeSessionId?: string;
 }
 export interface CommentMutationReceipt {
   projectId: string;
@@ -72,6 +90,8 @@ export interface CommentMutationReceipt {
 
 const unavailable = (): ProjectDocumentError => new ProjectDocumentError("service_unavailable", 503);
 const missing = (): ProjectDocumentError => new ProjectDocumentError("not_found", 404);
+const anchorConflict = (): ProjectDocumentError =>
+  new ProjectDocumentError("version_conflict", 409, { commentAnchor: "selection_changed" });
 const reused = (): ProjectDocumentError => new ProjectDocumentError("idempotency_conflict", 409);
 
 function safeInt(value: string): number {
@@ -230,19 +250,49 @@ async function verifyMentions(db: SqlClient, projectId: string, ids: string[]): 
   if (result.rows.length !== ids.length) throw new ProjectDocumentInputError("Invalid comment mentions.");
 }
 
+async function isLiveAttachmentCurrent(
+  capture: CommentAnchorCaptureV2, live: CommentLiveHead | null, documentId: string, revision: number,
+): Promise<boolean> {
+  return live !== null && live.documentRevision === revision && await live.matches(capture, documentId);
+}
+
+async function verifySelection(
+  capture: CommentAnchorCaptureV2, live: CommentLiveHead | null,
+  document: ScriptDocumentV2, revision: number,
+): Promise<void> {
+  if (capture.projectId !== document.projectId || capture.documentRevision !== revision ||
+      capture.liveSequence !== live?.liveSequence ||
+      live && (!live.materialized || live.documentRevision !== revision)) throw anchorConflict();
+  if (capture.liveText && !await isLiveAttachmentCurrent(capture, live, document.id, revision)) {
+    throw anchorConflict();
+  }
+}
+
 /** Authenticated, SERIALIZABLE comment reads and mutations; no build-visible state. */
 export class ProjectCommentService {
-  constructor(private readonly pool: SqlPool, private readonly auth: ProjectAuthorizationService) {}
+  constructor(
+    private readonly pool: SqlPool,
+    private readonly auth: ProjectAuthorizationService,
+    private readonly resolveAnchors?: CommentAnchorResolver,
+  ) {}
 
   async getComments(projectIdInput: string, principal: PrincipalRef): Promise<CommentView> {
     const projectId = requireUuid(projectIdInput);
     return await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, "view_comments", async (db) => {
         try {
+          const live = await this.resolveAnchors?.(db, projectId) ?? null;
           const head = await checkedDocumentHead(db, projectId, "FOR SHARE");
           const { state } = await readCommentState(db, projectId, head.document, head.revision, "FOR SHARE");
-          return { projectId, documentRevision: head.revision, commentRevision: state.revision,
-            threads: structuredClone(state.threads) };
+          const threads = structuredClone(state.threads);
+          for (const { attachment } of threads) {
+            const capture = attachment.anchorCapture;
+            if (!capture) continue;
+            attachment.status = await isLiveAttachmentCurrent(capture, live, head.document.id, head.revision)
+              ? "attached" : "stale";
+            delete attachment.anchorCapture;
+          }
+          return { projectId, documentRevision: head.revision, commentRevision: state.revision, threads };
         } catch (error) {
           if (error instanceof ProjectDocumentError) throw error;
           // Let the outer retry replay the entire authorized transaction after
@@ -255,6 +305,27 @@ export class ProjectCommentService {
     ));
   }
 
+  /** Current active members only. The identity store has no permitted display label. */
+  async getMentionTargets(
+    projectIdInput: string, principal: PrincipalRef, input: { limit?: number; afterActorId?: string } = {},
+  ): Promise<CommentMentionPage> {
+    const projectId = requireUuid(projectIdInput);
+    const limit = requireHistoryLimit(input.limit ?? 50);
+    const after = input.afterActorId === undefined ? null : requireUuid(input.afterActorId);
+    return await retry(async () => await this.auth.withAuthorizedMutation(
+      projectId, principal, "view_comments", async (db) => {
+        const { rows } = await db.query<{ actor_id: string }>(
+          "SELECT m.actor_id FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
+            "WHERE m.project_id=$1 AND m.active=true AND a.disabled_at IS NULL " +
+            "AND ($2::uuid IS NULL OR m.actor_id>$2) ORDER BY m.actor_id LIMIT $3",
+          [projectId, after, limit + 1],
+        );
+        const targets = rows.slice(0, limit).map(({ actor_id }) => ({ actorId: actor_id }));
+        return { targets, nextAfterActorId: rows.length > limit ? targets.at(-1)!.actorId : null };
+      },
+    ));
+  }
+
   async applyOperation(
     projectIdInput: string, principal: PrincipalRef, input: CommentMutationInput,
   ): Promise<CommentMutationReceipt> {
@@ -262,14 +333,21 @@ export class ProjectCommentService {
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedCommentRevision);
     if (principal.principalKind !== "user") throw new ProjectDocumentInputError("Expected suite user actor.");
-    const kind = trustedCommentOperation(principal.principalId, mutationId, input.operation).kind;
+    const { kind } = trustedCommentOperation(principal.principalId, mutationId, input.operation);
+    const discussion = kind === "create" || kind === "reply";
+    if (!discussion && this.resolveAnchors && input.writeSessionId === undefined) {
+      throw new ProjectAuthError("action_not_allowed", 403);
+    }
+    const sessionId = discussion ? undefined : input.writeSessionId;
     // Parse untrusted payload before any database work, but only stamp the actor
     // from the authorization callback within the committing transaction.
     return await retry(async () => await this.auth.withAuthorizedMutation(
-      projectId, principal, ["create", "reply"].includes(kind) ? "comment" : "edit_document", async (db, actor) => {
+      projectId, principal, discussion ? "comment" : "edit_document", async (db, actor) => {
         const operation = trustedCommentOperation(actor, mutationId, input.operation);
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
+          const anchored = operation.kind === "create" || operation.kind === "reattach";
+          const live = anchored ? await this.resolveAnchors?.(db, projectId) ?? null : null;
           // The already-existing document row is the deterministic first-writer
           // lock even when there is no comment head yet.
           const doc = await checkedDocumentHead(db, projectId, "FOR UPDATE");
@@ -300,6 +378,25 @@ export class ProjectCommentService {
             throw new ProjectDocumentError("version_conflict", 409, { currentCommentRevision: state.revision });
           }
           if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
+          if (anchored) {
+            const capture = operation.anchorCapture;
+            if (this.resolveAnchors) {
+              if (!capture) throw anchorConflict();
+              await verifySelection(capture, live, doc.document, doc.revision);
+            } else if (capture) {
+              throw new ProjectDocumentInputError("Comment anchor capture is not enabled.");
+            }
+          }
+          if (operation.kind === "reattach") {
+            if (this.resolveAnchors && operation.anchor.kind !== "text") {
+              throw new ProjectDocumentInputError("Reattachment requires a word selection.");
+            }
+            const priorCapture = state.threads.find(({ id }) => id === operation.threadId)?.attachment.anchorCapture;
+            if (priorCapture && (!this.resolveAnchors || !operation.anchorCapture ||
+                await isLiveAttachmentCurrent(priorCapture, live, doc.document.id, doc.revision))) {
+              throw new ProjectDocumentInputError("Only stale threads can be reattached.");
+            }
+          }
           if (operation.kind === "create" || operation.kind === "reply") {
             await verifyMentions(db, projectId, operation.mentionActorIds);
           }
@@ -325,7 +422,7 @@ export class ProjectCommentService {
               pgCode(error) === "40001" || pgCode(error) === "40P01") throw error;
           throw unavailable();
         }
-      },
+      }, sessionId,
     ));
   }
 }

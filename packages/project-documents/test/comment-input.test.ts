@@ -73,6 +73,41 @@ describe("trusted client comment operations", () => {
     }
   });
 
+  it("accepts only an exact, normalized capture for create and reattach", () => {
+    const { actor, mutation, thread, message } = ids();
+    const [anchor, card] = anchors();
+    const projectId = randomUUID();
+    const liveText = { startRelative: "AA==", endRelative: "AQ==", quote: "blue world",
+      characterDigest: "a".repeat(64) };
+    const anchorCapture = { anchor, projectId, documentRevision: 1, liveSequence: 2, liveText };
+    const base = { kind: "create", threadId: thread, messageId: message, body: "x", mentionActorIds: [], anchor };
+    expect(trustedCommentOperation(actor, mutation, {
+      ...base, anchorCapture: { ...anchorCapture, projectId: projectId.toUpperCase() },
+    })).toMatchObject({ anchorCapture });
+    expect(trustedCommentOperation(actor, mutation, {
+      kind: "reattach", threadId: thread, anchor, anchorCapture,
+    })).toMatchObject({ anchorCapture });
+    expect(() => trustedCommentOperation(actor, mutation, {
+      kind: "reply", threadId: thread, messageId: message, body: "x", mentionActorIds: [], anchorCapture,
+    })).toThrow();
+    for (const capture of [
+      { ...anchorCapture, actorId: actor }, { ...anchorCapture, anchor: card },
+      { ...anchorCapture, projectId: "bad" }, { ...anchorCapture, documentRevision: -1 },
+      { ...anchorCapture, liveSequence: 0 }, { ...anchorCapture, liveSequence: undefined },
+      { ...anchorCapture, liveText: { ...liveText, startRelative: "not base64" } },
+      { ...anchorCapture, liveText: { ...liveText, quote: "x".repeat(4097) } },
+      { ...anchorCapture, liveText: { ...liveText, characterDigest: "0" } },
+    ]) {
+      expect(() => trustedCommentOperation(actor, mutation, { ...base, anchorCapture: capture })).toThrow();
+    }
+    expect(() => trustedCommentOperation(actor, mutation, {
+      ...base, anchor: card, anchorCapture: { ...anchorCapture, anchor: card },
+    })).toThrow();
+    expect(() => trustedCommentOperation(actor, mutation, {
+      ...base, anchorCapture: { projectId, documentRevision: 1, liveSequence: 2, anchor },
+    })).toThrow();
+  });
+
   it("bounds UTF-8 body size, nonblank text, and normalized distinct mention IDs", () => {
     const { actor, mutation, thread, message } = ids();
     const base = { kind: "reply", threadId: thread, messageId: message, body: "hello", mentionActorIds: [] };
