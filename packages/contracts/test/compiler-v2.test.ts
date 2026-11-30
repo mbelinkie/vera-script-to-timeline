@@ -3691,6 +3691,89 @@ it("checkpoint B complete clip media-end follows the selected exclusive out at f
   expect(JSON.stringify([doc, deps])).toBe(frozen);
 });
 
+describe("#799 measured Speech placement", () => {
+  function speechFixture() {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    const binding = deps.musicBindings![0]!;
+    delete doc.rowAudioSpans;
+    deps.musicBindings = [];
+    deps.roles.dialogueTrackId = "dialogue-a8";
+    deps.tracks.push({ id: "dialogue-a8", kind: "audio", index: 8, name: "A8 Dialogue" });
+    const source = { ...span.source, researchSelection: {
+      researchProjectId: id(8001), sourceId: id(8002), sourceVersion: 2,
+      itemId: id(8003), itemVersion: 3, title: "Named speech excerpt",
+      startMs: 1000, endMs: 5000, playbackHash: digest("research playback"),
+    } };
+    const command: PlaceRowAudioV2 = { kind: "place_row_audio", role: "dialogue", cueId: span.id,
+      expectedRevision: 0, point: timing.timelineIn, endPoint: timing.timelineOut,
+      sourceInFrame: 12, sourceOutFrame: 90, acknowledgeNarrationOverlap: true };
+    const bind = (cueId: string) => deps.musicBindings!.push({ ...binding, spanId: cueId, source });
+    const compile = (document: ScriptDocumentV2) => {
+      const result = compileTimelineV2(document, deps);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result;
+    };
+    return { doc, deps, source, command, bind, compile };
+  }
+
+  it("requires explicit confirmation, saves both measured pins, and restores the exact occurrence through Undo and reload", () => {
+    const { doc, source, command, bind, compile } = speechFixture();
+    const baseline = compile(doc);
+    const session = createRowEditSessionV2(doc);
+    const refused = session.apply({ ...command, acknowledgeNarrationOverlap: false }, 0, source);
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics).toMatchObject([{ code: "SPEECH_NARRATION_OVERLAP" }]);
+    expect(refused.document).toEqual(doc);
+    expect(session.undoDepth).toBe(0);
+    const result = session.apply(command, 0, source);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.activeDraft).toEqual(doc.activeDraft);
+    expect(result.document.rowAudioSpans![0]).toMatchObject({
+      role: "dialogue", source, settings: { gainDb: -6, narrationOverlapAcknowledged: true },
+      timing: { sourceInFrame: 12, sourceOutFrame: 90, timelineIn: command.point, timelineOut: command.endPoint },
+    });
+    expect(session.undoDepth).toBe(1);
+    expect(session.apply(command, 0, source).ok).toBe(false);
+    expect(session.undo().document.rowAudioSpans ?? []).toEqual([]);
+    const restored = session.redo().document;
+    const reloaded = JSON.parse(JSON.stringify(restored)) as ScriptDocumentV2;
+    expect(reloaded.rowAudioSpans).toEqual(result.document.rowAudioSpans);
+    bind(command.cueId);
+    const built = compile(reloaded);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.find((event) => event.kind === "row_audio")).toMatchObject({
+      trackId: "dialogue-a8", trackRole: "dialogue",
+      recordRange: { startFrame: 48, endFrame: 126 }, sourceRange: { startFrame: 12, endFrame: 90 },
+      music: { gainDb: -6, fadeInFrames: 2, fadeOutFrames: 2, requestedEndFrame: 126 },
+    });
+    expect(built.manifest.events.filter((event) => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
+  });
+
+  it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
+    const { doc, source, command, bind, compile } = speechFixture();
+    const short = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 42 }, undefined, source);
+    expect(short.ok).toBe(true);
+    bind(command.cueId);
+    const compiled = compile(short.document);
+    expect(compiled.report.status).toBe("ready");
+    expect(compiled.manifest.events.find((event) => event.kind === "row_audio")).toMatchObject({
+      sourceRange: { startFrame: 12, endFrame: 42 }, recordRange: { startFrame: 48, endFrame: 78 },
+      music: { requestedEndFrame: 126 },
+    });
+    expect(compiled.report.diagnostics.some((item) => item.code === "MUSIC_SOURCE_SHORTER" && item.message.includes("48 frames are uncovered"))).toBe(true);
+    const tooLong = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 91 }, undefined, source);
+    expect(tooLong.ok).toBe(true);
+    const blocked = compile(tooLong.document);
+    expect(blocked.report.status).toBe("blocked");
+    expect(blocked.manifest.events.some((event) => event.kind === "row_audio")).toBe(false);
+    const second = { ...command, cueId: id(8010), expectedRevision: 1 };
+    const collision = applyRowEditV2(short.document, 1, second, undefined, source);
+    expect(collision.ok).toBe(true);
+    bind(second.cueId);
+    expect(compile(collision.document).report.status).toBe("blocked");
+  });
+});
+
 describe("#798 trusted Ambience word spans", () => {
   function fixture() {
     const { doc, deps } = transitionRowsFixture("cut");

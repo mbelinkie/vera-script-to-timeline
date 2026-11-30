@@ -29,6 +29,8 @@ interface Fixture {
   focused: ContributionReference[];
   submitted: string[];
   failNext: boolean;
+  filterMode: "normal" | "reject" | "throw" | "hold";
+  requests: { resolve(): void; reject(): void }[];
   hold: boolean;
   release: (() => void) | null;
   pending: number;
@@ -56,7 +58,7 @@ async function withPanel(width: number, pending: number, autoOpen: boolean, exer
           const base = ${JSON.stringify(fixtureProjection)};
           const late = ${JSON.stringify(late)};
           const state = window.fixture = {filters:[],focused:[],submitted:[],failNext:false,hold:false,release:null,
-            pending:${pending}, token:${JSON.stringify(pending ? "frozen-5" : "frozen-0")}, query:null};
+            filterMode:"normal", requests:[], pending:${pending}, token:${JSON.stringify(pending ? "frozen-5" : "frozen-0")}, query:null};
           state.project = () => {
             const historical = state.query && state.query.range !== "rev";
             let people = historical ? base.contributors : base.contributors.filter(p => p.actorId !== "self");
@@ -76,7 +78,16 @@ async function withPanel(width: number, pending: number, autoOpen: boolean, exer
           };
           state.panel = mountContributionsPanel({root:document.querySelector('#root'), projection:state.project(),
             role:"editor", autoOpen:${autoOpen}, setFilter(query) {
-              state.filters.push(query); state.query=query; return state.project();
+              state.filters.push(query); state.query=query;
+              const mode = state.filterMode;
+              state.filterMode = "normal";
+              if (mode === "throw") throw new Error("filter failed");
+              if (mode === "reject") return Promise.reject(new Error("filter failed"));
+              const projection = state.project();
+              if (mode === "hold") return new Promise((resolve,reject) => {
+                state.requests.push({resolve:()=>resolve(projection),reject:()=>reject(new Error("filter failed"))});
+              });
+              return projection;
             }, focusTarget(ref) {state.focused.push(ref);}, async acknowledge(token) {
               state.submitted.push(token);
               if(state.failNext) {state.failNext=false;throw new Error("save failed");}
@@ -180,6 +191,96 @@ describe("standalone contribution controls, real browser fixture", () => {
       });
     });
   }
+
+  it("clears failed custom loads after replacement without clearing review feedback", async () => {
+    await withPanel(1280, 5, true, async page => {
+      const loading = page.getByText("Loading contributions…", {exact: true});
+      const error = page.getByText("Couldn’t load contributions.", {exact: false});
+      const reviewError = page.getByText("Couldn’t save your review.", {exact: false});
+      const mode = (value: Fixture["filterMode"]) => page.evaluate(value => {
+        (window as unknown as {fixture: Fixture}).fixture.filterMode = value;
+      }, value);
+      await alter(page, {failNext: true});
+      await control(page, "review").click();
+      await reviewError.waitFor();
+      await control(page, "timeframe").click();
+      await control(page, "range:custom").check();
+      await control(page, "from").fill("2026-10-29T09:00");
+      await mode("reject");
+      await control(page, "to").fill("2026-10-30T09:00");
+      await error.waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      expect(await reviewError.count()).toBe(1);
+      await control(page, "to").fill("2026-10-31T09:00");
+      await control(page, "actor:dana").waitFor();
+      expect(await error.count()).toBe(0);
+      expect(await loading.count()).toBe(0);
+      expect(await reviewError.count()).toBe(1);
+      expect((await fixture(page)).at(-1)).toMatchObject({valid: true, to: "2026-10-31T09:00:59.999Z"});
+
+      await mode("throw");
+      await control(page, "to").fill("2026-11-01T09:00");
+      await error.waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      await page.evaluate(() => {
+        const f = (window as unknown as {fixture: Fixture}).fixture;
+        f.panel.update({projection: f.project()});
+      });
+      await control(page, "actor:dana").waitFor();
+      expect(await error.count()).toBe(0);
+      expect(await reviewError.count()).toBe(1);
+
+      await control(page, "range:rev").check();
+      await alter(page, {pending: 6, token: "frozen-6"});
+      await control(page, "review").click();
+      const saved = page.getByText("Marked reviewed.", {exact: false});
+      await saved.waitFor();
+      await mode("reject");
+      await control(page, "range:d7").check();
+      await error.waitFor();
+      expect(await saved.count()).toBe(1);
+      await control(page, "range:all").check();
+      expect(await error.count()).toBe(0);
+      expect(await saved.count()).toBe(1);
+    });
+  });
+
+  it("ignores stale filter settlements after a newer failure or successful projection", async () => {
+    await withPanel(1024, 5, true, async page => {
+      const loading = page.getByText("Loading contributions…", {exact: true});
+      const error = page.getByText("Couldn’t load contributions.", {exact: false});
+      const mode = (value: Fixture["filterMode"]) => page.evaluate(value => {
+        (window as unknown as {fixture: Fixture}).fixture.filterMode = value;
+      }, value);
+      const settle = (index: number, action: "resolve" | "reject") => page.evaluate(async ({index, action}) => {
+        (window as unknown as {fixture: Fixture}).fixture.requests[index]![action]();
+        await Promise.resolve();
+      }, {index, action});
+      await control(page, "timeframe").click();
+      await mode("hold");
+      await control(page, "range:d7").check();
+      await loading.waitFor();
+      await mode("reject");
+      await control(page, "range:all").check();
+      await error.waitFor();
+      await settle(0, "resolve");
+      expect(await error.count()).toBe(1);
+      expect(await loading.count()).toBe(0);
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      await mode("hold");
+      await control(page, "range:d1").check();
+      await loading.waitFor();
+      await control(page, "range:visit").check();
+      await control(page, "actor:dana").waitFor();
+      await settle(1, "reject");
+      expect(await error.count()).toBe(0);
+      expect(await loading.count()).toBe(0);
+      expect(await control(page, "actor:dana").count()).toBe(1);
+      expect((await fixture(page)).at(-1)?.range).toBe("visit");
+    });
+  });
 
   it("acknowledges the frozen full boundary despite partial page, hidden removals, failure and later arrival", async () => {
     await withPanel(1024, 5, true, async page => {
