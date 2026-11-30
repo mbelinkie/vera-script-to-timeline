@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { GiB } from "./weighted-scheduler-lib.mjs";
+
 // npm --workspaces runs these independent fast suites serially. Keep the
 // selection dynamic, so adding a workspace cannot silently lose coverage.
 export function fastWorkspaces(root) {
@@ -26,7 +28,7 @@ export function fastWorkspaces(root) {
     if (pkg.scripts?.test && !pkg.scripts["test:fast"]) {
       throw new Error(`Workspace ${path} has test but no test:fast`);
     }
-    if (pkg.scripts?.["test:fast"]) selected.push({ name: pkg.name, path });
+    if (pkg.scripts?.["test:fast"]) selected.push({ name: pkg.name, path, script: pkg.scripts["test:fast"] });
   }
   if (selected.length === 0) throw new Error("No fast workspace test scripts found");
   return selected;
@@ -42,39 +44,55 @@ export function scheduleFastWorkspaces(selected) {
   return { exclusive, parallel };
 }
 
-// Each workspace can itself start several test workers. On Linux, reserve a
-// four-CPU/four-GiB budget per workspace rather than multiplying workers
-// across small hosts. This changes scheduling only, never test selection.
-export function fastWorkspaceConcurrency({ platform, cpus, memoryBytes }) {
-  if (platform !== "linux") return 3;
-  if (!Number.isFinite(cpus) || !Number.isFinite(memoryBytes)) return 1;
-  return Math.max(1, Math.min(3, Math.floor(cpus / 4), Math.floor(memoryBytes / (4 * 1024 ** 3))));
+// Resource cost of each suite while it runs: CPUs and resident memory (all
+// processes in the tree). Measured with scripts/../issue #850 benchmark on the
+// 6-CPU/7.8 GiB Linux validator at 4a0d52fd (peak summed RSS of the npm/vitest
+// process tree, rounded up with margin). CPUs come from the suite's declared
+// vitest --maxWorkers (+1 for the vitest main process) when present; suites
+// without a declared limit use the measured default below.
+// A workspace missing from this table keeps the previous conservative budget
+// (4 CPUs, 4 GiB), so a new suite is never packed alongside others unmeasured.
+export const CONSERVATIVE_SUITE_COST = Object.freeze({ cpus: 4, memoryBytes: 4 * GiB });
+export const MEASURED_SUITE_COSTS = Object.freeze({
+  "packages/contracts": Object.freeze({ defaultCpus: 5, memoryBytes: 2 * GiB }),
+  "packages/project-authorization": Object.freeze({ defaultCpus: 3, memoryBytes: 1.5 * GiB }),
+  "packages/project-builds": Object.freeze({ defaultCpus: 2, memoryBytes: 1.5 * GiB }),
+  "packages/project-collaboration": Object.freeze({ defaultCpus: 2, memoryBytes: 1.5 * GiB }),
+  "packages/project-documents": Object.freeze({ defaultCpus: 2, memoryBytes: 1.5 * GiB }),
+  "packages/project-service-host": Object.freeze({ defaultCpus: 2, memoryBytes: 1.5 * GiB }),
+  "packages/public-page-capture": Object.freeze({ defaultCpus: 3, memoryBytes: 1.5 * GiB }),
+  "packages/spotlight-evidence": Object.freeze({ defaultCpus: 3, memoryBytes: 1.5 * GiB }),
+  "packages/spotlight-matte": Object.freeze({ defaultCpus: 3, memoryBytes: 1.5 * GiB }),
+  "packages/tooling-smoke": Object.freeze({ defaultCpus: 2, memoryBytes: 1 * GiB }),
+});
+
+export function declaredMaxWorkers(script) {
+  const match = /(?:^|\s)--maxWorkers(?:=|\s+)(\d+)(?=\s|$)/.exec(script ?? "");
+  const value = match ? Number(match[1]) : NaN;
+  return Number.isInteger(value) && value >= 1 ? value : null;
 }
 
-// Once a child fails, do not start new suites. Already-running suites finish,
-// so no partial or stale test processes are left behind before the next phase.
-export async function runWorkspaces(selected, { run, write, concurrency = 3 }) {
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new Error("concurrency must be a positive integer");
-  }
-  let cursor = 0;
-  let exitCode = 0;
-  const worker = async () => {
-    while (cursor < selected.length && exitCode === 0) {
-      const workspace = selected[cursor++];
-      let result;
-      try {
-        result = await run(workspace);
-      } catch (error) {
-        write(`[fast-workspaces] ${workspace.name}: ${String(error)}`);
-        result = 1;
-      }
-      if (!Number.isInteger(result) || result !== 0) {
-        exitCode = Number.isInteger(result) && result > 0 ? result : 1;
-      }
-      write(`[fast-workspaces] ${workspace.name}: ${result === 0 ? "PASS" : "FAIL"}`);
-    }
+export function suiteCost(workspace) {
+  const measured = MEASURED_SUITE_COSTS[workspace.path];
+  if (!measured) return CONSERVATIVE_SUITE_COST;
+  const workers = declaredMaxWorkers(workspace.script);
+  return {
+    cpus: workers === null ? measured.defaultCpus : workers + 1,
+    memoryBytes: measured.memoryBytes,
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, selected.length) }, worker));
-  return exitCode;
+}
+
+// project-service-host stays exclusive and first; the rest are ordered
+// longest-first (measured wall time) so the long single-worker suite starts at once.
+const LONGEST_FIRST = ["packages/project-documents", "packages/project-builds", "packages/project-authorization", "packages/contracts"];
+export function planFastWorkspaces(selected) {
+  const { exclusive, parallel } = scheduleFastWorkspaces(selected);
+  const rank = (path) => { const index = LONGEST_FIRST.indexOf(path); return index === -1 ? LONGEST_FIRST.length : index; };
+  const ordered = parallel.map((workspace, index) => ({ workspace, index }))
+    .sort((a, b) => rank(a.workspace.path) - rank(b.workspace.path) || a.index - b.index)
+    .map(({ workspace }) => workspace);
+  return [
+    ...exclusive.map((workspace) => ({ ...workspace, exclusive: true, cost: suiteCost(workspace) })),
+    ...ordered.map((workspace) => ({ ...workspace, cost: suiteCost(workspace) })),
+  ];
 }
