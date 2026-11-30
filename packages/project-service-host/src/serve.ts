@@ -159,8 +159,12 @@ export async function startQaServer(
       // discussion request does not materialize or revalidate the script.
       if (!projectId || PROJECT_COMMENTS_PATH.test(pathname)) return await route(request);
       // Guarded writes must observe pending state inside their transaction.
-      // Unguarded API consumers retain the existing flush-before-read behavior.
-      if (collaboration.hasPending(projectId)) {
+      // Document consumers retain flush-before-read. The authorization-only
+      // access probe (including the browser's per-edit check) has no saved
+      // document dependency and must not force a revision on every keystroke.
+      const accessProbe = request.method === "GET" &&
+        /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
+      if (!accessProbe && collaboration.hasPending(projectId)) {
         const scoped = request.method !== "GET" &&
           /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
         const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;

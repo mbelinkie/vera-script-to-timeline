@@ -1,4 +1,4 @@
-import { filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
+import { audioRoleLabel, filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
 import { mountFootagePlayer, mountVerifiedFootagePlayer } from "./footage-player.js";
 
@@ -191,9 +191,28 @@ export function researchStillUsage(model) {
   return [...entries.values()];
 }
 
+/** Count only exact, verified Research Music pins already in saved row spans. */
+export function researchAudioUsage(model, audio) {
+  const matches = (pin, item) => pin && item.status === "candidate" && item.role === "music" &&
+    ["researchProjectId", "sourceId", "itemId", "itemVersion", "sourceVersion", "startMs", "endMs", "playbackHash"]
+      .every((field) => pin[field] === item[field]);
+  return audio.flatMap((item) => {
+    const uses = (model?.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music" &&
+      matches(span.source?.researchSelection, item));
+    return uses.length ? [{ kind: "audio", researchProjectId: item.researchProjectId, itemId: item.itemId,
+      scriptCount: uses.length, scriptUses: uses.map((span) => ({ rowId: span.startRowId, useId: span.id })) }] : [];
+  });
+}
+
+const audioStatus = (item) => ({ candidate: "Available", unassigned: "Role unassigned",
+  relink_required: "Relink required", unavailable: "Unavailable" }[item.status] ?? "Unavailable");
+const audioRange = (item) => `${(item.startMs / 1000).toFixed(3)}s – ${(item.endMs / 1000).toFixed(3)}s`;
+const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(item)} · ${audioStatus(item)}`;
+
 /** Sidebar & quick picker share one authorized catalog and one cancellation path. */
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
+  audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
   getDocument, insert, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
@@ -209,6 +228,13 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   const status = root.querySelector("[data-footage-status]");
   const loadMore = root.querySelector("[data-footage-load-more]");
   const stillMore = root.querySelector("[data-still-load-more]");
+  const audioMore = root.querySelector("[data-audio-load-more]");
+  const audioSelected = root.querySelector("[data-audio-selected]");
+  const audioClose = root.querySelector("[data-audio-close]");
+  const audioTitle = root.querySelector("[data-audio-title]");
+  const audioDetail = root.querySelector("[data-audio-details]");
+  const audioExcerpt = root.querySelector("[data-audio-excerpt]");
+  const audioAction = root.querySelector("[data-audio-action]");
   const stillChooser = root.querySelector("[data-still-placement]");
   const stillRows = root.querySelector("[data-still-rows]");
   const stillPlace = root.querySelector("[data-still-place]");
@@ -225,6 +251,12 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   const player = mountFootagePlayer(root.querySelector("[data-footage-preview]"));
   let visible = false;
   let generation = 0;
+  let audio = [];
+  let audioNextOffset = null;
+  let audioLoading = false;
+  let audioError = false;
+  let audioSelectionGeneration = 0;
+  let selectedAudio = null;
   let stills = [];
   let stillsNextOffset = null;
   let stillLoading = false;
@@ -282,6 +314,20 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     stillChooser.hidden = true;
     stillRows.replaceChildren();
   };
+  const clearAudioChoice = () => {
+    ++audioSelectionGeneration;
+    selectedAudio = null;
+    audioSelected.hidden = true;
+    for (const node of [audioTitle, audioDetail, audioExcerpt, audioAction]) node.textContent = "";
+  };
+  const resetAudio = () => {
+    audio = [];
+    audioNextOffset = null;
+    audioLoading = false;
+    audioError = false;
+    audioMore.hidden = true;
+    clearAudioChoice();
+  };
   const resetStills = () => {
     stills = [];
     stillsNextOffset = null;
@@ -295,6 +341,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   const denyResearchAccess = () => {
     ++generation;
     resetStills();
+    resetAudio();
     ++quoteSearchGeneration;
     quoteLoading = false;
     quoteSearchPages = 0;
@@ -317,6 +364,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   const close = () => {
     ++generation;
     resetStills();
+    resetAudio();
     releaseQuotePreview();
     player.hide();
     visible = false;
@@ -350,6 +398,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     ...footageUsage(getDocument()).map((item) => ({ ...item, kind: "footage", itemId: item.clipId })),
     ...researchQuoteUsage(getDocument(), projects.value),
     ...researchStillUsage(getDocument()),
+    ...researchAudioUsage(getDocument(), audio),
   ];
   const usageOf = (kind, item) => currentUsage().find((entry) =>
     entry.kind === kind && entry.researchProjectId.toLowerCase() ===
@@ -736,6 +785,69 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     if (committing || !insertStill) return;
     void finishStill(Promise.resolve().then(() => insertStill(still, placement)), quick);
   };
+  const normalizedAudio = (choice, projectId) => {
+    const item = choice?.selection;
+    if (!item || typeof item.researchProjectId !== "string" ||
+        item.researchProjectId.toLowerCase() !== projectId.toLowerCase() ||
+        typeof item.itemId !== "string" || typeof item.title !== "string" ||
+        !Number.isSafeInteger(item.itemVersion) || !Number.isSafeInteger(item.startMs) ||
+        !Number.isSafeInteger(item.endMs) || item.endMs <= item.startMs) return null;
+    if (!["candidate", "unassigned", "relink_required", "unavailable"].includes(choice.status)) return null;
+    return { ...item, status: choice.status };
+  };
+  const inspectAudio = async (item) => {
+    clearAudioChoice();
+    const request = ++audioSelectionGeneration;
+    const projectRequest = generation;
+    const projectId = projects.value;
+    selectedAudio = item.itemId;
+    audioSelected.hidden = false;
+    audioAction.textContent = "Checking saved selection…";
+    audioClose.focus();
+    try {
+      const response = await audioItem(projectId, item.itemId, item.itemVersion);
+      if (request !== audioSelectionGeneration || projectRequest !== generation || !visible) return;
+      const current = normalizedAudio(response, projectId);
+      if (!current || current.itemId !== item.itemId || current.itemVersion !== item.itemVersion) {
+        throw new Error("The saved selection changed.");
+      }
+      audio = audio.map((entry) => entry.itemId === current.itemId ? current : entry);
+      audioTitle.textContent = current.title;
+      audioDetail.textContent = audioDetails(current);
+      audioExcerpt.textContent = current.speechExcerpt ?? "";
+      audioAction.textContent = current.status === "relink_required" ? "Relink the original in Research before use."
+        : current.status === "unassigned" ? "Assign a role in Research before use."
+        : current.status === "unavailable" ? "This selection cannot currently be used."
+        : "Placement and playback from the Library are not available yet.";
+      render();
+    } catch (error) {
+      if (request !== audioSelectionGeneration || projectRequest !== generation || !visible) return;
+      if (isDenied(error)) { denyResearchAccess(); return; }
+      audio = audio.filter((entry) => entry.itemId !== item.itemId);
+      audioTitle.textContent = "";
+      audioDetail.textContent = "";
+      audioExcerpt.textContent = "";
+      audioAction.textContent = "Saved audio changed or is unavailable. Reopen Library to refresh.";
+      selectedAudio = null;
+      render();
+    }
+  };
+  const renderAudio = (item) => {
+    const card = make(doc, "article", "footage-item footage-item--audio");
+    const media = make(doc, "div", "footage-item__thumbnail", "♫");
+    media.setAttribute("aria-hidden", "true");
+    const copy = make(doc, "div", "footage-item__copy");
+    const title = make(doc, "button", "footage-item__title", item.title);
+    title.type = "button";
+    title.dataset.audioItem = item.itemId;
+    title.setAttribute("aria-label", `Inspect audio ${item.title}`);
+    title.addEventListener("click", () => { void inspectAudio(item); });
+    copy.append(title, make(doc, "p", "footage-item__source", audioDetails(item)));
+    if (item.speechExcerpt) copy.append(make(doc, "p", "footage-item__transcript", item.speechExcerpt));
+    card.append(media, copy);
+    renderUsageJumps(card, usageOf("audio", item));
+    results.append(card);
+  };
   const render = () => {
     if (!visible) return;
     releaseQuotePreview();
@@ -760,23 +872,31 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       seed: mode === "quick" ? selection?.seed : "",
     };
     const usage = currentUsage();
-    const found = filterResearchLibraryItems(clips, quotes, usage, filters, stills);
+    const found = filterResearchLibraryItems(clips, quotes, usage, filters, stills, selection ? [] : audio);
     const footageCount = found.filter((entry) => entry.kind === "footage").length;
     const quoteCount = found.filter((entry) => entry.kind === "quote").length;
     const stillCount = found.filter((entry) => entry.kind === "still").length;
+    const audioCount = found.filter((entry) => entry.kind === "audio").length;
+    if (selectedAudio && !found.some((entry) => entry.kind === "audio" && entry.item.itemId === selectedAudio)) clearAudioChoice();
     if (currentKind() === "all") {
-      status.textContent = `${found.length} Library item${found.length === 1 ? "" : "s"} · ${footageCount} footage · ${quoteCount} quotes · ${stillCount} stills`;
+      status.textContent = `${found.length} Library item${found.length === 1 ? "" : "s"} · ${footageCount} footage · ${quoteCount} quotes · ${stillCount} stills · ${audioCount} audio`;
     } else {
-      const label = currentKind() === "quotes" ? "quote" : currentKind() === "stills" ? "still" : "footage";
+      const label = currentKind() === "quotes" ? "quote" : currentKind() === "stills" ? "still" : currentKind() === "audio" ? "audio selection" : "footage";
       status.textContent = `${found.length} ${label}${found.length === 1 ? "" : "s"}`;
     }
     if (found.length) {
-      for (const entry of found) entry.kind === "quote" ? renderQuote(entry.item) : entry.kind === "still" ? renderStill(entry.item) : renderClip(entry.item);
+      for (const entry of found) entry.kind === "quote" ? renderQuote(entry.item) : entry.kind === "still" ? renderStill(entry.item) : entry.kind === "audio" ? renderAudio(entry.item) : renderClip(entry.item);
     } else {
       const all = filterResearchLibraryItems(clips, quotes, usage, {
         ...filters, query: "", logger: "", topic: "", seed: "", showUsed: true,
-      }, stills);
-      if (currentKind() === "stills" && stillError) {
+      }, stills, selection ? [] : audio);
+      if (currentKind() === "audio") {
+        status.textContent = audioLoading ? "Loading saved audio…" : audioError ? "Saved audio is temporarily unavailable."
+          : audioNextOffset !== null ? "No matches in loaded audio. Search more audio to include older items."
+          : !audio.length ? "No saved audio in this Research project."
+          : all.length && !hasQuoteSearch() && !showUsed.checked ? "No unused audio. Show used to see all audio."
+          : "No audio selections match these filters.";
+      } else if (currentKind() === "stills" && stillError) {
         status.textContent = "Saved stills are temporarily unavailable.";
       } else if (currentKind() === "stills" && stillsNextOffset !== null) {
         status.textContent = "No matches in loaded stills. Search more stills to include older items.";
@@ -788,7 +908,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
         status.textContent = "The footage and quote catalogs are temporarily unavailable.";
       } else if (currentKind() === "all" && quoteLoadError) {
         status.textContent = "Quotes are temporarily unavailable. Saved footage remains available when present.";
-      } else if (clips.length === 0 && quotes.length === 0 && stills.length === 0) {
+      } else if (clips.length === 0 && quotes.length === 0 && stills.length === 0 && (currentKind() !== "all" || !audio.length)) {
         status.textContent = currentKind() === "quotes" ? "No saved quotes in this Research project."
           : currentKind() === "footage" ? "No saved footage in this Research project."
             : currentKind() === "stills" ? "No saved stills in this Research project." : "No saved Library items in this Research project.";
@@ -818,6 +938,13 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     if (showStills && stillsNextOffset !== null) status.textContent += " · More stills are available";
     if (showStills && stillError && currentKind() !== "stills") status.textContent += " · Stills temporarily unavailable";
     if (clipLoadError && currentKind() === "all") status.textContent += " · Footage temporarily unavailable";
+    const showAudio = ["all", "audio"].includes(currentKind()) && !selection;
+    audioMore.hidden = !showAudio || audioNextOffset === null;
+    audioMore.disabled = audioLoading;
+    audioMore.textContent = audioLoading ? "Loading audio…" : hasQuoteSearch() ? "Search more audio" : "Load more audio";
+    if (showAudio && audioNextOffset !== null && !audioLoading) status.textContent += " · More audio is available";
+    if (showAudio && audioError && (currentKind() !== "audio" || audioCount)) status.textContent += " · Audio temporarily unavailable";
+    if (showAudio && audioLoading && currentKind() === "all") status.textContent += " · Loading audio…";
     for (const button of kindButtons) {
       const selected = button.dataset.footageKind === currentKind();
       button.setAttribute("aria-pressed", String(selected));
@@ -929,9 +1056,40 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       if (request === generation) { stillLoading = false; render(); }
     }
   };
+  const loadMoreAudio = async (initial = false) => {
+    if (audioLoading || !initial && audioNextOffset === null) return;
+    const request = generation;
+    const projectId = projects.value;
+    const offset = initial ? 0 : audioNextOffset;
+    audioLoading = true;
+    if (!initial) render();
+    try {
+      const page = await audioCatalog(projectId, offset);
+      if (request !== generation || !visible || projectId !== projects.value) return;
+      const seen = new Set(audio.map((item) => item.itemId.toLowerCase()));
+      for (const choice of Array.isArray(page.audio) ? page.audio : []) {
+        const item = normalizedAudio(choice, projectId);
+        if (!item || seen.has(item.itemId.toLowerCase())) continue;
+        seen.add(item.itemId.toLowerCase());
+        audio.push(item);
+      }
+      audioNextOffset = Number.isSafeInteger(page.nextOffset) && page.nextOffset > offset ? page.nextOffset : null;
+      audioError = false;
+    } catch (error) {
+      if (request !== generation || !visible || projectId !== projects.value) return;
+      if (isDenied(error)) denyResearchAccess();
+      else audioError = true;
+    } finally {
+      if (request === generation) {
+        audioLoading = false;
+        if (["all", "audio"].includes(currentKind())) render();
+      }
+    }
+  };
   const loadProject = async () => {
     const request = ++generation;
     resetStills();
+    resetAudio();
     ++quoteSearchGeneration;
     quoteLoading = false;
     quoteSearchPages = 0;
@@ -971,6 +1129,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     if (stillResult.status === "fulfilled") addStillPage(stillResult.value, projectId, 0);
     else stillError = true;
     populateFilters();
+    if (!selection) void loadMoreAudio(true);
     render();
   };
   const scheduleQuoteSearch = () => {
@@ -992,7 +1151,9 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     returnToStash = onClose;
     mode = quick ? "quick" : "browse";
     selection = quick ? { placement, stillPlacement, seed } : null;
-    kindButtons.forEach((button) => { button.disabled = placement?.kind === "stash" && button.dataset.footageKind !== "footage"; });
+    resetAudio();
+    kindButtons.forEach((button) => { button.disabled = (placement?.kind === "stash" && button.dataset.footageKind !== "footage") ||
+      (quick && button.dataset.footageKind === "audio"); });
     if (placement?.kind === "stash") {
       setKind("footage");
       search.value = "";
@@ -1040,16 +1201,23 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   cancel.addEventListener("click", () => { chosen = null; chooser.hidden = true; player.hide(); search.focus(); });
   quoteCancel.addEventListener("click", () => clearQuoteChoice(true));
   projects.addEventListener("change", () => { void loadProject(); });
-  search.addEventListener("input", scheduleQuoteSearch);
+  search.addEventListener("input", () => { clearAudioChoice(); scheduleQuoteSearch(); });
   sort.addEventListener("change", render);
-  logger.addEventListener("change", scheduleQuoteSearch);
-  topic.addEventListener("change", scheduleQuoteSearch);
+  logger.addEventListener("change", () => { clearAudioChoice(); scheduleQuoteSearch(); });
+  topic.addEventListener("change", () => { clearAudioChoice(); scheduleQuoteSearch(); });
   showUsed.addEventListener("change", scheduleQuoteSearch);
   kindButtons.forEach((button) => button.addEventListener("click", () => {
     if (selection?.placement?.kind === "stash" && button.dataset.footageKind !== "footage") return;
     setKind(button.dataset.footageKind);
+    clearAudioChoice();
     scheduleQuoteSearch();
   }));
+  audioMore.addEventListener("click", () => { void loadMoreAudio(); });
+  audioClose.addEventListener("click", () => {
+    const id = selectedAudio;
+    clearAudioChoice();
+    ([...results.querySelectorAll("[data-audio-item]")].find((node) => node.dataset.audioItem === id) ?? search).focus();
+  });
   stillMore.addEventListener("click", () => { void loadMoreStills(); });
   root.querySelector("[data-still-cancel]").addEventListener("click", () => { clearStillChoice(); search.focus(); });
   stillPlace.addEventListener("click", () => {
@@ -1096,6 +1264,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (!audioSelected.hidden) { audioClose.click(); return; }
       if (!stillChooser.hidden) { clearStillChoice(); search.focus(); return; }
       if (!quoteChooser.hidden) { clearQuoteChoice(true); return; }
       if (!chooser.hidden) { chosen = null; chooser.hidden = true; player.hide(); search.focus(); return; }
