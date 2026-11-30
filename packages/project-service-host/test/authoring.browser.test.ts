@@ -6107,8 +6107,12 @@ describe("browser authoring over the local project service", () => {
         const point = (i: number) => ({ kind: "word" as const, anchor: { blockId: row.id,
           tokenId: row.tokens[i]!.id, quotedWord: row.tokens[i]!.value, affinity: "before" as const, anchorVersion: row.version } });
         const cueId = randomUUID();
+        const selection = audioFixtures.find(item => item.status === "candidate" && item.selection.role === "sound_effect")!.selection;
+        const researchSelection = { researchProjectId: selection.researchProjectId, sourceId: selection.sourceId,
+          sourceVersion: 2, itemId: selection.itemId, itemVersion: selection.itemVersion, title: selection.title,
+          startMs: selection.startMs, endMs: selection.endMs, playbackHash: "sha256:" + "1".repeat(64) };
         const original = { id: cueId, role: "effects" as const, startRowId: row.id, endRowId: row.id,
-          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, researchSelection,
             contentHash: `sha256:${createHash("sha256").update("generated effect").digest("hex")}` },
           settings: { gainDb: -12 }, timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(1) } };
         const neighbour = { ...original, id: randomUUID(), timing: { ...original.timing, timelineIn: point(3) } };
@@ -6121,6 +6125,24 @@ describe("browser authoring over the local project service", () => {
         const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[1]!.id);
         const baseline = await load();
+        const rejectedCommand = { document: baseline.document, expectedRowEditRevision: baseline.document.rowEditRevision ?? 0,
+          command: { kind: "edit_saved_row_audio", cueId, expectedRevision: baseline.document.rowEditRevision ?? 0,
+            edit: { kind: "gain", gainDb: -24 } } };
+        audioStale = true;
+        try {
+          const unavailable = await appRequest(page, "/authoring/command", "POST", rejectedCommand);
+          expect(unavailable.status).toBe(409);
+          expect(unavailable.body).toMatchObject({ error: "research_audio_unavailable" });
+          expect(await load()).toEqual(baseline);
+        } finally { audioStale = false; }
+        researchVisible = false;
+        try {
+          const denied = await appRequest(page, "/authoring/command", "POST", rejectedCommand);
+          expect(denied.status).toBe(403);
+          expect(denied.body).toMatchObject({ error: "research_project_forbidden" });
+          expect(await load()).toEqual(baseline);
+        } finally { researchVisible = true; }
+        expect(await page.locator("#undo").isEnabled()).toBe(false);
         await marker.focus();
         await marker.press("ArrowRight");
         await marker.press("Escape");
