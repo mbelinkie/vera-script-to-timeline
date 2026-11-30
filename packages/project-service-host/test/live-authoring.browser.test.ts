@@ -197,7 +197,7 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
   }
 }, 60_000);
 
-it("#827 undoes Stash before preceding narration and preserves a peer's accepted edit", async () => {
+it("#827 orders narration and Stash history and preserves peer edits and moves", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
@@ -207,36 +207,126 @@ it("#827 undoes Stash before preceding narration and preserves a peer's accepted
     const rows = (page: Page) => page.locator("[data-narration-editor]");
     const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
       { timeout: 15_000 }).toBe(true);
-    await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
-    await expect.poll(() => rows(owner).count()).toBe(2);
-    await rows(owner).last().fill("Row to stash.");
-    await rows(owner).last().blur();
-    await saved(owner);
-    await expect.poll(() => rows(editor).last().innerText()).toBe("Row to stash.");
+    const row = (page: Page, text: string) => page.locator("#script-rows [data-row-id]").filter({ hasText: text });
+    const stash = async (page: Page, text: string) => {
+      const target = row(page, text);
+      await target.hover();
+      await target.locator("[data-row-action-trigger]").click();
+      await target.getByRole("menuitem", { name: "Stash row" }).click();
+    };
+    const type = async (page: Page, at: number, text: string) => {
+      await setOffsets(page, at, at, text);
+      await firstNarration(page).blur();
+      await saved(page);
+    };
+    for (const [index, text] of ["Row to stash.", "Peer's movable row."].entries()) {
+      await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
+      await expect.poll(() => rows(owner).count()).toBe(index + 2);
+      await rows(owner).last().fill(text);
+      await rows(owner).last().blur();
+      await saved(owner);
+      await expect.poll(() => rows(editor).last().innerText()).toBe(text);
+    }
+    const targetId = await row(editor, "Row to stash.").getAttribute("data-row-id");
+    const peerId = await row(editor, "Peer's movable row.").getAttribute("data-row-id");
     const original = await firstNarration(editor).innerText();
-    await setOffsets(editor, original.length, original.length, " Editor.");
-    await firstNarration(editor).blur();
+    await type(editor, original.length, " Editor.");
+    await stash(editor, "Row to stash.");
+    await expect.poll(() => rows(owner).count()).toBe(2);
+    await saved(owner);
+    await type(owner, 0, "Peer. ");
+    await stash(owner, "Peer's movable row.");
+    await expect.poll(() => rows(editor).count()).toBe(1);
     await saved(editor);
-    const target = editor.locator("#script-rows [data-row-id]").filter({ hasText: "Row to stash." });
-    await target.hover();
-    await target.locator("[data-row-action-trigger]").click();
-    await target.getByRole("menuitem", { name: "Stash row" }).click();
-    await expect.poll(() => rows(owner).count()).toBe(1);
-    await setOffsets(owner, 0, 0, "Peer. ");
-    await firstNarration(owner).blur();
-    await expect.poll(() => firstNarration(editor).innerText()).toBe("Peer. " + original + " Editor.");
-    await saved(editor);
+    const peer = "Peer. " + original;
+    const earlier = peer + " Editor.";
+    const later = earlier + " Later.";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(earlier);
+    await type(editor, earlier.length, " Later.");
+    expect(await editor.locator("#undo-history li").allTextContents()).toEqual([
+      "Edit narration", "Stash row", "Edit narration",
+    ]);
 
-    await editor.locator("#undo").click();
-    await expect.poll(async () => ({
-      first: await firstNarration(owner).innerText(), count: await rows(owner).count(),
-    })).toEqual({ first: "Peer. " + original + " Editor.", count: 2 });
-    await expect.poll(() => rows(owner).last().innerText()).toBe("Row to stash.");
+    const verify = async (text: string, targetInDraft: boolean) => {
+      const count = targetInDraft ? 2 : 1;
+      for (const page of [owner, editor]) {
+        await expect.poll(() => rows(page).allTextContents()).toEqual(targetInDraft ? [text, "Row to stash."] : [text]);
+        await saved(page);
+      }
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      expect(document.activeDraft.blocks).toHaveLength(count);
+      expect(document.activeDraft.blocks[0]).toMatchObject({ text });
+      const stashed = document.stash?.flatMap((bundle) => bundle.rows.map(({ id }) => id));
+      expect(stashed).toContain(peerId);
+      if (targetInDraft) expect(document.activeDraft.blocks[1]?.id).toBe(targetId);
+      else expect(stashed).toContain(targetId);
+    };
+    const undo = async (label: string) => {
+      await expect.poll(() => editor.locator("#undo").getAttribute("aria-label")).toBe(label);
+      await editor.locator("#undo").click();
+    };
+    await undo("Undo Edit narration");
+    await verify(earlier, false);
+    await undo("Undo Stash row");
+    await verify(earlier, true);
+    await undo("Undo Edit narration");
+    await verify(peer, true);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(earlier, true);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(earlier, false);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(later, false);
+    await undo("Undo Edit narration");
+    await verify(earlier, false);
+
+    // Move the affected row as a peer while the editor's Undo is already in flight.
+    let received!: () => void;
+    let release!: () => void;
+    const prepared = new Promise<void>((resolve) => { received = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
+    await editor.route(`**${path}`, async (route) => {
+      received();
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    const staleResponse = editor.waitForResponse((response) =>
+      response.url().endsWith(path) && response.request().method() === "POST");
+    try {
+      await undo("Undo Stash row");
+      await prepared;
+      const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const destination = { sectionId: null, afterRowId: head.document.activeDraft.blocks[0]?.id, beforeRowId: null };
+      expect(await owner.evaluate<boolean>(`import('/app.js').then(app => app.queueExtrasOperation(
+        () => (${JSON.stringify({ kind: "place_stash_rows", rowIds: [targetId], destination })}),
+        'Place Stash row'))`)).toBe(true);
+      await saved(owner);
+    } finally {
+      release();
+    }
+    const refusal = await staleResponse;
+    expect(refusal.status(), await refusal.text()).toBe(409);
+    expect(await refusal.json()).toMatchObject({ error: "version_conflict", liveHead: "conflict" });
+    await expect.poll(() => editor.locator("#save-status").innerText()).toContain("could not be applied to the current saved head");
+    await expect.poll(() => rows(editor).count()).toBe(2);
+    await saved(editor);
+    const advanced = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const incompatibleResponse = editor.waitForResponse((response) =>
+      response.url().endsWith(path) && response.request().method() === "POST");
+    await undo("Undo Stash row");
+    const incompatible = await incompatibleResponse;
+    expect(incompatible.status(), await incompatible.text()).toBe(409);
+    expect(await incompatible.json()).toMatchObject({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+    await expect.poll(() => editor.locator("#save-status").innerText()).toContain("affected rows or Stash placement changed");
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(advanced);
+    expect(await firstNarration(editor).innerText()).toBe(earlier);
+    expect(await editor.locator("#undo").getAttribute("aria-label")).toBe("Undo Stash row");
   } finally {
     await browser?.close();
     await h.stop();
   }
-}, 60_000);
+}, 120_000);
 
 it("merges offline and disjoint editor changes and refuses a stale structural command", async () => {
   const h = await accountFixture();

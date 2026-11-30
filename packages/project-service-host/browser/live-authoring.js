@@ -29,9 +29,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const history = (direction) => {
     const undo = direction === "undo";
     const live = (undo ? manager.undoStack : manager.redoStack)
-      .map((item) => item.meta.get(actionKey));
+      .slice(-10).map((item) => item.meta.get(actionKey));
     const extras = undo ? extrasUndo : extrasRedo;
-    return [...live, ...extras].sort((a, b) => undo ? a.order - b.order : b.order - a.order);
+    return [...live, ...extras.slice(-10)].sort((a, b) => undo ? a.order - b.order : b.order - a.order);
   };
   const unsubscribe = client.onChange(notify);
   const read = () => ({
@@ -99,7 +99,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       opposite.at(-1).meta.set(actionKey, action);
       return true;
     } finally {
-      for (let index = older.length - 1; index >= 0; index -= 1) stack.unshift(older[index]);
+      const remaining = stack.pop();
+      for (const item of older) stack.push(item);
+      if (remaining) stack.push(remaining);
       replaying = false;
       notify();
     }
@@ -120,9 +122,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       const capture = await module.captureLiveCommentAnchor(client.doc, status, anchor);
       return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
     },
-    change(basis, next, separateUndo, draftEdit, label = "Edit script") {
+    change(basis, next, { label, draftEdit, continueUndo, groupTyping }) {
       if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
-      if (separateUndo) manager.stopCapturing();
+      if (!continueUndo) manager.stopCapturing();
       const previous = manager.undoStack.at(-1);
       replaying = true;
       try {
@@ -138,7 +140,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
           item.meta.set(actionKey, { label, order: ++actionOrder });
           extrasRedo.length = 0;
         }
-        if (separateUndo) manager.stopCapturing();
+        if (!groupTyping) manager.stopCapturing();
       } finally {
         replaying = false;
         notify();
@@ -151,10 +153,14 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       manager.clear(false, true);
       extrasRedo.length = 0;
       extrasUndo.push({ label, order: ++actionOrder, extras: { originalMutationId, originalOperation } });
+      notify();
     },
     completeExtrasHistory(direction, action) {
       const [from, to] = direction === "undo" ? [extrasUndo, extrasRedo] : [extrasRedo, extrasUndo];
-      if (from.at(-1) === action) to.push(from.pop());
+      if (from.at(-1) === action) {
+        to.push(from.pop());
+        notify();
+      }
     },
     subscribe(listener) {
       subscribers.add(listener);

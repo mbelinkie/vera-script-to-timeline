@@ -191,11 +191,11 @@ function closeLiveAuthoring() {
   liveReadReady = false;
 }
 
-function adoptCommandDocument(basis, next, label, separateUndo = false, draftEdit) {
+function adoptCommandDocument(basis, next, label, { draftEdit, continueUndo, groupTyping } = {}) {
   if (accountPanel.accountMode()) {
     applyingLiveChange = true;
     try {
-      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, separateUndo, draftEdit, label)) {
+      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, { label, draftEdit, continueUndo, groupTyping })) {
         throw new Error("The script changed while that edit was being prepared. Try again on the current script.");
       }
       scriptDocument = liveAuthoring.read().document;
@@ -2788,7 +2788,7 @@ export async function acceptSortingTrial(outcome = "all") {
       if (!result.changed) { sortingTrial = null; return true; }
       if (liveAuthoring) {
         const previousProjection = visualProjection;
-        adoptCommandDocument(trial.baseline, result.document, "Sort rows", true);
+        adoptCommandDocument(trial.baseline, result.document, "Sort rows");
         sortingTrial = null;
         invalidateProjection(false);
         updateUndo();
@@ -3137,9 +3137,14 @@ function retryExtrasWrite() {
     const path = `/${projectId}/document`;
     const sameBasis = () => activeProjectId === projectId && scriptDocument === prior &&
       documentRevision === body.expectedRevision && documentDigest === digest &&
-      !documentSaving && !documentDirty && !pendingDocument;
-    if (!sameBasis() && !(pending.uncertain && liveAuthoring?.projectId === projectId)) {
+      !documentSaving && !documentDirty && !pendingDocument && (!pending.live || liveHeadReady());
+    const sameBinding = pending.live && pending.live === liveAuthoring;
+    if (!sameBasis() && !(pending.uncertain && sameBinding)) {
       pendingExtras = undefined;
+      if (pending.live) {
+        extrasFailure = { message: staleExtrasMessage(pending) };
+        return false;
+      }
       extrasFailure = { message: "The open script changed. Reload the saved script.", action: "conflict" };
       conflicted = true;
       return false;
@@ -3215,12 +3220,10 @@ function retryExtrasWrite() {
         [400, 401, 403, 404, 409].includes(error.status)) {
       pendingExtras = undefined;
       if (pending.history && error.body?.operationCode === "EXTRAS_HISTORY_INCOMPATIBLE") {
-        extrasFailure = { message: `${label} could not be applied. The affected rows or Stash placement changed.` };
-      } else if (pending.history && error.status === 409) {
-        extrasFailure = { message: `${label} could not be applied to the current saved head. Try again after the script is saved.` };
+        extrasFailure = { message: `${pending.label} could not be applied. The affected rows or Stash placement changed.` };
       } else if (error.status === 409) {
         if (liveAuthoring) {
-          extrasFailure = { message: "The script changed before that Stash edit. Try again after the current script is saved." };
+          extrasFailure = { message: staleExtrasMessage(pending) };
         } else {
           conflicted = true;
           undoStack.length = 0;
@@ -3247,6 +3250,11 @@ function retryExtrasWrite() {
   return commandQueue;
 }
 
+function staleExtrasMessage({ history, label }) {
+  return history ? `${label} could not be applied to the current saved head. Try again after the script is saved.` :
+    "The script changed before that Stash edit. Try again after the current script is saved.";
+}
+
 const staleNarrationEdit = "The script changed while you were typing.";
 
 function rebaseNarrationEdit(row, command, basis, authoredEdit) {
@@ -3270,6 +3278,7 @@ function queueCommand(command, label, options = {}) {
   const generation = accountGeneration;
   const inputAt = performance.now();
   commandsPending += 1;
+  if (liveAuthoring) updateUndo();
   clearPreparedPrompter("Save your script before exporting.");
   setSaveStatus();
   let commandError;
@@ -3368,7 +3377,7 @@ function queueCommand(command, label, options = {}) {
       typingGroup = null;
       if (!liveAuthoring) undoStack.push({ document: basis.document, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(basis.document, result.document, label, true);
+      adoptCommandDocument(basis.document, result.document, label);
       lastSplit = null;
       updateUndo();
       // saveDocument uses the same expectedRevision, never a refreshed head.
@@ -3394,7 +3403,7 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, label, true);
+      adoptCommandDocument(prior, result.document, label);
       researchPanel?.update();
       researchStillPanel?.update();
       stashPanel?.update();
@@ -3417,7 +3426,7 @@ function queueCommand(command, label, options = {}) {
         throw new Error("The quote box edit did not change the script.");
       }
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, label, true);
+      adoptCommandDocument(prior, result.document, label);
       const undoEntry = { document: prior, label };
       if (!liveAuthoring) undoStack.push(undoEntry);
       researchPanel?.update();
@@ -3444,7 +3453,7 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, label, true);
+      adoptCommandDocument(prior, result.document, label);
       lastSplit = null;
       ++projectionGeneration;
       clearTimeout(projectionTimer);
@@ -3474,7 +3483,7 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, label, true);
+      adoptCommandDocument(prior, result.document, label);
       invalidateProjection(false);
       lastSplit = null;
       structuralFocus = result.focusAfter;
@@ -3538,7 +3547,10 @@ function queueCommand(command, label, options = {}) {
       session: options.typingSession, boundary: options.typingBoundary, at: inputAt,
     } : null;
     const previousProjection = visualProjection;
-    adoptCommandDocument(prior, result.document, label, !merge || liveText?.composition, exactTextEdit);
+    adoptCommandDocument(prior, result.document, label, {
+      draftEdit: exactTextEdit, continueUndo: merge && !liveText?.composition,
+      groupTyping: editKind && !liveText?.composition,
+    });
     // Apply and adopt live text without yielding between them. This also
     // gives the mounted editor a fresh basis before its next input event.
     if (liveText) liveText.accepted(acceptedRow, acceptedCaret);

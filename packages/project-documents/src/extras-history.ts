@@ -64,17 +64,22 @@ function applyList(from: Entity[], to: Entity[], current: Entity[], draft: boole
   const nextBefore = nextRetained(from, surviving);
   const nextAfter = nextRetained(to, surviving);
   let previous: string | undefined;
+  let lastRemoval = -1;
   for (const [index, { key, value }] of from.entries()) {
-    if (surviving.has(key)) previous = key;
+    if (surviving.has(key)) {
+      previous = key;
+      lastRemoval = -1;
+    }
     if (after.has(key)) continue;
     const currentIndex = positions.get(key);
     const next = nextBefore[index];
-    if (currentIndex === undefined || !isDeepStrictEqual(current[currentIndex]?.value, value) ||
+    if (currentIndex === undefined || currentIndex <= lastRemoval || !isDeepStrictEqual(current[currentIndex]?.value, value) ||
         (previous !== undefined && positions.get(previous)! >= currentIndex) ||
         (next !== undefined && positions.get(next)! <= currentIndex) ||
         (draft && currentSections!.get(key) !== fromSections!.get(key))) {
       throw new IncompatibleExtrasHistory();
     }
+    lastRemoval = currentIndex;
   }
   const insertions = new Map<number, ObjectValue[]>();
   previous = undefined;
