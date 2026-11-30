@@ -3197,7 +3197,12 @@ function retryExtrasWrite() {
     scheduleRender(true);
     return true;
   }).catch((error) => {
-    if (!pending.receipt && !pending.uncertain && error instanceof ApiError &&
+    // A live saved-head guard refuses only after the server checks for a
+    // previously committed mutation. Other errors cannot settle a lost receipt.
+    const savedHeadRefused = liveAuthoring?.projectId === pending.projectId && pending.body.liveHead &&
+      error instanceof ApiError && error.status === 409 && error.body?.error === "version_conflict" &&
+      ["conflict", "pending", "unstorable"].includes(error.body?.liveHead);
+    if (!pending.receipt && (!pending.uncertain || savedHeadRefused) && error instanceof ApiError &&
         [400, 401, 403, 404, 409].includes(error.status)) {
       pendingExtras = undefined;
       if (error.status === 409) {
