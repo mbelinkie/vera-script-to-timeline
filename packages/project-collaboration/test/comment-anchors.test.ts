@@ -78,6 +78,11 @@ it("binds a Viewer create to the exact project, sequence, text node, token bound
   await expect(comments.applyOperation(h.projectId, h.viewer, request(0, {
     kind: "create", anchor, threadId: base.threadId, messageId: base.messageId, body: base.body, mentionActorIds: [],
   }))).rejects.toMatchObject({ status: 409 });
+  // A structural capture must also match the sequence, without invoking the text resolver.
+  const block = await capture(client, { kind: "block", blockId: anchor.blockId });
+  await expect(comments.applyOperation(h.projectId, h.viewer, request(0,
+    create({ ...block, liveSequence: block.liveSequence! + 1 }),
+  ))).rejects.toMatchObject({ status: 409, metadata: { commentAnchor: "selection_changed" } });
   const outsider = await h.auth.resolveActor({ issuer: "https://other.test", subject: "outsider" });
   const input = request(0, { ...base, mentionActorIds: [h.editor.principalId] });
   await expect(comments.applyOperation(h.projectId, outsider, input)).rejects.toMatchObject({ status: 403 });
@@ -119,6 +124,9 @@ it("detects concurrent deletion and replacement before save, and reattaches only
   expect(pending.commentRevision).toBe(receipt.commentRevision);
   expect(pending.threads[0]?.attachment).toMatchObject({ status: "stale", anchor, quotedText: "blue world" });
   await expect(comments.applyOperation(h.projectId, h.viewer, request(pending.commentRevision, create(initial))))
+    .rejects.toMatchObject({ status: 409, metadata: { commentAnchor: "selection_changed" } });
+  const unrelated = await capture(owner.client, { kind: "block", blockId: h.rowIds[1]! });
+  await expect(comments.applyOperation(h.projectId, h.viewer, request(pending.commentRevision, create(unrelated))))
     .rejects.toMatchObject({ status: 409, metadata: { commentAnchor: "selection_changed" } });
   await expect(comments.applyOperation(h.projectId, h.viewer, originalInput))
     .resolves.toEqual({ ...receipt, duplicateDelivery: true });
