@@ -3516,6 +3516,9 @@
     "RowAudioSpanIntentV2": {
       "type": "object",
       "additionalProperties": false,
+      "if": { "required": ["role"], "properties": { "role": { "const": "dialogue" } } },
+      "then": { "required": ["timing"], "properties": { "timing": { "type": "object", "minProperties": 4 } } },
+      "else": { "properties": { "timing": { "type": "object", "maxProperties": 3 } } },
       "required": [
         "id",
         "startRowId",
@@ -3563,10 +3566,10 @@
     },
     "MusicCueTimingV2": {
       "type": "object",
-      "description": "Exactly three fixed points at normal playback speed. Omit the point to derive. Source points are frame boundaries on the build's timeline rate.",
+      "description": "Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.",
       "additionalProperties": false,
       "minProperties": 3,
-      "maxProperties": 3,
+      "maxProperties": 4,
       "properties": {
         "sourceInFrame": { "$ref": "#/$defs/NonNegativeSafeInteger" },
         "sourceOutFrame": { "$ref": "#/$defs/NonNegativeSafeInteger" },

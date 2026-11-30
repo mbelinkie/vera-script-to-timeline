@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
 import { applyRowEditV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
-import { matchingResearchCutTranscript, ResearchReadError } from "@vera/contracts/research-clip-client";
+import { matchingResearchCutTranscript, ResearchReadError, type ResearchAudioChoice, type ResearchAudioRole } from "@vera/contracts/research-clip-client";
 import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
@@ -593,6 +593,25 @@ describe("browser authoring over the local project service", () => {
     [typedQuoteWithPicture.itemId, picturePin(typedQuoteWithPicture)],
   ]);
   let observedRetainedPins: unknown[] | undefined;
+  const audioPin = {
+    researchProjectId: loggedClip.projectId, sourceId: randomUUID(), itemVersion: 3,
+    startMs: 100, endMs: 2450,
+  };
+  const audioCandidate = (title: string, role: ResearchAudioRole): ResearchAudioChoice => ({
+    status: "candidate", selection: { ...audioPin, itemId: randomUUID(), title, role,
+      sourceVersion: 2, playbackHash: "sha256:" + "1".repeat(64),
+      ...(role === "speech" ? { speechExcerpt: "The saved harbor interview" } : {}) },
+  });
+  const audioFixtures: ResearchAudioChoice[] = [
+    audioCandidate("Named interview", "speech"), audioCandidate("Quiet harbor", "ambience"),
+    audioCandidate("Door closing", "sound_effect"), audioCandidate("Theme music", "music"),
+    { status: "relink_required", selection: { ...audioPin, itemId: randomUUID(), title: "Local original", role: "music" } },
+    { status: "unavailable", selection: { ...audioPin, itemId: randomUUID(), title: "Missing original", role: "speech" } },
+    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio" } },
+  ];
+  let audioEnabled = false;
+  let audioStale = false;
+  const audioOffsets: number[] = [];
   let researchVisible = true;
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
   let researchClips = [loggedClip];
@@ -624,6 +643,18 @@ describe("browser authoring over the local project service", () => {
             return Promise.reject(new ResearchReadError(403, "The Research clip is no longer accessible."));
           }
           return Promise.resolve(structuredClone(clip));
+        },
+        audioSelections: (projectId, offset) => {
+          if (!audioEnabled || projectId !== loggedClip.projectId) return Promise.resolve({ audio: [], nextOffset: null });
+          audioOffsets.push(offset);
+          return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
+            { audio: structuredClone(audioFixtures), nextOffset: null });
+        },
+        audioSelection: (projectId, itemId, expectedVersion) => {
+          const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
+            selection.itemId === itemId && selection.itemVersion === expectedVersion);
+          if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          return Promise.resolve(structuredClone(choice));
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
         stills: (projectId) => {
@@ -2773,6 +2804,83 @@ describe("browser authoring over the local project service", () => {
     }).toMatchObject({ showResearchStillCredit: false, researchStill: loggedStill });
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#801 shows real host Audio Library pages, details and project changes at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      const previousProjects = researchProjects;
+      const emptyProject = { id: randomUUID(), name: "Empty audio project" };
+      audioEnabled = true;
+      audioOffsets.length = 0;
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Audio Library proof");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const library = page.getByRole("button", { name: "Library", exact: true });
+        const search = page.getByRole("searchbox", { name: "Search Library" });
+        const kind = page.getByRole("button", { name: "Audio", exact: true });
+        const card = (title: string) => page.getByRole("button", { name: `Inspect audio ${title}`, exact: true });
+        const details = page.locator("[data-audio-selected]");
+        const status = page.locator("[data-footage-status]");
+        const choose = page.locator("[data-footage-project]");
+        await library.click();
+        await expect.poll(() => page.locator(".footage-item--still").count()).toBeGreaterThan(0);
+        expect(await page.locator(".footage-item--clip").count()).toBeGreaterThan(0);
+        expect(await page.locator(".footage-item--quote").count()).toBeGreaterThan(0);
+        await kind.click();
+        await search.fill("harbor interview");
+        await expect.poll(() => status.textContent()).toContain("No matches in loaded audio");
+        await page.getByRole("button", { name: "Search more audio" }).click();
+        await card("Named interview").waitFor();
+        expect(audioOffsets).toEqual([0, 12]);
+        expect(await page.locator(".footage-item--audio").count()).toBe(1);
+        await card("Named interview").focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(() => details.textContent()).toContain("Speech · 0.100s – 2.450s · Available");
+        expect(await details.textContent()).toContain("The saved harbor interview");
+        expect(await details.textContent()).toContain("Placement and playback from the Library are not available yet.");
+        await page.keyboard.press("Escape");
+        expect(await details.isVisible()).toBe(false);
+        expect(await card("Named interview").evaluate((el) => el === document.activeElement)).toBe(true);
+        await search.fill("");
+        await expect.poll(() => page.locator(".footage-item--audio").count()).toBe(7);
+        const list = page.locator("[data-footage-results]");
+        for (const text of ["Sound effect", "Ambience", "Music", "Speech", "Unassigned", "Relink required", "Unavailable"]) {
+          expect(await list.textContent()).toContain(text);
+        }
+        await card("Local original").click();
+        await expect.poll(() => details.textContent()).toContain("Relink the original in Research before use.");
+        await page.getByRole("button", { name: "Close audio details" }).click();
+        audioStale = true;
+        await card("Named interview").click();
+        await expect.poll(() => details.textContent()).toContain("Saved audio changed or is unavailable");
+        expect(await card("Named interview").count()).toBe(0);
+        audioStale = false;
+        // Reopen to pick up a newly visible project; selecting it must clear the prior catalog.
+        researchProjects = [...previousProjects, emptyProject];
+        await page.getByRole("button", { name: "Close Library" }).click();
+        await library.click();
+        await choose.selectOption(emptyProject.id);
+        await expect.poll(() => status.textContent()).toContain("No saved audio in this Research project.");
+        expect(await page.locator(".footage-item--audio").count()).toBe(0);
+        expect(await details.isVisible()).toBe(false);
+        await choose.selectOption(loggedClip.projectId);
+        await page.getByRole("button", { name: "Load more audio" }).click();
+        await card("Named interview").waitFor();
+        researchVisible = false;
+        await card("Named interview").click();
+        await expect.poll(() => status.textContent()).toContain("Research access is unavailable");
+        expect(await page.locator(".footage-item--audio").count()).toBe(0);
+        expect(await details.isVisible()).toBe(false);
+        expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta");
+      } finally {
+        audioEnabled = false; audioStale = false; researchVisible = true; researchProjects = previousProjects;
+        await page.close();
+      }
+    }, 90_000);
 
   it("places kept stills from mixed Library search, quick picker and row drag without changing narration", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

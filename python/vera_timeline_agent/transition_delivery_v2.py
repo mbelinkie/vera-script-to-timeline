@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from fractions import Fraction
+from itertools import pairwise
 from typing import Any, TypeGuard, cast
 
 
@@ -86,6 +87,41 @@ def _events(manifest: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     return result
 
 
+def _intact_parked_pair(
+    pair: Mapping[str, Any],
+    draft_rows: list[Mapping[str, Any]],
+    stash: object,
+) -> bool:
+    """Match authored same-bundle adjacency, never a split or opening pair."""
+    from_id, to_id = pair.get("fromRowId"), pair.get("toRowId")
+    if not (
+        isinstance(from_id, str)
+        and isinstance(to_id, str)
+        and from_id != to_id
+        and isinstance(stash, list)
+    ):
+        return False
+    endpoints = {from_id, to_id}
+    if any(row.get("id") in endpoints for row in draft_rows):
+        return False
+    parked_ids: list[str] = []
+    adjacent = False
+    for bundle in stash:
+        if not isinstance(bundle, Mapping) or not isinstance(bundle.get("rows"), list):
+            return False
+        rows = bundle["rows"]
+        if any(
+            not isinstance(row, Mapping) or row.get("type") == "section" for row in rows
+        ):
+            return False
+        ids = [row.get("id") for row in rows]
+        parked_ids.extend(row_id for row_id in ids if isinstance(row_id, str))
+        adjacent |= any(
+            left == from_id and right == to_id for left, right in pairwise(ids)
+        )
+    return adjacent and parked_ids.count(from_id) == parked_ids.count(to_id) == 1
+
+
 def validate_signed_transitions(
     document: Mapping[str, Any],
     dependencies: Mapping[str, Any],
@@ -115,12 +151,22 @@ def validate_signed_transitions(
         and pair.get("state") == "active"
         and pair.get("effect") != "cut"
     ]
+    # Check identity uniqueness before excluding parked pairs. The signed
+    # plan covers only the Draft, not intact saved relationships in Stash.
+    _need(
+        len({pair.get("id") for pair in authored}) == len(authored),
+        "authored transition identities are ambiguous",
+    )
+    authored = [
+        pair
+        for pair in authored
+        if not _intact_parked_pair(pair, rows, document.get("stash", []))
+    ]
     _need(
         len(authored) == len(raw),
         "signed transition plan differs from authored active row pairs",
     )
     by_id = {pair.get("id"): pair for pair in authored}
-    _need(len(by_id) == len(authored), "authored transition identities are ambiguous")
     _events(manifest)
     tracks = {track.get("id"): track for track in manifest.get("tracks", [])}
     root_track = manifest.get("roles", {}).get("primaryRootTrackId")

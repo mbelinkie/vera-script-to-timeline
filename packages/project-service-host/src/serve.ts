@@ -11,8 +11,8 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
-  ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
+  liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
+import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
   SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -53,6 +53,7 @@ export interface QaHostInfrastructure {
   accountMode?: AccountMode;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
+  collaborationMaterializeDelayMs?: number;
   /** Only a trusted, independently implemented accepted-source store. */
   acceptedSources?: AcceptedSourceAuthority;
   /** No built-in native inspector: never infer Resolve success from agent HTTP. */
@@ -131,11 +132,13 @@ export async function startQaServer(
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
-    const collaboration = new ProjectCollaborationService(pool, auth, documents, { materializeDelayMs: 2_000 });
+    const collaboration = new ProjectCollaborationService(pool, auth, documents, {
+      materializeDelayMs: infrastructure.collaborationMaterializeDelayMs ?? 2_000,
+    });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
-      comments: new ProjectCommentService(pool, auth),
+      comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
     const route = (request: Request): Promise<Response> => {
@@ -150,11 +153,18 @@ export async function startQaServer(
       return projects(request);
     };
     const handleApi = async (request: Request) => {
-      const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(new URL(request.url).pathname)?.[1];
-      if (!projectId) return await route(request);
+      const { pathname } = new URL(request.url);
+      const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
+      // Comments use the accepted live head inside their own transaction. A
+      // discussion request does not materialize or revalidate the script.
+      if (!projectId || PROJECT_COMMENTS_PATH.test(pathname)) return await route(request);
       // Guarded writes must observe pending state inside their transaction.
-      // Unguarded API consumers retain the existing flush-before-read behavior.
-      if (collaboration.hasPending(projectId)) {
+      // Document consumers retain flush-before-read. The authorization-only
+      // access probe (including the browser's per-edit check) has no saved
+      // document dependency and must not force a revision on every keystroke.
+      const accessProbe = request.method === "GET" &&
+        /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
+      if (!accessProbe && collaboration.hasPending(projectId)) {
         const scoped = request.method !== "GET" &&
           /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
         const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;

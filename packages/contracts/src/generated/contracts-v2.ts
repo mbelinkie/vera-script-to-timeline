@@ -1467,7 +1467,7 @@ export interface ResearchMusicSelectionV2 {
   playbackHash: string;
 }
 /**
- * Exactly three fixed points at normal playback speed. Omit the point to derive. Source points are frame boundaries on the build's timeline rate.
+ * Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.
  */
 export interface MusicCueTimingV2 {
   sourceInFrame?: number;
