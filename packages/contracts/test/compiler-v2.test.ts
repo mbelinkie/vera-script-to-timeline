@@ -3796,9 +3796,8 @@ describe("#799 measured Speech placement", () => {
     bind(second.cueId);
     const blocked = compile(collision.document);
     expect(blocked.report.status).toBe("blocked");
-    expect(blocked.report.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-      code: "MUSIC_SPAN_INVALID", message: expect.stringMatching(/Dialogue cue .* overlaps Dialogue cue .* on track dialogue-a8/),
-    })]));
+    expect(blocked.report.diagnostics.some(item => item.code === "MUSIC_SPAN_INVALID" &&
+      /Dialogue cue .* overlaps Dialogue cue .* on track dialogue-a8/.test(item.message))).toBe(true);
   });
 
   it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
