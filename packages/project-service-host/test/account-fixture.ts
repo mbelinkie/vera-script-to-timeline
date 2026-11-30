@@ -17,7 +17,7 @@ import type { AccountMode } from "../src/account-session.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /** Synthetic credentials never accepted outside this disposable harness. */
-export async function accountFixture(unconfigured = false) {
+export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number) {
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -65,7 +65,8 @@ export async function accountFixture(unconfigured = false) {
   const host = await startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
     sourceSha: "a".repeat(40), databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account",
     databaseName: "vera_stt_qa_account", databaseUser: "qa", identityFile, authoringToken: qaToken,
-  }, { accountMode: mode, createPool: () => pool, migrate: async () => {
+  }, { accountMode: mode, ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
+    createPool: () => pool, migrate: async () => {
     await applyProjectAuthorizationMigration(db); await applyProjectDocumentsMigration(db);
     await applyProjectCommentsMigration(db); await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);

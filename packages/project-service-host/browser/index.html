@@ -93,9 +93,10 @@
           <button type="button" data-footage-kind="footage" aria-pressed="false">Footage</button>
           <button type="button" data-footage-kind="quotes" aria-pressed="false">Quotes</button>
           <button type="button" data-footage-kind="stills" aria-pressed="false">Stills</button>
+          <button type="button" data-footage-kind="audio" aria-pressed="false">Audio</button>
         </div>
         <label for="footage-search">Search Library</label>
-        <input id="footage-search" data-footage-search type="search" autocomplete="off" placeholder="Search footage, quotes and stills">
+        <input id="footage-search" data-footage-search type="search" autocomplete="off" placeholder="Search footage, quotes, stills and audio">
         <div class="footage-panel__filters">
           <label for="footage-sort">Sort</label>
           <select id="footage-sort" data-footage-sort><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="title">Title</option></select>
@@ -111,6 +112,16 @@
         <div data-footage-results class="footage-panel__results" aria-label="Logged clips"></div>
         <button type="button" data-footage-load-more hidden>Load more quotes</button>
         <button type="button" data-still-load-more hidden>Load more stills</button>
+        <button type="button" data-audio-load-more hidden>Load more audio</button>
+        <section data-audio-selected class="footage-panel__preview" aria-label="Selected Research audio" hidden>
+          <div class="footage-panel__preview-heading">
+            <h3 data-audio-title></h3>
+            <button type="button" data-audio-close>Close audio details</button>
+          </div>
+          <p data-audio-details></p>
+          <p data-audio-excerpt></p>
+          <p data-audio-action role="status"></p>
+        </section>
         <section data-footage-preview class="footage-panel__preview" aria-label="Saved footage preview" hidden>
           <div class="footage-panel__preview-heading">
             <h3 data-footage-preview-title></h3>

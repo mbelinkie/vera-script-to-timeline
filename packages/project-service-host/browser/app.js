@@ -179,7 +179,6 @@ let accountAccess;
 let projectLifetime;
 let liveAuthoring;
 let liveSavedHead;
-let readingLiveHead;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
@@ -187,7 +186,7 @@ function closeLiveAuthoring() {
   projectLifetime?.abort();
   projectLifetime = undefined;
   liveAuthoring?.close();
-  liveAuthoring = liveSavedHead = readingLiveHead = undefined;
+  liveAuthoring = liveSavedHead = undefined;
   liveReadReady = false;
 }
 
@@ -223,7 +222,7 @@ function liveHeadReady() {
   const live = liveAuthoring?.read();
   return Boolean(live?.state === "synced" && !live.hasUnsyncedChanges &&
     live.status?.materialization === "current" && liveSavedHead?.liveSequence === live.status.liveSequence &&
-    liveSavedHead.revision === live.status.documentRevision);
+    liveSavedHead.revision === live.status.documentRevision && liveSavedHead.digest === live.status.documentDigest);
 }
 
 function observeLiveAuthoring(binding) {
@@ -238,22 +237,14 @@ function observeLiveAuthoring(binding) {
     scheduleRender(true);
   }
   const status = live.status;
-  if (status?.materialization === "current" && status.documentRevision !== liveSavedHead?.revision &&
-      status.documentRevision !== readingLiveHead) {
-    readingLiveHead = status.documentRevision;
-    void api(`/${binding.projectId}/document`).then((saved) => {
-      const current = binding.read().status;
-      if (binding !== liveAuthoring || current?.materialization !== "current" || saved.revision !== current.documentRevision) return;
-      documentRevision = saved.revision;
-      documentDigest = saved.digest;
-      liveSavedHead = { projectId: binding.projectId, revision: saved.revision, digest: saved.digest,
-        liveSequence: current.liveSequence, materialization: current.materialization, buildable: current.buildable };
-      setSaveStatus();
-    }).catch(() => undefined).finally(() => {
-      if (binding === liveAuthoring && readingLiveHead === status.documentRevision) readingLiveHead = undefined;
-    });
-  } else if (status?.materialization === "current" && status.documentRevision === liveSavedHead?.revision) {
-    liveSavedHead = { ...liveSavedHead, liveSequence: status.liveSequence, buildable: status.buildable };
+  // Status carries the saved revision and its digest from the same transaction.
+  // Observing it must not read /document: that endpoint deliberately flushes.
+  if (status?.materialization === "current" && typeof status.documentDigest === "string") {
+    documentRevision = status.documentRevision;
+    documentDigest = status.documentDigest;
+    liveSavedHead = { projectId: binding.projectId, revision: status.documentRevision,
+      digest: status.documentDigest, liveSequence: status.liveSequence,
+      materialization: status.materialization, buildable: status.buildable };
   }
   updateUndo();
   setSaveStatus();
@@ -320,9 +311,12 @@ element("account-discard").addEventListener("click", async () => {
   finally { button.disabled = false; }
 });
 async function accountFetch(path, options = {}) {
+  // Discussion actions have their own server-side role and lease checks.
+  const commentOperation = /^\/authoring\/projects\/[a-f0-9-]{36}\/comments\/operations$/iu.test(path);
   if (accountPanel.accountMode() && options.method && options.method !== "GET" &&
       !path.endsWith("/projection") && !path.endsWith("/prompter-export") &&
-      !path.endsWith("/visual-preview") && !path.endsWith("/write-session") && path !== "/authoring/projects" && !canEditAccount()) {
+      !path.endsWith("/visual-preview") && !path.endsWith("/write-session") && path !== "/authoring/projects" &&
+      !commentOperation && !canEditAccount()) {
     throw new ApiError(403, { error: "action_not_allowed" });
   }
   const generation = accountGeneration;
@@ -333,7 +327,9 @@ async function accountFetch(path, options = {}) {
     throw new ApiError(409, { error: "access_changed" });
   }
   if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
-    if (options.method && options.method !== "GET") updateAccountAccess({ role: accountRole, unavailable: true });
+    if (!commentOperation && options.method && options.method !== "GET") {
+      updateAccountAccess({ role: accountRole, unavailable: true });
+    }
     void accountPanel.refresh();
   }
   return response;
@@ -1445,11 +1441,11 @@ function researchStillRequestHeaders() {
   return { "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof };
 }
 
-async function researchStillRequest(path) {
+async function researchStillRequest(path, timeout = 12_000) {
   await connecting;
   const response = await accountFetch(path, {
     headers: researchStillRequestHeaders(),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) {
     throw new ResearchStillApiError(response.status, await response.json().catch(() => null));
@@ -1469,6 +1465,24 @@ export async function researchStillCatalogGet(researchProjectId, offset = 0) {
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the still list.");
   const page = await response.json();
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the still list.");
+  return page;
+}
+
+/** Read the verified catalog or re-read a selected version via the same host. */
+async function researchAudioGet(researchProjectId, offset = 0, itemId, version) {
+  const timelineId = activeProjectId;
+  if (!uuid.test(timelineId ?? "") || !uuid.test(researchProjectId ?? "") ||
+      (itemId ? !uuid.test(itemId) || !Number.isSafeInteger(version) || version < 1
+        : !Number.isSafeInteger(offset) || offset < 0)) {
+    throw new Error("Choose a current script and saved Research audio.");
+  }
+  const suffix = itemId ? `/${itemId}?version=${version}` : `?offset=${offset}`;
+  // A page verifies kept originals sequentially; it must not block other kinds.
+  const response = await researchStillRequest(
+    `/authoring/research/${timelineId}/projects/${researchProjectId}/audio${suffix}`, itemId ? 120_000 : 1_200_000);
+  if (timelineId !== activeProjectId) throw new Error("The open script changed.");
+  const page = await response.json();
+  if (timelineId !== activeProjectId) throw new Error("The open script changed.");
   return page;
 }
 
@@ -3963,6 +3977,8 @@ researchPanel = mountResearchPanel({
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
   stillsCatalog: researchStillCatalogGet,
+  audioCatalog: researchAudioGet,
+  audioItem: (projectId, itemId, version) => researchAudioGet(projectId, 0, itemId, version),
   stillThumbnail: researchStillThumbnailGet,
   insertStill: (still, placement) => queueResearchStillInsert({ ...still, placement }),
   onPlaceStill: placeLibraryStill,

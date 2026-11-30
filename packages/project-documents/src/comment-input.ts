@@ -1,9 +1,9 @@
-import type { CommentAnchorV2, CommentOperationV2 } from "@vera/contracts/authoring-v2";
+import { validateCommentAnchorCaptureV2, type CommentAnchorCaptureV2, type CommentAnchorV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
 
 import { ProjectDocumentInputError, requireObject, requireUuid } from "./model.js";
 
-/** Internal replace_document is never a client-writable operation. */
-export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" }>;
+/** Internal document operations are never client-writable. */
+export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" | "undo_document" }>;
 
 export const MAX_COMMENT_BODY_BYTES = 20_000;
 export const MAX_COMMENT_MENTIONS = 25;
@@ -45,6 +45,24 @@ function trustedAnchor(raw: unknown): CommentAnchorV2 {
   }
 }
 
+function trustedSelection(input: Record<string, unknown>): { anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 } {
+  const anchor = trustedAnchor(input.anchor);
+  if (!Object.hasOwn(input, "anchorCapture")) return { anchor };
+  try {
+    const capture = requireObject(input.anchorCapture);
+    const checked = validateCommentAnchorCaptureV2({ ...capture, anchor: trustedAnchor(capture.anchor) }, anchor);
+    const { documentRevision, liveSequence, liveText } = checked;
+    return { anchor, anchorCapture: {
+      projectId: requireUuid(checked.projectId), documentRevision, anchor,
+      ...(liveSequence !== undefined && { liveSequence }),
+      ...(liveText && { liveText: { startRelative: liveText.startRelative, endRelative: liveText.endRelative,
+        quote: liveText.quote, characterDigest: liveText.characterDigest } }),
+    } };
+  } catch {
+    throw new ProjectDocumentInputError("Invalid comment anchor capture.");
+  }
+}
+
 /**
  * Build the internal operation from trusted identity and a server-selected
  * mutation ID. Client-supplied IDs are allowed only for thread/message/anchor.
@@ -62,13 +80,14 @@ export function trustedCommentOperation(
     throw new ProjectDocumentInputError("Unsupported comment operation kind.");
   }
   const shape = SHAPES[kind as keyof typeof SHAPES];
-  exactKeys(input, shape);
+  const hasCapture = (kind === "create" || kind === "reattach") && Object.hasOwn(input, "anchorCapture");
+  exactKeys(input, hasCapture ? [...shape, "anchorCapture"] : shape);
   const threadId = requireUuid(input.threadId);
 
   if (kind === "resolve") return { kind, id, actorId, threadId };
   if (kind === "reopen") return { kind, id, actorId, threadId };
   if (kind === "reattach") {
-    return { kind, id, actorId, threadId, anchor: trustedAnchor(input.anchor) };
+    return { kind, id, actorId, threadId, ...trustedSelection(input) };
   }
 
   const messageId = requireUuid(input.messageId);
@@ -86,6 +105,6 @@ export function trustedCommentOperation(
   }
   const message = { id, actorId, threadId, messageId, body: input.body, mentionActorIds };
   if (kind === "reply") return { ...message, kind };
-  if (kind === "create") return { ...message, kind, anchor: trustedAnchor(input.anchor) };
+  if (kind === "create") return { ...message, kind, ...trustedSelection(input) };
   throw new ProjectDocumentInputError("Unsupported comment operation kind.");
 }

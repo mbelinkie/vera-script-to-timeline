@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { request } from "node:http";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -253,3 +254,69 @@ it("loads the browser client under authoring CSP and enforces account revocation
     await h.stop();
   }
 }, 90_000);
+
+it("posts from an acknowledged browser capture through the composer and verified comment route", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const viewer = await openPage(browser, h, "viewer");
+    for (const module of ["comments-client.js", "comments-composer.js"]) {
+      const body = await readFile(new URL(`../browser/${module}`, import.meta.url), "utf8");
+      await viewer.route(`**/${module}`, async route => {
+        await route.fulfill({ contentType: "text/javascript", body });
+      });
+    }
+    await viewer.goto("/");
+    const result: unknown = await viewer.evaluate(`(async () => {
+      const { openLiveAuthoring } = await import("/live-authoring.js");
+      const { createCommentsClient } = await import("/comments-client.js");
+      const { createCommentComposer } = await import("/comments-composer.js");
+      const projectId = ${JSON.stringify(h.projectId)};
+      const headers = { "X-Vera-Authoring": "1" };
+      const { csrfToken } = await (await fetch("/authoring/account", { headers })).json();
+      const access = await (await fetch("/authoring/projects/" + projectId + "/access", {
+        headers: { ...headers, "X-Vera-CSRF": csrfToken },
+      })).json();
+      const lifetime = new AbortController();
+      const binding = await openLiveAuthoring({ ...access, projectId, csrfToken }, 1, {
+        signal: lifetime.signal, onAccessEnded: () => {},
+      });
+      try {
+        await new Promise((resolve) => {
+          const ready = () => {
+            const { status, state } = binding.read();
+            if (state === "synced" && status?.materialization === "current") { stop(); resolve(); }
+          };
+          const stop = binding.subscribe(ready);
+          ready();
+        });
+        const { document } = binding.read();
+        const row = document.activeDraft.blocks[0];
+        const anchor = { kind: "text", blockId: row.id, startTokenId: row.tokens[0].id, endTokenId: row.tokens[0].id };
+        const capture = await binding.captureCommentAnchor(document, anchor);
+        const wrongBasis = await binding.captureCommentAnchor({ ...document, title: "stale view" }, anchor);
+        const client = createCommentsClient((path, init) => fetch("/authoring" + path.slice(3), {
+          ...init, headers: { ...init.headers, ...headers, "X-Vera-CSRF": csrfToken },
+        }));
+        const composer = createCommentComposer({ client, selection: () => capture, directory: () => [] });
+        composer.setContext({ projectId, canComment: true, canEdit: false,
+          liveSequence: capture.liveSequence, view: await client.read(projectId) });
+        const began = composer.begin({ kind: "create", anchor, body: "Captured Viewer comment" });
+        await composer.submit();
+        const view = await client.read(projectId);
+        lifetime.abort();
+        const closed = await binding.captureCommentAnchor(document, anchor);
+        return { capture, wrongBasis, closed, began, view };
+      } finally { lifetime.abort(); }
+    })()`);
+    const characterDigest: unknown = expect.stringMatching(/^[0-9a-f]{64}$/u);
+    expect(result).toMatchObject({ began: true, wrongBasis: null, closed: null, capture: {
+      projectId: h.projectId, documentRevision: 0, liveSequence: 1,
+      liveText: { quote: "hello", characterDigest },
+    }, view: { commentRevision: 1, threads: [{
+      attachment: { status: "attached", quotedText: "hello" },
+      messages: [{ actorId: h.actors.viewer!.principalId, body: "Captured Viewer comment" }],
+    }] } });
+  } finally { await browser?.close(); await h.stop(); }
+}, 45_000);

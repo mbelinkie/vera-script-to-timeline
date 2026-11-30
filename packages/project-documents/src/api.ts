@@ -22,6 +22,7 @@ import type { SubtitleCopyService } from "./subtitle-copy.js";
 
 /** Max request bytes, including a full typed ScriptDocumentV2. */
 export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
+export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
 const headers = {
   "Cache-Control": "no-store",
   "Content-Type": "application/json; charset=utf-8",
@@ -377,6 +378,36 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
+      const commentPath = PROJECT_COMMENTS_PATH.exec(path);
+      if (commentPath) {
+        if (!deps.comments) throw new ProjectDocumentError("service_unavailable", 503);
+        const projectId = commentPath[1]!;
+        if (request.method === "GET" && !commentPath[2]) {
+          queryFields(url, []);
+          return response(200, await deps.comments.getComments(projectId, principal));
+        }
+        if (request.method === "GET" && commentPath[2] === "mention-targets") {
+          const { limit, afterActorId } = queryFields(url, ["limit", "afterActorId"]);
+          return response(200, await deps.comments.getMentionTargets(projectId, principal, {
+            ...(limit !== undefined && { limit: numericParam(limit) }),
+            ...(afterActorId !== undefined && { afterActorId }),
+          }));
+        }
+        if (request.method === "POST" && commentPath[2] === "operations") {
+          queryFields(url, []);
+          const input = fields(await jsonBody(request),
+            ["expectedCommentRevision", "clientMutationId", "operation"],
+            ["expectedCommentRevision", "clientMutationId", "operation"]);
+          const writeSessionId = request.headers.get("x-vera-write-session");
+          return response(200, await deps.comments.applyOperation(projectId, principal, {
+            expectedCommentRevision: input.expectedCommentRevision as number,
+            clientMutationId: input.clientMutationId as string,
+            operation: input.operation,
+            ...(writeSessionId && { writeSessionId }),
+          }));
+        }
+        return response(404, { error: "not_found" });
+      }
       if (url.search) throw new ProjectDocumentInputError("Query parameters are not supported.");
       if (path === "/v1/projects" && request.method === "POST") {
         const body = fields(await jsonBody(request),
@@ -423,25 +454,6 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             orderKey: input.orderKey as string,
             destination: input.destination as Parameters<ProjectDocumentService["promoteIdea"]>[2]["destination"],
             ...(Object.hasOwn(input, "writeSessionId") ? { writeSessionId: input.writeSessionId as string } : {}),
-          }));
-        }
-        return response(404, { error: "not_found" });
-      }
-      const commentPath = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations))?$/u.exec(path);
-      if (commentPath) {
-        if (!deps.comments) throw new ProjectDocumentError("service_unavailable", 503);
-        const projectId = commentPath[1]!;
-        if (request.method === "GET" && !commentPath[2]) {
-          return response(200, await deps.comments.getComments(projectId, principal));
-        }
-        if (request.method === "POST" && commentPath[2] === "operations") {
-          const input = fields(await jsonBody(request),
-            ["expectedCommentRevision", "clientMutationId", "operation"],
-            ["expectedCommentRevision", "clientMutationId", "operation"]);
-          return response(200, await deps.comments.applyOperation(projectId, principal, {
-            expectedCommentRevision: input.expectedCommentRevision as number,
-            clientMutationId: input.clientMutationId as string,
-            operation: input.operation,
           }));
         }
         return response(404, { error: "not_found" });

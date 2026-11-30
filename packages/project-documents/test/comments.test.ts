@@ -189,6 +189,33 @@ describe("durable anchored comments", () => {
     )).rows[0]?.n).toBe(0);
   });
 
+  it("pages only the current project's enabled mention actors and reveals no identity metadata", async () => {
+    const h = await setup();
+    const stranger = await h.auth.resolveActor({ issuer: "https://foreign.test", subject: "foreign-only" });
+    const disabled = await h.auth.resolveActor({ issuer: "https://foreign.test", subject: "disabled" });
+    const removed = await h.auth.resolveActor({ issuer: "https://foreign.test", subject: "removed" });
+    const foreign = id();
+    await h.service.createProject(stranger, { projectId: foreign, title: "Other", clientRequestId: id(),
+      document: documentFor(foreign) });
+    await h.auth.changeMembership(h.projectId, h.owner, disabled.principalId, "viewer");
+    await h.db.query("UPDATE vera_identity_actors SET disabled_at=now() WHERE id=$1", [disabled.principalId]);
+    await h.auth.changeMembership(h.projectId, h.owner, removed.principalId, "editor");
+    await h.auth.changeMembership(h.projectId, h.owner, removed.principalId, null);
+
+    const actorIds = [h.owner, h.editor, h.viewer].map(({ principalId }) => principalId).sort();
+    const first = await h.comments.getMentionTargets(h.projectId, h.viewer, { limit: 2 });
+    expect(first).toEqual({ targets: actorIds.slice(0, 2).map((actorId) => ({ actorId })),
+      nextAfterActorId: actorIds[1] });
+    const last = await h.comments.getMentionTargets(h.projectId, h.viewer, { limit: 2, afterActorId: first.nextAfterActorId! });
+    expect(last).toEqual({ targets: [{ actorId: actorIds[2] }], nextAfterActorId: null });
+    await expect(h.comments.getMentionTargets(h.projectId, stranger)).rejects.toMatchObject({ status: 403 });
+    await expect(h.comments.getMentionTargets(foreign, h.viewer)).rejects.toMatchObject({ status: 403 });
+    await expect(h.comments.getMentionTargets(h.projectId, h.viewer, { limit: 101 })).rejects.toMatchObject({ status: 400 });
+    await h.auth.changeMembership(h.projectId, h.owner, h.viewer.principalId, null);
+    await expect(h.comments.getMentionTargets(h.projectId, h.viewer, { afterActorId: first.nextAfterActorId! }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
   it("cannot reattach an already-attached thread or invent a new event", async () => {
     const h = await setup();
     const first = create(h.anchors[0]!);

@@ -73,7 +73,7 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   function chooseReattachment() {
     if (draft?.kind !== "reattach" || pending || !allowed("reattach") || !["editing", "confirm", "rejected"].includes(status)) return false;
     const selected = capture();
-    if (!selected) return false;
+    if (selected?.anchor.kind !== "text") return false;
     draft.selected = selected; notify(); return true;
   }
   function cancel() {
@@ -92,7 +92,7 @@ export function createCommentComposer({ client, selection, directory, makeId = (
     if (["create", "reply"].includes(kind) && (typeof body !== "string" || !body.trim() ||
         new TextEncoder().encode(body).length > 20000 || mentionActorIds.some(id => !choices().some(item => item.actorId === id)))) return null;
     return { kind, threadId, ...(["create", "reply"].includes(kind) ? { messageId, body, mentionActorIds: [...mentionActorIds] } : {}),
-      ...(["create", "reattach"].includes(kind) ? { anchor: copy(selected.anchor) } : {}) };
+      ...(selected ? { anchor: copy(selected.anchor), anchorCapture: copy(selected) } : {}) };
   }
   async function refresh(started = epoch) {
     if (started !== epoch || !context.projectId || status === "sending" || status === "refreshing") return;
@@ -132,7 +132,11 @@ export function createCommentComposer({ client, selection, directory, makeId = (
         // Confirmed refusal, not an uncertain delivery. Keep the text.
         if (!wasUncertain) pending = null;
         status = "unauthorized"; context.canComment = false; context.canEdit = false;
+      } else if (code === 409 && error.body?.error === "access_changed") {
+        // The account wrapper can reject the response after the server committed.
+        status = "retry";
       } else if (code === 409) {
+        if (error.body?.commentAnchor === "selection_changed" && draft.selected) draft.selected = null;
         pending = null; status = "refresh-required"; await refresh(started);
       } else if (Number.isInteger(code) && code >= 400 && code < 500) {
         pending = null; status = "rejected";
@@ -195,7 +199,7 @@ export function mountCommentComposer({ root, ...options }) {
     if (canSubmit) {
       const submit = button(status === "confirm" ? "Confirm submission" : draft.kind === "reattach" ? "Attach discussion here" :
         ({ create: "Post", reply: "Post reply", resolve: "Resolve", reopen: "Reopen" })[draft.kind], () => composer.submit());
-      if (draft.kind === "reattach") submit.disabled = !draft.selected;
+      if (["create", "reattach"].includes(draft.kind)) submit.disabled = !draft.selected;
       root.append(submit);
     }
     if (status === "retry" || status === "refresh-required") root.append(button("Retry", () => composer.retry()));

@@ -52,6 +52,7 @@ describe("live collaboration", () => {
     // The saved script is the merged text, as an ordinary new revision.
     const saved = await h.documents.getDocument(h.projectId, h.viewer);
     expect(saved.revision).toBe(a.status?.documentRevision);
+    expect(saved.digest).toBe(a.status?.documentDigest);
     expect(sameJson(content(saved.document), content(documentOf(a)))).toBe(true);
     expect(saved.document.liveHeadSequence).toBe(a.status?.liveSequence);
 
@@ -60,6 +61,29 @@ describe("live collaboration", () => {
     expect(runs.map((run) => run.text).join("")).toBe("hello there world and goodbye");
     expect(runs.find((run) => run.text.includes("there"))?.actorId).toBe(h.owner.principalId);
     expect(runs.find((run) => run.text.includes("goodbye"))?.actorId).toBe(h.editor.principalId);
+  });
+
+  it("waits for the remote status even when a deletion leaves the state vector unchanged", async () => {
+    const h = await harness(["hello world"], { materializeDelayMs: 60_000 });
+    const rowId = h.rowIds[0]!;
+    const writer = client();
+    const reader = client();
+    const writerLink = await link(h.hub, h.projectId, h.owner, writer);
+    const readerLink = await link(h.hub, h.projectId, h.viewer, reader);
+    await settle(writerLink, readerLink);
+    expect(reader.hasAcknowledgedDocument).toBe(true);
+    const originalVector = reader.status?.stateVector;
+    const observed: boolean[] = [];
+    const unsubscribe = reader.onChange(() => {
+      if (rowText(reader, rowId) === "hello") observed.push(reader.hasAcknowledgedDocument);
+    });
+    try {
+      editRow(writer, rowId, () => "hello");
+      await settle(writerLink, readerLink);
+      expect(reader.status?.stateVector).toBe(originalVector);
+      expect(observed[0]).toBe(false);
+      expect(observed.at(-1)).toBe(true);
+    } finally { unsubscribe(); await h.hub.close(); }
   });
 
   it("merges edits made while disconnected, including deletions, when the client returns", async () => {
@@ -542,12 +566,14 @@ describe("live collaboration", () => {
     }
     expect(a.state).toBe("synced");
     expect(a.status?.materialization).toBe("pending");
+    expect(a.status?.documentDigest).toBe(start.digest);
     expect((await h.documents.getDocument(h.projectId, h.owner)).revision).toBe(start.revision);
 
     await h.collaboration.flush(h.projectId);
     await settle(la);
     const saved = await h.documents.getDocument(h.projectId, h.owner);
     expect(saved.revision).toBe(start.revision + 1);
+    expect(a.status?.documentDigest).toBe(saved.digest);
     expect((saved.document.activeDraft.blocks[1] as NarrationBlockV2).text).toBe("hello world one two three");
     expect(a.status?.materialization).toBe("current");
     await h.hub.close();
