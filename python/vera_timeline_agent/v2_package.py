@@ -1819,9 +1819,7 @@ def _validate_music_event(
             raise _error(f"music event {event_id} duration differs from signed span")
     settings = span.get("settings", {})
     cue_frames = record_end - record_start
-    if expected_role == "effects" and (
-        any(key != "gainDb" for key in settings)
-    ):
+    if expected_role == "effects" and (any(key != "gainDb" for key in settings)):
         raise _error("Effects treatment must use only approved gain and fixed fades")
     default_fade = min(1 if expected_role == "effects" else 6, cue_frames // 2)
     fade_out = default_fade
