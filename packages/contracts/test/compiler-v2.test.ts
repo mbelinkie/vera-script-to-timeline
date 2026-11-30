@@ -1436,6 +1436,20 @@ describe("#88 frozen row-to-row transition compilation", () => {
     expect(plain.report.diagnostics.some((item) => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")).toBe(false);
   });
 
+  it("keeps the named overlong cut at the first boundary without changing event ranges", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    const ordinary = compileTimelineV2(doc, deps);
+    doc.rowTransitions![0]!.settings = { durationFrames: 200 };
+    const overlong = compileTimelineV2(doc, deps);
+    expect(ordinary.ok && overlong.ok, JSON.stringify(overlong)).toBe(true);
+    if (!ordinary.ok || !overlong.ok) return;
+    expect(overlong.report.status).toBe("ready");
+    expect(overlong.manifest.events).toEqual(ordinary.manifest.events);
+    expect(overlong.manifest.transitions).toMatchObject([{ id: id(200), disposition: "cut_insufficient_handles",
+      boundaryFrame: 96, startFrame: 0, endFrame: 196, requestedDurationFrames: 200, alignment: "center" }]);
+    readTransitionGolden("two-row-overlong-cut", overlong);
+  });
+
   it("refuses ambiguous effect identity and unknown boundary geometry, warns for missing music", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     doc.rowTransitions![0]!.effect = "Fusion Cross Dissolve";
