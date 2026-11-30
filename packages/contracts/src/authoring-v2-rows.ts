@@ -2089,7 +2089,14 @@ export function applyRowEditV2(
       }
       // A multi-row/grouped return, edited copy, or missing/changed source is
       // preserved as a complete saved row; its old source is never re-created.
-      for (const row of ordinaryReturns) if (row.stashOrigin?.sourceNoteRowId) row.stashOrigin.returnEligible = false;
+      for (const row of ordinaryReturns) {
+        if (!row.stashOrigin?.sourceNoteRowId) continue;
+        row.stashOrigin.returnEligible = false;
+        // A copied note is now an ordinary authored row. Its active visual
+        // (including a move or deletion) is authoritative, not the note's
+        // attachment mirror. The independently retained source note is untouched.
+        if (row.type === "narration") delete row.attachedFootage;
+      }
       const returnedOutline = planStashReturn(working, ordinaryReturns, outline,
         command.kind === "stash_rows" ? command.destination : undefined, command.kind === "stash_group_rows");
       if (!returnedOutline) return refused(document, "STASH_ORIGIN_DESTINATION_INVALID", "The requested Stash outline destination, return hierarchy, or attachment ownership cannot be preserved.");

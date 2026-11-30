@@ -179,7 +179,6 @@ let accountAccess;
 let projectLifetime;
 let liveAuthoring;
 let liveSavedHead;
-let readingLiveHead;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
@@ -187,7 +186,7 @@ function closeLiveAuthoring() {
   projectLifetime?.abort();
   projectLifetime = undefined;
   liveAuthoring?.close();
-  liveAuthoring = liveSavedHead = readingLiveHead = undefined;
+  liveAuthoring = liveSavedHead = undefined;
   liveReadReady = false;
 }
 
@@ -223,7 +222,7 @@ function liveHeadReady() {
   const live = liveAuthoring?.read();
   return Boolean(live?.state === "synced" && !live.hasUnsyncedChanges &&
     live.status?.materialization === "current" && liveSavedHead?.liveSequence === live.status.liveSequence &&
-    liveSavedHead.revision === live.status.documentRevision);
+    liveSavedHead.revision === live.status.documentRevision && liveSavedHead.digest === live.status.documentDigest);
 }
 
 function observeLiveAuthoring(binding) {
@@ -238,22 +237,14 @@ function observeLiveAuthoring(binding) {
     scheduleRender(true);
   }
   const status = live.status;
-  if (status?.materialization === "current" && status.documentRevision !== liveSavedHead?.revision &&
-      status.documentRevision !== readingLiveHead) {
-    readingLiveHead = status.documentRevision;
-    void api(`/${binding.projectId}/document`).then((saved) => {
-      const current = binding.read().status;
-      if (binding !== liveAuthoring || current?.materialization !== "current" || saved.revision !== current.documentRevision) return;
-      documentRevision = saved.revision;
-      documentDigest = saved.digest;
-      liveSavedHead = { projectId: binding.projectId, revision: saved.revision, digest: saved.digest,
-        liveSequence: current.liveSequence, materialization: current.materialization, buildable: current.buildable };
-      setSaveStatus();
-    }).catch(() => undefined).finally(() => {
-      if (binding === liveAuthoring && readingLiveHead === status.documentRevision) readingLiveHead = undefined;
-    });
-  } else if (status?.materialization === "current" && status.documentRevision === liveSavedHead?.revision) {
-    liveSavedHead = { ...liveSavedHead, liveSequence: status.liveSequence, buildable: status.buildable };
+  // Status carries the saved revision and its digest from the same transaction.
+  // Observing it must not read /document: that endpoint deliberately flushes.
+  if (status?.materialization === "current" && typeof status.documentDigest === "string") {
+    documentRevision = status.documentRevision;
+    documentDigest = status.documentDigest;
+    liveSavedHead = { projectId: binding.projectId, revision: status.documentRevision,
+      digest: status.documentDigest, liveSequence: status.liveSequence,
+      materialization: status.materialization, buildable: status.buildable };
   }
   updateUndo();
   setSaveStatus();
