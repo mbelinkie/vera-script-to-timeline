@@ -494,6 +494,11 @@ describe("live collaboration", () => {
     await settle(la);
     expect(a.roster.map((entry) => entry.actorId)).toEqual([h.owner.principalId]);
     expect(a.awareness.getStates().has(v.doc.clientID)).toBe(false);
+
+    const rejoined = await link(h.hub, h.projectId, h.viewer, v);
+    await settle(la, rejoined);
+    expect(a.awareness.getStates().get(v.doc.clientID)).toEqual({ selectedRowId: row });
+    expect(v.awareness.getStates().get(a.doc.clientID)).toEqual({ selectedRowId: row, cursor: 5 });
     expect(await h.documents.getDocument(h.projectId, h.owner)).toEqual(before);
     expect(a.status?.liveSequence).toBe(sequence);
   });

@@ -349,6 +349,13 @@ export class ProjectAuthorizationService {
       }));
   }
 
+  /** Release a write session owned by a server-side connection. */
+  async closeWriteSession(id: string): Promise<void> {
+    await this.withClient(async (db) => {
+      await db.query("DELETE FROM vera_project_write_sessions WHERE id=$1", [id]);
+    });
+  }
+
   async changeMembership(
     projectId: string,
     principal: PrincipalRef,
