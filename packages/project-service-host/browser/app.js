@@ -2,7 +2,8 @@ import { openLiveAuthoring } from "./live-authoring.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
-import { changedRange, mountNarration, mountVisualConnectors, mountMusicBrackets } from "./narration-editor.js";
+import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
+  normalizedTextEdit, setNarrationSelection } from "./narration-editor.js";
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
@@ -190,11 +191,11 @@ function closeLiveAuthoring() {
   liveReadReady = false;
 }
 
-function adoptCommandDocument(basis, next, separateUndo = false) {
+function adoptCommandDocument(basis, next, separateUndo = false, draftEdit) {
   if (accountPanel.accountMode()) {
     applyingLiveChange = true;
     try {
-      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, separateUndo)) {
+      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, separateUndo, draftEdit)) {
         throw new Error("The script changed while that edit was being prepared. Try again on the current script.");
       }
       scriptDocument = liveAuthoring.read().document;
@@ -542,6 +543,10 @@ function readProjectId(text) {
 async function showScript(projectId) {
   selectedDropDrag?.reset();
   await connecting;
+  if (liveAuthoring && composingRows.size) {
+    narrationCleanup.forEach((cleanup) => cleanup());
+    narrationCleanup = [];
+  }
   closeLiveAuthoring();
   const lifetime = projectLifetime = new AbortController();
   const generationForProject = ++accountGeneration;
@@ -684,6 +689,10 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function renderEditor() {
+  if (liveAuthoring && !sortingTrial && composingRows.size) {
+    scheduleRender(true);
+    return;
+  }
   // A projection-only redraw may replace the DOM without changing the saved
   // words. Recompute the range after mounting, rather than retiring its identity.
   selectedDropDrag?.beforeRedraw();
@@ -728,21 +737,16 @@ function renderEditor() {
   const transitionFocus = active?.matches("[data-row-transition]")
     ? active.closest("[data-row-gap]")?.dataset.rowGap : null;
   let caret = null;
-  if (rowId && document.getSelection()?.rangeCount) {
+  let liveSelection = null;
+  if (rowId && liveAuthoring && !sortingTrial) {
+    const row = model.activeDraft.blocks.find((item) => item.id === rowId);
+    liveSelection = liveNarrationSelection(active, row?.text ?? "");
+  } else if (rowId && document.getSelection()?.rangeCount) {
     const selection = document.getSelection().getRangeAt(0);
     const prefix = selection.cloneRange();
     prefix.selectNodeContents(active);
     prefix.setEnd(selection.endContainer, selection.endOffset);
     caret = prefix.toString().length;
-    if (liveAuthoring && !sortingTrial) {
-      const row = model.activeDraft.blocks.find((item) => item.id === rowId);
-      if (row?.type === "narration" && row.text !== active.textContent) {
-        const edit = changedRange(active.textContent, row.text);
-        if (caret > edit.startOffset) {
-          caret = edit.startOffset + edit.insertedText.length + Math.max(0, caret - edit.endOffset);
-        }
-      }
-    }
   }
   narrationCleanup.forEach((cleanup) => cleanup());
   narrationCleanup = [];
@@ -791,6 +795,7 @@ function renderEditor() {
       previewReselect,
       attaching: activeAttach?.rowId === cell.closest("[data-row-id]")?.dataset.rowId ? activeAttach : null,
       finishAttach, cancelAttach,
+      watchLiveText: sortingTrial ? undefined : liveAuthoring?.watchRowText,
       compositionChange(rowId, active) {
         if (active) { composingRows.add(rowId); clearPreparedPrompter("Save your script before exporting."); }
         else { composingRows.delete(rowId); scheduleRender(); }
@@ -827,22 +832,14 @@ function renderEditor() {
     return;
   }
   const targetRowId = requestedFocus?.rowId ?? rowId;
-  const targetCaret = requestedFocus?.offset ?? caret;
+  const targetCaret = requestedFocus?.offset ?? liveSelection?.start ?? caret;
   if (targetRowId && targetCaret !== null) {
     const row = [...root.querySelectorAll("[data-row-id]")].find((item) => item.dataset.rowId === targetRowId);
     const editor = row?.querySelector("[data-narration-editor]");
     if (editor) {
       editor.focus();
-      const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-      let remaining = targetCaret;
-      let node = walker.nextNode();
-      while (node && remaining > node.length) { remaining -= node.length; node = walker.nextNode(); }
-      const range = document.createRange();
-      if (node) range.setStart(node, Math.min(remaining, node.length));
-      else range.selectNodeContents(editor);
-      range.collapse(!node ? false : true);
-      document.getSelection().removeAllRanges();
-      document.getSelection().addRange(range);
+      setNarrationSelection(editor, targetCaret, requestedFocus ? targetCaret : liveSelection?.end ?? targetCaret,
+        !requestedFocus && liveSelection?.backward);
     }
   }
   if (framingFocus) {
@@ -1352,12 +1349,14 @@ async function updateQuoteDisplayDefaultAfterSave({ projectId, rowId, overlayId,
   }
 }
 
+function applyLiveNarrationCommand(document, command) {
+  const result = liveAuthoring.editRow(document, document.rowEditRevision ?? 0, command, projectVisualHoldMs);
+  if (!result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
+  return result;
+}
+
 async function applyBrowserCommand(document, command, splitProof, expectedSequenceVersion) {
-  if (liveAuthoring && command.kind === "edit_narration_text") {
-    const result = liveAuthoring.editRow(document, document.rowEditRevision ?? 0, command, projectVisualHoldMs);
-    if (!result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
-    return result;
-  }
+  if (liveAuthoring && command.kind === "edit_narration_text") return applyLiveNarrationCommand(document, command);
   const response = await accountFetch("/authoring/command", {
     method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify({ document, command, ...(splitProof ? { splitProof } : {}),
@@ -3234,6 +3233,21 @@ function retryExtrasWrite() {
   return commandQueue;
 }
 
+const staleNarrationEdit = "The script changed while you were typing.";
+
+function rebaseNarrationEdit(row, command, basis, authoredEdit) {
+  const map = (edit) => basis.map(edit.startOffset, edit.endOffset, true);
+  const range = map(command);
+  const normalized = map(authoredEdit);
+  if (!range || !normalized) throw new Error(staleNarrationEdit);
+  const edit = normalizedTextEdit(row, range.start, range.end, command.insertedText);
+  // A direction-edge edit can also remove brackets or whitespace. Require
+  // those characters to be exactly the ones on the writer's original basis.
+  if (edit.startOffset !== normalized.start || edit.endOffset !== normalized.end ||
+      edit.insertedText !== authoredEdit.insertedText) throw new Error(staleNarrationEdit);
+  return { ...command, startOffset: range.start, endOffset: range.end };
+}
+
 function queueCommand(command, label, options = {}) {
   if (!canEditAccount()) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
@@ -3258,6 +3272,9 @@ function queueCommand(command, label, options = {}) {
         scriptDocument?.projectId !== options.expectedProjectId)) {
       throw new Error(`The open script changed before the ${options.researchQuote ? "quote" : options.researchStill ? "still" : "footage"} was inserted.`);
     }
+    const liveText = liveAuthoring && command?.kind === "edit_narration_text" && options.liveText;
+    let rebasedText = false;
+    let textRow;
     if (options.expectedRow) {
       const expected = options.expectedRow;
       const row = scriptDocument.activeDraft.blocks.find((item) => item.id === expected.id);
@@ -3265,8 +3282,14 @@ function queueCommand(command, label, options = {}) {
         Boolean(row.plainDirection) === expected.plainDirection;
       const matchesCleared = row?.type === "visual_only" && row.clearedNarration &&
         expected.text === "" && !expected.plainDirection;
-      if (!matchesNarration && !matchesCleared) {
-        throw new Error("The script changed while you were typing. Your unsaved text is still here.");
+      if (liveText) textRow = row;
+      const basis = liveText && liveText.basis();
+      if (liveText?.mayRebase && basis && (!matchesNarration || basis.changed) &&
+          row?.type === "narration" && Boolean(row.plainDirection) === expected.plainDirection) {
+        command = rebaseNarrationEdit(row, command, basis, liveText.edit);
+        rebasedText = true;
+      } else if (!matchesNarration && !matchesCleared || basis?.changed) {
+        throw new Error(staleNarrationEdit);
       }
     }
     // A keyboard structural intent is resolved against the latest document,
@@ -3461,7 +3484,22 @@ function queueCommand(command, label, options = {}) {
           throw new Error("The script changed before the saved visual could be attached.");
         }
       })
+      : liveText ? applyLiveNarrationCommand(prior, resolved)
       : await applyBrowserCommand(prior, resolved, replay?.proof, sequenceVersion);
+    let exactTextEdit, acceptedRow, acceptedCaret;
+    if (liveText) {
+      acceptedRow = result.document.activeDraft.blocks.find((item) => item.id === resolved.rowId);
+      const after = acceptedRow.type === "narration" ? acceptedRow.text : "";
+      const before = textRow.type === "narration" ? textRow.text : "";
+      const edit = textRow.type === "narration"
+        ? normalizedTextEdit(textRow, resolved.startOffset, resolved.endOffset, resolved.insertedText) : resolved;
+      const spliced = before.slice(0, edit.startOffset) + edit.insertedText + before.slice(edit.endOffset);
+      if (rebasedText && spliced !== after) throw new Error(staleNarrationEdit);
+      if (textRow.type === "narration" && acceptedRow.type === "narration" && spliced === after) {
+        exactTextEdit = { ...edit, rowId: resolved.rowId };
+      }
+      acceptedCaret = Math.min(edit.startOffset + edit.insertedText.length, after.length);
+    }
     if (resolved.kind === "move_visual_to_row" || resolved.kind === "move_wordless_visual") activeAttach = null;
     // Never join a paragraph, paste, selection replacement, stage action or
     // structural command to typing. Consecutive scalar insertions/backspaces
@@ -3486,7 +3524,10 @@ function queueCommand(command, label, options = {}) {
       session: options.typingSession, boundary: options.typingBoundary, at: inputAt,
     } : null;
     const previousProjection = visualProjection;
-    adoptCommandDocument(prior, result.document, !plainTyping);
+    adoptCommandDocument(prior, result.document, !plainTyping || liveText?.composition, exactTextEdit);
+    // Apply and adopt live text without yielding between them. This also
+    // gives the mounted editor a fresh basis before its next input event.
+    if (liveText) liveText.accepted(acceptedRow, acceptedCaret);
     invalidateProjection(false);
     visualFeedback = [
       ...(result.evidence?.dropped ?? []),

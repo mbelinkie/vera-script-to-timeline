@@ -435,6 +435,8 @@ function isSurrogatePair(text: string, index: number): boolean {
 }
 
 type TextEdit = { at: number; remove: number; insert: string };
+export type DraftTextEdit = { rowId: string; startOffset: number; endOffset: number; insertedText: string };
+type ExactDraftTextEdit = DraftTextEdit & { target: Y.Text };
 
 /**
  * The character edits that turn `before` into `after`, last first. Typing in
@@ -495,8 +497,17 @@ function textEdits(before: string, after: string): TextEdit[] {
  * are still inserted, but text that is no longer where it was is left alone:
  * nothing typed is ever removed on a guess.
  */
-function spliceText(text: Y.Text, before: string, after: string): void {
+function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTextEdit): void {
   const live = text.toJSON();
+  if (exact && live === before) {
+    const { startOffset, endOffset, insertedText } = exact;
+    if (before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after) {
+      // Preserve positions inside repeated text, as supplied by the editor.
+      if (endOffset > startOffset) text.delete(startOffset, endOffset - startOffset);
+      if (insertedText) text.insert(startOffset, insertedText);
+      return;
+    }
+  }
   for (const edit of textEdits(before, after)) {
     let at = edit.at;
     let remove = edit.remove;
@@ -511,7 +522,7 @@ function spliceText(text: Y.Text, before: string, after: string): void {
   }
 }
 
-function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: ShapeFields): void {
+function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: ShapeFields, exact?: ExactDraftTextEdit): void {
   let touched = false;
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (!shareField(key, fields) || sameJson(before[key], after[key])) continue;
@@ -525,11 +536,11 @@ function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: S
       map.delete(key);
     } else if (shape?.kind === "text" && typeof next === "string" && typeof previous === "string" &&
         current instanceof Y.Text) {
-      spliceText(current, previous, next);
+      spliceText(current, previous, next, exact?.target === current ? exact : undefined);
     } else if (shape?.kind === "list" && keyable(next) && keyable(previous) && current instanceof Y.Map) {
-      applyList(current as YMap, previous, next, shape);
+      applyList(current as YMap, previous, next, shape, exact);
     } else if (shape?.kind === "map" && isObject(next) && isObject(previous) && current instanceof Y.Map) {
-      applyFields(current as YMap, previous, next, shape.fields);
+      applyFields(current as YMap, previous, next, shape.fields, exact);
     } else {
       writeValue(map, key, next, shape);
     }
@@ -542,7 +553,8 @@ function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: S
   }
 }
 
-function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], shape: Extract<Shape, { kind: "list" }>): void {
+function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], shape: Extract<Shape, { kind: "list" }>,
+  exact?: ExactDraftTextEdit): void {
   const beforeById = new Map(before.map((item) => [item.id as string, item]));
   const afterIds = new Set(after.map((item) => item.id as string));
   // Keep bundle metadata available when a concurrent update sends a row back
@@ -582,7 +594,7 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
     low = position;
     if (previous && existing instanceof Y.Map) {
       if (position !== held) (existing as YMap).set(POSITION, position);
-      applyFields(existing as YMap, previous, item, shape.element);
+      applyFields(existing as YMap, previous, item, shape.element, exact);
     } else if (!previous || !sameJson(previous, item)) {
       // Unknown here, or removed live while the writer changed it: (re)create as written.
       writeElement(listMap, item, position, shape.element);
@@ -616,7 +628,9 @@ function longestIncreasing(positions: (string | undefined)[]): Set<number> {
  * Only what changed between `before` and `after` is touched, so anything other
  * people changed in the meantime is kept. Call inside a transaction.
  */
-export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject): void {
+export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject, draftEdit?: DraftTextEdit): void {
   upgradeRows(doc);
-  applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE);
+  const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
+  applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
+    draftEdit && target ? { ...draftEdit, target } : undefined);
 }
