@@ -162,10 +162,11 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const target = targetKey(collection, record.semanticId);
   const present = current?.state === "present";
   const location = present ? current.location : null;
+  const historicalLocation = evidence.before;
   const parts: WorkPart[] = [];
   function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false) {
     parts.push({ record, target, key: JSON.stringify([target, part]), historical,
-      view: { semanticId: record.semanticId, collection, part, state, location: historical ? evidence.before : state === "current" ? location : null, interval } });
+      view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
   }
   const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
   if (record.changeKind === "removed") {
