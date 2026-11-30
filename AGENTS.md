@@ -4,10 +4,8 @@ These rules supersede older plans and issues. See [D-0018](DECISIONS.md).
 
 ## How we work
 
-VERA is a one-person project. **Agents decide technical matters. Matthew, the
-Producer, decides product and taste.** Agents own implementation briefs,
-issue splits, routing and recovery handoffs. Keep `main` green and fix bugs
-forward.
+**Agents own technical decisions** (briefs, issue splits, routing, recovery).
+**Matthew decides product and taste.** Keep `main` green and fix bugs forward.
 
 Ask Matthew only about unspecified product behaviour, taste (look, sound,
 timing, wording), money, paid services, credentials, deleting, uploading or
