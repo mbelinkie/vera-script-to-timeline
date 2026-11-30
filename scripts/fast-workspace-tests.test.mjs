@@ -48,7 +48,7 @@ test("time-sensitive backup guard suite runs alone without dropping or duplicati
   const root = fileURLToPath(new URL("..", import.meta.url));
   const selected = fastWorkspaces(root);
   const { exclusive, parallel } = scheduleFastWorkspaces(selected);
-  assert.deepEqual(exclusive.map(({ path }) => path), ["packages/project-service-host"]);
+  assert.deepEqual(exclusive.map(({ path }) => path), ["packages/project-service-host", "packages/public-page-capture"]);
   assert.deepEqual([...exclusive, ...parallel].map(({ path }) => path).sort(),
     selected.map(({ path }) => path).sort());
 });
@@ -125,7 +125,7 @@ test("plan runs every workspace once, service-host exclusive and first", () => {
   const selected = fastWorkspaces(REAL_ROOT);
   const plan = planFastWorkspaces(selected);
   assert.deepEqual(plan.map(({ path }) => path).sort(), selected.map(({ path }) => path).sort());
-  assert.deepEqual(plan.filter(({ exclusive }) => exclusive).map(({ path }) => path), ["packages/project-service-host"]);
+  assert.deepEqual(plan.filter(({ exclusive }) => exclusive).map(({ path }) => path), ["packages/project-service-host", "packages/public-page-capture"]);
   assert.equal(plan[0].path, "packages/project-service-host");
 });
 
@@ -140,6 +140,9 @@ test("real plan on the 6-CPU validator never exceeds the budget, overlaps the lo
   // The exclusive suite starts and finishes before anything else starts.
   assert.equal(result.events[0][1], "@vera/project-service-host");
   assert.equal(result.finished[0], "@vera/project-service-host");
+  // The browser suite also runs alone, before the parallel batch starts.
+  assert.equal(result.events[1][1], "@vera/public-page-capture");
+  assert.equal(result.finished[1], "@vera/public-page-capture");
 });
 
 test("real plan on the Mac budget also stays within it", async () => {

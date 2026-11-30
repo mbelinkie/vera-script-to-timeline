@@ -38,9 +38,13 @@ export function fastWorkspaces(root) {
 // assertions. Concurrent CPU-heavy suites make those guards time out on the
 // reference Mac. Run this existing fast workspace before the parallel batch;
 // do not omit or modify any tests or their timeouts.
+// public-page-capture drives real Chromium under vitest's default 5 s timeout;
+// passage.browser.test.ts timed out under CPU contention in unrelated final
+// gates (#764, #788 on 2026-11-30), so it also runs alone, before the rest.
+export const EXCLUSIVE_WORKSPACES = Object.freeze(["packages/project-service-host", "packages/public-page-capture"]);
 export function scheduleFastWorkspaces(selected) {
-  const exclusive = selected.filter(({ path }) => path === "packages/project-service-host");
-  const parallel = selected.filter(({ path }) => path !== "packages/project-service-host");
+  const exclusive = EXCLUSIVE_WORKSPACES.flatMap((path) => selected.filter((workspace) => workspace.path === path));
+  const parallel = selected.filter(({ path }) => !EXCLUSIVE_WORKSPACES.includes(path));
   return { exclusive, parallel };
 }
 
