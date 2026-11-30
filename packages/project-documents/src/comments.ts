@@ -343,7 +343,7 @@ export class ProjectCommentService {
     // Stamp the actor from the authorization callback within the committing transaction.
     return await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, discussion ? "comment" : "edit_document", async (db, actor) => {
-        const operation = { ...parsed, actorId: actor };
+        const operation = { ...parsed, actorId: requireUuid(actor) };
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
           const anchored = operation.kind === "create" || operation.kind === "reattach";
