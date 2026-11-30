@@ -162,7 +162,7 @@ describe("verified Audio Library", () => {
     speechExcerpt: "A hidden clue in the spoken words" };
   const audio = [music, speech, { ...music, itemId: "other", researchProjectId: otherProject }];
   it("searches title, role, and saved Speech excerpt without changing neighboring kinds", () => {
-    const find = (query: string, kind = "audio") => filterResearchLibraryItems(clips, quotes, [],
+    const find = (query: string, kind: "audio" | "footage" | "all" = "audio") => filterResearchLibraryItems(clips, quotes, [],
       { projectId, query, kind }, [], audio);
     expect(find("spoken words").map((row) => row.item.itemId)).toEqual(["speech"]);
     expect(find("music").map((row) => row.item.itemId)).toEqual(["music"]);
