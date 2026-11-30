@@ -1,9 +1,10 @@
+import type { CommentAnchorCaptureV2 } from "@vera/contracts/authoring-v2";
 import { expect, it } from "vitest";
 
 type Anchor = { kind: "text"; blockId: string; startTokenId: string; endTokenId: string };
 type Draft = { kind: string; threadId: string; body?: string; mentionActorIds?: string[]; selected?: { anchor: Anchor } };
 type View = { projectId: string; documentRevision: number; commentRevision: number; threads: { id: string; resolved: boolean; attachment: { status: string } }[] };
-type Input = { expectedCommentRevision: number; clientMutationId: string; operation: { kind: string; threadId: string; body?: string; messageId?: string; mentionActorIds?: string[]; anchor?: Anchor } };
+type Input = { expectedCommentRevision: number; clientMutationId: string; operation: { kind: string; threadId: string; body?: string; messageId?: string; mentionActorIds?: string[]; anchor?: Anchor; anchorCapture?: CommentAnchorCaptureV2 } };
 type Context = { projectId: string; canComment: boolean; canEdit: boolean; view: View; liveSequence?: number };
 type Client = { read(projectId: string, signal?: AbortSignal): Promise<View>; submit(projectId: string, input: Input, signal?: AbortSignal): Promise<unknown> };
 type Composer = {
@@ -33,8 +34,9 @@ const anchor: Anchor = { kind: "text", blockId: id(5), startTokenId: id(6), endT
 const newAnchor = { ...anchor, startTokenId: id(8) };
 function fixture() {
   let sequence = 100, actor = viewer, canWrite = true, role = false;
-  let fail: "lost" | "503" | "409" | "403" | null = null;
-  let capture = { projectId: project, documentRevision: 1, liveSequence: 5, anchor };
+  let fail: "lost" | "503" | "409" | "403" | "selection_changed" | null = null;
+  let capture: CommentAnchorCaptureV2 = { projectId: project, documentRevision: 1, liveSequence: 5, anchor,
+    liveText: { quote: "selected words", startRelative: "AQ==", endRelative: "Ag==", characterDigest: "1".repeat(64) } };
   let targets = [{ actorId: editor, label: "Alex" }, { actorId: viewer, label: "Alex" }, { actorId: inactive, label: "Inactive", active: false }];
   const view: View = { projectId: project, documentRevision: 1, commentRevision: 0, threads: [] };
   const requests: Input[] = [], events: { actor: string; input: Input }[] = [];
@@ -52,6 +54,7 @@ function fixture() {
     if (!canWrite || fail === "403") { fail = null; return json({}, 403); }
     if (fail === "503") { fail = null; return json({}, 503); }
     if (fail === "409") { fail = null; view.commentRevision++; return json({}, 409); }
+    if (fail === "selection_changed") { fail = null; return json({ commentAnchor: "selection_changed" }, 409); }
     const key = actor + input.clientMutationId;
     const prior = receipts.get(key);
     if (prior) {
@@ -78,7 +81,7 @@ function fixture() {
   const context = () => ({ projectId: project, canComment: canWrite, canEdit: role, view: structuredClone(view), liveSequence: capture.liveSequence });
   composer.setContext(context());
   return { composer, requests, events, accepted, view, context, setActor: (next: string, edit: boolean) => { actor = next; role = edit; composer.setContext(context()); },
-    fail: (next: typeof fail) => { fail = next; }, select: (next: Anchor) => { capture = { ...capture, anchor: next }; },
+    capture: () => capture, fail: (next: typeof fail) => { fail = next; }, select: (next: Anchor) => { capture = { ...capture, anchor: next }; },
     revoke: () => { canWrite = false; }, retire: () => { targets = targets.filter(t => t.actorId !== editor); } };
 }
 
@@ -122,6 +125,21 @@ it("retains the draft after stale CAS and requires explicit confirmation on the 
   expect(f.events).toHaveLength(1);
 });
 
+it("requires a fresh selection after an anchor conflict even when the saved revision has not changed", async () => {
+  const f = fixture(), c = f.composer;
+  c.begin({ kind: "create", body: "keep this draft" });
+  f.fail("selection_changed");
+  await c.submit();
+  expect(c.snapshot()).toMatchObject({ status: "confirm", draft: { body: "keep this draft", selected: null } });
+  await c.submit();
+  expect(f.requests).toHaveLength(1);
+  f.select(newAnchor);
+  expect(c.recapture()).toBe(true);
+  await c.submit();
+  expect(f.requests[1]!.clientMutationId).not.toBe(f.requests[0]!.clientMutationId);
+  expect(f.requests[1]!.operation).toMatchObject({ body: "keep this draft", anchor: newAnchor, anchorCapture: f.capture() });
+});
+
 it("retains failed service drafts, refuses inactive mentions and stops on authorization loss", async () => {
   const f = fixture(), c = f.composer;
   c.begin({ kind: "create", body: "keep" });
@@ -157,7 +175,8 @@ it("requires explicit editor reattachment confirmation and preserves its exact s
   f.fail("503");
   await c.submit();
   await c.retry();
-  expect(f.requests[0]!.operation).toEqual({ kind: "reattach", threadId, anchor });
+  expect(f.requests[0]!.operation).toEqual({ kind: "reattach", threadId, anchor,
+    anchorCapture: { ...f.capture(), anchor } });
   expect(f.requests[1]).toEqual(f.requests[0]);
   expect(c.begin({ kind: "resolve", threadId })).toBe(true);
   await c.submit();

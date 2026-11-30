@@ -64,6 +64,16 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   return {
     projectId: access.projectId, generation, read,
     editRow: module.applyRowEditV2,
+    async captureCommentAnchor(basis, anchor) {
+      const status = client.status;
+      const synchronized = () => !socketSignal.aborted && !held && client.state === "synced" &&
+        client.status === status && status?.materialization === "current";
+      if (!synchronized() || !basis) return null;
+      const serialized = JSON.stringify(basis);
+      if (JSON.stringify(client.read().document) !== serialized) return null;
+      const capture = await module.captureLiveCommentAnchor(client.doc, status, anchor);
+      return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
+    },
     change(basis, next, separateUndo = false) {
       if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
       if (separateUndo) client.undoManager.stopCapturing();

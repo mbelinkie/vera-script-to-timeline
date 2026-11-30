@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
+import { captureLiveCommentAnchor } from "@vera/project-collaboration/client";
+import type { CommentView } from "@vera/project-documents";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
@@ -63,4 +68,97 @@ it("lets a Viewer comment and read bounded mention targets through the verified 
     expect((await submit(mutation({ ...reply, messageId: randomUUID(),
       mentionActorIds: [h.actors.editor!.principalId] }, 2))).status).toBe(400);
   } finally { await h.stop(); }
+}, 45_000);
+
+it("validates live selection evidence and editing leases on new requests and replays", async () => {
+  const h = await accountFixture();
+  const client = new CollaborationClient();
+  let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
+  try {
+    const project = `/authoring/projects/${h.projectId}`;
+    const url = project + "/comments";
+    const submit = (input: unknown, who: string, lease?: string) =>
+      h.request(url + "/operations", who, { method: "POST", body: JSON.stringify(input),
+        headers: { "content-type": "application/json", ...(lease && { "x-vera-write-session": lease }) } });
+    const mutation = (operation: object, expectedCommentRevision: number) =>
+      ({ operation, expectedCommentRevision, clientMutationId: randomUUID() });
+
+    socket = await connectCollaborationSocket(client, h.origin.replace(/^http:/u, "ws:") +
+      `/v1/projects/${h.projectId}/collaboration`, { authorization: h.bearers.editor! });
+    const capture = async () => {
+      await expect.poll(() => [client.state, client.status?.materialization], { timeout: 10_000 })
+        .toEqual(["synced", "current"]);
+      const { document } = client.read() as unknown as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks[0];
+      if (row?.type !== "narration" || !row.tokens[0]) throw new Error("Expected a narration word");
+      const anchor: CommentAnchorV2 = { kind: "text", blockId: row.id,
+        startTokenId: row.tokens[0].id, endTokenId: row.tokens[0].id };
+      const evidence = await captureLiveCommentAnchor(client.doc, client.status!, anchor);
+      if (!evidence?.liveText) throw new Error("Expected live text evidence");
+      return evidence;
+    };
+    const captured = await capture();
+    const threadId = randomUUID();
+    const create = { kind: "create", threadId, messageId: randomUUID(), body: "On the original word",
+      mentionActorIds: [], anchor: captured.anchor, anchorCapture: captured };
+    const input = mutation(create, 0);
+    const wrongQuote = { ...captured, liveText: { ...captured.liveText, quote: "another word" } };
+    const mismatched = await submit({ ...input, operation: { ...create, anchorCapture: wrongQuote } }, "viewer");
+    expect(mismatched.status).toBe(409);
+    expect(await mismatched.json()).toEqual({ error: "version_conflict", commentAnchor: "selection_changed" });
+    const created = await submit(input, "viewer");
+    expect(created.status).toBe(200);
+    expect(await created.json()).toMatchObject({ commentRevision: 1 });
+    const read = async () => {
+      const response = await h.request(url, "viewer");
+      expect(response.status).toBe(200);
+      return await response.json() as CommentView;
+    };
+    const attached = (await read()).threads[0]?.attachment;
+    expect(attached).toMatchObject({ status: "attached", quotedText: "hello", anchor: captured.anchor });
+    expect(attached).not.toHaveProperty("anchorCapture");
+    client.change((root) => {
+      const { document } = root as unknown as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks[0];
+      if (row?.type !== "narration") throw new Error("Expected a narration row");
+      row.text = "goodbye";
+    });
+    await client.whenSynced();
+    expect((await read()).threads[0]?.attachment)
+      .toMatchObject({ status: "stale", quotedText: "hello", anchor: captured.anchor });
+    expect(await (await submit(input, "viewer")).json()).toMatchObject({ commentRevision: 1, duplicateDelivery: true });
+    const updated = await capture();
+    expect(updated.liveText?.quote).toBe("goodbye");
+
+    const leaseResponse = await h.request(project + "/write-session", "editor", { method: "POST",
+      headers: { "content-type": "application/json" }, body: "{}" });
+    expect(leaseResponse.status).toBe(200);
+    const { writeSessionId } = await leaseResponse.json() as { writeSessionId: string };
+    const reattach = { kind: "reattach", threadId, anchor: updated.anchor, anchorCapture: updated };
+    const { commentRevision } = await read();
+    const repair = mutation(reattach, commentRevision);
+    expect((await submit(repair, "viewer", writeSessionId)).status).toBe(403);
+    expect((await submit(repair, "editor")).status).toBe(403);
+    expect((await submit({ ...repair, writeSessionId }, "editor")).status).toBe(400);
+    const staleRepair = await submit(mutation({ ...reattach, anchor: captured.anchor, anchorCapture: captured }, commentRevision),
+      "editor", writeSessionId);
+    expect(staleRepair.status).toBe(409);
+    expect(await staleRepair.json()).toEqual({ error: "version_conflict", commentAnchor: "selection_changed" });
+    expect((await submit(repair, "editor", writeSessionId)).status).toBe(200);
+    expect((await read()).threads[0]?.attachment)
+      .toMatchObject({ status: "attached", quotedText: "goodbye", anchor: updated.anchor });
+
+    const resolve = mutation({ kind: "resolve", threadId }, commentRevision + 1);
+    const reopen = mutation({ kind: "reopen", threadId }, commentRevision + 2);
+    for (const request of [resolve, reopen]) {
+      expect((await submit(request, "viewer", writeSessionId)).status).toBe(403);
+      expect((await submit(request, "editor", writeSessionId)).status).toBe(200);
+    }
+    expect(await (await submit(repair, "editor", writeSessionId)).json())
+      .toMatchObject({ commentRevision: commentRevision + 1, duplicateDelivery: true });
+    for (const role of ["viewer", "editor"] as const) {
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+      expect((await submit(repair, "editor", writeSessionId)).status).toBe(403);
+    }
+  } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
 }, 45_000);

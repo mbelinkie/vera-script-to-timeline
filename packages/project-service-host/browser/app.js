@@ -320,9 +320,12 @@ element("account-discard").addEventListener("click", async () => {
   finally { button.disabled = false; }
 });
 async function accountFetch(path, options = {}) {
+  // Discussion actions have their own server-side role and lease checks.
+  const commentOperation = /^\/authoring\/projects\/[a-f0-9-]{36}\/comments\/operations$/iu.test(path);
   if (accountPanel.accountMode() && options.method && options.method !== "GET" &&
       !path.endsWith("/projection") && !path.endsWith("/prompter-export") &&
-      !path.endsWith("/visual-preview") && !path.endsWith("/write-session") && path !== "/authoring/projects" && !canEditAccount()) {
+      !path.endsWith("/visual-preview") && !path.endsWith("/write-session") && path !== "/authoring/projects" &&
+      !commentOperation && !canEditAccount()) {
     throw new ApiError(403, { error: "action_not_allowed" });
   }
   const generation = accountGeneration;
@@ -333,7 +336,9 @@ async function accountFetch(path, options = {}) {
     throw new ApiError(409, { error: "access_changed" });
   }
   if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
-    if (options.method && options.method !== "GET") updateAccountAccess({ role: accountRole, unavailable: true });
+    if (!commentOperation && options.method && options.method !== "GET") {
+      updateAccountAccess({ role: accountRole, unavailable: true });
+    }
     void accountPanel.refresh();
   }
   return response;

@@ -1,17 +1,19 @@
 # Live comment anchor service
 
 Construct `ProjectCommentService(pool, authorization, liveCommentAnchorResolver)`
-to opt into live anchor verification. The resolver reads the durable
-collaboration head inside the authorized comments transaction, before the
-saved-document and comments locks. Existing host construction retains the
-saved-only behavior until the #783 integration slot.
+for live anchor verification. The project host supplies this resolver. It
+reads the durable collaboration head inside the authorized comments
+transaction, before the saved-document and comments locks. Comment requests
+leave script materialization to the collaboration service.
 
-For create or reattach, send the existing operation and add an
-`anchorCapture` field with `projectId`, `documentRevision`, and the same
+For create or reattach, include an `operation.anchorCapture` field with `projectId`, `documentRevision`, and the same
 semantic `anchor` as the operation. For a live project, include the accepted
 `liveSequence`. For live text also include `liveText` as returned by the
 browser-safe `captureLiveCommentAnchor` helper in `src/comment-selection.ts`.
-Pass only an acknowledged tree with no local pending edits. The helper
+In the browser, call the live authoring binding's
+`captureCommentAnchor(basisDocument, anchor)` with the exact document used
+to select the anchor. It returns null when the browser has pending edits,
+the selection basis has changed, or the accepted head has yet to materialize. The helper
 captures up to 4,096 UTF-16 units, using inward Yjs-relative endpoints and
 a SHA-256 digest across every character identity in the selected range.
 A head can receive discussion replies while live edits await materialization.
@@ -41,16 +43,17 @@ The current authorization and lease are checked before replay. Any account
 session, CSRF and access-epoch checks belong at the same trusted request
 boundary used by the rest of the authoring API.
 
-`getMentionTargets(projectId, principal, { limit, afterActorId })` returns a
-page of active, enabled member IDs. The identity store has no permitted
-display labels. The host can supply a label from an authorized directory
-when one is available. The next cursor is the last returned actor ID when
-another page exists. The list is a point-in-time aid. Every new comment
-mutation rechecks mentioned actors in the committing transaction.
+`GET /v1/projects/:id/comments/mention-targets?limit&afterActorId` returns
+`{ targets: [{ actorId }], nextAfterActorId }` to project members. The default
+limit is 50 and the maximum is 100. The identity store provides no permitted
+display labels. The next cursor is the last returned actor ID when another
+page exists, or null. Every new comment mutation rechecks mentioned actors in
+the committing transaction.
 
-During the #783 integration slot, pass the resolver and editing lease
-through trusted host/API dispatch, expose the bounded mention query, and
-connect the capture helper to the acknowledged authoring session. Keep the
-existing operation envelope, request policy and conflict handling. If the
-thread presentation needs an action log, use a bounded read of the existing
-comment events. #786 owns browser mounting and integrated acceptance tests.
+Verified browser sessions use the corresponding
+`/authoring/projects/:id/comments` routes with the usual same-origin and
+CSRF headers. Pass the existing lease in `X-VERA-Write-Session` on editing
+operations. The host forwards it to the same authorized API used by bearer
+requests. The comment request body remains
+`{ expectedCommentRevision, clientMutationId, operation }`. #786 owns
+mounting the comments panel and running the integrated browser acceptance.

@@ -253,3 +253,48 @@ it("loads the browser client under authoring CSP and enforces account revocation
     await h.stop();
   }
 }, 90_000);
+
+it("captures comment evidence only from the acknowledged, current browser document", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const viewer = await openPage(browser, h, "viewer");
+    await viewer.goto("/");
+    const result: unknown = await viewer.evaluate(`(async () => {
+      const { openLiveAuthoring } = await import("/live-authoring.js");
+      const projectId = ${JSON.stringify(h.projectId)};
+      const headers = { "X-Vera-Authoring": "1" };
+      const { csrfToken } = await (await fetch("/authoring/account", { headers })).json();
+      const access = await (await fetch("/authoring/projects/" + projectId + "/access", {
+        headers: { ...headers, "X-Vera-CSRF": csrfToken },
+      })).json();
+      const lifetime = new AbortController();
+      const binding = await openLiveAuthoring({ ...access, projectId, csrfToken }, 1, {
+        signal: lifetime.signal, onAccessEnded: () => {},
+      });
+      try {
+        await new Promise((resolve) => {
+          const ready = () => {
+            const { status, state } = binding.read();
+            if (state === "synced" && status?.materialization === "current") { stop(); resolve(); }
+          };
+          const stop = binding.subscribe(ready);
+          ready();
+        });
+        const { document } = binding.read();
+        const row = document.activeDraft.blocks[0];
+        const anchor = { kind: "text", blockId: row.id, startTokenId: row.tokens[0].id, endTokenId: row.tokens[0].id };
+        const capture = await binding.captureCommentAnchor(document, anchor);
+        const wrongBasis = await binding.captureCommentAnchor({ ...document, title: "stale view" }, anchor);
+        lifetime.abort();
+        const closed = await binding.captureCommentAnchor(document, anchor);
+        return { capture, wrongBasis, closed };
+      } finally { lifetime.abort(); }
+    })()`);
+    expect(result).toMatchObject({ wrongBasis: null, closed: null, capture: {
+      projectId: h.projectId, documentRevision: 0, liveSequence: 1,
+      liveText: { quote: "hello", characterDigest: expect.stringMatching(/^[0-9a-f]{64}$/u) },
+    } });
+  } finally { await browser?.close(); await h.stop(); }
+}, 45_000);
