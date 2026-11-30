@@ -3741,6 +3741,27 @@ describe("#798 trusted Ambience word spans", () => {
       music: { gainDb: -18, fadeInFrames: 6, fadeOutFrames: 6, requestedEndFrame: 108 } });
     expect(result.manifest.events.filter((item) => item.trackRole !== "ambience")).toEqual(baseline.manifest.events);
   });
+  it("#802 compiles an edited Ambience source offset and gain without changing its source or other tracks", () => {
+    const { doc, command, add, compile } = fixture();
+    const placed = add(doc);
+    const original = compile(placed);
+    const cueId = command().cueId;
+    const gain = applyRowEditV2(placed, 1, { kind: "edit_saved_row_audio", cueId, expectedRevision: 1,
+      edit: { kind: "gain", gainDb: -24 } });
+    expect(gain.ok).toBe(true);
+    const trim = applyRowEditV2(gain.document, 2, { kind: "edit_saved_row_audio", cueId, expectedRevision: 2,
+      edit: { kind: "trim", sourceInFrame: 2 } });
+    expect(trim.ok).toBe(true);
+    expect(trim.document.rowAudioSpans!.at(-1)!.source).toEqual(placed.rowAudioSpans!.at(-1)!.source);
+    const result = compile(trim.document);
+    expect(result.report.status).toBe("ready");
+    expect(result.manifest.events.find(item => item.trackRole === "ambience")).toMatchObject({
+      recordRange: { startFrame: 0, endFrame: 108 }, sourceRange: { startFrame: 2, endFrame: 110 },
+      music: { gainDb: -24, fadeInFrames: 6, fadeOutFrames: 6 },
+    });
+    expect(result.manifest.events.filter(item => item.trackRole !== "ambience"))
+      .toEqual(original.manifest.events.filter(item => item.trackRole !== "ambience"));
+  });
   it("trims to the real available frames, but refuses an unmet exact end pin", () => {
     const { doc, command, add, compile } = fixture();
     const changed = add(doc, command(), 10);
