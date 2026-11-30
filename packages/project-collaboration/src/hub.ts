@@ -205,7 +205,9 @@ export class CollaborationHub {
     projectId: string, principal: PrincipalRef, transport: ConnectionTransport,
     browserAuthority?: () => Promise<void>, stillConnected = () => true,
   ): Promise<CollaborationConnection> {
-    return this.trackClose(this.join(projectId, principal, transport, browserAuthority, stillConnected));
+    const joining = this.join(projectId, principal, transport, browserAuthority, stillConnected);
+    this.trackClose(joining);
+    return joining;
   }
 
   private async join(
@@ -301,10 +303,9 @@ export class CollaborationHub {
     }
   }
 
-  private trackClose<T>(work: Promise<T>): Promise<T> {
+  private trackClose(work: Promise<unknown>): void {
     const tracked = work.catch(() => undefined).finally(() => { this.closingWork.delete(tracked); });
     this.closingWork.add(tracked);
-    return work;
   }
 
   private releaseWriteSession(projectId: string, id: string | undefined): void {
