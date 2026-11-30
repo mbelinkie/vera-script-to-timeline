@@ -166,6 +166,23 @@ export function planPointAudioFrames(
   return { ...geometry, fadeInFrames: fade, fadeOutFrames: fade };
 }
 
+/** A fixed Speech excerpt fits inside the selected audible word range at 1x. */
+export function planSpeechSpanFrames(
+  sourceIn: number, sourceOut: number, start: number, requestedEnd: number, sourceLength: number,
+): MusicSpanFrames {
+  if (![sourceIn, sourceOut, start, requestedEnd, sourceLength].every(Number.isSafeInteger) ||
+      sourceIn < 0 || sourceOut <= sourceIn || sourceOut > sourceLength || start < 0 || requestedEnd <= start) {
+    throw new RangeError("Choose a verified Speech source window and measured, ordered spoken words.");
+  }
+  if (sourceOut - sourceIn > requestedEnd - start) {
+    throw new RangeError("The Speech selection is longer than the word range. Explicitly trim the source or select a longer word range.");
+  }
+  const geometry = planAnchoredMusicFrames(sourceIn, sourceOut, start, undefined, sourceLength, requestedEnd);
+  const fade = Math.min(2, Math.floor((sourceOut - sourceIn) / 2));
+  return { ...geometry, requestedEndFrame: requestedEnd, shorterThanRows: geometry.recordRange.endFrame < requestedEnd,
+    fadeInFrames: fade, fadeOutFrames: fade };
+}
+
 /** A measured Ambience range uses only whole supplied frames; exact ends never truncate. */
 export function planAmbienceFrames(
   sourceIn: number, start: number, end: number, available: number, timelineLength: number, exactEnd: boolean,
