@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { compileTimelineV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
-import { applyRowEditV2, createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
@@ -1527,6 +1527,72 @@ describe("#88 frozen row-to-row transition compilation", () => {
     delete doc.rowAudioSpans;
     deps.occurrenceResolutions[1]!.sourceFrameMap.packageFrameZeroLogicalFrame = 5;
     expect(resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate }).ok).toBe(false);
+  });
+});
+
+describe("#817 parked transition pairs", () => {
+  it("keeps an intact saved pair out of Draft requirements and restores its original plan", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const slate = intentionalSlateBlock(1000);
+    slate.orderKey = "z0";
+    doc.activeDraft.blocks.push(slate);
+    const [from, to] = doc.activeDraft.blocks;
+    const original = compileTimelineV2(doc, deps);
+    expect(original.ok, JSON.stringify(original)).toBe(true);
+    const parked = applyRowEditV2(doc, 0, {
+      kind: "stash_rows", rowIds: [from!.id, to!.id], bundleId: id(2032),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    if (!parked.ok || !original.ok) throw new Error("Invalid fixture");
+    const saved = JSON.parse(JSON.stringify(parked.document)) as ScriptDocumentV2;
+    expect(validateScriptDocumentV2(saved).valid).toBe(true);
+    expect(saved.rowTransitions).toEqual(doc.rowTransitions);
+    expect(saved.stash?.[0]?.rows.map((row) => row.id)).toEqual([from!.id, to!.id]);
+
+    const baseline = visualOnlyDocument(structuredClone(slate));
+    const draftDeps = visualOnlyDependencies();
+    const media = (value: ScriptDocumentV2) => resolveMediaRequirementsV2(value, {
+      timing: draftDeps.narrationTimingMaps, defaults: draftDeps.authoringDefaults,
+      sourceDescriptors: draftDeps.occurrenceResolutions, frameRate: draftDeps.timeline.frameRate,
+    });
+    const expectedNeeds = media(baseline);
+    expect(expectedNeeds.ok).toBe(true);
+    expect(media(saved)).toEqual(expectedNeeds);
+    const expected = compileTimelineV2(baseline, draftDeps);
+    const compiled = compileTimelineV2(saved, draftDeps);
+    expect(expected.ok, JSON.stringify(expected)).toBe(true);
+    expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
+    if (!expected.ok || !compiled.ok) throw new Error("Draft failed to compile");
+    expect(compiled.manifestJson).toBe(expected.manifestJson);
+    expect(compiled.reportJson).toBe(expected.reportJson);
+    expect(compiled.manifest.transitions).toBeUndefined();
+
+    const restored = applyRowEditV2(saved, saved.rowEditRevision ?? 0, {
+      kind: "restore_stash", bundleId: id(2032),
+      destination: { sectionId: null, afterRowId: null, beforeRowId: slate.id },
+    });
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.rowTransitions).toEqual(doc.rowTransitions);
+    const rebuilt = compileTimelineV2(restored.document, deps);
+    expect(rebuilt.ok, JSON.stringify(rebuilt)).toBe(true);
+    if (rebuilt.ok) expect(rebuilt.manifest.transitions).toEqual(original.manifest.transitions);
+  });
+
+  it("keeps a split pair in review and refuses an invalid active pair", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const [from] = doc.activeDraft.blocks;
+    const split = applyRowEditV2(doc, 0, {
+      kind: "stash_rows", rowIds: [from!.id], bundleId: id(2033),
+    });
+    expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+    expect(split.document.rowTransitions?.[0]?.state).toBe("needs_review");
+    const invalid = structuredClone(split.document);
+    invalid.rowTransitions![0]!.state = "active";
+    expect(validateScriptDocumentV2(invalid).valid).toBe(false);
+    const rejected = compileTimelineV2(invalid, deps);
+    expect(rejected.ok).toBe(false);
+    if (rejected.ok) throw new Error("Invalid active pair compiled");
+    expect(rejected.diagnostics.some((diagnostic) => diagnostic.code === "ROW_REFERENCE_INVALID")).toBe(true);
   });
 });
 
@@ -3702,4 +3768,88 @@ it("checkpoint B complete clip media-end follows the selected exclusive out at f
   });
   expect(needs.requirements[1]?.recordRange.startFrame).toBe(96);
   expect(JSON.stringify([doc, deps])).toBe(frozen);
+});
+
+describe("#798 trusted Ambience word spans", () => {
+  function fixture() {
+    const { doc, deps } = transitionRowsFixture("cut");
+    const [first, last] = doc.activeDraft.blocks as NarrationBlockV2[];
+    const source = { mediaReferenceId: id(101), artifactId: id(102), artifactVersion: 1, contentHash: digest("generated ambience"),
+      researchSelection: { researchProjectId: id(120), sourceId: id(121), sourceVersion: 1, itemId: id(122),
+        itemVersion: 1, title: "Synthetic Ambience excerpt", startMs: 2000, endMs: 8250, playbackHash: digest("kept source") } };
+    deps.tracks.push({ id: "ambience-a6", kind: "audio", index: 6, name: "A6 Ambience" },
+      { id: "music-a5", kind: "audio", index: 5, name: "A5 Music" });
+    deps.roles.ambienceTrackId = "ambience-a6";
+    deps.roles.musicTrackId = "music-a5";
+    const musicSource = { mediaReferenceId: id(109), artifactId: id(110), artifactVersion: 1, contentHash: digest("generated music") };
+    doc.rowAudioSpans = [{ id: id(111), startRowId: first!.id, endRowId: last!.id, source: musicSource, settings: {} }];
+    deps.musicBindings = [{ spanId: id(111), source: musicSource, status: "ready", displayFilename: "music.wav",
+      sampleRate: 48000, channels: 1, durationSamples: 48000 * 10 }];
+    function command(n = 103, revision = 0, exactEnd = false): Extract<PlaceRowAudioV2, { role: "ambience" }> {
+      return { kind: "place_row_audio", role: "ambience", cueId: id(n), expectedRevision: revision, sourceInFrame: 5,
+        point: { kind: "word", anchor: { blockId: first!.id, tokenId: first!.tokens[0]!.id, quotedWord: "hello", anchorVersion: 1, affinity: "before" } },
+        endPoint: { kind: "word", anchor: { blockId: last!.id, tokenId: last!.tokens[0]!.id, quotedWord: "hello", anchorVersion: 1, affinity: "after" } },
+        ...(exactEnd ? { exactEnd: true } : {}) };
+    }
+    function add(input: ScriptDocumentV2, cmd = command(), frames = 150) {
+      const pin = { ...source, researchSelection: { ...source.researchSelection, endMs: 2000 + Math.floor(frames * 1000 / 24) } };
+      const result = applyRowEditV2(input, input.rowEditRevision ?? 0, cmd, undefined, pin);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      deps.musicBindings!.push({ spanId: cmd.cueId, source: pin, status: "ready", displayFilename: "ambience.wav",
+        sampleRate: 48000, channels: 1, durationSamples: frames * 2000 });
+      return result.document;
+    }
+    function compile(input: ScriptDocumentV2) {
+      const result = compileTimelineV2(input, deps);
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      return result;
+    }
+    return { doc, deps, command, source, add, compile };
+  }
+  it("saves one independent two-row occurrence on A6, preserving overlapping A5 and narration", () => {
+    const { doc, command, source, add, compile } = fixture();
+    const baseline = compile(doc);
+    const changed = add(doc);
+    expect(changed.activeDraft).toEqual(doc.activeDraft);
+    expect(changed.rowAudioSpans!.at(-1)).toMatchObject({ id: command().cueId, role: "ambience", source, settings: { gainDb: -18 } });
+    const result = compile(changed);
+    expect(result.report.status).toBe("ready");
+    const event = result.manifest.events.find((item) => item.trackRole === "ambience");
+    expect(event).toMatchObject({ kind: "row_audio", trackId: "ambience-a6",
+      recordRange: { startFrame: 0, endFrame: 108 }, sourceRange: { startFrame: 5, endFrame: 113 },
+      music: { gainDb: -18, fadeInFrames: 6, fadeOutFrames: 6, requestedEndFrame: 108 } });
+    expect(result.manifest.events.filter((item) => item.trackRole !== "ambience")).toEqual(baseline.manifest.events);
+  });
+  it("trims to the real available frames, but refuses an unmet exact end pin", () => {
+    const { doc, command, add, compile } = fixture();
+    const changed = add(doc, command(), 10);
+    const result = compile(changed);
+    expect(result.report.status).toBe("ready");
+    expect(result.manifest.events.find((item) => item.trackRole === "ambience")).toMatchObject({
+      recordRange: { startFrame: 0, endFrame: 5 }, sourceRange: { startFrame: 5, endFrame: 10 },
+      music: { fadeInFrames: 2, fadeOutFrames: 2, requestedEndFrame: 108 },
+    });
+    expect(result.report.diagnostics.some((item) => item.code === "MUSIC_SOURCE_SHORTER" && item.message.includes("Choose a longer source"))).toBe(true);
+    const strict = fixture();
+    const exact = strict.compile(strict.add(strict.doc, strict.command(103, 0, true), 10));
+    expect(exact.report.status).toBe("blocked");
+    expect(exact.manifest.events.some((item) => item.trackRole === "ambience")).toBe(false);
+    expect(exact.report.diagnostics.some((item) => item.message.includes("exact Ambience end pin"))).toBe(true);
+  });
+  it("rejects untrusted and stale selections, and blocks a saved stale end or overlapping A6 cue", () => {
+    const { doc, source, command, add, compile } = fixture();
+    expect(applyRowEditV2(doc, 0, command()).ok).toBe(false);
+    const stale = command();
+    stale.endPoint.anchor.quotedWord = "gone";
+    expect(applyRowEditV2(doc, 0, stale, undefined, source).ok).toBe(false);
+    const changed = add(doc);
+    const end = changed.rowAudioSpans!.at(-1)!.timing!.timelineOut!;
+    if (end.kind !== "word") throw new Error("word pin");
+    end.anchor.quotedWord = "gone";
+    expect(compile(changed).report.status).toBe("blocked");
+    end.anchor.quotedWord = "hello";
+    const overlap = add(changed, command(104, 1));
+    expect(compile(overlap).report.diagnostics.some((item) => item.message.includes("Ambience cue") && item.message.includes("overlaps"))).toBe(true);
+    expect(compile(overlap).report.status).toBe("blocked");
+  });
 });

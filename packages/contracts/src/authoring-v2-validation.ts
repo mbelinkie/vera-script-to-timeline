@@ -528,7 +528,7 @@ export function validateScriptDocumentV2(
       diagnostics.push({
         code: "MUSIC_CUE_ANCHOR_REVIEW",
         severity: "warning",
-        message: `The music cue's ${endpoint === "timelineIn" ? "start" : "end"} ${label} is no longer current. Select an exact spoken word or a row edge.`,
+        message: span.role === "ambience" ? `The Ambience cue's ${endpoint === "timelineIn" ? "start" : "end"} ${label} is no longer current. Select a current measured spoken word.` : `The music cue's ${endpoint === "timelineIn" ? "start" : "end"} ${label} is no longer current. Select an exact spoken word or a row edge.`,
         jsonPath: `/rowAudioSpans/${index}/timing/${endpoint}`,
         blockId,
         entityId: span.id,

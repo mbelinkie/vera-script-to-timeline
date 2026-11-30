@@ -475,7 +475,9 @@ export {
 } from "./research-clip-usage-v2.js";
 export {
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  type CommentAnchorV2, type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2,
+  commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
+  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2,
   type CommentOperationV2, type CommentStateV2, type CommentResultV2,
 } from "./authoring-v2-comments.js";
 export { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";

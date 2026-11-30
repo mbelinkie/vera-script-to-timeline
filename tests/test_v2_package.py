@@ -356,6 +356,94 @@ def test_effects_signed_word_point_and_native_refusal(
     assert "#646 qualification" in json.dumps(result)
 
 
+@pytest.mark.parametrize("variant", ["full", "short", "exact", "track", "trim", "gain"])
+def test_ambience_signed_word_span_and_trim(tmp_path: Path, variant: str) -> None:
+    short = variant in {"short", "exact"}
+    case, event_id, source_id = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word", short=short
+    )
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    span = document["rowAudioSpans"][0]
+    span["role"] = "ambience"
+    span["settings"] = {"gainDb": -18}
+    if variant == "exact":
+        span["settings"]["exactEnd"] = True
+    for item in (dependencies, manifest):
+        item["roles"].pop("musicTrackId")
+        item["roles"]["ambienceTrackId"] = "ambience-a6"
+        item["tracks"][-1] = {
+            "id": "ambience-a6",
+            "kind": "audio",
+            "index": 5 if variant == "track" else 6,
+            "name": "A6 Ambience",
+        }
+    event = next(item for item in manifest["events"] if item["eventId"] == event_id)
+    frames = 14 if short else 24
+    event.update(
+        {
+            "kind": "row_audio",
+            "trackId": "ambience-a6",
+            "trackRole": "ambience",
+            "recordRange": {"startFrame": 24, "endFrame": 24 + frames},
+            "sourceRange": {"startFrame": 10, "endFrame": 10 + frames},
+        }
+    )
+    event["music"].update(
+        {
+            "gainDb": -12 if variant == "gain" else -18,
+            "fadeInFrames": 6,
+            "fadeOutFrames": 6,
+            "requestedEndFrame": 48,
+        }
+    )
+    if variant == "trim":
+        event["sourceRange"] = {"startFrame": 9, "endFrame": 33}
+    row = next(item for item in report["eventResults"] if item["eventId"] == event_id)
+    row.update(
+        {
+            "kind": "row_audio",
+            "trackId": "ambience-a6",
+            "recordRange": event["recordRange"],
+        }
+    )
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    if variant in {"exact", "track", "trim", "gain"}:
+        with pytest.raises(
+            V2PackageError,
+            match={
+                "exact": "signed word span",
+                "track": "dedicated audio A6",
+                "trim": "signed word span",
+                "gain": "gain or fades",
+            }[variant],
+        ):
+            case.build()
+        return
+    media = {key: str(path) for key, path in case.media_paths.items()}
+    media[f"event:{event_id}"] = media.pop(f"source:{source_id}")
+    del media[f"original:{source_id}"]
+    frozen = resolve_music_bindings(document, dependencies, media)
+    assert frozen.dependencies == dependencies
+    built = case.build()
+    verify_v2_package(built.project_root)
+    root = built.project_root / BUILD_DIRECTORY / built.build_id
+    view = json.loads((root / "delivery-view.json").read_text())
+    ambience = next(item for item in view["events"] if item["kind"] == "row_audio")
+    assert ambience["trackId"] == "ambience-a6"
+    assert ambience["sourceRange"] == {"startFrame": 10, "durationFrames": frames}
+    assert ambience["recordRange"] == {"startFrame": 24, "durationFrames": frames}
+
+
 @pytest.mark.parametrize(
     "scenario,pin_mode,fade_out,record_range,source_range",
     [
@@ -818,6 +906,40 @@ def _issue88_signed_case() -> tuple[
     }
     report: dict[str, Any] = {"diagnostics": []}
     return document, dependencies, manifest, report
+
+
+def test_issue817_parked_pair_is_not_part_of_draft_transition_accounting() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = copy.deepcopy(document["rowTransitions"][0])
+    original_rows = copy.deepcopy(document["activeDraft"]["blocks"])
+    original_plan = copy.deepcopy(manifest)
+    document["stash"] = [{"rows": original_rows}]
+    document["activeDraft"]["blocks"] = [{"id": "slate", "type": "visual_only"}]
+    document = json.loads(json.dumps(document))
+    draft = {**manifest, "events": [], "sources": []}
+    draft.pop("transitions")
+    assert validate_signed_transitions(document, {}, draft, report) == ()
+    assert document["rowTransitions"] == [pair]
+
+    document["activeDraft"]["blocks"] = (
+        original_rows + document["activeDraft"]["blocks"]
+    )
+    del document["stash"]
+    assert validate_signed_transitions(document, deps, original_plan, report) == tuple(
+        original_plan["transitions"]
+    )
+
+
+def test_issue817_split_pair_requires_review_before_draft_accounting() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    rows = document["activeDraft"]["blocks"]
+    document["stash"] = [{"rows": [rows.pop(0)]}]
+    draft = {**manifest, "events": [], "sources": []}
+    draft.pop("transitions")
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, deps, draft, report)
+    document["rowTransitions"][0]["state"] = "needs_review"
+    assert validate_signed_transitions(document, deps, draft, report) == ()
 
 
 def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles() -> (

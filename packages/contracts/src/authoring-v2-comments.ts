@@ -1,4 +1,4 @@
-import type { ScriptDocumentV2 } from "./generated/contracts-v2.js";
+import type { NarrationBlockV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "./authoring-v2-rows.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { commentQuoteV2 } from "./authoring-v2-stage-directions.js";
@@ -8,6 +8,49 @@ export type CommentAnchorV2 =
   | { kind: "card"; blockId: string; cardId: string }
   | { kind: "block"; blockId: string }
   | { kind: "between_blocks"; afterBlockId: string; beforeBlockId: string };
+/** Selection evidence from the synchronized document, verified by the comment service. */
+export interface CommentAnchorCaptureV2 {
+  projectId: string;
+  documentRevision: number;
+  anchor: CommentAnchorV2;
+  liveSequence?: number;
+  liveText?: {
+    startRelative: string;
+    endRelative: string;
+    /** Exact selected UTF-16 slice, including any literal delimiters. */
+    quote: string;
+    /** SHA-256 of the ordered Yjs character identities across the entire range. */
+    characterDigest: string;
+  };
+}
+
+export const MAX_LIVE_COMMENT_TEXT_UNITS = 4096;
+const relativeEncoding = /^[A-Za-z0-9+/]{2,32}={0,2}$/u;
+
+export interface CommentTextRangeV2 {
+  start: number;
+  end: number;
+  tokens: { id: string; value: string }[];
+}
+
+/** Shared by semantic replay and authoritative live selection verification. */
+export function commentTextRangeV2(
+  block: NarrationBlockV2, anchor: Extract<CommentAnchorV2, { kind: "text" }>,
+): CommentTextRangeV2 | null {
+  if (block.id !== anchor.blockId) return null;
+  const start = block.tokens.findIndex((token) => token.id === anchor.startTokenId);
+  const end = block.tokens.findIndex((token) => token.id === anchor.endTokenId);
+  if (start < 0 || end < start) return null;
+  const tokens = block.tokens.slice(start, end + 1);
+  if (tokens.some((token, index) => !Number.isSafeInteger(token.startOffset) ||
+    !Number.isSafeInteger(token.endOffset) || token.startOffset < 0 ||
+    token.endOffset <= token.startOffset || token.endOffset > block.text.length ||
+    block.text.slice(token.startOffset, token.endOffset) !== token.value ||
+    index > 0 && token.startOffset < tokens[index - 1]!.endOffset)) return null;
+  return { start: tokens[0]!.startOffset, end: tokens.at(-1)!.endOffset,
+    tokens: tokens.map(({ id, value }) => ({ id, value })) };
+}
+
 export interface CommentMessageV2 {
   id: string; actorId: string; body: string; mentionActorIds: string[];
 }
@@ -19,18 +62,21 @@ export interface CommentAttachmentV2 {
   quotedText: string | null;
   /** Replay-derived provenance for a single document edit, not an auto-repair hint. */
   orphanedByDocumentOperationId?: string;
+  /** Internal replay evidence. The service projects current status and omits it from thread views. */
+  anchorCapture?: CommentAnchorCaptureV2;
 }
 export interface CommentThreadV2 {
   id: string; attachment: CommentAttachmentV2; resolved: boolean; messages: CommentMessageV2[];
 }
 type Attribution = { id: string; actorId: string };
+type Anchored = { anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 };
 type MessageInput = { messageId: string; body: string; mentionActorIds: string[] };
 export type CommentOperationV2 = Attribution & (
-  | ({ kind: "create"; threadId: string; anchor: CommentAnchorV2 } & MessageInput)
+  | ({ kind: "create"; threadId: string } & Anchored & MessageInput)
   | ({ kind: "reply"; threadId: string } & MessageInput)
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
-  | { kind: "reattach"; threadId: string; anchor: CommentAnchorV2 }
+  | ({ kind: "reattach"; threadId: string } & Anchored)
   | { kind: "replace_document"; document: ScriptDocumentV2 }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
 );
@@ -62,6 +108,30 @@ function anchorInput(value: unknown): CommentAnchorV2 {
   if (!Object.values(anchor).every(nonempty)) throw new Error("Anchor identities must be nonempty.");
   return anchor as unknown as CommentAnchorV2;
 }
+/** Checks the closed wire shape. Only the service can verify the selection against a live head. */
+export function validateCommentAnchorCaptureV2(value: unknown, anchor: CommentAnchorV2): CommentAnchorCaptureV2 {
+  const capture = record(value);
+  const live = Object.hasOwn(capture, "liveSequence");
+  const text = live && anchor.kind === "text";
+  fields(capture, "projectId documentRevision anchor" + (live ? " liveSequence" : "") + (text ? " liveText" : ""));
+  if (!nonempty(capture.projectId) || !Number.isSafeInteger(capture.documentRevision) ||
+      Number(capture.documentRevision) < 0 || !sameAuthoringJsonV2(anchorInput(capture.anchor), anchor) ||
+      live && (!Number.isSafeInteger(capture.liveSequence) || Number(capture.liveSequence) <= 0)) {
+    throw new Error("Invalid comment anchor basis.");
+  }
+  if (text) {
+    const evidence = record(capture.liveText);
+    fields(evidence, "startRelative endRelative quote characterDigest");
+    if (typeof evidence.startRelative !== "string" || !relativeEncoding.test(evidence.startRelative) ||
+        typeof evidence.endRelative !== "string" || !relativeEncoding.test(evidence.endRelative) ||
+        typeof evidence.quote !== "string" || !evidence.quote || evidence.quote.length > MAX_LIVE_COMMENT_TEXT_UNITS ||
+        typeof evidence.characterDigest !== "string" || !/^[a-f0-9]{64}$/u.test(evidence.characterDigest)) {
+      throw new Error("Invalid live comment selection evidence.");
+    }
+  }
+  return capture as unknown as CommentAnchorCaptureV2;
+}
+
 function operationInput(value: unknown): CommentOperationV2 {
   const op = record(value);
   const names = op.kind === "create" ? "id actorId kind threadId anchor messageId body mentionActorIds"
@@ -71,11 +141,15 @@ function operationInput(value: unknown): CommentOperationV2 {
           : op.kind === "replace_document" ? "id actorId kind document"
             : op.kind === "undo_document" ? "id actorId kind document undoOfOperationId" : "";
   if (!names) throw new Error("Unsupported comment operation.");
-  fields(op, names);
+  const capture = (op.kind === "create" || op.kind === "reattach") && Object.hasOwn(op, "anchorCapture");
+  fields(op, names + (capture ? " anchorCapture" : ""));
   for (const key of ["id", "actorId", "threadId", "messageId", "body", "undoOfOperationId"]) {
     if (key in op && !nonempty(op[key])) throw new Error(`${key} must be nonempty.`);
   }
-  if ("anchor" in op) anchorInput(op.anchor);
+  if ("anchor" in op) {
+    const anchor = anchorInput(op.anchor);
+    if (capture) validateCommentAnchorCaptureV2(op.anchorCapture, anchor);
+  }
   if ("mentionActorIds" in op && (!Array.isArray(op.mentionActorIds) || !Array.from(op.mentionActorIds).every(nonempty) || new Set(op.mentionActorIds).size !== op.mentionActorIds.length)) throw new Error("Mentions must be distinct stable actor IDs.");
   return op as unknown as CommentOperationV2;
 }
@@ -91,12 +165,10 @@ function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): Commen
   if (!block) return null;
   if (anchor.kind === "text") {
     if (block.type !== "narration") return null;
-    const start = block.tokens.findIndex((token) => token.id === anchor.startTokenId);
-    const end = block.tokens.findIndex((token) => token.id === anchor.endTokenId);
-    if (start < 0 || end < start) return null;
-    const tokens = block.tokens.slice(start, end + 1);
-    if (tokens.some((token, index) => !Number.isSafeInteger(token.startOffset) || !Number.isSafeInteger(token.endOffset) || token.startOffset < 0 || token.endOffset <= token.startOffset || token.endOffset > block.text.length || block.text.slice(token.startOffset, token.endOffset) !== token.value || index > 0 && token.startOffset < tokens[index - 1]!.endOffset)) return null;
-    return { anchor: structuredClone(anchor), status: "attached", tokens: tokens.map(({ id, value }) => ({ id, value })), quotedText: commentQuoteV2(block, tokens[0]!.startOffset, tokens.at(-1)!.endOffset) };
+    const range = commentTextRangeV2(block, anchor);
+    if (!range) return null;
+    return { anchor: structuredClone(anchor), status: "attached", tokens: range.tokens,
+      quotedText: commentQuoteV2(block, range.start, range.end) };
   }
   if (anchor.kind === "card") {
     const exists = block.type === "narration" ? (
@@ -107,6 +179,13 @@ function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): Commen
     if (!exists) return null;
   }
   return { anchor: structuredClone(anchor), status: "attached", tokens: [], quotedText: null };
+}
+
+function capturedAttachment(document: ScriptDocumentV2, op: Anchored): CommentAttachmentV2 | null {
+  if (op.anchorCapture && op.anchorCapture.projectId !== document.projectId) return null;
+  const target = attachment(document, op.anchor);
+  if (target && op.anchorCapture?.liveText) target.anchorCapture = structuredClone(op.anchorCapture);
+  return target;
 }
 
 /** The same word or card anchor in the one other row that now holds its first word or its card. */
@@ -179,6 +258,8 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
       }
       next.document = document;
       for (const thread of next.threads) {
+        // Live text identity is evaluated against the authoritative CRDT, not the saved snapshots.
+        if (thread.attachment.anchorCapture) continue;
         if (thread.attachment.status === "stale") {
           if (op.kind === "undo_document" && thread.attachment.orphanedByDocumentOperationId === op.undoOfOperationId) {
             const restored = attachment(document, thread.attachment.anchor);
@@ -218,7 +299,7 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
       let thread = next.threads.find((thread) => thread.id === op.threadId);
       if (op.kind === "create") {
         if (thread) throw new Error("Duplicate thread ID.");
-        const target = attachment(next.document, op.anchor);
+        const target = capturedAttachment(next.document, op);
         if (!target) throw new Error("Missing or ambiguous anchor target.");
         thread = { id: op.threadId, attachment: target, resolved: false, messages: [] };
         next.threads.push(thread);
@@ -232,8 +313,11 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
         if (thread.resolved === resolved) throw new Error("Thread already has that resolution state.");
         thread.resolved = resolved;
       } else {
-        if (thread.attachment.status !== "stale") throw new Error("Only stale threads can be reattached.");
-        const target = attachment(next.document, op.anchor);
+        // The service proves staleness of live attachments at commit time.
+        if (thread.attachment.status !== "stale" && !(thread.attachment.anchorCapture && op.anchorCapture)) {
+          throw new Error("Only stale threads can be reattached.");
+        }
+        const target = capturedAttachment(next.document, op);
         if (!target) throw new Error("Missing or ambiguous reattachment target.");
         thread.attachment = target;
       }
