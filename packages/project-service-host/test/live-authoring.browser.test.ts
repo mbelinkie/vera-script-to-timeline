@@ -139,3 +139,59 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
     await h.stop();
   }
 }, 120_000);
+
+it("observes acknowledged saved heads without forcing materialization while typing", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    console.log("saved-head fixture actors ready");
+    const first = owner.locator("[data-narration-editor]").first();
+    const original = await first.innerText();
+    const baseline = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const readbacks: string[] = [];
+    for (const page of [owner, editor]) {
+      await page.route("**/authoring/projects/*/document", async (route) => {
+        if (route.request().method() === "GET") {
+          readbacks.push(route.request().url());
+          // Exercise the race between the status notification and HTTP read.
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await route.continue();
+      });
+    }
+    const started = Date.now();
+    let edits = 0;
+    while (Date.now() - started < 7_000) {
+      await first.fill(original + " " + "word ".repeat(++edits).trimEnd());
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    const elapsed = Date.now() - started;
+    const during = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    console.log("saved-head cadence", { elapsed, edits, revisions: during.revision - baseline.revision, readbacks: readbacks.length });
+
+    type SavedHead = { revision: number; digest: string; liveSequence: number };
+    // Evaluate a browser expression, not a Vite-transformed Node import.
+    const head = (page: Page) => page.evaluate<SavedHead | null>(
+      "import('/app.js').then(app => app.acknowledgedSavedHead().head)");
+    const expectedText = "word ".repeat(edits).trimEnd();
+    await expect.poll(async () => {
+      const [a, b] = await Promise.all([head(owner), head(editor)]);
+      const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = saved.document.activeDraft.blocks.find((block) => block.type === "narration");
+      return a !== null && b !== null && a.revision === b.revision && a.digest === b.digest &&
+        a.liveSequence === b.liveSequence && a.revision === saved.revision && a.digest === saved.digest &&
+        a.liveSequence === saved.document.liveHeadSequence && row?.text.includes(expectedText) === true;
+    }, { timeout: Math.max(1, 3_000 - (Date.now() - started - elapsed)) }).toBe(true);
+    console.log("saved-head acknowledgement", { elapsedAfterTyping: Date.now() - started - elapsed });
+    expect(await editor.locator("[data-narration-editor]").first().innerText()).toContain("word ".repeat(edits).trimEnd());
+    expect(edits).toBeGreaterThan(7);
+    expect(during.revision - baseline.revision).toBeLessThanOrEqual(Math.ceil(elapsed / 2_000) + 2);
+    expect(readbacks).toEqual([]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
