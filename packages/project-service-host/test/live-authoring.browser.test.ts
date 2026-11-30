@@ -166,19 +166,31 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
     await editor.locator("#undo").click();
     await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
     await editor.locator("#undo").click();
-    await expect.poll(() => firstNarration(owner).innerText()).toBe("Owner " + original + " suffix");
+    const beforeOverlap = "Owner " + original + " suffix";
+    for (const page of [owner, editor]) {
+      await expect.poll(() => firstNarration(page).innerText()).toBe(beforeOverlap);
+      await expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    }
 
     // An insertion inside a peer's removed range has no surviving basis.
-    await setOffsets(editor, "Owner ".length + start);
+    const overlapAt = "Owner ".length + start;
+    const composingDraft = beforeOverlap.slice(0, overlapAt) + "に" + beforeOverlap.slice(overlapAt);
+    await setOffsets(editor, overlapAt);
+    await expect.poll(() => offsets(editor)).toEqual([overlapAt, overlapAt]);
+    const overlapEditor = await firstNarration(editor).elementHandle();
     await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
-    await firstNarration(owner).fill("Peer rewrite");
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(composingDraft);
+    // No characters from the old row can survive this peer replacement.
+    await firstNarration(owner).fill("ZZZ");
     await expect.poll(() => editor.evaluate<string>(`import('/app.js').then(app =>
-      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe("Peer rewrite");
+      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe("ZZZ");
+    expect(await overlapEditor.evaluate((node) => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(await firstNarration(editor).innerText()).toBe(composingDraft);
     await cdp.send("Input.insertText", { text: "日本" });
     await expect.poll(() => editor.locator("#save-status").innerText()).toBe(
       "The script changed while you were typing. Your unsaved text is still here; copy it or discard it to continue.");
     expect(await firstNarration(editor).innerText()).toBe(expected);
-    expect(await firstNarration(owner).innerText()).toBe("Peer rewrite");
+    expect(await firstNarration(owner).innerText()).toBe("ZZZ");
   } finally {
     await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
