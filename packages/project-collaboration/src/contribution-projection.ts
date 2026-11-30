@@ -1,0 +1,403 @@
+import type {
+  ContributionCutoff, ContributionEvidence, ContributionLocation, ContributionPage,
+  ContributionRecord, ContributionStream, ContributionText,
+} from "./contribution-evidence.js";
+
+/**
+ * Pure #788 boundary. The host supplies the already authorized semantic view
+ * at the captured cutoff, not a new database read. Omission means unknown;
+ * only an explicitly absent target establishes that a location is gone.
+ * Collection + semantic ID remains stable across Script/Stash transfers.
+ */
+export interface CurrentContributionTarget {
+  collection: string;
+  semanticId: string;
+  state: "present" | "absent" | "unknown";
+  location: ContributionLocation | null;
+  text?: ContributionText | null;
+  contentId?: string | null;
+  label?: string;
+}
+
+export interface ContributionProjectionRequest {
+  pages: readonly ContributionPage[];
+  current: readonly CurrentContributionTarget[];
+  selfActorId: string;
+  reviewed: ContributionCutoff;
+  /** The authorized read must cover both this window and the reviewed cutoff. */
+  window: {
+    after?: ContributionCutoff;
+    from?: string;
+    to?: string;
+    includeSelf: boolean;
+  };
+  actorId?: string | null;
+  showRemoved: boolean;
+  displayNames?: Readonly<Record<string, string>>;
+  /** Stable continuation in the same captured view and filter. */
+  afterReferenceId?: string;
+  limit?: number;
+}
+
+type PartState = "current" | "removed" | "overwritten" | "unknown";
+type EntityEvidence = Extract<ContributionEvidence, { kind: "entity" }>;
+type Token = ContributionText["tokens"][number];
+
+export interface ContributionPart {
+  semanticId: string;
+  collection: string;
+  part: string;
+  state: PartState;
+  location: ContributionLocation | null;
+  interval: { startOffset: number; endOffset: number } | null;
+}
+
+export interface ProjectedContributionReference extends ContributionRecord {
+  referenceId: string;
+  removed: boolean;
+  label: string;
+  parts: readonly ContributionPart[];
+  /** All normalized facts in this atomic count, retained as inert evidence. */
+  records: readonly ContributionRecord[];
+}
+
+interface Summary {
+  referenceId: string;
+  actorId: string;
+  text: string;
+  records: readonly ContributionRecord[];
+}
+
+export interface ContributionProjection {
+  selfActorId: string;
+  boundaryToken: string;
+  cutoff: ContributionCutoff;
+  coverage: ContributionPage["coverage"];
+  gaps: ContributionPage["gaps"];
+  pendingCount: number;
+  rangeCount: number;
+  contributors: { actorId: string; displayName: string; count: number }[];
+  visibleReferences: ProjectedContributionReference[];
+  removedSummaries: Summary[];
+  overwrittenSummaries: Summary[];
+  nextReferenceId: string | null;
+}
+
+const streamOrder: Record<ContributionStream, number> = { live: 0, document: 1, comment: 2 };
+function position(cutoff: ContributionCutoff, stream: ContributionStream): number {
+  return (stream === "live" ? cutoff.liveSequence : stream === "document" ? cutoff.documentRevision : cutoff.commentRevision) ?? 0;
+}
+function compare(a: ContributionRecord, b: ContributionRecord): number {
+  return streamOrder[a.sourceCursor.stream] - streamOrder[b.sourceCursor.stream] ||
+    a.sourceCursor.position - b.sourceCursor.position || a.sourceCursor.ordinal - b.sourceCursor.ordinal;
+}
+function operation(record: ContributionRecord): string {
+  return JSON.stringify([record.sourceCursor.stream, record.sourceCursor.position]);
+}
+function recordId(record: ContributionRecord): string {
+  return JSON.stringify([record.sourceCursor.stream, record.sourceCursor.position, record.sourceCursor.ordinal]);
+}
+function targetKey(collection: string, semanticId: string): string {
+  return JSON.stringify([collection, semanticId]);
+}
+function entityLocation(evidence: EntityEvidence): ContributionLocation | null {
+  return evidence.after ?? evidence.before;
+}
+function tokenValue(text: ContributionText, token: Token): string {
+  return text.value.slice(token.startOffset, token.endOffset);
+}
+function sameToken(before: ContributionText, old: Token, after: ContributionText, next: Token): boolean {
+  return old.id === next.id && tokenValue(before, old) === tokenValue(after, next);
+}
+
+/** Do not turn a move or a bookkeeping-only token rekey into word edits. */
+function changedTokens(before: ContributionText | null, after: ContributionText | null) {
+  if (before && after && before.value === after.value) return { removed: [], added: [] };
+  const old = before?.tokens ?? [];
+  const next = after?.tokens ?? [];
+  if (!before || !after) return { removed: old, added: next };
+  const nextById = new Map(next.map(token => [token.id, token]));
+  const unchangedOld = new Set<string>(), unchangedNext = new Set<string>();
+  for (const token of old) {
+    const match = nextById.get(token.id);
+    if (match && sameToken(before, token, after, match)) {
+      unchangedOld.add(token.id); unchangedNext.add(match.id);
+    }
+  }
+  // Saved edits may regenerate tokens. Equal edge words are not evidence of
+  // an edit merely because the token IDs changed.
+  let left = 0;
+  while (left < old.length && left < next.length &&
+      tokenValue(before, old[left]!) === tokenValue(after, next[left]!)) {
+    unchangedOld.add(old[left]!.id); unchangedNext.add(next[left]!.id); left++;
+  }
+  let a = old.length - 1, b = next.length - 1;
+  while (a >= left && b >= left && tokenValue(before, old[a]!) === tokenValue(after, next[b]!)) {
+    unchangedOld.add(old[a]!.id); unchangedNext.add(next[b]!.id); a--; b--;
+  }
+  return {
+    removed: old.filter(token => !unchangedOld.has(token.id)),
+    added: next.filter(token => !unchangedNext.has(token.id)),
+  };
+}
+
+interface WorkPart {
+  record: ContributionRecord;
+  target: string;
+  key: string;
+  view: ContributionPart;
+  /** A removed word consumes a former attribution for the same token. */
+  historical: boolean;
+}
+interface Unit {
+  id: string;
+  records: ContributionRecord[];
+  parts: WorkPart[];
+}
+
+function entityParts(record: ContributionRecord, current: CurrentContributionTarget | undefined): WorkPart[] {
+  const evidence = record.evidence;
+  if (evidence.kind !== "entity") return [];
+  const collection = entityLocation(evidence)?.collection ?? "unknown";
+  const target = targetKey(collection, record.semanticId);
+  const present = current?.state === "present";
+  const location = present ? current.location : null;
+  const parts: WorkPart[] = [];
+  function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false) {
+    parts.push({ record, target, key: JSON.stringify([target, part]), historical,
+      view: { semanticId: record.semanticId, collection, part, state, location: historical ? evidence.before : state === "current" ? location : null, interval } });
+  }
+  const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
+  if (record.changeKind === "removed") {
+    add("entity", "removed", null, true);
+    return parts;
+  }
+  if (record.changeKind === "added") add("entity", state);
+  if (record.changeKind === "moved" || record.changeKind === "reordered" || evidence.fields.includes("order")) {
+    const after = evidence.after;
+    const movedAgain = location && after && (location.surface !== after.surface ||
+      location.parentId !== after.parentId || location.sectionId !== after.sectionId);
+    add("location", movedAgain ? "overwritten" : state);
+  }
+
+  const replacement = evidence.beforeContentId !== evidence.afterContentId &&
+    evidence.beforeContentId !== null && evidence.afterContentId !== null;
+  const contentState = present && evidence.afterContentId !== null
+    ? current.contentId === undefined ? "unknown" : current.contentId !== evidence.afterContentId ? "overwritten" : state
+    : state;
+  if (replacement) add("payload", contentState);
+  for (const field of evidence.fields) {
+    if (field === "order" || (replacement && field.startsWith("payload."))) continue;
+    if ((field === "text" || field === "title") && (evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length)) continue;
+    add("field:" + field, field.startsWith("payload.") ? contentState : state);
+  }
+
+  const { removed, added } = changedTokens(evidence.beforeText, evidence.afterText);
+  if (record.changeKind !== "added") {
+    for (const token of removed) add("word:" + token.id, "removed",
+      { startOffset: token.startOffset, endOffset: token.endOffset }, true);
+  }
+  const currentText = current?.text;
+  const currentTokens = new Map(currentText?.tokens.map(token => [token.id, token]));
+  for (const token of added) {
+    const actual = currentTokens.get(token.id);
+    const matches = actual !== undefined && currentText != null && evidence.afterText !== null &&
+      tokenValue(currentText, actual) === tokenValue(evidence.afterText, token);
+    // A missing ID alone can mean a saved rekey, not a deletion. Only an
+    // explicit absent entity, differing retained token, or later consumption
+    // of this exact token proves replacement.
+    const wordState = matches ? state : state === "overwritten" || (actual !== undefined && present)
+      ? "overwritten" : "unknown";
+    add("word:" + token.id, wordState,
+      matches && location ? { startOffset: actual.startOffset, endOffset: actual.endOffset } : null);
+  }
+  // A non-text entity edit may carry no field evidence in a legacy record.
+  if (!parts.length) add("entity", "unknown");
+  return parts;
+}
+
+function collectUnits(records: readonly ContributionRecord[], current: ReadonlyMap<string, CurrentContributionTarget>): Unit[] {
+  const units = new Map<string, Unit>();
+  const addedRows = new Map<string, ContributionRecord>();
+  for (const record of records) {
+    if (record.changeKind === "added" && record.evidence.kind === "entity" && record.evidence.after?.collection === "row") {
+      addedRows.set(JSON.stringify([operation(record), record.semanticId]), record);
+    }
+  }
+  for (const record of records) {
+    if (record.origin !== "user" || !record.actorId) continue;
+    let id = recordId(record);
+    let parts: WorkPart[];
+    if (record.evidence.kind === "entity") {
+      const at = entityLocation(record.evidence);
+      const collection = at?.collection ?? "unknown";
+      // One atomic move/removal is one navigation/count unit, including
+      // affected peer order and descendants. Whole added rows own their cards.
+      if (record.changeKind === "moved" || record.changeKind === "reordered") id = operation(record) + ":move";
+      else if (record.changeKind === "removed") id = operation(record) + ":remove";
+      else if (record.changeKind === "added") {
+        let root = addedRows.get(JSON.stringify([operation(record), record.semanticId]));
+        let parent = at?.parentId;
+        const visited = new Set<string>();
+        while (parent && !visited.has(parent)) {
+          visited.add(parent);
+          const row = addedRows.get(JSON.stringify([operation(record), parent]));
+          if (!row || row.evidence.kind !== "entity") break;
+          root = row; parent = row.evidence.after?.parentId;
+        }
+        if (root) id = recordId(root);
+      }
+      parts = entityParts(record, current.get(targetKey(collection, record.semanticId)));
+    } else if (record.evidence.kind === "comment") {
+      const target = targetKey("comment", record.semanticId);
+      const actual = current.get(target);
+      // Discussion actions are immutable events, not latest-writer fields.
+      parts = [{ record, target, key: recordId(record), historical: false, view: {
+        semanticId: record.semanticId, collection: "comment", part: record.changeKind,
+        state: actual?.state === "present" ? "current" : actual?.state === "absent" ? "removed" : "unknown",
+        location: actual?.state === "present" ? actual.location : null, interval: null,
+      } }];
+    } else continue;
+    const unit = units.get(id) ?? { id, records: [], parts: [] };
+    unit.records.push(record); unit.parts.push(...parts); units.set(id, unit);
+  }
+  return [...units.values()];
+}
+
+/** Only accepted ordering within a stream proves a later writer. */
+function resolveLatest(units: Unit[]): void {
+  const byTarget = new Map<string, WorkPart[]>();
+  for (const unit of units) for (const part of unit.parts) {
+    const list = byTarget.get(part.target) ?? [];
+    list.push(part); byTarget.set(part.target, list);
+  }
+  for (const parts of byTarget.values()) {
+    const latest = new Map<string, WorkPart>();
+    const ordered = parts.slice().sort((a, b) => compare(a.record, b.record));
+    for (const part of ordered) {
+      const stream = part.record.sourceCursor.stream;
+      const key = JSON.stringify([stream, part.key]);
+      const prior = latest.get(key);
+      if (prior && prior.record.sourceCursor.position !== part.record.sourceCursor.position && !prior.historical) {
+        prior.view.state = "overwritten"; prior.view.interval = null; prior.view.location = null;
+      }
+      // A whole removal or replacement invalidates earlier parts, not later
+      // independent edits to the newly installed entity/payload.
+      if (part.view.part === "entity" && part.historical || part.view.part === "payload") {
+        for (const earlier of latest.values()) {
+          if (earlier.record.sourceCursor.stream !== stream || earlier.historical ||
+              earlier.record.sourceCursor.position === part.record.sourceCursor.position) continue;
+          if (part.view.part === "entity" || earlier.view.part.startsWith("field:payload.") || earlier.view.part === "payload") {
+            earlier.view.state = "overwritten"; earlier.view.interval = null; earlier.view.location = null;
+          }
+        }
+      }
+      latest.set(key, part);
+    }
+    // Live and document stream positions cannot be compared. If the current
+    // view does not distinguish competing claims, report unknown, not an
+    // invented last writer from wall-clock or stream sort order.
+    const claims = new Map<string, WorkPart[]>();
+    for (const part of latest.values()) {
+      if (part.historical || part.view.state !== "current") continue;
+      const list = claims.get(part.key) ?? [];
+      list.push(part); claims.set(part.key, list);
+    }
+    for (const list of claims.values()) {
+      if (new Set(list.map(part => part.record.actorId)).size <= 1) continue;
+      for (const part of list) { part.view.state = "unknown"; part.view.interval = null; part.view.location = null; }
+    }
+  }
+}
+
+/**
+ * Consume all pages of the reader's frozen, authorized window before applying
+ * presentation filters. Neither actor nor Show removed changes the boundary
+ * or the global pending count. No permissions, I/O or review writes here.
+ */
+export function projectContributions(request: ContributionProjectionRequest): ContributionProjection {
+  const first = request.pages[0];
+  if (!first) throw new Error("Contribution projection requires a captured page.");
+  const final = request.pages.at(-1)!;
+  const seen = new Map<string, ContributionRecord>();
+  for (const page of request.pages) {
+    if (page.boundaryToken !== first.boundaryToken ||
+        page.cutoff.liveSequence !== first.cutoff.liveSequence ||
+        page.cutoff.documentRevision !== first.cutoff.documentRevision || page.cutoff.commentRevision !== first.cutoff.commentRevision) {
+      throw new Error("Contribution pages have different boundaries.");
+    }
+    for (const record of page.records) {
+      if (record.sourceCursor.position > position(first.cutoff, record.sourceCursor.stream)) throw new Error("Contribution outside boundary.");
+      const key = recordId(record);
+      const previous = seen.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(record)) throw new Error("Conflicting contribution facts.");
+      seen.set(key, record);
+    }
+  }
+  const from = request.window.from === undefined ? -Infinity : Date.parse(request.window.from);
+  const to = request.window.to === undefined ? Infinity : Date.parse(request.window.to);
+  if (Number.isNaN(from) || Number.isNaN(to) || from > to) throw new Error("Invalid contribution date window.");
+  const limit = request.limit ?? 100;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error("Invalid contribution projection limit.");
+  const current = new Map<string, CurrentContributionTarget>();
+  for (const target of request.current) {
+    const key = targetKey(target.collection, target.semanticId);
+    if (current.has(key)) throw new Error("Duplicate current contribution target.");
+    current.set(key, target);
+  }
+  const units = collectUnits([...seen.values()].sort(compare), current);
+  resolveLatest(units);
+  const pending = (record: ContributionRecord) => record.actorId !== request.selfActorId &&
+    record.sourceCursor.position > position(request.reviewed, record.sourceCursor.stream);
+  const inRange = (record: ContributionRecord) => {
+    const time = Date.parse(record.occurredAt);
+    return (request.window.includeSelf || record.actorId !== request.selfActorId) &&
+      (!request.window.after || record.sourceCursor.position > position(request.window.after, record.sourceCursor.stream)) &&
+      time >= from && time <= to;
+  };
+  const pendingUnits = units.filter(unit => unit.records.some(pending));
+  const rangeUnits = units.filter(unit => unit.records.some(inRange));
+  const counts = new Map<string, number>();
+  for (const unit of rangeUnits) {
+    const actor = unit.records[0]!.actorId!;
+    counts.set(actor, (counts.get(actor) ?? 0) + 1);
+  }
+  const contributors = [...counts].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([actorId, count]) => ({ actorId, count, displayName: request.displayNames?.[actorId] ?? actorId }));
+  const selected = rangeUnits.filter(unit => !request.actorId || unit.records[0]!.actorId === request.actorId);
+  const summary = (unit: Unit, text: string): Summary => ({
+    referenceId: unit.id, actorId: unit.records[0]!.actorId!, text, records: unit.records,
+  });
+  const removedSummaries = request.showRemoved ? selected.filter(unit => unit.parts.some(part => part.view.state === "removed"))
+    .map(unit => summary(unit, "Removed contribution")) : [];
+  const overwrittenSummaries = pendingUnits.filter(unit => (!request.actorId || unit.records[0]!.actorId === request.actorId) &&
+    unit.parts.some(part => part.view.state === "overwritten"))
+    .map(unit => summary(unit, "A later change replaced an unreviewed contribution."));
+
+  const refs: ProjectedContributionReference[] = [];
+  for (const unit of selected) {
+    const parts = unit.parts.map(part => part.view).filter(part =>
+      part.state !== "overwritten" && (request.showRemoved || part.state !== "removed"));
+    if (!parts.length) continue;
+    const record = unit.records.find(candidate => candidate.evidence.kind === "entity" &&
+      entityLocation(candidate.evidence)?.collection === "row") ?? unit.records[0]!;
+    const at = record.evidence.kind === "entity" ? entityLocation(record.evidence) : null;
+    const target = current.get(targetKey(at?.collection ?? "comment", record.semanticId));
+    const resolvedSurface = record.targetKind !== "comment"
+      ? parts.find(part => part.semanticId === record.semanticId && part.state === "current")?.location?.surface
+      : undefined;
+    refs.push({ ...record, targetKind: resolvedSurface ?? record.targetKind, referenceId: unit.id, parts, records: unit.records,
+      removed: parts.every(part => part.state === "removed"), label: target?.label ?? record.changeKind });
+  }
+  const offset = request.afterReferenceId === undefined ? 0 : refs.findIndex(ref => ref.referenceId === request.afterReferenceId) + 1;
+  if (request.afterReferenceId !== undefined && offset === 0) throw new Error("Unknown contribution continuation.");
+  const visibleReferences = refs.slice(offset, offset + limit);
+  const uncertain = [...seen.values()].some(record => record.origin === "unknown" ||
+    record.origin === "user" && record.actorId === null) ||
+    units.some(unit => unit.parts.some(part => part.view.state === "unknown"));
+  const coverage = final.coverage === "complete" && (final.nextPageToken !== null || uncertain) ? "partial" : final.coverage;
+  return { selfActorId: request.selfActorId, boundaryToken: first.boundaryToken, cutoff: first.cutoff,
+    coverage, gaps: final.gaps, pendingCount: pendingUnits.length, rangeCount: rangeUnits.length,
+    contributors, visibleReferences, removedSummaries, overwrittenSummaries,
+    nextReferenceId: offset + limit < refs.length ? visibleReferences.at(-1)!.referenceId : null };
+}
