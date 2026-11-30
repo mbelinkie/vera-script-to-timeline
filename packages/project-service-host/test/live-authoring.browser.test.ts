@@ -29,7 +29,7 @@ function firstNarration(page: Page) {
   return page.locator("[data-narration-editor]").first();
 }
 
-async function setOffsets(page: Page, anchor: number, focus = anchor) {
+async function setOffsets(page: Page, anchor: number, focus = anchor, insertText?: string) {
   await firstNarration(page).evaluate((root, offsets) => {
     (root as HTMLElement).focus();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -44,7 +44,12 @@ async function setOffsets(page: Page, anchor: number, focus = anchor) {
     const [a, start] = point(offsets.anchor);
     const [b, end] = point(offsets.focus);
     document.getSelection()!.setBaseAndExtent(a, start, b, end);
-  }, { anchor, focus });
+    // Keep fixture placement and this native input in one browser task, so
+    // an unrelated projection refresh cannot intervene in the test setup.
+    if (offsets.insertText !== undefined && !document.execCommand("insertText", false, offsets.insertText)) {
+      throw new Error("Chromium could not insert edit at the fixture selection");
+    }
+  }, { anchor, focus, insertText });
 }
 
 async function offsets(page: Page) {
@@ -78,19 +83,21 @@ async function insertOnPeerUpdate(page: Page, peerText: string, inserted: string
 
 it("#826 accepts a second live edit before a peer's update has painted", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let ownerBrowser: Browser | undefined;
+  let editorBrowser: Browser | undefined;
   try {
-    browser = await chromium.launch();
-    const owner = await editorPage(browser, h, "owner");
-    const editor = await editorPage(browser, h, "editor");
+    // Separate Chromium processes keep both native editing surfaces focused.
+    ownerBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch();
+    const owner = await editorPage(ownerBrowser, h, "owner");
+    const editor = await editorPage(editorBrowser, h, "editor");
     const original = await firstNarration(owner).innerText();
     await setOffsets(editor, original.length);
     await editor.keyboard.insertText(" Editor");
     await expect.poll(() => firstNarration(owner).innerText()).toBe(original + " Editor");
 
     await insertOnPeerUpdate(editor, "Owner " + original + " Editor", "!");
-    await setOffsets(owner, 0);
-    await owner.keyboard.insertText("Owner ");
+    await setOffsets(owner, 0, 0, "Owner ");
     const combined = "Owner " + original + " Editor!";
     await expect.poll(() => firstNarration(editor).innerText()).toBe(combined);
     await expect.poll(() => offsets(editor)).toEqual([combined.length, combined.length]);
@@ -102,33 +109,33 @@ it("#826 accepts a second live edit before a peer's update has painted", async (
     expect(await editor.locator("#discard-edit").isHidden()).toBe(true);
 
     await setOffsets(editor, final.length, final.indexOf("Editor"));
-    await setOffsets(owner, 0);
-    await owner.keyboard.insertText("Start ");
+    await setOffsets(owner, 0, 0, "Start ");
     await expect.poll(() => offsets(editor)).toEqual([final.length + 6, final.indexOf("Editor") + 6]);
     const beforeRepeat = "Start " + final;
     const repeatAt = beforeRepeat.indexOf("hello") + 2;
     await setOffsets(editor, repeatAt + 1);
     await insertOnPeerUpdate(editor, beforeRepeat.slice(0, repeatAt) + "l" + beforeRepeat.slice(repeatAt), "?");
-    await setOffsets(owner, repeatAt);
-    await owner.keyboard.insertText("l");
+    await setOffsets(owner, repeatAt, repeatAt, "l");
     const repeated = beforeRepeat.slice(0, repeatAt) + "ll?" + beforeRepeat.slice(repeatAt + 1);
     for (const page of [owner, editor]) await expect.poll(() => firstNarration(page).innerText()).toBe(repeated);
     await expect.poll(() => offsets(editor)).toEqual([repeatAt + 3, repeatAt + 3]);
     await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
       .document.activeDraft.blocks[0], { timeout: 15_000 }).toMatchObject({ text: repeated });
   } finally {
-    await browser?.close();
+    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
 }, 60_000);
 
 it("#826 keeps a Chromium IME composition alive across accepted same-row edits", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let ownerBrowser: Browser | undefined;
+  let editorBrowser: Browser | undefined;
   try {
-    browser = await chromium.launch();
-    const owner = await editorPage(browser, h, "owner");
-    const editor = await editorPage(browser, h, "editor");
+    ownerBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch();
+    const owner = await editorPage(ownerBrowser, h, "owner");
+    const editor = await editorPage(editorBrowser, h, "editor");
     const original = await firstNarration(owner).innerText();
     const start = 2;
     const end = start;
@@ -173,7 +180,7 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
     expect(await firstNarration(editor).innerText()).toBe(expected);
     expect(await firstNarration(owner).innerText()).toBe("Peer rewrite");
   } finally {
-    await browser?.close();
+    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
 }, 60_000);

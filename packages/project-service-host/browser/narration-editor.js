@@ -1385,7 +1385,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
         const accepted = row.type === "narration" ? row : { ...row, type: "narration", text: "", tokens: [] };
         liveTextBasis?.close();
         liveTextBasis = watchLiveText(row.id, accepted.text);
-        if (localRow !== draft) return;
+        if (composing || localRow !== draft) return;
         const redraw = knownText !== accepted.text;
         localRow = accepted;
         knownText = accepted.text;
