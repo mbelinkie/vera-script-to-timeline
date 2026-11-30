@@ -73,6 +73,7 @@ interface SavedDocument {
 
 interface BrowserVisualTestApi {
   queueVisualCommand(intent: unknown, label: string): Promise<boolean>;
+  queueCommand(intent: unknown, label: string, options: { structural: boolean }): Promise<boolean>;
   queueResearchClipInsert(request: { researchProjectId: string; clipId: string; clipVersion: number;
     placement: unknown }): Promise<boolean>;
   queueResearchStillInsert(request: { researchProjectId: string; itemId: string; itemVersion: number;
@@ -99,7 +100,7 @@ declare global {
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
+    await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
 
@@ -2829,6 +2830,179 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("Stash Research items: captures a quote by drag, attaches and places, then undoes and reloads", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Research Stash quote proof");
+    const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    try {
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await page.locator("#stash-note").fill("Quote note");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await load()).document.stashOutline?.length).toBe(1);
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      const quote = page.locator(`[data-quote-place-id="${typedQuoteWithoutPicture.itemId}"]`);
+      const section = page.locator('[data-stash-section=""] .stash-section-heading');
+      await quote.dragTo(section);
+      const card = page.locator("[data-stash-research-id]");
+      await expect.poll(() => card.locator("blockquote").textContent()).toBe(typedQuoteWithoutPicture.displayText);
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      expect((await load()).document.activeDraft.blocks).toEqual(seeded.document.activeDraft.blocks);
+      const noteId = (await load()).document.stashOutline![0]!.rowId;
+      await card.locator("strong").dragTo(page.locator("[data-stash-research-note]"));
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0]?.noteRowId).toBe(noteId);
+      await page.locator("[data-footage-close]").click();
+      await card.locator("strong").dragTo(page.locator("[data-row-gap]").first());
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await expect.poll(async () => (await load()).document.activeDraft.blocks.some((row) =>
+        row.type === "narration" && row.overlayEvents.some((event) => event.quoteBox?.researchQuoteId === typedQuoteWithoutPicture.itemId))).toBe(true);
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      await page.reload();
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await expect.poll(() => page.locator("[data-stash-research-note] blockquote").textContent()).toBe(typedQuoteWithoutPicture.displayText);
+      // Button acquisition appends, just like a drag onto the note's end.
+      await page.locator("[data-stash-research-note]").getByRole("button", { name: "Add quote from Library" }).click();
+      const addQuote = page.locator(".footage-item--quote").filter({ has: quote }).getByRole("button", { name: "Add quote to Stash" });
+      await addQuote.waitFor();
+      const firstId = (await load()).document.stashResearchItems![0]!.id;
+      await addQuote.click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(2);
+      expect((await load()).document.stashResearchItems![0]!.id).toBe(firstId);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await editor.press("End");
+      await editor.press("!");
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta!");
+      const stale = await load();
+      await addQuote.click();
+      await expect.poll(() => page.locator("#save-status").textContent()).toMatch(/close the picker and choose again/i);
+      expect(await load()).toEqual(stale);
+    } finally { await page.close(); }
+  }, 90_000);
+
+  it("Stash Research items: captures kept still, attaches to note and places on selected words", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Research Stash still proof");
+    const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    try {
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await page.locator("#stash-note").fill("Still note");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await load()).document.stashOutline?.length).toBe(1);
+      // The merged unified Library also exposes the same kept still, independently of the dedicated picker.
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      const libraryStill = page.getByRole("button", { name: `Place still ${loggedStill.title} in script` });
+      await libraryStill.dragTo(page.locator("[data-stash-research-note]"));
+      const noteId = (await load()).document.stashOutline![0]!.rowId;
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0])
+        .toMatchObject({ kind: "still", noteRowId: noteId, still: loggedStill });
+      await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await page.locator(".footage-item--still").filter({ hasText: loggedStill.title })
+        .getByRole("button", { name: "Add still to Stash" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0])
+        .toMatchObject({ kind: "still", noteRowId: null, still: loggedStill });
+      await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await page.getByRole("button", { name: "Close Library" }).click();
+      await page.locator("[data-stash-research-note]").getByRole("button", { name: "Add kept still" }).click();
+      const stillChoice = page.getByRole("button", { name: `Choose saved Research still: ${loggedStill.title}` });
+      await stillChoice.dragTo(page.locator("[data-stash-research-note]"));
+      const card = page.locator("[data-stash-research-id]");
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0]).toMatchObject({ kind: "still", still: loggedStill });
+      await page.locator("[data-research-still-close]").click();
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await selectText(editor, 0, 5);
+      await card.locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence?.slots.some((slot) =>
+        slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId)).toBe(true);
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      await page.reload();
+      await page.getByRole("button", { name: "Stash", exact: true }).click();
+      await expect.poll(() => card.locator(".stash-research-text").textContent()).toBe(loggedStill.title);
+      await selectText(editor, 0, 5);
+      await card.getByRole("button", { name: "Place at selected words or caret" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Place saved Research item"]);
+      // Like a Library still, a saved still may wait for words on a narration row.
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+      await card.locator("strong").dragTo(page.locator(`[data-row-id="${seeded.rowId}"] .visuals-cell`));
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.unattachedVisuals
+        ?.some((slot) => slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId)).toBe(true);
+      expect((await load()).document.stashResearchItems?.length ?? 0).toBe(0);
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(1);
+    } finally { await page.close(); }
+  }, 90_000);
+
+  it("Stash Research items: captures an edited quote box and refuses a cancelled or unavailable picker", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Research Stash edited box");
+    const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    try {
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      const quote = page.locator(`[data-quote-place-id="${typedQuoteWithoutPicture.itemId}"]`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await quote.dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+      await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.overlayEvents.length).toBeGreaterThan(0);
+      const box = page.locator(".visual-card").filter({ has: page.getByText("Edit quote box", { exact: true }) });
+      await box.getByText("Edit quote box", { exact: true }).click();
+      const changedCitation = "Edited citation for saved quote";
+      await box.getByLabel("Citation", { exact: true }).fill(changedCitation);
+      await box.getByRole("button", { name: "Save citation" }).click();
+      await expect.poll(() => box.locator(".visual-card__quote-citation").textContent()).toBe(changedCitation);
+      await page.locator("[data-footage-close]").click();
+      await box.getByRole("button", { name: "Stash quote box" }).click();
+      await expect.poll(async () => (await load()).document.stashResearchItems?.[0]).toMatchObject({
+        kind: "quote", quote: { citationText: changedCitation },
+      });
+      const before = await load();
+      const history = await page.locator("#undo-history li").allTextContents();
+      await page.getByRole("button", { name: "Add kept still", exact: true }).click();
+      const stillChoice = page.getByRole("button", { name: `Choose saved Research still: ${loggedStill.title}` });
+      await stillChoice.waitFor();
+      await page.locator("[data-research-still-close]").click();
+      expect(await load()).toEqual(before);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(history);
+      let releaseCatalog: () => void = () => undefined;
+      const catalogGate = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+      const catalogPath = `**/authoring/research/${projectId}/projects`;
+      await page.route(catalogPath, async (route) => {
+        await catalogGate;
+        await route.continue();
+      });
+      await page.getByRole("button", { name: "Add kept still", exact: true }).click();
+      try {
+        await expect.poll(() => page.locator("#research-still-panel").getAttribute("aria-busy")).toBe("true");
+        expect(await stillChoice.count()).toBe(0);
+      } finally { releaseCatalog(); }
+      await stillChoice.waitFor();
+      await page.unroute(catalogPath);
+      researchVisible = false;
+      await stillChoice.click();
+      await expect.poll(() => page.locator("#save-status").textContent()).toMatch(/research|unavailable|access|refus/i);
+      expect(await load()).toEqual(before);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(history);
+    } finally { researchVisible = true; await page.close(); }
+  }, 90_000);
+
   it("#691 keeps a multiword drag target visible after Library focus and clears it on cancel", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -4146,6 +4320,114 @@ describe("browser authoring over the local project service", () => {
       ?.primaryVisualSequence?.slots.length).toBeGreaterThan(1);
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#767 saves exact still music matches, fallback and Undo at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      try {
+        const projectId = await createProject(page, origin, "Still music lifecycle");
+        const { document } = JSON.parse(readFileSync(VISUAL_ONLY_FIXTURE, "utf8")) as { document: ScriptDocumentV2 };
+        const first = document.activeDraft.blocks[0];
+        if (first?.type !== "visual_only") throw new Error("missing still");
+        const clone = (orderKey: string) => ({
+          ...structuredClone(first), id: randomUUID(), orderKey,
+          payload: { ...first.payload, payloadId: randomUUID() },
+        });
+        const multi = clone("a1");
+        multi.visualOnlyTiming.durationOverrideMs = 5500;
+        const outside = clone("a2");
+        document.activeDraft.blocks.push(multi, outside);
+        await saveDocumentFixture(page, projectId, document);
+        await exposeVisualTestApi(page);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const saved = async () => {
+          const result = await appRequest(page, `/authoring/projects/${projectId}/document`);
+          expect(result.status).toBe(200);
+          return result.body as SavedDocument;
+        };
+        const timing = async (id: string) => {
+          const row = (await saved()).document.activeDraft.blocks.find((block) => block.id === id);
+          return row?.type === "visual_only" ? row.visualOnlyTiming : null;
+        };
+        const card = (id: string) => page.locator(`[data-row-id="${id}"] .visual-card`);
+        const match = (row: typeof first) => card(row.id).locator(`[data-audio-match="${row.payload.payloadId}"]`);
+        const fixed = (row: typeof first) => card(row.id).locator(`[data-visual-hold="${row.payload.payloadId}"]`);
+        const matched = (row: typeof first) => card(row.id).locator(`[data-matched-hold="${row.payload.payloadId}"]`);
+        await fixed(first).waitFor({ state: "visible" });
+        const initialHold = await fixed(first).inputValue();
+        expect(await match(first).count()).toBe(0);
+        expect(await fixed(multi).inputValue()).toBe("5.5");
+        const cue = (rowId: string, duration: number) => ({
+          id: randomUUID(), startRowId: rowId, endRowId: rowId,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+            contentHash: `sha256:${"b".repeat(64)}` },
+          settings: { gainDb: -12 },
+          timing: { sourceInFrame: 12, sourceOutFrame: 12 + duration,
+            timelineIn: { kind: "row_edge" as const, blockId: rowId, edge: "start" as const } },
+        });
+        const one = cue(first.id, 72);
+        const a = cue(multi.id, 96);
+        const b = cue(multi.id, 144);
+        // Seed saved cues; the source picker belongs to #764.
+        const beforeCues = await saved();
+        await saveDocumentFixture(page, projectId, { ...beforeCues.document, rowAudioSpans: [one, a, b] });
+        await page.reload();
+        await match(first).waitFor({ state: "visible" });
+        expect(await fixed(first).inputValue()).toBe(initialHold);
+        expect(await fixed(multi).inputValue()).toBe("5.5");
+        expect(await match(outside).count()).toBe(0);
+        expect(await match(first).isChecked()).toBe(false);
+        expect(await match(multi).locator("option").evaluateAll(options =>
+          options.map(option => (option as HTMLOptionElement).value))).toEqual(["", a.id, b.id]);
+        await match(first).check();
+        await expect.poll(() => timing(first.id)).toMatchObject({
+          durationOverrideMs: 4000, matchAudioDuration: { cueId: one.id },
+        });
+        await expect.poll(() => matched(first).inputValue()).toBe("72");
+        expect(await matched(first).evaluate(node => (node as HTMLInputElement).readOnly)).toBe(true);
+        await match(multi).selectOption(b.id);
+        await expect.poll(() => timing(multi.id)).toMatchObject({
+          durationOverrideMs: 5500, matchAudioDuration: { cueId: b.id },
+        });
+        await expect.poll(() => matched(multi).inputValue()).toBe("144");
+        expect(await matched(multi).evaluate(node => (node as HTMLInputElement).readOnly)).toBe(true);
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a, b]);
+        expect((await saved()).document.activeDraft.blocks[2]).toEqual(outside);
+        await page.reload();
+        await expect.poll(() => match(multi).inputValue()).toBe(b.id);
+        expect(await match(first).isChecked()).toBe(true);
+        expect(await matched(multi).inputValue()).toBe("144");
+        await match(multi).selectOption("");
+        await expect.poll(() => timing(multi.id)).toEqual({ kind: "visual_only", durationOverrideMs: 5500 });
+        await expect.poll(() => fixed(multi).inputValue()).toBe("5.5");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("restored the fixed hold");
+        await page.getByRole("button", { name: "Undo Clear audio duration match" }).click();
+        await expect.poll(() => timing(multi.id)).toMatchObject({ matchAudioDuration: { cueId: b.id } });
+        await expect.poll(() => matched(multi).inputValue()).toBe("144");
+        // Real serialized command; no duplicate removal UI before #764 lands.
+        const remove = await page.evaluate(cueId => window.__veraVisualTest!.queueCommand(
+          { kind: "delete_row_audio_span", cueId }, "Remove music cue", { structural: true }), b.id);
+        expect(remove).toBe(true);
+        await expect.poll(() => timing(multi.id)).toEqual({ kind: "visual_only", durationOverrideMs: 5500 });
+        await expect.poll(() => fixed(multi).inputValue()).toBe("5.5");
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("Removed the music cue");
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a]);
+        await page.getByRole("button", { name: "Undo Remove music cue" }).click();
+        await expect.poll(() => timing(multi.id)).toMatchObject({ matchAudioDuration: { cueId: b.id } });
+        expect((await saved()).document.rowAudioSpans).toEqual([one, a, b]);
+        await match(first).uncheck();
+        await expect.poll(() => timing(first.id)).toEqual({ kind: "visual_only", durationOverrideMs: 4000 });
+        await expect.poll(() => fixed(first).inputValue()).toBe("4.0");
+        await page.reload();
+        await expect.poll(() => fixed(first).inputValue()).toBe("4.0");
+        expect(await match(multi).inputValue()).toBe(b.id);
+      } finally {
+        await page.close();
+      }
+    }, 120_000,
+  );
 
   it("#725 shows implicit Hold, preserves it on append and saves, builds and undoes an edited Hold", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -5828,6 +6110,122 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(() => page.locator(".music-bracket-review").textContent()).toContain("start anchor needs review");
         expect(await start.count()).toBe(0);
         expect(await cue()).toEqual(stale.rowAudioSpans![0]);
+      } finally { await page.close(); }
+    }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#818 independently reaches touching music endpoints at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Touching music ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one two three four", "five six seven eight"]);
+        const first = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[0]);
+        const last = seeded.document.activeDraft.blocks.find(row => row.id === seeded.rowIds[1]);
+        const hold = seeded.document.activeDraft.blocks.find(row => row.type === "visual_only");
+        if (first?.type !== "narration" || last?.type !== "narration" || hold?.type !== "visual_only") throw new Error("missing fixture rows");
+        delete hold.additionalVisuals;
+        hold.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+        seeded.document.activeDraft.blocks = [first, hold, last];
+        const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
+          kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
+            quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+        });
+        const shared = { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
+        const source = { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+          contentHash: `sha256:${createHash("sha256").update("generated touching music").digest("hex")}` };
+        const left = { id: randomUUID(), startRowId: first.id, endRowId: hold.id, source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: pin(first, 0, "before"), timelineOut: shared } };
+        const right = { id: randomUUID(), startRowId: hold.id, endRowId: last.id, source, settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: shared, timelineOut: pin(last, 3, "after") } };
+        seeded.document.rowAudioSpans = [left, right];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const commands: unknown[] = [];
+        page.on("request", request => {
+          if (new URL(request.url()).pathname === "/authoring/command" && request.method() === "POST") {
+            commands.push((request.postDataJSON() as { command: unknown }).command);
+          }
+        });
+        await page.goto(`${origin}/?project=${projectId}`);
+        const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const leftEnd = page.locator(`[data-music-cue="${left.id}"][data-music-endpoint="timelineOut"]`);
+        const rightStart = page.locator(`[data-music-cue="${right.id}"][data-music-endpoint="timelineIn"]`);
+        await leftEnd.waitFor({ state: "visible" });
+        await rightStart.waitFor({ state: "visible" });
+        const original = await load();
+        expect(original.document.rowAudioSpans).toEqual([left, right]);
+
+        const hitCenter = async (handle: Locator) => {
+          await handle.scrollIntoViewIfNeeded();
+          return handle.evaluate(node => {
+            const box = node.getBoundingClientRect();
+            const x = box.left + box.width / 2, y = box.top + box.height / 2;
+            return { x, y, hit: document.elementFromPoint(x, y)?.closest(".music-bracket") === node };
+          });
+        };
+        for (const [handle, name, key] of [[leftEnd, "Music cue 1 ends at the start of", "ArrowLeft"],
+          [rightStart, "Music cue 2 starts at the start of", "ArrowRight"]] as const) {
+          expect(await handle.getAttribute("aria-label")).toContain(name);
+          expect(await handle.getAttribute("aria-keyshortcuts")).toBe("ArrowLeft ArrowRight Home End Enter Escape");
+          expect(await handle.getAttribute("data-music-row")).toBe(hold.id);
+          expect(await handle.getAttribute("data-music-affinity")).toBe("start");
+          expect((await hitCenter(handle)).hit, name).toBe(true);
+          await handle.focus();
+          await handle.press(key);
+          expect(await handle.getAttribute("data-pending")).toBe("true");
+          await handle.press("Escape");
+          expect(await handle.getAttribute("data-music-affinity")).toBe("start");
+          expect(await load()).toEqual(original);
+        }
+        expect(commands).toEqual([]);
+
+        const holdCell = page.locator(`[data-row-id="${hold.id}"] .narration-cell`);
+        const firstEditor = page.locator(`[data-row-id="${first.id}"] [data-narration-editor]`);
+        const leftTarget = pin(first, 1, "after");
+        const rightTarget = { ...shared, edge: "end" as const };
+        const wordTarget = () => firstEditor.evaluate((node, offset) => {
+          const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          let remaining = offset, text = walker.nextNode();
+          while (text && remaining > (text.textContent?.length ?? 0)) {
+            remaining -= text.textContent?.length ?? 0; text = walker.nextNode();
+          }
+          if (!text) throw new Error("missing pointer target");
+          const range = node.ownerDocument.createRange();
+          range.setStart(text, remaining); range.collapse(true);
+          const box = range.getBoundingClientRect();
+          return { x: box.left, y: box.top + box.height / 2 };
+        }, first.tokens[1]!.endOffset);
+        const edgeTarget = () => holdCell.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          return { x: box.right - 24, y: box.top + 20 };
+        });
+        for (const [handle, cue, endpoint, point, target] of [
+          [leftEnd, left, "timelineOut", leftTarget, wordTarget],
+          [rightStart, right, "timelineIn", rightTarget, edgeTarget],
+        ] as const) {
+          const before = await load();
+          const count = commands.length;
+          const start = await hitCenter(handle);
+          expect(start.hit).toBe(true);
+          const end = await target();
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 10 });
+          expect(await handle.getAttribute("data-pending")).toBe("true");
+          expect(await load()).toEqual(before);
+          expect(commands).toHaveLength(count);
+          await page.mouse.up();
+          await expect.poll(async () => (await load()).document.rowAudioSpans).toEqual(
+            [left, right].map(span => span.id === cue.id ? { ...span, timing: { ...span.timing, [endpoint]: point } } : span));
+          expect(commands.slice(count)).toEqual([{ kind: "move_music_cue_endpoint", cueId: cue.id, endpoint,
+            point, expectedRevision: before.document.rowEditRevision ?? 0 }]);
+          expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Adjust music bracket"]);
+          await page.getByRole("button", { name: "Undo Adjust music bracket" }).click();
+          await expect.poll(async () => (await load()).document.rowAudioSpans).toEqual([left, right]);
+          await expect.poll(() => handle.getAttribute("data-music-affinity")).toBe("start");
+          expect(await page.locator("#undo").isDisabled()).toBe(true);
+        }
       } finally { await page.close(); }
     }, 90_000);
 
@@ -7557,6 +7955,10 @@ describe("browser authoring over the local project service", () => {
       await page.getByRole("button", { name: "Stash", exact: true }).click();
       await page.locator("[data-stash-add-clip]").click();
       await page.getByRole("heading", { name: "Choose logged footage for Stash" }).waitFor();
+      expect(await page.getByRole("button", { name: "Quotes", exact: true }).isDisabled()).toBe(true);
+      expect(await page.getByRole("button", { name: "Stills", exact: true }).isDisabled()).toBe(true);
+      expect(await page.getByRole("button", { name: "Add quote to Stash" }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: "Add still to Stash" }).count()).toBe(0);
       await page.getByRole("button", { name: "Choose footage: Frozen research source" }).click();
       const clip = page.locator('[data-stash-kind="clip"]').filter({ hasText: "Frozen research source" });
       await clip.waitFor();

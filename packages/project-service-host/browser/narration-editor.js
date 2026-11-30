@@ -688,11 +688,36 @@ export function mountMusicBrackets(root, model, command) {
     button.setAttribute("aria-label", `${handle.name} ${handle.endpoint === "timelineIn" ? "starts" : "ends"} at ${target.label}`);
     button.querySelector(".music-bracket-label").textContent = button.getAttribute("aria-label");
   }
-  const positions = () => handles.forEach(position);
+  function positions() {
+    const coincident = new Map();
+    for (const handle of handles) {
+      position(handle);
+      const { button } = handle;
+      button.style.removeProperty("--music-bracket-shift");
+      if (button.hidden) continue;
+      const key = `${button.style.left}:${button.style.top}`;
+      if (!coincident.has(key)) coincident.set(key, []);
+      coincident.get(key).push(handle);
+    }
+    // Touching cues can share one exact anchor. Keep the anchor coordinates
+    // intact and arrange only the rendered hit areas around that boundary,
+    // with outgoing handles on the left and incoming handles on the right.
+    for (const group of coincident.values()) {
+      if (group.length < 2) continue;
+      group.sort((a, b) => Number(a.endpoint === "timelineIn") - Number(b.endpoint === "timelineIn"));
+      const widths = group.map(({ button }) => button.offsetWidth);
+      const gap = 2;
+      let left = -(widths.reduce((sum, width) => sum + width, 0) + gap * (group.length - 1)) / 2;
+      group.forEach(({ button }, index) => {
+        button.style.setProperty("--music-bracket-shift", `${left + widths[index] / 2}px`);
+        left += widths[index] + gap;
+      });
+    }
+  }
   function reset(handle) {
     handle.pending = null;
     handle.drag = null;
-    position(handle);
+    positions();
   }
   function commit(handle) {
     const next = handle.pending;
@@ -749,7 +774,7 @@ export function mountMusicBrackets(root, model, command) {
         if (Math.hypot(event.clientX - handle.drag.x, event.clientY - handle.drag.y) < 3 && !handle.drag.moved) return;
         handle.drag.moved = true;
         handle.pending = nearest(handle, event);
-        position(handle);
+        positions();
       });
       button.addEventListener("pointerup", event => {
         if (handle.drag?.id !== event.pointerId) return;
@@ -771,7 +796,7 @@ export function mountMusicBrackets(root, model, command) {
         const next = event.key === "Home" ? 0 : event.key === "End" ? list.length - 1 :
           Math.min(list.length - 1, Math.max(0, index + (event.key === "ArrowLeft" ? -1 : 1)));
         handle.pending = list[next];
-        position(handle);
+        positions();
       });
       button.addEventListener("blur", () => { if (!handle.drag) reset(handle); });
     }

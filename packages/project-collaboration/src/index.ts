@@ -6,3 +6,5 @@ export * from "./client.js";
 export * from "./migration.js";
 export * from "./websocket.js";
 export * from "./browser-socket.js";
+export * from "./contribution-evidence.js";
+export { liveCommentAnchorResolver } from "./comment-anchors.js";
