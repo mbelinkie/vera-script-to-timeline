@@ -5,6 +5,7 @@ import { browserStructureValidator } from "@vera/contracts/authoring-v2-structur
 import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
+import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
 import { createAuthoringHandler } from "./authoring.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -175,7 +176,9 @@ export function createAccountAuthoringHandler(
       } });
     }
     if (!url.pathname.startsWith("/authoring/")) return await assets.handle(request);
-    if (url.origin !== origin || url.search || request.headers.get("sec-fetch-site") !== "same-origin" ||
+    const apiPath = "/v1" + url.pathname.slice("/authoring".length);
+    const comments = PROJECT_COMMENTS_PATH.test(apiPath);
+    if (url.origin !== origin || (url.search && !comments) || request.headers.get("sec-fetch-site") !== "same-origin" ||
         request.headers.get("x-vera-authoring") !== "1" ||
         (request.headers.get("origin") !== null && request.headers.get("origin") !== origin) ||
         (request.method !== "GET" && request.headers.get("origin") !== origin)) {
@@ -200,6 +203,18 @@ export function createAccountAuthoringHandler(
           collaboration?.endSession(session.sessionId);
         }
         return response;
+      }
+      if (comments) {
+        // The comments service checks the operation's current role and lease in
+        // the transaction, including on replay. Viewer discussion needs no lease.
+        const headers = new Headers({ authorization: session.authorization });
+        for (const key of ["content-type", "x-vera-write-session"]) {
+          const value = request.headers.get(key);
+          if (value) headers.set(key, value);
+        }
+        return await projects(new Request(origin + apiPath + url.search, {
+          method: request.method, headers, body: request.body ? await request.arrayBuffer() : null,
+        }));
       }
       if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });

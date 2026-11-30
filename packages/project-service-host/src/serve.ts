@@ -11,8 +11,8 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
-  ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
+  liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
+import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
   SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -135,7 +135,7 @@ export async function startQaServer(
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
-      comments: new ProjectCommentService(pool, auth),
+      comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
     const route = (request: Request): Promise<Response> => {
@@ -150,8 +150,11 @@ export async function startQaServer(
       return projects(request);
     };
     const handleApi = async (request: Request) => {
-      const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(new URL(request.url).pathname)?.[1];
-      if (!projectId) return await route(request);
+      const { pathname } = new URL(request.url);
+      const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
+      // Comments use the accepted live head inside their own transaction. A
+      // discussion request does not materialize or revalidate the script.
+      if (!projectId || PROJECT_COMMENTS_PATH.test(pathname)) return await route(request);
       // Guarded writes must observe pending state inside their transaction.
       // Unguarded API consumers retain the existing flush-before-read behavior.
       if (collaboration.hasPending(projectId)) {
