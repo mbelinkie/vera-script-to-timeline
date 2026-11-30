@@ -35,8 +35,8 @@ const newAnchor = { ...anchor, startTokenId: id(8) };
 function fixture() {
   let sequence = 100, actor = viewer, canWrite = true, role = false;
   let fail: "lost" | "503" | "409" | "403" | "selection_changed" | null = null;
-  let capture: CommentAnchorCaptureV2 = { projectId: project, documentRevision: 1, liveSequence: 5, anchor,
-    liveText: { quote: "selected words", startRelative: "AQ==", endRelative: "Ag==", characterDigest: "1".repeat(64) } };
+  let capture = { projectId: project, documentRevision: 1, liveSequence: 5, anchor,
+    liveText: { quote: "selected words", startRelative: "AQ==", endRelative: "Ag==", characterDigest: "1".repeat(64) } } satisfies CommentAnchorCaptureV2;
   let targets = [{ actorId: editor, label: "Alex" }, { actorId: viewer, label: "Alex" }, { actorId: inactive, label: "Inactive", active: false }];
   const view: View = { projectId: project, documentRevision: 1, commentRevision: 0, threads: [] };
   const requests: Input[] = [], events: { actor: string; input: Input }[] = [];
