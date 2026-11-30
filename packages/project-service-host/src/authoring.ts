@@ -58,6 +58,7 @@ const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/pr
 const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/stills(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/music$/iu;
+const RESEARCH_AUDIO = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/audio(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/iu;
 const MUSIC_WARNINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/music-warnings$/u;
 const RESEARCH_QUOTE_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quote-pictures\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 const PROMPTER_EXPORT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/prompter-export$/u;
@@ -490,7 +491,7 @@ interface QuoteDefaultUndo {
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
   Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" |
-    "musicSelections" | "musicSelection" | "musicPlayback"> & {
+    "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord): Promise<{
@@ -664,10 +665,11 @@ export function createAuthoringHandler(
     const stillRoute = RESEARCH_STILLS.exec(path);
     const quoteRoute = RESEARCH_QUOTES.exec(path);
     const musicRoute = RESEARCH_MUSIC.exec(path);
+    const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
-    const researchRoute = stillRoute ?? quoteRoute ?? musicRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
-    const researchNumber = stillRoute || quoteRoute || musicRoute
-      ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3]))
+    const researchRoute = stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
+    const researchNumber = stillRoute || quoteRoute || musicRoute || audioRoute
+      ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
       : null;
     const musicWarnings = MUSIC_WARNINGS.test(path);
     const prompterRoute = PROMPTER_EXPORT.exec(path);
@@ -699,7 +701,7 @@ export function createAuthoringHandler(
         !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute || musicRoute ? researchNumber === null : url.search)) {
+        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -1094,6 +1096,14 @@ export function createAuthoringHandler(
         if (!visible.some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
+        if (audioRoute && researchNumber !== null) {
+          if (clipId) {
+            if (!research.catalog.audioSelection) return researchResponse(503, { error: "research_unavailable" });
+            return researchResponse(200, await research.catalog.audioSelection(researchProjectId, clipId, researchNumber));
+          }
+          if (!research.catalog.audioSelections) return researchResponse(503, { error: "research_unavailable" });
+          return researchResponse(200, await research.catalog.audioSelections(researchProjectId, researchNumber));
+        }
         if (musicRoute && researchNumber !== null) {
           if (researchMedia?.projectId !== timelineProjectId.toLowerCase() || !research.catalog.musicSelections) {
             return researchResponse(503, { error: "research_music_unconfigured" });
@@ -1143,7 +1153,10 @@ export function createAuthoringHandler(
         // Research's errors and headers can contain user data or credentials.
         if (quoteRoute || quotePictureRoute) return researchQuoteError(error);
         if (stillRoute) return researchStillError(error);
-        if (musicRoute && error instanceof ResearchReadError && [401, 403, 404].includes(error.status)) {
+        if (audioRoute && clipId && error instanceof ResearchReadError && [404, 409].includes(error.status)) {
+          return researchResponse(error.status, { error: "research_audio_changed" });
+        }
+        if ((musicRoute || audioRoute) && error instanceof ResearchReadError && [401, 403, 404].includes(error.status)) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         return researchResponse(503, { error: "research_unavailable" });

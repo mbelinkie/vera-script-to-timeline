@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { researchQuoteUsage, researchStillUsage } from "../browser/research-panel.js";
+import { researchAudioUsage, researchQuoteUsage, researchStillUsage } from "../browser/research-panel.js";
 import { filterLoggedResearchClips, filterResearchLibraryItems, libraryFilterOptions } from "../browser/research-search.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -151,5 +151,34 @@ describe("kept still Library groundwork", () => {
       scriptCount: 3, scriptUses: [{ rowId: "row", placementId: "slot-a" }, { rowId: "row", placementId: "slot-b" },
         { rowId: "row", placementId: "waiting" }] }]);
     expect(researchStillUsage({ ...model, activeDraft: { blocks: [] } })).toEqual([]);
+  });
+});
+
+describe("verified Audio Library", () => {
+  const pin = { researchProjectId: projectId, itemId: "music", itemVersion: 3,
+    sourceId: "source", sourceVersion: 2, startMs: 100, endMs: 300, playbackHash: "sha256:verified" };
+  const music = { ...pin, status: "candidate", role: "music", title: "Harbor music" };
+  const speech = { ...pin, itemId: "speech", role: "speech", status: "candidate", title: "Interview",
+    speechExcerpt: "A hidden clue in the spoken words" };
+  const audio = [music, speech, { ...music, itemId: "other", researchProjectId: otherProject }];
+  it("searches title, role, and saved Speech excerpt without changing neighboring kinds", () => {
+    const find = (query: string, kind = "audio") => filterResearchLibraryItems(clips, quotes, [],
+      { projectId, query, kind }, [], audio);
+    expect(find("spoken words").map((row) => row.item.itemId)).toEqual(["speech"]);
+    expect(find("music").map((row) => row.item.itemId)).toEqual(["music"]);
+    expect(find("sha256")).toEqual([]);
+    expect(find("harbor", "footage").map((row) => row.item.id)).toEqual(["a"]);
+    expect(find("harbor", "all").map((row) => row.kind)).toContain("audio");
+  });
+  it("counts only the exact verified Music identity, not a revised or unverified selection", () => {
+    const span = { id: "one", startRowId: "row", role: "music", source: { researchSelection: pin } };
+    const model = { rowAudioSpans: [span, { ...span, id: "two" },
+      { ...span, id: "old", source: { researchSelection: { ...pin, itemVersion: 2 } } }] };
+    const uses = researchAudioUsage(model, audio);
+    expect(uses).toEqual([{ kind: "audio", researchProjectId: projectId, itemId: "music", scriptCount: 2,
+      scriptUses: [{ rowId: "row", useId: "one" }, { rowId: "row", useId: "two" }] }]);
+    expect(researchAudioUsage(model, [{ ...music, status: "relink_required" }])).toEqual([]);
+    expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio" }, [], audio)
+      .map((row) => row.item.itemId)).toEqual(["speech"]);
   });
 });
