@@ -300,14 +300,6 @@ class ResearchMusicSelectionV2(TypedDict):
     playbackHash: ContentHash
 
 
-class RowAudioSourceV2(TypedDict):
-    researchSelection: NotRequired[ResearchMusicSelectionV2]
-    mediaReferenceId: EntityId
-    artifactId: EntityId
-    artifactVersion: PositiveSafeInteger
-    contentHash: ContentHash
-
-
 class RowAudioReviewV2(TypedDict):
     previousEndRowId: EntityId
     previousSettings: dict[str, Any]
@@ -636,6 +628,25 @@ class StashOriginV2(TypedDict):
     originalAttachedNoteParentRowId: NotRequired[EntityId | None]
     originalAttachedNoteAfterSiblingRowId: NotRequired[EntityId | None]
     originalAttachedNoteBeforeSiblingRowId: NotRequired[EntityId | None]
+
+
+class ResearchClipAudioV2(TypedDict):
+    snapshot: ResearchClipSnapshotV2
+    cutHash: ContentHash
+    probeHash: ContentHash
+    streamIndex: NonNegativeSafeInteger
+    sourceAudioHash: ContentHash
+    firstSample: NonNegativeSafeInteger
+    endSample: PositiveSafeInteger
+
+
+class RowAudioSourceV2(TypedDict):
+    researchSelection: NotRequired[ResearchMusicSelectionV2]
+    researchClipAudio: NotRequired[ResearchClipAudioV2]
+    mediaReferenceId: EntityId
+    artifactId: EntityId
+    artifactVersion: PositiveSafeInteger
+    contentHash: ContentHash
 
 
 class MusicCueTimingV2(TypedDict):

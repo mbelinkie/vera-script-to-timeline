@@ -3749,6 +3749,39 @@ describe("#799 measured Speech placement", () => {
     expect(built.manifest.events.filter((event) => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
   });
 
+  it("#800 uses logged clip audio without picture and shares the named Speech collision lane", () => {
+    const { doc, deps, source, command, bind, compile } = speechFixture();
+    const baseline = compile(doc);
+    bind(command.cueId);
+    const artifact = { mediaReferenceId: source.mediaReferenceId, artifactId: id(8107),
+      artifactVersion: source.artifactVersion, contentHash: digest("logged clip WAV") };
+    const logged = { ...artifact, researchClipAudio: {
+      snapshot: { researchProjectId: id(8101), clipId: id(8102), clipVersion: 3, catalogVideoId: id(8103),
+        video: { youtubeVideoId: "dQw4w9WgXcQ", canonicalUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "Synthetic logged clip" },
+        loggedSelection: { trackId: id(8104), transcriptVersion: 2, firstSegmentId: id(8105), lastSegmentId: id(8106),
+          transcriptStartMs: 12000, transcriptEndMs: 14000, exportStartMs: 12000, exportEndMs: 14000,
+          text: "Generated excerpt", timingPrecision: "cue" as const }, englishText: "Generated excerpt" },
+      cutHash: digest("cut"), probeHash: digest("probe"), sourceAudioHash: digest("stream"),
+      streamIndex: 1, firstSample: 6000, endSample: 102000,
+    } };
+    const result = applyRowEditV2(doc, 0, { ...command, sourceInFrame: 0, sourceOutFrame: 48 }, undefined, logged);
+    expect(result.ok).toBe(true);
+    expect(result.document.activeDraft).toEqual(doc.activeDraft);
+    const binding = deps.musicBindings![0]!;
+    binding.source = logged;
+    if (binding.status !== "ready") throw new Error("Expected ready audio fixture");
+    binding.durationSamples = 96000;
+    const built = compile(result.document);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.filter(event => event.kind === "row_audio")).toHaveLength(1);
+    expect(built.manifest.events.filter(event => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
+    const second = { ...command, cueId: id(8110), expectedRevision: 1 };
+    const collision = applyRowEditV2(result.document, 1, second, undefined, source);
+    expect(collision.ok).toBe(true);
+    bind(second.cueId);
+    expect(compile(collision.document).report.status).toBe("blocked");
+  });
+
   it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
     const { doc, source, command, bind, compile } = speechFixture();
     const short = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 42 }, undefined, source);

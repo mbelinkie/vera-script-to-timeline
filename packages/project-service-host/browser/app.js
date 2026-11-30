@@ -1377,7 +1377,7 @@ async function authoringVisualPost(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(path === "research-replace" ? 250_000 : 12_000),
+    signal: AbortSignal.timeout(path === "research-clip-audio-insert" ? 2_300_000 : path === "research-replace" ? 250_000 : 12_000),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
@@ -1664,6 +1664,21 @@ export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion
   }), toStash ? "Add footage to Stash" : "Add footage", {
     structural: true, research: true, stashFootage: toStash, expectedProjectId: projectId,
   });
+}
+
+/** Use the exact selected word bounds, independent of the logged source window. */
+export function queueResearchClipAudioInsert({ researchProjectId, clipId, clipVersion, placement }) {
+  const projectId = activeProjectId;
+  if (sortingTrial || !window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
+    return Promise.resolve(false);
+  }
+  const cueId = crypto.randomUUID();
+  return queueCommand((latest) => {
+    const target = typeof placement === "function" ? placement(latest) : placement;
+    if (target?.kind !== "selected_words") throw new Error("Select the current spoken words for the audio.");
+    return { researchProjectId, clipId, clipVersion, cueId, placement: target,
+      authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
+  }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true, expectedProjectId: projectId });
 }
 
 /** Resolves selected words only after earlier typing has produced current IDs. */
@@ -3338,7 +3353,7 @@ function queueCommand(command, label, options = {}) {
       typingGroup = null;
       const prior = scriptDocument;
       const quote = options.researchQuote === true;
-      const path = options.researchStash ? "research-stash" : quote ? "research-quote-insert" :
+      const path = options.researchClipAudio ? "research-clip-audio-insert" : options.researchStash ? "research-stash" : quote ? "research-quote-insert" :
         options.researchStill ? "research-still-insert" : "research-insert";
       const result = await authoringVisualPost(path, {
         timelineProjectId: options.expectedProjectId, document: prior,
@@ -3984,6 +3999,8 @@ researchPanel = mountResearchPanel({
   onPlaceStill: placeLibraryStill,
   getDocument: editorDocument,
   insert: (clip, placement) => queueResearchClipInsert({ researchProjectId: clip.projectId,
+    clipId: clip.id, clipVersion: clip.version, placement }),
+  insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,

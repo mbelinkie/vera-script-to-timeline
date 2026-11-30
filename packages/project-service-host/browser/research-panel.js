@@ -213,7 +213,7 @@ const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(ite
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
-  getDocument, insert, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
+  getDocument, insert, insertAudio, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
   const closeButton = root.querySelector("[data-footage-close]");
@@ -565,7 +565,45 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     card.append(clipThumbnail(clip), copy);
     renderUsageJumps(card, usageOf("footage", clip));
     card.append(preview);
+    if (insertAudio && selection?.placement?.kind !== "stash") {
+      const audioOnly = make(doc, "button", "footage-item__preview", "Use audio only");
+      audioOnly.type = "button";
+      audioOnly.disabled = committing;
+      audioOnly.setAttribute("aria-label", "Use audio only: " + titleText);
+      audioOnly.addEventListener("click", () => {
+        if (committing) return;
+        try {
+          const placement = typeof selection?.placement === "function"
+            ? selection.placement(getDocument()) : selection?.placement;
+          if (placement?.kind !== "selected_words") {
+            onStatus("Select spoken words, then open Library from the selection to use clip audio.");
+            return;
+          }
+          void commitAudio(clip, selection.placement);
+        } catch {
+          onStatus("The selected words changed. Choose the words again.");
+        }
+      });
+      card.append(audioOnly);
+    }
     results.append(card);
+  };
+  const commitAudio = async (clip, placement) => {
+    if (committing) return;
+    committing = true;
+    const started = generation;
+    render();
+    try {
+      if (await insertAudio(clip, placement)) {
+        if (generation === started) close();
+        onStatus("Logged clip audio added without picture.");
+      } else onStatus("Logged clip audio was not added.");
+    } catch {
+      onStatus("Logged clip audio is unavailable or the script changed.");
+    } finally {
+      committing = false;
+      render();
+    }
   };
   const pickClip = (clip) => {
     clearStillChoice();

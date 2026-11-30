@@ -99,11 +99,6 @@ class NarrationManifestSourceV2(TypedDict):
     narrationAudio: compiler_dependencies_v2_schema.NarrationAudioBindingV2
 
 
-class MusicManifestSourceV2(TypedDict):
-    id: compiler_dependencies_v2_schema.EntityId
-    musicAudio: compiler_dependencies_v2_schema.ReadyMusicBindingV2
-
-
 class EventProvenanceV2(TypedDict):
     documentId: compiler_dependencies_v2_schema.EntityId
     blockId: compiler_dependencies_v2_schema.EntityId | None
@@ -234,13 +229,18 @@ class StillPictureTreatmentV2(TypedDict):
     composition: Composition
 
 
-type ManifestSourceV2 = (
-    VisualManifestSourceV2 | NarrationManifestSourceV2 | MusicManifestSourceV2
-)
+class MusicManifestSourceV2(TypedDict):
+    id: compiler_dependencies_v2_schema.EntityId
+    musicAudio: compiler_dependencies_v2_schema.ReadyMusicBindingV2
 
 
 type PictureTreatmentV2 = (
     StillPictureTreatmentV2 | SlatePictureTreatmentV2 | StillFramePictureTreatmentV2
+)
+
+
+type ManifestSourceV2 = (
+    VisualManifestSourceV2 | NarrationManifestSourceV2 | MusicManifestSourceV2
 )
 
 

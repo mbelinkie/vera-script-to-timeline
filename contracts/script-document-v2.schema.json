@@ -3463,6 +3463,21 @@
         "playbackHash": { "$ref": "#/$defs/ContentHash" }
       }
     },
+    "ResearchClipAudioV2": {
+      "type": "object",
+      "description": "Verified logged cut and decoded audio source window used for the project WAV.",
+      "additionalProperties": false,
+      "required": ["snapshot", "cutHash", "probeHash", "streamIndex", "sourceAudioHash", "firstSample", "endSample"],
+      "properties": {
+        "snapshot": { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+        "cutHash": { "$ref": "#/$defs/ContentHash" },
+        "probeHash": { "$ref": "#/$defs/ContentHash" },
+        "streamIndex": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "sourceAudioHash": { "$ref": "#/$defs/ContentHash" },
+        "firstSample": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "endSample": { "$ref": "#/$defs/PositiveSafeInteger" }
+      }
+    },
     "RowAudioSourceV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3474,6 +3489,7 @@
       ],
       "properties": {
         "researchSelection": { "$ref": "#/$defs/ResearchMusicSelectionV2" },
+        "researchClipAudio": { "$ref": "#/$defs/ResearchClipAudioV2" },
         "mediaReferenceId": {
           "$ref": "#/$defs/EntityId"
         },

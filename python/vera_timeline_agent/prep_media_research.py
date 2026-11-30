@@ -32,6 +32,10 @@ class ResearchCutError(ValueError):
     """A Research transport, authorization, or response-integrity refusal."""
 
 
+class ResearchCutAuthorizationError(ResearchCutError):
+    """Current Research authorization was refused."""
+
+
 @dataclass(frozen=True)
 class ResearchAcquisitionFailure:
     """The one recoverable Research result: yt-dlp could not acquire this source."""
@@ -116,7 +120,9 @@ def acquire_research_cut(
         if failure is not None:
             return ResearchAcquisitionFailure(clip.clip_id, failure)
         if response.status in (401, 403):
-            raise ResearchCutError("Research cut authorization was refused.")
+            raise ResearchCutAuthorizationError(
+                "Research cut authorization was refused."
+            )
         raise ResearchCutError(f"Research cut request failed (HTTP {response.status}).")
 
     _verify_cut_result(result, clip, root, package)
@@ -477,7 +483,9 @@ def _assert_current_catalog(
     if response.oversized:
         raise ResearchCutError("Research catalog response exceeded its size limit.")
     if response.status in (401, 403):
-        raise ResearchCutError("Research catalog authorization was refused.")
+        raise ResearchCutAuthorizationError(
+            "Research catalog authorization was refused."
+        )
     if response.status != 200:
         raise ResearchCutError(
             f"Research catalog request failed (HTTP {response.status})."

@@ -18,6 +18,11 @@ from .music_input import (
     research_music_cue,
     research_music_error,
 )
+from .prep_media_research import (
+    ResearchAcquisitionFailure,
+    acquire_research_cut,
+    prepare_logged_clip_audio,
+)
 
 _DEMUXERS = {
     "audio/mpeg": "mp3",
@@ -136,6 +141,53 @@ def prepare_selection(
     return {"source": pin, "durationSamples": end - start}
 
 
+def _logged_clip_source_pin(
+    project_id: str, evidence: dict[str, Any], digest: str
+) -> dict[str, Any]:
+    snapshot = evidence["snapshot"]
+    identity = ":".join(
+        UUID(value).hex
+        for value in (project_id, snapshot["researchProjectId"], snapshot["clipId"])
+    )
+    revision = json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+    return {
+        "mediaReferenceId": str(
+            uuid5(NAMESPACE_URL, f"vera:research-clip-audio:{identity}")
+        ),
+        "artifactId": str(
+            uuid5(
+                NAMESPACE_URL,
+                f"vera:research-clip-audio-v1:{identity}:{revision}:{digest}",
+            )
+        ),
+        "artifactVersion": 1,
+        "contentHash": digest,
+        "researchClipAudio": evidence,
+    }
+
+
+def prepare_clip_audio(
+    root: Path,
+    export_root: Path,
+    request: dict[str, Any],
+    **origins: str,
+) -> dict[str, Any]:
+    """Prepare the exact authorized cut as an immutable project PCM artifact."""
+    snapshot = request["pin"]
+    cut = acquire_research_cut(snapshot, export_root, **origins)
+    if isinstance(cut, ResearchAcquisitionFailure):
+        raise BuildJobError("Logged clip audio is unavailable")
+    with tempfile.TemporaryDirectory(prefix="vera-research-clip-audio-") as directory:
+        wav = Path(directory).resolve() / "selection.wav"
+        evidence = prepare_logged_clip_audio(snapshot, cut, wav)
+        digest = evidence.pop("contentHash")
+        duration = evidence.pop("durationSamples")
+        source = _logged_clip_source_pin(request["projectId"], evidence, digest)
+        path = _artifact_path(root, request["projectId"], source["artifactId"])
+        publish_immutable_output(path, wav.read_bytes())
+    return {"source": source, "durationSamples": duration}
+
+
 def locate_research_music(
     document: dict[str, Any], media_root: Path, paths: dict[str, Any]
 ) -> bool:
@@ -144,11 +196,22 @@ def locate_research_music(
     for ordinal, span in enumerate(document.get("rowAudioSpans", []), 1):
         source = span["source"]
         selection = source.get("researchSelection")
-        if selection is None:
+        clip = source.get("researchClipAudio")
+        if selection is None and clip is None:
             continue
         found = True
         project_id = document["projectId"]
-        if source != _source_pin(project_id, selection, source["contentHash"]):
+        if clip is not None:
+            if (
+                selection is not None
+                or span.get("role") != "dialogue"
+                or source
+                != _logged_clip_source_pin(project_id, clip, source["contentHash"])
+            ):
+                raise BuildJobError(
+                    "Saved logged clip audio provenance differs from its artifact"
+                )
+        elif source != _source_pin(project_id, selection, source["contentHash"]):
             raise BuildJobError(
                 "Saved Research Music provenance does not match its project artifact"
             )
@@ -161,6 +224,10 @@ def locate_research_music(
                 "Research Music locator differs from its project artifact"
             )
         if not path.is_file():
+            if clip is not None:
+                raise BuildJobError(
+                    "Prepared logged clip audio is missing from this project's Media"
+                )
             raise research_music_error(
                 research_music_cue(span, ordinal),
                 "Prepared Research Music is missing from this project's Media",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from typing import Any
 from .build_jobs import BuildJobError
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaPreparationError, MediaTools
+from .prep_media_research import ResearchCutAuthorizationError
 from .research_cut_binding import (
     bind_research_cut,
     copy_cut,
@@ -21,7 +23,7 @@ from .research_cut_binding import (
     research_clip_folder,
     verified_transcript_clock,
 )
-from .research_music import prepare_selection
+from .research_music import prepare_clip_audio, prepare_selection
 
 
 def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> None:
@@ -160,8 +162,25 @@ def main() -> int:
         root = Path(sys.argv[1])
         if request["action"] == "prepare_music":
             print(json.dumps(prepare_selection(root, request, stream)))
+        elif request["action"] == "prepare_clip_audio":
+            if len(sys.argv) != 3:
+                raise ValueError("Research cut export root is unavailable")
+            print(
+                json.dumps(
+                    prepare_clip_audio(
+                        root,
+                        Path(sys.argv[2]),
+                        request,
+                        catalog_origin=os.environ.get(
+                            "VERA_RESEARCH_URL", "http://127.0.0.1:43111"
+                        ),
+                    )
+                )
+            )
         else:
             resolve(root, Path(sys.argv[2]) if len(sys.argv) == 3 else None, request)
+    except ResearchCutAuthorizationError:
+        return 5
     except FileNotFoundError:
         return 3
     except (
