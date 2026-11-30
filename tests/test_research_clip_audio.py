@@ -39,7 +39,9 @@ from vera_timeline_agent.v2_package import _compiler_hash
 def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    case = make_package_case(tmp_path, scenario="root-child-overlay-return")
+    case = make_package_case(
+        tmp_path, scenario="root-child-overlay-return", recompile_ready=True
+    )
     document = json.loads(case.document_path.read_text())
     dependencies = json.loads(case.dependencies_path.read_text())
     baseline = json.loads(case.manifest_path.read_text())
