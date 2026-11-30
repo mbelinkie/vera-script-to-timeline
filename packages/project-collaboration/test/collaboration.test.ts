@@ -52,6 +52,7 @@ describe("live collaboration", () => {
     // The saved script is the merged text, as an ordinary new revision.
     const saved = await h.documents.getDocument(h.projectId, h.viewer);
     expect(saved.revision).toBe(a.status?.documentRevision);
+    expect(saved.digest).toBe(a.status?.documentDigest);
     expect(sameJson(content(saved.document), content(documentOf(a)))).toBe(true);
     expect(saved.document.liveHeadSequence).toBe(a.status?.liveSequence);
 
@@ -565,12 +566,14 @@ describe("live collaboration", () => {
     }
     expect(a.state).toBe("synced");
     expect(a.status?.materialization).toBe("pending");
+    expect(a.status?.documentDigest).toBe(start.digest);
     expect((await h.documents.getDocument(h.projectId, h.owner)).revision).toBe(start.revision);
 
     await h.collaboration.flush(h.projectId);
     await settle(la);
     const saved = await h.documents.getDocument(h.projectId, h.owner);
     expect(saved.revision).toBe(start.revision + 1);
+    expect(a.status?.documentDigest).toBe(saved.digest);
     expect((saved.document.activeDraft.blocks[1] as NarrationBlockV2).text).toBe("hello world one two three");
     expect(a.status?.materialization).toBe("current");
     await h.hub.close();

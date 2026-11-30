@@ -38,6 +38,8 @@ export interface LiveStatus {
   stateVector: string;
   /** Newest saved script revision. This is the only thing a build may freeze. */
   documentRevision: number;
+  /** Digest of that exact saved revision, not of the pending live text. */
+  documentDigest?: string;
   ideasRevision: number;
   restoreRevision?: number;
   materialization: Materialization;
@@ -91,6 +93,7 @@ interface Room {
   doc: Y.Doc;
   liveSequence: number;
   documentRevision: number;
+  documentDigest?: string;
   ideasRevision: number;
   materializedSequence: number;
   restoreRevision: number | undefined;
@@ -224,6 +227,7 @@ export class ProjectCollaborationService {
       liveSequence: room.liveSequence,
       stateVector: base64(Y.encodeStateVector(room.doc)),
       documentRevision: room.documentRevision,
+      ...(room.documentDigest !== undefined && { documentDigest: room.documentDigest }),
       ideasRevision: room.ideasRevision,
       ...(room.restoreRevision !== undefined && { restoreRevision: room.restoreRevision }),
       materialization: room.materialization,
@@ -310,7 +314,7 @@ export class ProjectCollaborationService {
     if (!sameJson(readRoot(doc), seed)) throw new ProjectDocumentInputError("Script cannot be shared losslessly.");
     const room: Room = {
       doc, liveSequence: 0,
-      documentRevision: basis.documentRevision, ideasRevision: basis.ideasRevision,
+      documentRevision: basis.documentRevision, documentDigest: basis.documentDigest, ideasRevision: basis.ideasRevision,
       materializedSequence: 1, materialization: "current", restoreRevision: undefined,
       diagnostics: diagnosticsFor(basis.document), lastActor: basis.documentUpdatedBy,
     };
@@ -332,6 +336,8 @@ export class ProjectCollaborationService {
    */
   private async reconcile(db: SqlClient, projectId: string, room: Room, updates: Uint8Array[]): Promise<void> {
     const basis = await this.documents.readLiveBasis(db, projectId);
+    // The same locked saved basis supplies both the revision and digest.
+    room.documentDigest = basis.documentDigest;
     const saved = basis.documentRevision !== room.documentRevision || basis.ideasRevision !== room.ideasRevision;
     if (!saved && !needsRowUpgrade(room.doc)) return;
     const old = saved
@@ -440,6 +446,7 @@ export class ProjectCollaborationService {
       if (storable) {
         const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
         room.documentRevision = documentRevision = receipt.revision;
+        room.documentDigest = receipt.digest;
       } else {
         const found = diagnosticsFor(stamped);
         problems.push(...(found.length ? found : [{ code: "SCRIPT_UNSTORABLE", message: "The merged script cannot be saved yet." }]));
