@@ -68,6 +68,10 @@ describe("personal contribution review persistence", () => {
     expect(await restarted.recordVisit(h.projectId, h.editor, later.boundaryToken)).toEqual({
       reviewed: initial.cutoff, priorVisit: later.cutoff, firstVisit: false,
     });
+    expect(await restarted.recordVisit(h.projectId, h.editor, initial.boundaryToken)).toEqual({
+      reviewed: initial.cutoff, priorVisit: later.cutoff, firstVisit: false,
+    });
+    expect((await restarted.recordVisit(h.projectId, h.editor, later.boundaryToken)).priorVisit).toEqual(later.cutoff);
     const owner = await h.reader.capture(h.projectId, h.owner);
     expect(await h.review.recordVisit(h.projectId, h.owner, owner.boundaryToken)).toMatchObject({
       reviewed: owner.cutoff, firstVisit: true,
@@ -107,6 +111,10 @@ describe("personal contribution review persistence", () => {
     const request = { boundaryToken: newer.boundaryToken, clientMutationId: randomUUID() };
     expect(await Promise.all([h.review.review(h.projectId, h.editor, request),
       h.review.review(h.projectId, h.editor, first)])).toEqual([newer.cutoff, newer.cutoff]);
+    // A late tab's distinct request must exercise the update, not the receipt shortcut.
+    expect(await h.review.review(h.projectId, h.editor, {
+      boundaryToken: older.boundaryToken, clientMutationId: randomUUID(),
+    })).toEqual(newer.cutoff);
     await expect(h.review.review(h.projectId, h.editor, { ...request, boundaryToken: latest.boundaryToken }))
       .rejects.toMatchObject({ code: "idempotency_conflict" });
     expect(await h.review.review(h.projectId, h.editor, request)).toEqual(newer.cutoff);
