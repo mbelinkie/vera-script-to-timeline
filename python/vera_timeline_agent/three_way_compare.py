@@ -848,11 +848,19 @@ def compare_three_way_rows(
             # span even when it lies between this row's actual clips.
             clips.extend(_dependency_clip_ranges(baseline_manifest, impact))
             clips.extend(_dependency_clip_ranges(current_manifest, impact))
-        overlaps = sorted(
-            item["resolveItemId"]
-            for item in unassigned
-            if (interval := _clip_interval(item)) is not None
+        # Attribution alone does not qualify a coupled move. Same-row editor
+        # edits remain classified locally; other rows' additions can block a
+        # proposed update just like unassigned clips.
+        overlapping_additions = [
+            item
+            for item in all_additions
+            if (item["rowId"] is None or (script_affected and item["rowId"] != row_id))
+            and (interval := _clip_interval(item)) is not None
             and any(start < interval[1] and interval[0] < end for start, end in clips)
+        ]
+        overlaps = sorted({item["resolveItemId"] for item in overlapping_additions})
+        cross_row_overlap = any(
+            item["rowId"] is not None for item in overlapping_additions
         )
         local = observed.get(row_id, [])
         state, reason = classify_row(script_affected, local)
@@ -869,10 +877,17 @@ def compare_three_way_rows(
             )
         if impacts:
             hazards.extend(impact["reason"] for impact in impacts)
-        if overlaps and script_affected:
+        if script_affected and any(
+            item["rowId"] is None for item in overlapping_additions
+        ):
             hazards.append(
                 "An unassigned editor clip overlaps row clips or a linked "
                 "transition/music span."
+            )
+        if cross_row_overlap:
+            hazards.append(
+                "An editor clip attributed to another row overlaps row clips "
+                "or a linked transition/music span."
             )
         if unknown_additions and script_affected:
             hazards.append(
@@ -892,10 +907,16 @@ def compare_three_way_rows(
             overlaps or unknown_additions or linked_resolve or global_resolve_edited
         ):
             state = "both_conflict"
-            reason = (
-                "The script update overlaps unassigned, globally owned or "
-                "coupled Resolve work; review is required. " + reason
-            )
+            if cross_row_overlap:
+                reason = (
+                    "The script update overlaps editor work attributed to another row; "
+                    "review is required. Row-local classification: " + reason
+                )
+            else:
+                reason = (
+                    "The script update overlaps unassigned, globally owned or "
+                    "coupled Resolve work; review is required. " + reason
+                )
         results.append(
             {
                 **original,
