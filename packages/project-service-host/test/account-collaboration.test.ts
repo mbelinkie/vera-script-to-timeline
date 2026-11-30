@@ -294,16 +294,6 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
     const read = vi.spyOn(ProjectCollaborationService.prototype, "encodeState")
       .mockRejectedValueOnce(new Error("Transient state read failure"));
     restoreRead = () => { read.mockRestore(); };
-    // Hold ticket renewal while typing so the edit takes the real offline path.
-    await editor.context().setOffline(true);
-    await editor.evaluate(() => { window.dispatchEvent(new Event("test-disconnect")); });
-    await expect.poll(status).toBe("offline");
-    await expect.poll(roster).toEqual([h.actors.owner!.principalId]);
-    await expect.poll(leaseCount).toBe(openLeases - 1);
-    await row.fill((await row.innerText()) + " Buffered during interruption.");
-    await edit(owner, " Saved by the other editor.");
-    await owner.evaluate(async () => await window.collaborationFixture.client.whenSynced());
-
     const sessions = h.mode.sessions!;
     const session = sessions.session.bind(sessions);
     let failedAccess = 0;
@@ -323,10 +313,18 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
       }
       return await session(request);
     };
-    await editor.context().setOffline(false);
-    await expect.poll(() => failedAccess > 0 && failedTickets > 0).toBe(true);
+    // Close the live socket while ticket renewal is unavailable. Other HTTP
+    // requests can still run, as can the peer's independently authorized edit.
+    await editor.evaluate(() => { window.dispatchEvent(new Event("test-disconnect")); });
     await expect.poll(status).toBe("offline");
+    await expect.poll(roster).toEqual([h.actors.owner!.principalId]);
+    await expect.poll(leaseCount).toBe(openLeases - 1);
+    await row.fill((await row.innerText()) + " Buffered during interruption.");
+    await edit(owner, " Saved by the other editor.");
+    await owner.evaluate(async () => await window.collaborationFixture.client.whenSynced());
+    await expect.poll(() => failedAccess > 0 && failedTickets > 0, { timeout: 5_000 }).toBe(true);
     expect(await row.innerText()).toContain("Buffered during interruption.");
+    expect(await editor.locator("#account-notice").isHidden()).toBe(true);
     ticketServiceAvailable = true;
     await expect.poll(status, { timeout: 8_000 }).toBe("Saved");
     sessions.session = session;
