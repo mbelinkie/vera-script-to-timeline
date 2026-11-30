@@ -34,7 +34,7 @@ const anchor: Anchor = { kind: "text", blockId: id(5), startTokenId: id(6), endT
 const newAnchor = { ...anchor, startTokenId: id(8) };
 function fixture() {
   let sequence = 100, actor = viewer, canWrite = true, role = false;
-  let fail: "lost" | "503" | "409" | "403" | "selection_changed" | null = null;
+  let fail: "lost" | "503" | "409" | "403" | "selection_changed" | "access_changed" | null = null;
   let capture = { projectId: project, documentRevision: 1, liveSequence: 5, anchor,
     liveText: { quote: "selected words", startRelative: "AQ==", endRelative: "Ag==", characterDigest: "1".repeat(64) } } satisfies CommentAnchorCaptureV2;
   let targets = [{ actorId: editor, label: "Alex" }, { actorId: viewer, label: "Alex" }, { actorId: inactive, label: "Inactive", active: false }];
@@ -72,6 +72,7 @@ function fixture() {
     events.push({ actor, input });
     receipts.set(key, { input, commentRevision: view.commentRevision });
     if (fail === "lost") { fail = null; throw new Error("response lost"); }
+    if (fail === "access_changed") { fail = null; return json({ error: "access_changed" }, 409); }
     return json({ projectId: project, clientMutationId: input.clientMutationId, commentRevision: view.commentRevision, duplicateDelivery: false });
   };
   const client = createCommentsClient((path, options) => Promise.resolve().then(() => route(path, options)));
@@ -123,6 +124,19 @@ it("retains the draft after stale CAS and requires explicit confirmation on the 
   expect(f.requests[1]).toMatchObject({ expectedCommentRevision: 1, operation: f.requests[0]!.operation });
   expect(f.requests[1]!.clientMutationId).not.toBe(f.requests[0]!.clientMutationId);
   expect(f.events).toHaveLength(1);
+});
+
+it("replays a committed request when the account generation changes before its receipt arrives", async () => {
+  const f = fixture(), c = f.composer;
+  expect(c.begin({ kind: "create", body: "keep the original submission" })).toBe(true);
+  f.fail("access_changed");
+  await c.submit();
+  expect(f.events).toHaveLength(1);
+  expect(c.snapshot()).toMatchObject({ status: "retry", draft: { body: "keep the original submission" } });
+  await c.retry();
+  expect(f.requests[1]).toEqual(f.requests[0]);
+  expect(f.events).toHaveLength(1);
+  expect(c.snapshot().draft).toBeNull();
 });
 
 it("requires a fresh selection after an anchor conflict even when the saved revision has not changed", async () => {

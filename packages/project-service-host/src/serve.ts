@@ -53,6 +53,7 @@ export interface QaHostInfrastructure {
   accountMode?: AccountMode;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
+  collaborationMaterializeDelayMs?: number;
   /** Only a trusted, independently implemented accepted-source store. */
   acceptedSources?: AcceptedSourceAuthority;
   /** No built-in native inspector: never infer Resolve success from agent HTTP. */
@@ -131,7 +132,9 @@ export async function startQaServer(
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
-    const collaboration = new ProjectCollaborationService(pool, auth, documents, { materializeDelayMs: 2_000 });
+    const collaboration = new ProjectCollaborationService(pool, auth, documents, {
+      materializeDelayMs: infrastructure.collaborationMaterializeDelayMs ?? 2_000,
+    });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,

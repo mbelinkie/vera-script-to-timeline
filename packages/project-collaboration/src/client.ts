@@ -1,3 +1,4 @@
+import { toBase64 } from "lib0/buffer";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 
@@ -46,6 +47,7 @@ export class CollaborationClient {
   private transport: ClientTransport | undefined;
   private loaded = false;
   private handshaken = false;
+  private awaitingRemoteStatus = false;
   private localSeq = 0;
   private ackedSeq = 0;
   private batch: Uint8Array[] = [];
@@ -59,7 +61,11 @@ export class CollaborationClient {
       captureTimeout: options.undoCaptureMs ?? 500,
     });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin === REMOTE) return;
+      if (origin === REMOTE) {
+        // A deletion can change the tree without changing its state vector.
+        if (this.handshaken) this.awaitingRemoteStatus = true;
+        return;
+      }
       this.localSeq += 1;
       this.failure = undefined;
       this.batch.push(update);
@@ -82,6 +88,12 @@ export class CollaborationClient {
     if (!this.handshaken) return "syncing";
     if (this.batch.length) return "local changes";
     return this.ackedSeq >= this.localSeq ? "synced" : "syncing";
+  }
+
+  /** True when the visible tree agrees with its accepted collaboration status. */
+  get hasAcknowledgedDocument(): boolean {
+    return this.state === "synced" && !this.awaitingRemoteStatus && this.status !== undefined &&
+      toBase64(Y.encodeStateVector(this.doc)) === this.status.stateVector;
   }
 
   /** True while this person has changes the server has not yet stored. */
@@ -115,6 +127,7 @@ export class CollaborationClient {
   attach(transport: ClientTransport): void {
     this.transport = transport;
     this.handshaken = false;
+    this.awaitingRemoteStatus = false;
     this.failure = undefined;
     if (this.awareness.getLocalState() !== null) {
       this.send({ type: "awareness", update: awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) });
@@ -164,6 +177,7 @@ export class CollaborationClient {
         this.undoManager.clear();
       }
       this.status = message.body.status;
+      this.awaitingRemoteStatus = false;
       this.actorId = message.body.actorId;
       this.canEdit = message.body.canEdit;
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);

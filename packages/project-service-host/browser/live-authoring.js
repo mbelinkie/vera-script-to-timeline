@@ -66,7 +66,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     editRow: module.applyRowEditV2,
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
-      const synchronized = () => !socketSignal.aborted && !held && client.state === "synced" &&
+      const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&
         client.status === status && status?.materialization === "current";
       if (!synchronized() || !basis) return null;
       const serialized = JSON.stringify(basis);

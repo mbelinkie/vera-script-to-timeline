@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { request } from "node:http";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -254,15 +255,23 @@ it("loads the browser client under authoring CSP and enforces account revocation
   }
 }, 90_000);
 
-it("captures comment evidence only from the acknowledged, current browser document", async () => {
+it("posts from an acknowledged browser capture through the composer and verified comment route", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
     const viewer = await openPage(browser, h, "viewer");
+    for (const module of ["comments-client.js", "comments-composer.js"]) {
+      const body = await readFile(new URL(`../browser/${module}`, import.meta.url), "utf8");
+      await viewer.route(`**/${module}`, async route => {
+        await route.fulfill({ contentType: "text/javascript", body });
+      });
+    }
     await viewer.goto("/");
     const result: unknown = await viewer.evaluate(`(async () => {
       const { openLiveAuthoring } = await import("/live-authoring.js");
+      const { createCommentsClient } = await import("/comments-client.js");
+      const { createCommentComposer } = await import("/comments-composer.js");
       const projectId = ${JSON.stringify(h.projectId)};
       const headers = { "X-Vera-Authoring": "1" };
       const { csrfToken } = await (await fetch("/authoring/account", { headers })).json();
@@ -287,15 +296,27 @@ it("captures comment evidence only from the acknowledged, current browser docume
         const anchor = { kind: "text", blockId: row.id, startTokenId: row.tokens[0].id, endTokenId: row.tokens[0].id };
         const capture = await binding.captureCommentAnchor(document, anchor);
         const wrongBasis = await binding.captureCommentAnchor({ ...document, title: "stale view" }, anchor);
+        const client = createCommentsClient((path, init) => fetch("/authoring" + path.slice(3), {
+          ...init, headers: { ...init.headers, ...headers, "X-Vera-CSRF": csrfToken },
+        }));
+        const composer = createCommentComposer({ client, selection: () => capture, directory: () => [] });
+        composer.setContext({ projectId, canComment: true, canEdit: false,
+          liveSequence: capture.liveSequence, view: await client.read(projectId) });
+        const began = composer.begin({ kind: "create", anchor, body: "Captured Viewer comment" });
+        await composer.submit();
+        const view = await client.read(projectId);
         lifetime.abort();
         const closed = await binding.captureCommentAnchor(document, anchor);
-        return { capture, wrongBasis, closed };
+        return { capture, wrongBasis, closed, began, view };
       } finally { lifetime.abort(); }
     })()`);
     const characterDigest: unknown = expect.stringMatching(/^[0-9a-f]{64}$/u);
-    expect(result).toMatchObject({ wrongBasis: null, closed: null, capture: {
+    expect(result).toMatchObject({ began: true, wrongBasis: null, closed: null, capture: {
       projectId: h.projectId, documentRevision: 0, liveSequence: 1,
       liveText: { quote: "hello", characterDigest },
-    } });
+    }, view: { commentRevision: 1, threads: [{
+      attachment: { status: "attached", quotedText: "hello" },
+      messages: [{ actorId: h.actors.viewer!.principalId, body: "Captured Viewer comment" }],
+    }] } });
   } finally { await browser?.close(); await h.stop(); }
 }, 45_000);

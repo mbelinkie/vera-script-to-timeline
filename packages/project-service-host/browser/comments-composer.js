@@ -132,6 +132,9 @@ export function createCommentComposer({ client, selection, directory, makeId = (
         // Confirmed refusal, not an uncertain delivery. Keep the text.
         if (!wasUncertain) pending = null;
         status = "unauthorized"; context.canComment = false; context.canEdit = false;
+      } else if (code === 409 && error.body?.error === "access_changed") {
+        // The account wrapper can reject the response after the server committed.
+        status = "retry";
       } else if (code === 409) {
         if (error.body?.commentAnchor === "selection_changed" && draft.selected) draft.selected = null;
         pending = null; status = "refresh-required"; await refresh(started);

@@ -13,7 +13,13 @@ browser-safe `captureLiveCommentAnchor` helper in `src/comment-selection.ts`.
 In the browser, call the live authoring binding's
 `captureCommentAnchor(basisDocument, anchor)` with the exact document used
 to select the anchor. It returns null when the browser has pending edits,
-the selection basis has changed, or the accepted head has yet to materialize. The helper
+the selection basis has changed, or the accepted head has yet to materialize.
+The composer expects a synchronous `selection()` callback. Await capture
+first, then supply that result through the callback before calling `begin`,
+`recapture`, or `chooseReattachment`. Discard that result on a project,
+access, or selection change. An `access_changed` response from the browser
+account wrapper leaves delivery uncertain and preserves the original request
+for retry. The helper
 captures up to 4,096 UTF-16 units, using inward Yjs-relative endpoints and
 a SHA-256 digest across every character identity in the selected range.
 A head can receive discussion replies while live edits await materialization.
@@ -57,3 +63,7 @@ operations. The host forwards it to the same authorized API used by bearer
 requests. The comment request body remains
 `{ expectedCommentRevision, clientMutationId, operation }`. #786 owns
 mounting the comments panel and running the integrated browser acceptance.
+
+The current thread panel renders messages and attachment status. The durable
+comment events can support a bounded, authorized read if a thread view adds
+an action history.

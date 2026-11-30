@@ -3,7 +3,7 @@ import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
 import { captureLiveCommentAnchor } from "@vera/project-collaboration/client";
-import type { CommentView } from "@vera/project-documents";
+import { ProjectCommentService, type CommentView } from "@vera/project-documents";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
@@ -60,6 +60,12 @@ it("lets a Viewer comment and read bounded mention targets through the verified 
     expect(await first.json()).toEqual({ targets: [{ actorId: ids[0] }], nextAfterActorId: ids[0] });
     expect(await (await h.request(members + "?afterActorId=" + ids[0], "viewer")).json())
       .toEqual({ targets: ids.slice(1).map(actorId => ({ actorId })), nextAfterActorId: null });
+    // A disabled actor still has a project membership row.
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.outsider!.principalId, "viewer");
+    await h.db.query("UPDATE vera_identity_actors SET disabled_at=now() WHERE id=$1", [h.actors.outsider!.principalId]);
+    expect(await (await h.request(members, "viewer")).json()).toEqual({
+      targets: ids.map(actorId => ({ actorId })), nextAfterActorId: null,
+    });
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
     expect(await (await h.request(members, "viewer")).json()).toEqual({
       targets: ids.filter(actorId => actorId !== h.actors.editor!.principalId).map(actorId => ({ actorId })),
@@ -67,11 +73,18 @@ it("lets a Viewer comment and read bounded mention targets through the verified 
     });
     expect((await submit(mutation({ ...reply, messageId: randomUUID(),
       mentionActorIds: [h.actors.editor!.principalId] }, 2))).status).toBe(400);
+
+    const legacy = new ProjectCommentService(h.pool, h.auth);
+    const legacyThread = randomUUID();
+    await legacy.applyOperation(h.projectId, h.actors.viewer!, mutation({ ...reply, kind: "create",
+      threadId: legacyThread, messageId: randomUUID(), anchor }, 2));
+    const view = await (await read()).json() as CommentView;
+    expect(view.threads.find(thread => thread.id === legacyThread)?.attachment).toMatchObject({ status: "attached", anchor });
   } finally { await h.stop(); }
 }, 45_000);
 
 it("validates live selection evidence and editing leases on new requests and replays", async () => {
-  const h = await accountFixture();
+  const h = await accountFixture(false, 60_000);
   const client = new CollaborationClient();
   let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
   try {
@@ -124,9 +137,19 @@ it("validates live selection evidence and editing leases on new requests and rep
       row.text = "goodbye";
     });
     await client.whenSynced();
-    expect((await read()).threads[0]?.attachment)
+    expect(client.status?.materialization).toBe("pending");
+    const pending = await read();
+    expect(pending.documentRevision).toBe(captured.documentRevision);
+    expect(pending.threads[0]?.attachment)
       .toMatchObject({ status: "stale", quotedText: "hello", anchor: captured.anchor });
+    const reply = mutation({ kind: "reply", threadId, messageId: randomUUID(),
+      body: "Reply while the edit is pending", mentionActorIds: [] }, pending.commentRevision);
+    expect((await submit(reply, "viewer")).status).toBe(200);
     expect(await (await submit(input, "viewer")).json()).toMatchObject({ commentRevision: 1, duplicateDelivery: true });
+    expect((await h.documents.getDocument(h.projectId, h.actors.viewer!)).revision).toBe(captured.documentRevision);
+
+    // A regular document request still flushes the pending live document.
+    expect((await h.request(project + "/document", "viewer")).status).toBe(200);
     const updated = await capture();
     expect(updated.liveText?.quote).toBe("goodbye");
 
@@ -156,9 +179,17 @@ it("validates live selection evidence and editing leases on new requests and rep
     }
     expect(await (await submit(repair, "editor", writeSessionId)).json())
       .toMatchObject({ commentRevision: commentRevision + 1, duplicateDelivery: true });
-    for (const role of ["viewer", "editor"] as const) {
-      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
-      expect((await submit(repair, "editor", writeSessionId)).status).toBe(403);
-    }
+    const freshResolve = mutation({ kind: "resolve", threadId }, commentRevision + 3);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    expect((await submit(repair, "editor", writeSessionId)).status).toBe(403);
+    expect((await submit(freshResolve, "editor", writeSessionId)).status).toBe(403);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    expect((await submit(repair, "editor", writeSessionId)).status).toBe(403);
+    const freshLease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const bearerResolve = await fetch(h.origin + `/v1/projects/${h.projectId}/comments/operations`, {
+      method: "POST", headers: { authorization: h.bearers.editor!, "content-type": "application/json",
+        "x-vera-write-session": freshLease }, body: JSON.stringify(freshResolve),
+    });
+    expect(bearerResolve.status).toBe(200);
   } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
 }, 45_000);
