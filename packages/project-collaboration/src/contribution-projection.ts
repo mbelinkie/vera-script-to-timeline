@@ -255,7 +255,7 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
       // Discussion actions are immutable events, not latest-writer fields.
       parts = [{ record, target, key: recordId(record), historical: false, view: {
         semanticId: record.semanticId, collection: "comment", part: record.changeKind,
-        state: actual?.state === "present" ? "current" : actual?.state === "absent" ? "removed" : "unknown",
+        state: actual?.state === "present" && actual.location ? "current" : actual?.state === "absent" ? "removed" : "unknown",
         location: actual?.state === "present" ? actual.location : null, interval: null,
       } }];
     } else continue;

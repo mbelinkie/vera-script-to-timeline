@@ -173,4 +173,15 @@ describe("trusted contribution projection", () => {
     expect(project([], [], { pages: [page([], { nextPageToken: "more" })] }).coverage).toBe("partial");
     expect(() => project([], [], { pages: [page([]), page([], { boundaryToken: "different" })] })).toThrow("different boundaries");
   });
+
+  it("retains a pending discussion action without inventing its missing location", () => {
+    const record: ContributionRecord = {
+      sourceCursor: { stream: "comment", position: 1, ordinal: 0 }, actorId: "Dana",
+      occurredAt: "2026-11-29T12:00:00.000Z", origin: "user", semanticId: "thread",
+      targetKind: "comment", changeKind: "reply", evidence: { kind: "comment", documentRevision: 1 },
+    };
+    const result = project([record], [target("thread", script(), { collection: "comment", location: null })]);
+    expect(result).toMatchObject({ pendingCount: 1, coverage: "partial",
+      visibleReferences: [{ parts: [{ state: "unknown", location: null }] }] });
+  });
 });
