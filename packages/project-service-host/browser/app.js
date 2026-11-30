@@ -1450,11 +1450,11 @@ function researchStillRequestHeaders() {
   return { "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof };
 }
 
-async function researchStillRequest(path) {
+async function researchStillRequest(path, timeout = 12_000) {
   await connecting;
   const response = await accountFetch(path, {
     headers: researchStillRequestHeaders(),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) {
     throw new ResearchStillApiError(response.status, await response.json().catch(() => null));
@@ -1474,6 +1474,24 @@ export async function researchStillCatalogGet(researchProjectId, offset = 0) {
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the still list.");
   const page = await response.json();
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the still list.");
+  return page;
+}
+
+/** Read the verified catalog or re-read a selected version via the same host. */
+async function researchAudioGet(researchProjectId, offset = 0, itemId, version) {
+  const timelineId = activeProjectId;
+  if (!uuid.test(timelineId ?? "") || !uuid.test(researchProjectId ?? "") ||
+      (itemId ? !uuid.test(itemId) || !Number.isSafeInteger(version) || version < 1
+        : !Number.isSafeInteger(offset) || offset < 0)) {
+    throw new Error("Choose a current script and saved Research audio.");
+  }
+  const suffix = itemId ? `/${itemId}?version=${version}` : `?offset=${offset}`;
+  // A page verifies kept originals sequentially; it must not block other kinds.
+  const response = await researchStillRequest(
+    `/authoring/research/${timelineId}/projects/${researchProjectId}/audio${suffix}`, itemId ? 120_000 : 1_200_000);
+  if (timelineId !== activeProjectId) throw new Error("The open script changed.");
+  const page = await response.json();
+  if (timelineId !== activeProjectId) throw new Error("The open script changed.");
   return page;
 }
 
@@ -3968,6 +3986,8 @@ researchPanel = mountResearchPanel({
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
   stillsCatalog: researchStillCatalogGet,
+  audioCatalog: researchAudioGet,
+  audioItem: (projectId, itemId, version) => researchAudioGet(projectId, 0, itemId, version),
   stillThumbnail: researchStillThumbnailGet,
   insertStill: (still, placement) => queueResearchStillInsert({ ...still, placement }),
   onPlaceStill: placeLibraryStill,

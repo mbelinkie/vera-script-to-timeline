@@ -540,6 +540,18 @@ describe("verified Research #83 Audio selections", () => {
     expect(fake.calls.filter(({ url }) => url.pathname.endsWith("/playback"))).toHaveLength(1);
   });
 
+  it("retains only a supplied Speech excerpt and real creation timestamp in the generic reader", async () => {
+    const createdAt = "2026-11-28T12:00:00Z";
+    const entry = { ...item, createdAt, content: { ...content, role: "speech", text: "Saved spoken words" } };
+    expect(await client(fixture({ entry }).request).audioSelection(PROJECT, itemId)).toMatchObject({
+      selection: { speechExcerpt: "Saved spoken words", createdAt, role: "speech" },
+    });
+    const music = { ...entry, content: { ...entry.content, role: "music" } };
+    expect(await client(fixture({ entry: music }).request).musicSelections(PROJECT, 0)).toEqual({
+      music: [{ status: "candidate", selection: { ...base, sourceVersion: 2, playbackHash: "sha256:" + hash } }], nextOffset: null,
+    });
+  });
+
   it("describes an unassigned selection without inferring a role or fetching its original", async () => {
     const fake = fixture();
     expect(await client(fake.request).audioSelection(PROJECT, itemId)).toEqual({ status: "unassigned", selection: base });

@@ -37,8 +37,17 @@ export interface LoggedResearchSearchStill {
   createdAt?: string;
 }
 
+export interface LoggedResearchSearchAudio {
+  itemId: string;
+  researchProjectId: string;
+  title: string;
+  role?: string;
+  speechExcerpt?: string;
+  createdAt?: string;
+}
+
 export interface LoggedResearchSearchUsage {
-  kind?: "footage" | "quote" | "still";
+  kind?: "footage" | "quote" | "still" | "audio";
   researchProjectId: string;
   clipId?: string;
   itemId?: string;
@@ -51,28 +60,32 @@ export interface LoggedResearchSearchFilters {
   projectId: string;
   query?: string;
   seed?: string;
-  kind?: "all" | "footage" | "quotes" | "stills";
+  kind?: "all" | "footage" | "quotes" | "stills" | "audio";
   logger?: string;
   topic?: string;
   showUsed?: boolean;
   sort?: "newest" | "oldest" | "title";
 }
 
-export type LoggedResearchLibraryResult<TClip, TQuote, TStill = never> =
+export type LoggedResearchLibraryResult<TClip, TQuote, TStill = never, TAudio = never> =
   | { kind: "footage"; item: TClip & { itemId?: string } }
   | { kind: "quote"; item: TQuote & { id?: string } }
-  | { kind: "still"; item: TStill & { id?: string } };
+  | { kind: "still"; item: TStill & { id?: string } }
+  | { kind: "audio"; item: TAudio & { id?: string } };
 
 export function filterLoggedResearchClips<T extends LoggedResearchSearchClip>(
   clips: readonly T[], usage: readonly LoggedResearchSearchUsage[], filters: LoggedResearchSearchFilters,
 ): T[];
 
 export function filterResearchLibraryItems<TClip extends LoggedResearchSearchClip,
-  TQuote extends LoggedResearchSearchQuote, TStill extends LoggedResearchSearchStill = never>(
+  TQuote extends LoggedResearchSearchQuote, TStill extends LoggedResearchSearchStill = never,
+  TAudio extends LoggedResearchSearchAudio = never>(
   clips: readonly TClip[], quotes: readonly TQuote[], usage: readonly LoggedResearchSearchUsage[],
-  filters?: LoggedResearchSearchFilters, stills?: readonly TStill[],
-): Array<LoggedResearchLibraryResult<TClip, TQuote, TStill>>;
+  filters?: LoggedResearchSearchFilters, stills?: readonly TStill[], audio?: readonly TAudio[],
+): Array<LoggedResearchLibraryResult<TClip, TQuote, TStill, TAudio>>;
 
 export function libraryFilterOptions(
   clips: readonly LoggedResearchSearchClip[], quotes: readonly LoggedResearchSearchQuote[], stills?: readonly LoggedResearchSearchStill[],
 ): { loggers: Array<[string, string]>; topics: string[] };
+
+export function audioRoleLabel(role?: string): string;
