@@ -440,6 +440,9 @@ function openMusicPicker(state, rowId) {
   const row = rowIndex(blocksOf(state.scriptDocument)).get(rowId)?.row;
   if (!row || !["narration", "visual_only"].includes(row.type) || state.busy) return;
   closeMenus(state.root);
+  // Restore the actual opener rather than the now-hidden menu item when
+  // the native modal closes.
+  focusRowMenu(state.root, rowId);
   const doc = state.root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "row-music-picker";
@@ -458,6 +461,11 @@ function openMusicPicker(state, rowId) {
   projectSelect.hidden = true;
   let loadGeneration = 0;
   const current = () => dialog.isConnected && dialog.open;
+  const closePicker = () => {
+    dialog.close();
+    dialog.remove();
+    focusRowMenu(state.root, rowId);
+  };
   const load = async (projectId) => {
     const generation = ++loadGeneration;
     choices.replaceChildren();
@@ -477,7 +485,7 @@ function openMusicPicker(state, rowId) {
               if (!current() || state.busy) return;
               const intent = { kind: "create_row_audio_span", cueId: randomId(state),
                 rowId, expectedRowVersion: row.version, selection };
-              dialog.close();
+              closePicker();
               await emit(state, intent, "Add audio bed");
               focusRowMenu(state.root, rowId);
             });
@@ -498,12 +506,12 @@ function openMusicPicker(state, rowId) {
   };
   projectSelect.addEventListener("change", () => void load(projectSelect.value));
   const cancel = button(doc, "", "Cancel");
-  cancel.addEventListener("click", () => dialog.close());
+  cancel.addEventListener("click", closePicker);
   dialog.addEventListener("keydown", (event) => event.stopPropagation());
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-    focusRowMenu(state.root, rowId);
-  }, { once: true });
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closePicker();
+  });
   dialog.append(heading, location, projectSelect, status, choices, cancel);
   state.root.append(dialog);
   dialog.showModal();
