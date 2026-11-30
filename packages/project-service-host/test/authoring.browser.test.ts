@@ -6067,7 +6067,13 @@ describe("browser authoring over the local project service", () => {
         expect(await page.locator("#undo").isDisabled()).toBe(true);
 
         // A real pointer move between two identical words chooses the exact token.
-        await start.scrollIntoViewIfNeeded();
+        // At persisted 150% zoom, keyboard focus can leave the bracket behind
+        // the sticky toolbar. Intersection with the viewport alone does not
+        // establish that a real pointer can reach it. Center it in the visible
+        // script and let Playwright verify pointer actionability before taking
+        // both coordinates (scrolling after either would invalidate them).
+        await start.evaluate(node => node.scrollIntoView({ block: "center", inline: "nearest" }));
+        await start.hover();
         const target = await editor.evaluate((node, offset) => {
           const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
           let remaining = offset, text = walker.nextNode();
@@ -6082,9 +6088,14 @@ describe("browser authoring over the local project service", () => {
         }, first.tokens[2]!.startOffset);
         const bounds = await start.boundingBox();
         if (!bounds) throw new Error("missing music bracket");
+        expect(await start.evaluate(node => {
+          const rect = node.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest(".music-bracket") === node;
+        })).toBe(true);
         await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
         await page.mouse.down();
         await page.mouse.move(target.x, target.y, { steps: 10 });
+        expect(await start.getAttribute("data-music-token")).toBe(first.tokens[2]!.id);
         await page.mouse.up();
         await expect.poll(cue).toEqual({ ...original, timing: { ...original.timing, timelineIn: pin(first, 2, "before") } });
         expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Adjust music bracket"]);
