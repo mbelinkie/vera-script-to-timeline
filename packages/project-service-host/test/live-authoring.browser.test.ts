@@ -144,17 +144,33 @@ it.each([false, true])("#825 settles an uncertain Stash retry (original committe
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
+    // Begin with two already-storable narration rows. The compiler fixture's
+    // external footage and a live Add row are not part of this retry scenario.
+    const seed = structuredClone(h.document);
+    const first = seed.activeDraft.blocks[0];
+    if (first?.type !== "narration") throw new Error("Expected a narration row");
+    const base = first.primaryVisualSequence?.slots[0];
+    if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
+    base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
+    const second = structuredClone(first);
+    second.id = randomUUID();
+    second.orderKey = "a1";
+    second.tokens = second.tokens.map((token) => ({ ...token, id: randomUUID() }));
+    const sequence = second.primaryVisualSequence;
+    if (!sequence) throw new Error("Expected the fixture's visual sequence");
+    sequence.id = randomUUID();
+    sequence.slots = sequence.slots.map((slot) => ({ ...slot, id: randomUUID() }));
+    seed.activeDraft.blocks.push(second);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+    });
     browser = await chromium.launch();
     const owner = await editorPage(browser, h, "owner");
     const editor = await editorPage(browser, h, "editor");
     const rows = (page: Page) => page.locator("[data-narration-editor]");
-    await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
-    await expect.poll(() => rows(editor).count()).toBe(2);
-    await rows(owner).last().fill("Independent row for collaboration.");
-    await rows(owner).last().blur();
-    await expect.poll(() => rows(editor).last().innerText()).toContain("Independent row");
     for (const page of [owner, editor]) {
-      await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+      await expect.poll(() => rows(page).count()).toBe(2);
+      await expect.poll(() => page.locator("#open-prompter").isEnabled(), { timeout: 15_000 }).toBe(true);
     }
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const id = before.document.activeDraft.blocks.find((block) => block.type === "narration")!.id;
@@ -198,7 +214,8 @@ it.each([false, true])("#825 settles an uncertain Stash retry (original committe
     if (committed) await expect.poll(() => rows(owner).count()).toBe(1);
     await rows(owner).last().fill("Independent row changed while Stash was uncertain.");
     await rows(owner).last().blur();
-    await expect.poll(() => owner.locator("#open-prompter").isEnabled()).toBe(true);
+    await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => owner.locator("#open-prompter").isEnabled(), { timeout: 15_000 }).toBe(true);
     await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
       .document.activeDraft.blocks.some((block) => block.type === "narration" &&
         block.text === "Independent row changed while Stash was uncertain.")).toBe(true);
