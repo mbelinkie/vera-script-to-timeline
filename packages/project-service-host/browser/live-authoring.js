@@ -64,6 +64,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   return {
     projectId: access.projectId, generation, read,
     editRow: module.applyRowEditV2,
+    watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
       const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&
@@ -74,7 +75,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       const capture = await module.captureLiveCommentAnchor(client.doc, status, anchor);
       return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
     },
-    change(basis, next, separateUndo = false) {
+    change(basis, next, separateUndo = false, draftEdit) {
       if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
       if (separateUndo) client.undoManager.stopCapturing();
       client.change((root) => {
@@ -83,7 +84,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
           if (field in root.document) changed[field] = root.document[field];
         }
         root.document = changed;
-      });
+      }, draftEdit);
       if (separateUndo) client.undoManager.stopCapturing();
       return true;
     },

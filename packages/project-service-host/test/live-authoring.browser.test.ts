@@ -25,6 +25,159 @@ async function editorPage(browser: Browser, h: Fixture, who: string): Promise<Pa
   return page;
 }
 
+function firstNarration(page: Page) {
+  return page.locator("[data-narration-editor]").first();
+}
+
+async function setOffsets(page: Page, anchor: number, focus = anchor) {
+  await firstNarration(page).evaluate((root, offsets) => {
+    (root as HTMLElement).focus();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const point = (offset: number) => {
+      walker.currentNode = root;
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (offset <= node.length) return [node, offset] as const;
+        offset -= node.length;
+      }
+      throw new Error("Selection is outside the fixture row");
+    };
+    const [a, start] = point(offsets.anchor);
+    const [b, end] = point(offsets.focus);
+    document.getSelection()!.setBaseAndExtent(a, start, b, end);
+  }, { anchor, focus });
+}
+
+async function offsets(page: Page) {
+  return firstNarration(page).evaluate((root) => {
+    const selection = document.getSelection()!;
+    if (document.activeElement !== root || !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return null;
+    const offset = (node: Node, length: number) => {
+      const range = document.createRange();
+      range.selectNodeContents(root);
+      range.setEnd(node, length);
+      return range.toString().length;
+    };
+    return [offset(selection.anchorNode!, selection.anchorOffset), offset(selection.focusNode!, selection.focusOffset)];
+  });
+}
+
+async function insertOnPeerUpdate(page: Page, peerText: string, inserted: string) {
+  // A synchronous browser input on receipt exercises the window before
+  // the app's queued repaint, without delaying or replacing the socket.
+  await page.evaluate(`import('/app.js').then(({ currentLiveAuthoring }) => {
+    const binding = currentLiveAuthoring();
+    const stop = binding.subscribe(() => {
+      if (binding.read().document.activeDraft.blocks[0].text !== ${JSON.stringify(peerText)}) return;
+      stop();
+      const root = document.querySelector('[data-narration-editor]');
+      if (document.activeElement !== root) throw new Error('Editor lost focus');
+      document.execCommand('insertText', false, ${JSON.stringify(inserted)});
+    });
+  })`);
+}
+
+it("#826 accepts a second live edit before a peer's update has painted", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const original = await firstNarration(owner).innerText();
+    await setOffsets(editor, original.length);
+    await editor.keyboard.insertText(" Editor");
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(original + " Editor");
+
+    await insertOnPeerUpdate(editor, "Owner " + original + " Editor", "!");
+    await setOffsets(owner, 0);
+    await owner.keyboard.insertText("Owner ");
+    const combined = "Owner " + original + " Editor!";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(combined);
+    await expect.poll(() => offsets(editor)).toEqual([combined.length, combined.length]);
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(combined);
+    await owner.keyboard.insertText("next ");
+    const final = "Owner next " + original + " Editor!";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(final);
+    await expect.poll(() => offsets(editor)).toEqual([final.length, final.length]);
+    expect(await editor.locator("#discard-edit").isHidden()).toBe(true);
+
+    await setOffsets(editor, final.length, final.indexOf("Editor"));
+    await setOffsets(owner, 0);
+    await owner.keyboard.insertText("Start ");
+    await expect.poll(() => offsets(editor)).toEqual([final.length + 6, final.indexOf("Editor") + 6]);
+    const beforeRepeat = "Start " + final;
+    const repeatAt = beforeRepeat.indexOf("hello") + 2;
+    await setOffsets(editor, repeatAt + 1);
+    await insertOnPeerUpdate(editor, beforeRepeat.slice(0, repeatAt) + "l" + beforeRepeat.slice(repeatAt), "?");
+    await setOffsets(owner, repeatAt);
+    await owner.keyboard.insertText("l");
+    const repeated = beforeRepeat.slice(0, repeatAt) + "ll?" + beforeRepeat.slice(repeatAt + 1);
+    for (const page of [owner, editor]) await expect.poll(() => firstNarration(page).innerText()).toBe(repeated);
+    await expect.poll(() => offsets(editor)).toEqual([repeatAt + 3, repeatAt + 3]);
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks[0], { timeout: 15_000 }).toMatchObject({ text: repeated });
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it("#826 keeps a Chromium IME composition alive across accepted same-row edits", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const original = await firstNarration(owner).innerText();
+    const start = 2;
+    const end = start;
+    await setOffsets(editor, start);
+    const cdp = await editor.context().newCDPSession(editor);
+    const mounted = await firstNarration(editor).elementHandle();
+    await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(original.slice(0, start) + "に" + original.slice(end));
+
+    await setOffsets(owner, 0);
+    await owner.keyboard.insertText("Owner ");
+    await setOffsets(owner, "Owner ".length + original.length);
+    await owner.keyboard.insertText(" suffix");
+    await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => editor.evaluate<string>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe("Owner " + original + " suffix");
+    expect(await mounted.evaluate((node) => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(await firstNarration(editor).innerText()).toBe(original.slice(0, start) + "に" + original.slice(end));
+
+    await cdp.send("Input.insertText", { text: "日本" });
+    const before = "Owner " + original.slice(0, start) + "日本";
+    const expected = before + original.slice(end) + " suffix";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(expected);
+    await expect.poll(() => offsets(editor)).toEqual([before.length, before.length]);
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
+    await editor.keyboard.insertText("!");
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(before + "!" + original.slice(end) + " suffix");
+    await editor.locator("#undo").click();
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
+    await editor.locator("#undo").click();
+    await expect.poll(() => firstNarration(owner).innerText()).toBe("Owner " + original + " suffix");
+
+    // An insertion inside a peer's removed range has no surviving basis.
+    await setOffsets(editor, "Owner ".length + start);
+    await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await firstNarration(owner).fill("Peer rewrite");
+    await expect.poll(() => editor.evaluate<string>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe("Peer rewrite");
+    await cdp.send("Input.insertText", { text: "日本" });
+    await expect.poll(() => editor.locator("#save-status").innerText()).toBe(
+      "The script changed while you were typing. Your unsaved text is still here; copy it or discard it to continue.");
+    expect(await firstNarration(editor).innerText()).toBe(expected);
+    expect(await firstNarration(owner).innerText()).toBe("Peer rewrite");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
 it("merges offline and disjoint editor changes and refuses a stale structural command", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;

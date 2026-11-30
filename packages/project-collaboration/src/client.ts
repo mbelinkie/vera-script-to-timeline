@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { LiveStatus } from "./service.js";
-import { applyRootChange, readRoot, ROOT_KEY, type JsonObject } from "./tree.js";
+import { applyRootChange, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -201,12 +201,12 @@ export class CollaborationClient {
    * changes it in place; only the difference is applied, so text edits merge
    * character by character with what other people are typing.
    */
-  change(mutate: (root: JsonObject) => void): void {
+  change(mutate: (root: JsonObject) => void, draftEdit?: DraftTextEdit): void {
     if (!this.loaded) throw new Error("The shared document has not been loaded yet.");
     const before = this.read();
     const after = structuredClone(before);
     mutate(after);
-    this.doc.transact(() => { applyRootChange(this.doc, before, after); }, this.origin);
+    this.doc.transact(() => { applyRootChange(this.doc, before, after, draftEdit); }, this.origin);
   }
 
   /** Send again whatever the server refused (for example after a brief outage). */
