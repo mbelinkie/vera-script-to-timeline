@@ -87,7 +87,9 @@ it("binds a Viewer create to the exact project, sequence, text node, token bound
   const input = request(0, { ...base, mentionActorIds: [h.editor.principalId] });
   await expect(comments.applyOperation(h.projectId, outsider, input)).rejects.toMatchObject({ status: 403 });
   const saved = await h.documents.getDocument(h.projectId, h.viewer);
-  await expect(comments.applyOperation(h.projectId, h.viewer, input)).resolves.toMatchObject({ commentRevision: 1 });
+  const committing = comments.applyOperation(h.projectId, h.viewer, input);
+  input.operation = { kind: "resolve", threadId: base.threadId };
+  await expect(committing).resolves.toMatchObject({ commentRevision: 1 });
   await expect(comments.applyOperation(h.projectId, h.viewer, request(1,
     { kind: "reply", threadId: base.threadId, messageId: randomUUID(), body: "Viewer reply", mentionActorIds: [] },
   ))).resolves.toMatchObject({ commentRevision: 2 });

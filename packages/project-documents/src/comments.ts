@@ -333,17 +333,17 @@ export class ProjectCommentService {
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedCommentRevision);
     if (principal.principalKind !== "user") throw new ProjectDocumentInputError("Expected suite user actor.");
-    const { kind } = trustedCommentOperation(principal.principalId, mutationId, input.operation);
-    const discussion = kind === "create" || kind === "reply";
+    // Snapshot the normalized input before selecting the permission and awaiting the transaction.
+    const parsed = trustedCommentOperation(principal.principalId, mutationId, input.operation);
+    const discussion = parsed.kind === "create" || parsed.kind === "reply";
     if (!discussion && this.resolveAnchors && input.writeSessionId === undefined) {
       throw new ProjectAuthError("action_not_allowed", 403);
     }
     const sessionId = discussion ? undefined : input.writeSessionId;
-    // Parse untrusted payload before any database work, but only stamp the actor
-    // from the authorization callback within the committing transaction.
+    // Stamp the actor from the authorization callback within the committing transaction.
     return await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, discussion ? "comment" : "edit_document", async (db, actor) => {
-        const operation = trustedCommentOperation(actor, mutationId, input.operation);
+        const operation = { ...parsed, actorId: actor };
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
           const anchored = operation.kind === "create" || operation.kind === "reattach";
