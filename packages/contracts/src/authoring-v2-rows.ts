@@ -1544,7 +1544,11 @@ function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: numbe
   }
   const edit = command.edit;
   const working = structuredClone(document);
-  const target = working.rowAudioSpans![index]!;
+  // A document may reuse nested source, timing or settings objects across
+  // occurrences. Clone the selected occurrence separately so edits cannot
+  // follow shared object references into a neighbouring saved placement.
+  const target = structuredClone(span);
+  working.rowAudioSpans![index] = target;
   if (edit.kind === "delete") {
     if (!exactKeys(edit, ["kind"])) return fail("ROW_COMMAND_INVALID", "Choose one exact audio occurrence to remove.");
     working.rowAudioSpans!.splice(index, 1);

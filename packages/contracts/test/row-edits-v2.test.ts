@@ -2276,8 +2276,22 @@ describe("#802 saved non-Music audio edits", () => {
       role: "effects", timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(a, 0, "before") } };
     const neighbour: RowAudioSpanIntentV2 = { ...effect, id: id(78) };
     const initial = documentWith([a, b], { rowAudioSpans: [effect, neighbour] });
-    const session = createRowEditSessionV2(initial);
     type Edit = Extract<RowEditCommandV2, { kind: "edit_saved_row_audio" }>["edit"];
+    // Exercise each mutation directly on the shared-object input, before any
+    // JSON round trip can incidentally break those aliases.
+    const independentEdits: Edit[] = [
+      { kind: "gain", gainDb: -24 },
+      { kind: "trim", sourceInFrame: 4, sourceOutFrame: 17 },
+    ];
+    for (const edit of independentEdits) {
+      const before = structuredClone(initial);
+      const result = applyRowEditV2(initial, 0, { kind: "edit_saved_row_audio", cueId: effect.id, expectedRevision: 0, edit });
+      expect(result.ok).toBe(true);
+      expect(result.document.rowAudioSpans![1]).toEqual(before.rowAudioSpans![1]);
+      expect(result.document.rowAudioSpans![0]).not.toEqual(before.rowAudioSpans![0]);
+      expect(initial).toEqual(before);
+    }
+    const session = createRowEditSessionV2(initial);
     const apply = (edit: Edit, expectedRevision = session.revision) => session.apply({
       kind: "edit_saved_row_audio", cueId: effect.id, expectedRevision, edit,
     });
