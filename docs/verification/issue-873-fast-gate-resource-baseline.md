@@ -1,0 +1,145 @@
+# Shared Linux fast-gate resource baseline (#873)
+
+Scope: [#850](https://github.com/mbelinkie/vera-script-to-timeline/issues/850)
+and its sequential #873 → #874 → #875 → #876 split. No scheduler, test
+selection, worker, timeout, or assertion changes here. Preserve the exclusive
+project-service-host suite (e532554e) and the Linux budget guard (1e1d32f6).
+
+## Pin and environment
+
+Fetched origin/main: `850a16238855eb05097eac2a7264a8fcbd1e6cdc`
+(2026-11-30). Node 24.19.0, npm pin 11.17.0, Vitest 4.1.11.
+Read the scheduler, both timer libraries and their tests, root and workspace
+package scripts, and the collaboration Vitest config (30 s test/hook timeout).
+Current Linux agent observation, **not** an isolated measurement of a suite:
+`/proc/self/cgroup = 0::/`, effective cpuset 0–5, CPU affinity 0–5,
+`cpu.max = max 100000`, `memory.max = max`, Node availableParallelism 6,
+OS total memory 8,324,251,648 bytes (7.75 GiB). Node constrainedMemory returned
+an effectively unlimited sentinel. The visible cgroup has no finite quota or
+memory cap; the VM and affinity still limit capacity. These readings do not
+prove an upstream host has no quota. Re-record them in the managed checkout.
+The existing formula min(3, floor(CPU/4), floor(GiB/4)), clamped to ≥1,
+therefore yields one workspace; macOS behavior remains untouched.
+
+## Retained measured wall times
+
+The following are terminal, successful, locked, unprivileged Linux managed
+gates, not measurements at the new pin. Both logs record Node 24.19.0,
+npm 11.17.0, six CPUs and workspace limit 1. Exact receipt/log stems
+(relative to the Timeline .pipeline directory):
+
+- A: `825/final-gate-3ecbe985-ba48-4139-beda-16359eaed9c8`,
+  SHA `d010dbfd273bd424531ab98266f011745966c606`, exit 0, logComplete true.
+- B: `845/final-gate-e18b6937-87a6-4e40-829b-0ae72581f61f`,
+  SHA `c9d09d1c367e50b097689209840394137dcc86df`, exit 0, logComplete true.
+- Corroboration: `_infra/validation-slot/receipts/e0833b4e82e04fc69f05c99cbf4fd4a8`,
+  SHA `085eb74c0f8491f99eeca6be9f950b5f97091ba8`, exit 0, logComplete true;
+  older locked checkout, not directly comparable to A/B.
+
+Command in each: `npm run validate:fast`, with the original
+`npm run test:fast --workspace packages/<name>` children. A/B setup used
+locked npm dependencies and frozen uv in disposable Linux-local checkouts.
+Times below are the scheduler's elapsed seconds (not Vitest CPU time);
+all listed suites passed. Configured workers are from the new pin's scripts:
+"default" is not a measured worker count and must not be treated as 1.
+No explicit worker override was found in the sole workspace Vitest config.
+
+| Workspace | Configured maxWorkers | A s | B s | Peak memory / CPU use | Recommendation |
+|---|---:|---:|---:|---|---|
+| project-service-host | 1 | 119.901 | 346.733 | unavailable | exclusive |
+| contracts | 4 | 30.644 | 55.721 | unavailable | default |
+| project-authorization | default | 45.423 | 79.679 | unavailable | default |
+| project-builds | 1 | 100.675 | 143.098 | unavailable | default |
+| project-collaboration | 1 | 25.868 | 47.765 | unavailable | default |
+| project-documents | 1 | 339.031 | 771.909 | unavailable | default; long |
+| public-page-capture | default | 20.867 | 87.448 | unavailable | default; timeout history |
+| spotlight-evidence | default | 1.025 | 3.319 | unavailable | short candidate |
+| spotlight-matte | default | 0.948 | 2.754 | unavailable | short candidate |
+| tooling-smoke | default | 0.844 | 2.336 | unavailable | short candidate |
+
+| Phase (ordered) | A s | B s | Peak memory / CPU use |
+|---|---:|---:|---|
+| contracts / check:contracts-generated | 3.090 | 38.114 | unavailable |
+| ts-lint / lint:typescript | 86.908 | 381.976 | unavailable |
+| ts-types / typecheck:typescript | 65.750 | 298.638 | unavailable |
+| ts-tests / test:typescript:fast | 693.847 | 1564.842 | unavailable |
+| py-lint / lint:python | 0.552 | 6.038 | unavailable |
+| py-types / typecheck:python | 17.121 | 81.232 | unavailable |
+| py-tests / test:python:fast | 88.540 | 316.598 | unavailable |
+| total | 955.814 | 2687.587 | unavailable |
+
+Python fast tests use eight xdist workers with worksteal. The TS tests
+phase also includes serial root script tests outside the workspace loop;
+do not attribute that time to workspace tests. Wrapper setup/preflight/
+focused/comparisons are separate from validator phase times.
+
+## Failure evidence
+
+Terminal failed managed gates (receipt SHA, exact log stem, exit 1):
+
+- `845/final-gate-deecc824-932e-4d2c-99d6-e0f3bb1b56b0`, same SHA as B:
+  project-service-host 45,000 ms test timeout, workspace 357.470 s.
+  B passed on that SHA; cause not isolated.
+- `847/final-gate-61c21d22-782c-4dcd-98bf-71c50ef509b1`,
+  `108c396a8fbbd16862702ec720f2786b383a4421`: project-collaboration
+  30,000 ms timeout, workspace 242.277 s.
+- `802/final-gate-b60a1a1f-1ee5-4f3c-a19f-5a17d3b9b16d`,
+  `995581b45c64148aad42e84353f11820f2ba115b`: public-page-capture
+  three 5,000 ms timeouts, workspace 81.947 s.
+- `802/final-gate-a1f0c6ad-7a9a-4a40-9592-cf0c6da086dc`, same SHA
+  as previous: contracts 5,000 ms timeout, workspace 70.254 s.
+
+These are failure signatures, not proof that CPU/memory caused them.
+No attributable peak RSS, CPU seconds, actual worker count, pressure or
+OOM delta is available in these receipts. Global cgroup memory.peak is a
+shared lifetime high-water mark, not a workspace peak.
+
+## Bounded fresh profiling and comparison
+
+Phase 1 uses Conductor's detached verification intent rather than taking
+the lock from the build chat. Queue three short, unmodified workspace
+commands, separately, with fresh Python processes on candidate and
+merge-base main in the managed Linux checkout. Compare the retained
+output on the exact recorded SHAs; if the merge base differs from the
+pin above, do not describe it as the pinned baseline. No second aggregate
+gate and no concurrent lock owner. Python Linux getrusage reports CPU
+seconds for waited-for descendants and maxrss in KiB (largest waited-for
+process, **not sum or concurrent process-tree peak**). Short-lived or
+orphaned descendants, shared pages, concurrent RSS and unobserved worker
+counts limit attribution; no resource safety claim from these samples
+alone. The same argv is run on both sides:
+
+```sh
+uv run --frozen python -c 'import os,resource as r,subprocess as s,sys,time as t; print("affinity",len(os.sched_getaffinity(0)),*[open("/sys/fs/cgroup/"+f).read().strip() for f in ("cpu.max","memory.max","cpuset.cpus.effective")],flush=True); a=t.monotonic(); p=s.run(sys.argv[1:]); u=r.getrusage(r.RUSAGE_CHILDREN); print("wall_s",t.monotonic()-a,"cpu_s",u.ru_utime+u.ru_stime,"maxrss_KiB",u.ru_maxrss,"exit",p.returncode); sys.exit(p.returncode)' npm run test:fast --workspace packages/spotlight-evidence
+```
+
+The intent splits the Python source into two arguments via exec to stay
+within the command argument limit; repeat for spotlight-matte and tooling-smoke.
+These measurements are pending detached execution, not passed results.
+Phase 2 should retain the exact receipt and measured numbers in this
+document, or mark unavailable/failed evidence explicitly. Use the unchanged
+normal managed gate to capture all current-pin wall times; no extra aggregate
+run just for timing. A later controlled scheduling comparison must use the
+same tracked workloads, lock, dependencies, runner, resource envelope and
+recorded SHA(s), noting cold/warm order and load.
+
+## Conservative budget for #874 / #875
+
+- Until resource data supports a lower reservation, retain 4 CPU / 4 GiB
+  per workspace, including any unknown/new workspace; with six CPUs and
+  7.75 GiB this admits one. Keep project-service-host exclusive regardless
+  of budget. Do not lower weights merely because maxWorkers=1.
+- The three short candidates consistently complete in under 3.4 s in
+  A/B. They are the only candidates to investigate for a light class;
+  lower weight is not yet justified. A proposed experimental light
+  reservation of 2 CPU / 2 GiB (leaving 4/4 for a default suite) is a
+  ceiling to test, not a measured requirement. Verify simultaneous
+  process-tree RSS/CPU and contention before allowing this class to overlap;
+  use headroom for the runner and other processes. If evidence is unavailable
+  or timing regresses, leave serial. Do not overlap two default suites here.
+- A/B show large wall-time variance; no reliable phase-overlap recommendation
+  until #875 has controlled memory/CPU and failure evidence. Keep existing
+  seven phases serial in this change. Never change test selection or timeouts.
+
+Quick local check: `node --test scripts/fast-workspace-tests.test.mjs scripts/validate-fast.test.mjs`
+13 passed, zero failed. This is not the managed preflight or full fast gate.
