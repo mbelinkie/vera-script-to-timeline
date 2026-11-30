@@ -62,6 +62,29 @@ describe("live collaboration", () => {
     expect(runs.find((run) => run.text.includes("goodbye"))?.actorId).toBe(h.editor.principalId);
   });
 
+  it("waits for the remote status even when a deletion leaves the state vector unchanged", async () => {
+    const h = await harness(["hello world"], { materializeDelayMs: 60_000 });
+    const rowId = h.rowIds[0]!;
+    const writer = client();
+    const reader = client();
+    const writerLink = await link(h.hub, h.projectId, h.owner, writer);
+    const readerLink = await link(h.hub, h.projectId, h.viewer, reader);
+    await settle(writerLink, readerLink);
+    expect(reader.hasAcknowledgedDocument).toBe(true);
+    const originalVector = reader.status?.stateVector;
+    const observed: boolean[] = [];
+    const unsubscribe = reader.onChange(() => {
+      if (rowText(reader, rowId) === "hello") observed.push(reader.hasAcknowledgedDocument);
+    });
+    try {
+      editRow(writer, rowId, () => "hello");
+      await settle(writerLink, readerLink);
+      expect(reader.status?.stateVector).toBe(originalVector);
+      expect(observed[0]).toBe(false);
+      expect(observed.at(-1)).toBe(true);
+    } finally { unsubscribe(); await h.hub.close(); }
+  });
+
   it("merges edits made while disconnected, including deletions, when the client returns", async () => {
     const h = await harness(["one two three"]);
     const [row] = h.rowIds as [string];

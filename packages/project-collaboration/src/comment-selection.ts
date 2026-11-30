@@ -1,7 +1,7 @@
 import {
   MAX_LIVE_COMMENT_TEXT_UNITS, commentTextRangeV2,
   type CommentAnchorCaptureV2, type CommentAnchorV2,
-} from "@vera/contracts/authoring-v2";
+} from "@vera/contracts/authoring-v2-comments";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import * as Y from "yjs";
 
