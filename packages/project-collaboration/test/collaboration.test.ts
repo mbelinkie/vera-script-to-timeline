@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { ProjectDocumentError } from "@vera/project-documents";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 import { CollaborationClient } from "../src/client.js";
 import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
+import { encodeMessage } from "../src/protocol.js";
 import { sameJson, type JsonObject } from "../src/tree.js";
 import { editRow, harness, link, rowText, server, settle } from "./helpers.js";
 
@@ -84,6 +85,45 @@ describe("live collaboration", () => {
       expect(observed[0]).toBe(false);
       expect(observed.at(-1)).toBe(true);
     } finally { unsubscribe(); await h.hub.close(); }
+  });
+
+  it("bounds a busy connection's receive queue while another editor keeps saving", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const owner = client();
+    const editor = client();
+    try {
+      const ownerLink = await link(h.hub, h.projectId, h.owner, owner);
+      const editorLink = await link(h.hub, h.projectId, h.editor, editor);
+      await settle(ownerLink, editorLink);
+      const state = await h.collaboration.encodeState(h.projectId);
+      let release!: () => void;
+      const pending = new Promise<Uint8Array>((resolve) => { release = () => { resolve(state); }; });
+      const encode = vi.spyOn(h.collaboration, "encodeState").mockReturnValueOnce(pending);
+      const request = encodeMessage({ type: "stateVector", stateVector: Uint8Array.of(0) });
+      try {
+        editorLink.connection.receive(request);
+        for (let i = 0; i < 64; i += 1) editorLink.connection.receive(request);
+        expect(editorLink.connection.open).toBe(true);
+        editorLink.connection.receive(request);
+        await Promise.resolve();
+        expect(editorLink.closedWith).toBe(1013);
+        expect(editor.state).toBe("offline");
+        expect(owner.roster.map(({ actorId }) => actorId)).toEqual([h.owner.principalId]);
+
+        editRow(owner, row, (value) => value + " from the active editor");
+        await settle(ownerLink);
+        expect(owner.state).toBe("synced");
+        const saved = await h.documents.getDocument(h.projectId, h.viewer);
+        expect((saved.document.activeDraft.blocks[1] as NarrationBlockV2).text)
+          .toBe("hello world from the active editor");
+        expect(encode).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+        await editorLink.connection.settled();
+        encode.mockRestore();
+      }
+    } finally { await h.hub.close(); }
   });
 
   it("merges edits made while disconnected, including deletions, when the client returns", async () => {
