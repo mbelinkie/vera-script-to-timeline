@@ -61,6 +61,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
     role: access.role, held, hold: held, failure: client.failure,
     actorId: access.actorId, presence: presence(),
+    connectionRefused: connectionRefused && client.state === "offline",
     recoverableFailure: client.failure === "service_unavailable",
     acknowledged: client.hasAcknowledgedDocument,
     canUndo: manager.canUndo() || extrasUndo.length > 0,
