@@ -191,6 +191,29 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
       "The script changed while you were typing. Your unsaved text is still here; copy it or discard it to continue.");
     expect(await firstNarration(editor).innerText()).toBe(expected);
     expect(await firstNarration(owner).innerText()).toBe("ZZZ");
+
+    // #872: retain the refused draft for actual clipboard copy and discard.
+    await editor.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.origin });
+    await editor.bringToFront();
+    await firstNarration(editor).evaluate((root) => {
+      const range = document.createRange();
+      range.selectNodeContents(root);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    expect(await editor.evaluate(() => document.getSelection()!.toString())).toBe(expected);
+    await editor.keyboard.press("Control+c");
+    await expect.poll(() => editor.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+    await expect.poll(() => editor.locator("#discard-edit").isEnabled()).toBe(true);
+    editor.once("dialog", (dialog) => dialog.accept());
+    await editor.locator("#discard-edit").click();
+    await expect.poll(() => firstNarration(editor).innerText(), { timeout: 15_000 }).toBe("ZZZ");
+    await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    expect(await editor.locator("#discard-edit").isHidden()).toBe(true);
+    expect(await firstNarration(editor).getAttribute("contenteditable")).toBe("true");
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0])
+      .toMatchObject({ text: "ZZZ" });
   } finally {
     await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
@@ -331,6 +354,172 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(advanced);
     expect(await firstNarration(editor).innerText()).toBe(earlier);
     expect(await editor.locator("#undo").getAttribute("aria-label")).toBe("Undo Stash row");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
+
+// #868 covers stale/incompatible Undo; #825 covers uncertain initial Stash.
+// This fixture exercises history recovery rather than duplicating those cases.
+async function recoveryRow(owner: Page, editor: Page) {
+  const rows = (page: Page) => page.locator("[data-narration-editor]");
+  const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
+    { timeout: 15_000 }).toBe(true);
+  await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
+  await expect.poll(() => rows(owner).count()).toBe(2);
+  await rows(owner).last().fill("Recovery row.");
+  await rows(owner).last().blur();
+  await saved(owner);
+  await expect.poll(() => rows(editor).last().innerText()).toBe("Recovery row.");
+  await saved(editor);
+  const target = editor.locator("#script-rows [data-row-id]").filter({ hasText: "Recovery row." });
+  const id = await target.getAttribute("data-row-id");
+  expect(id).toBeTruthy();
+  return { id, rows, saved, stash: async () => {
+    await target.hover();
+    await target.locator("[data-row-action-trigger]").click();
+    await target.getByRole("menuitem", { name: "Stash row" }).click();
+    for (const page of [owner, editor]) {
+      await expect.poll(() => rows(page).count()).toBe(1);
+      await saved(page);
+    }
+    await expect.poll(() => editor.locator("#undo").getAttribute("aria-label")).toBe("Undo Stash row");
+  } };
+}
+
+it.each([false, true])("#872 settles interrupted Extras Undo after reconnect (committed: %s)", async (committed) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const { id, rows, saved, stash } = await recoveryRow(owner, editor);
+    const original = await firstNarration(owner).innerText();
+    await stash();
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(before.document.stash?.flatMap((bundle) => bundle.rows).filter((row) => row.id === id)).toHaveLength(1);
+    const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
+    const bodies: Array<string | null> = [];
+    await editor.route(`**${path}`, async (route) => {
+      const request = route.request();
+      bodies.push(request.postData());
+      if (bodies.length !== 1) return await route.continue();
+      if (committed) {
+        const response = await h.request(path, "editor", { method: "POST", body: request.postData(),
+          headers: { "content-type": "application/json",
+            "x-vera-write-session": request.headers()["x-vera-write-session"]! } });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ revision: before.revision + 1 });
+      }
+      await route.abort();
+    });
+    const status = editor.locator("#save-status");
+    const locked = () => editor.locator("#script-rows").evaluate((el) => (el as HTMLElement).inert);
+    await editor.locator("#undo").click();
+    await expect.poll(() => status.innerText()).toContain("delivery is unconfirmed");
+    expect(await locked()).toBe(true);
+    expect(JSON.parse(bodies[0]!)).toMatchObject({ operation: { kind: "extras_history", direction: "undo" } });
+    await editor.context().setOffline(true);
+    await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+    const state = () => editor.evaluate<string>("import('/app.js').then(app => app.currentLiveAuthoring().read().state)");
+    await expect.poll(state).toBe("offline");
+    await editor.context().setOffline(false);
+    await expect.poll(state, { timeout: 15_000 }).toBe("synced");
+    const reply = editor.waitForResponse((response) => response.url().endsWith(path) && response.request().method() === "POST");
+    await editor.locator("#retry-save").click();
+    const response = await reply;
+    expect(response.status(), await response.text()).toBe(200);
+    expect(await response.json()).toMatchObject({ revision: before.revision + 1, duplicateDelivery: committed });
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    await expect.poll(locked).toBe(false);
+    for (const page of [owner, editor]) {
+      await expect.poll(() => rows(page).allTextContents()).toEqual([original, "Recovery row."]);
+      await saved(page);
+    }
+    const after = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(after.revision).toBe(before.revision + 1);
+    expect(after.document.activeDraft.blocks.map((row) => row.id)).toEqual([before.document.activeDraft.blocks[0]!.id, id]);
+    expect(after.document.stash?.flatMap((bundle) => bundle.rows).filter((row) => row.id === id) ?? []).toHaveLength(0);
+    expect(await editor.locator("#retry-save").isHidden()).toBe(true);
+    expect(await editor.locator("#undo").isDisabled()).toBe(true);
+    await rows(editor).last().fill("Edited after recovered Undo.");
+    await rows(editor).last().blur();
+    await expect.poll(() => rows(owner).last().innerText()).toBe("Edited after recovered Undo.");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
+
+it.each([false, true])("#872 clears Extras history across checkpoint restore (demoted: %s)", async (demoted) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    let ownerLease: string | undefined;
+    owner.on("request", (request) => {
+      const lease = request.headers()["x-vera-write-session"];
+      if (lease) ownerLease = lease;
+    });
+    const { id, rows, saved, stash } = await recoveryRow(owner, editor);
+    const checkpoint = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.actors.owner!, {
+      checkpointId, clientMutationId: randomUUID(), name: "Before Stash", sourceRevision: checkpoint.revision,
+    });
+    await stash();
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(before.document.stash?.flatMap((bundle) => bundle.rows).filter((row) => row.id === id)).toHaveLength(1);
+    const writes: string[] = [];
+    editor.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith("/document") ||
+          request.method() === "POST" && request.url().endsWith("/document/extras-operations")) writes.push(request.url());
+    });
+    if (demoted) {
+      const change = await h.request(`/authoring/projects/${h.projectId}/members/${h.actors.editor!.principalId}`, "owner", {
+        method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
+      });
+      expect(change.status).toBe(200);
+      await expect.poll(() => editor.locator("#account-panel").innerText()).toContain("Viewer");
+      await expect.poll(() => editor.locator("#undo").isHidden()).toBe(true);
+    }
+    await saved(owner);
+    const head = await owner.evaluate<{ head: { digest: string; liveSequence: number; revision: number } | null }>(
+      "import('/app.js').then(app => app.acknowledgedSavedHead())");
+    expect(head.head).toMatchObject({ revision: before.revision, digest: before.digest });
+    expect(ownerLease).toBeTruthy();
+    const response = await h.request(`/authoring/projects/${h.projectId}/checkpoints/${checkpointId}/restore`, "owner", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": ownerLease! },
+      body: JSON.stringify({ expectedRevision: before.revision, clientMutationId: randomUUID(),
+        liveHead: { digest: head.head!.digest, liveSequence: head.head!.liveSequence } }),
+    });
+    expect(response.status, await response.text()).toBe(200);
+    if (demoted) {
+      // Membership changes hold the old view until the account notice is
+      // acknowledged. Reopen the authoritative script as the Viewer.
+      await editor.locator("#account-notice").waitFor({ state: "visible" });
+      await editor.locator("#account-discard").click();
+      await editor.locator("#account-notice").waitFor({ state: "hidden" });
+    }
+    for (const page of [owner, editor]) await expect.poll(() => rows(page).count(), { timeout: 15_000 }).toBe(2);
+    expect(await rows(editor).last().innerText()).toBe("Recovery row.");
+    if (demoted) {
+      expect(await editor.locator("#undo").isHidden()).toBe(true);
+    } else {
+      await saved(editor);
+      await expect.poll(() => editor.locator("#undo").isDisabled()).toBe(true);
+      expect(await editor.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    }
+    await editor.keyboard.press("Control+z");
+    const after = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(after.revision).toBe(before.revision + 1);
+    expect(after.digest).toBe(checkpoint.digest);
+    expect(after.document).toEqual(checkpoint.document);
+    expect(writes).toEqual([]);
   } finally {
     await browser?.close();
     await h.stop();
