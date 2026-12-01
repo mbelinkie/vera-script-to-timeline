@@ -668,6 +668,7 @@ def test_mixed_editor_overlaps_are_sorted_and_unique() -> None:
     row = _by_row(_three_way(case, observation))[a]
     assert row["editorOverlaps"] == ["a-clip", "editor-clip-1", "z-clip"]
     assert row["blocked"]
+    assert "another row" in row["reason"] and "unassigned" in row["reason"]
     assert any("another row" in hazard for hazard in row["hazards"])
     assert any("unassigned" in hazard for hazard in row["hazards"])
 

@@ -945,9 +945,8 @@ def compare_three_way_rows(
         ):
             state = "both_conflict"
             if cross_row_overlap:
-                reason = (
-                    "The script update overlaps editor work attributed to another row; "
-                    "review is required. Row-local classification: " + reason
+                reason = " ".join(
+                    ("The script update requires review.", *hazards, reason)
                 )
             else:
                 reason = (
