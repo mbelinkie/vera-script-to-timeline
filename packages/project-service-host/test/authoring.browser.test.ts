@@ -1539,6 +1539,181 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#846 clears only a successfully submitted Stash note across panel dismissal", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Delayed Stash note");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor();
+      const toggle = page.getByRole("button", { name: "Stash", exact: true });
+      const close = page.getByRole("button", { name: "Close Stash", exact: true });
+      const input = page.locator("#stash-note");
+      const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
+      const status = page.locator("[data-stash-status]");
+      const savedNotes = page.locator(".stash-entry-text");
+      const documentPath = `/authoring/projects/${projectId}/document`;
+      async function delayAdd(text: string, beforeRelease: () => Promise<void>): Promise<void> {
+        let release!: () => void;
+        let intercepted = false;
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        await page.route("**/authoring/command", async (route) => {
+          intercepted = true;
+          await hold;
+          await route.continue();
+        }, { times: 1 });
+        let save: ReturnType<Page["waitForResponse"]>;
+        try {
+          await input.fill(text);
+          await add.click();
+          await expect.poll(() => intercepted).toBe(true);
+          await beforeRelease();
+          // Wait for persistence before reading the saved document.
+          save = page.waitForResponse((response) =>
+            response.url() === origin + documentPath && response.request().method() === "PUT", { timeout: 12_000 });
+        } finally { release(); }
+        expect((await save).status()).toBe(200);
+        const response = await appRequest(page, documentPath);
+        expect(response.status).toBe(200);
+        const saved = response.body as SavedDocument;
+        expect((saved.document.stash ?? []).flatMap((bundle) => bundle.rows)
+          .filter((row) => row.type === "narration").map((row) => row.text)).toContain(text);
+      }
+
+      await toggle.click();
+      await delayAdd("Submitted while closing", async () => { await close.click(); });
+      await toggle.click();
+      await expect.poll(() => savedNotes.allTextContents()).toContain("Submitted while closing");
+      await expect.poll(() => input.inputValue()).toBe("");
+      expect(await status.textContent()).toBe("");
+
+      await delayAdd("Submitted before reopening", async () => {
+        await close.click();
+        await toggle.click();
+        await input.fill("New unsent text");
+      });
+      await expect.poll(() => savedNotes.allTextContents()).toContain("Submitted before reopening");
+      expect(await input.inputValue()).toBe("New unsent text");
+      expect(await status.textContent()).toBe("");
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("#846 Stash draft completion respects failure, reset, project ownership and transient UI", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const markup = readFileSync(new URL("../browser/index.html", import.meta.url), "utf8")
+      .match(/<aside id="stash-panel"[\s\S]*?<\/aside>/u)?.[0];
+    if (!markup) throw new Error("Missing Stash panel markup");
+    try {
+      await page.route("**/stash-note-draft-fixture", (route) => route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><button id="open-stash">Stash</button><div id="script"></div>${markup}
+          <script type="module">
+            import { mountStashPanel } from "/stash-panel.js";
+            let model = { projectId: "first-project", id: "first-document", activeDraft: { blocks: [] } };
+            let settle;
+            const panel = mountStashPanel({
+              root: document.getElementById("stash-panel"),
+              script: document.getElementById("script"),
+              getDocument: () => model, onOpen: () => {},
+              actions: {
+                view: () => [{ id: null, title: "Unsectioned", entries: [] }],
+                addNote: () => new Promise(resolve => { settle = resolve; }),
+              },
+            });
+            window.__stashNoteDraftFixture = {
+              async resolve(ok) {
+                if (!settle) throw new Error("No pending add");
+                const resolve = settle;
+                settle = undefined;
+                resolve(ok);
+                await Promise.resolve();
+              },
+              reset(projectId, documentId) {
+                panel.close(false, true);
+                model = { ...model, projectId, id: documentId };
+                panel.open();
+              },
+              changeOwner(projectId, documentId) {
+                model = { ...model, projectId, id: documentId };
+              },
+            };
+            panel.open();
+          </script>`,
+      }));
+      await page.goto(`${origin}/stash-note-draft-fixture`);
+      const input = page.locator("#stash-note");
+      const toggle = page.locator("#open-stash");
+      const close = page.getByRole("button", { name: "Close Stash", exact: true });
+      const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
+      const status = page.locator("[data-stash-status]");
+      const submit = async (text: string) => { await input.fill(text); await add.click(); };
+      const resolve = (ok: boolean) => page.evaluate((value) => {
+        const fixture = (window as unknown as { __stashNoteDraftFixture: { resolve(ok: boolean): Promise<void> } }).__stashNoteDraftFixture;
+        return fixture.resolve(value);
+      }, ok);
+      const changeProject = (reset: boolean, projectId: string, documentId: string) =>
+        page.evaluate(({ reset, projectId, documentId }) => {
+          const fixture = (window as unknown as { __stashNoteDraftFixture: {
+            reset(projectId: string, documentId: string): void;
+            changeOwner(projectId: string, documentId: string): void;
+          } }).__stashNoteDraftFixture;
+          if (reset) fixture.reset(projectId, documentId);
+          else fixture.changeOwner(projectId, documentId);
+        }, { reset, projectId, documentId });
+
+      await submit("Same draft");
+      await close.click();
+      await toggle.click();
+      await input.focus();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("");
+      expect(await input.evaluate((element) => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(await status.textContent()).toBe("");
+
+      await submit("Retry me");
+      await close.click();
+      await resolve(false);
+      await toggle.click();
+      expect(await input.inputValue()).toBe("Retry me");
+      expect(await status.textContent()).toBe("");
+      await add.click();
+      await resolve(false);
+      expect(await input.inputValue()).toBe("Retry me");
+      expect(await status.textContent()).toContain("Note was not saved");
+
+      await submit("Identical text");
+      await changeProject(true, "second-project", "second-document");
+      await input.fill("Identical text");
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+      expect(await status.textContent()).toBe("");
+
+      // Even reopening/resetting the very same document invalidates the draft.
+      await add.click();
+      await changeProject(true, "second-project", "second-document");
+      await input.fill("Identical text");
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+
+      // A project identity may change before the panel receives its reset.
+      await add.click();
+      await close.click();
+      await changeProject(false, "third-project", "third-document");
+      await toggle.click();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+      expect(await status.textContent()).toBe("");
+
+      await add.click();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("");
+      expect(await status.textContent()).toBe("Note added.");
+    } finally { await page.close(); }
+  }, 60_000);
+
   it("#674 opens saved Stash, adds a sectioned note, stashes words, reloads, drops at an interior gap and undoes", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -2754,6 +2929,7 @@ describe("browser authoring over the local project service", () => {
     const placedSlot = placed.primaryVisualSequence.slots.find((slot) => slot.kind === "content" &&
       slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId);
     if (placedSlot?.kind !== "content") throw new Error("missing placed still slot");
+    expect(placedSlot.payload).not.toHaveProperty("displayName");
     expect(placedSlot.boundaryBefore).toEqual({ kind: "row_start" });
     const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const range = projectPrimarySequenceV2((saved.body as SavedDocument).document).rows

@@ -37,6 +37,8 @@ function matches(a: string | null, b: string): boolean {
 const TICKET_PATH = /^\/authoring\/projects\/([a-f0-9-]{36})\/collaboration-ticket$/u;
 const TICKET_LIFETIME_MS = 15_000;
 const MAX_TICKETS = 1_000;
+const MAX_ACCOUNT_TICKETS = 16;
+const MAX_SESSION_CONNECTIONS = 16;
 
 interface TicketAccess {
   sessionId: string;
@@ -80,8 +82,14 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
     await assertMembership(access, principal);
 
     const now = Date.now();
-    for (const [key, ticket] of tickets) if (ticket.expiresAt <= now) tickets.delete(key);
-    if (tickets.size >= MAX_TICKETS) return reply(503, { error: "collaboration_unavailable" });
+    let outstanding = 0;
+    for (const [key, ticket] of tickets) {
+      if (ticket.expiresAt <= now) tickets.delete(key);
+      else if (ticket.actorId === access.actorId) outstanding += 1;
+    }
+    if (tickets.size >= MAX_TICKETS || outstanding >= MAX_ACCOUNT_TICKETS) {
+      return reply(503, { error: "collaboration_unavailable" });
+    }
     const ticket = randomBytes(32).toString("base64url");
     tickets.set(ticket, { ...access, expiresAt: now + TICKET_LIFETIME_MS });
     // This identifier only lets the browser recognize the same binding on
@@ -112,8 +120,9 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
         throw new ProjectAuthError("action_not_allowed", 403);
       }
       tickets.delete(proof);
-      const controller = new AbortController();
       const active = connections.get(ticket.sessionId) ?? new Set<AbortController>();
+      if (active.size >= MAX_SESSION_CONNECTIONS) throw new ProjectAuthError("authorization_unavailable", 503);
+      const controller = new AbortController();
       active.add(controller);
       connections.set(ticket.sessionId, active);
       return {
