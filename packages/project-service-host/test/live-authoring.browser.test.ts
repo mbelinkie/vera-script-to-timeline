@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -812,3 +813,137 @@ it("observes acknowledged saved heads without forcing materialization while typi
     await h.stop();
   }
 }, 120_000);
+
+
+it("#870 uses full jitter, caps automatic reconnects, resets after open and retries immediately", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const source = readFileSync(new URL("../browser/live-authoring.js", import.meta.url), "utf8");
+    await page.route("https://reconnect.test/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/live-authoring.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
+        export class CollaborationClient {
+          state = "offline";
+          undoManager = { canUndo: () => false, canRedo: () => false };
+          onChange() { return () => {}; }
+          read() { return {}; }
+          retry() {}
+          destroy() {}
+        }
+        export async function connectBrowserCollaboration(client) {
+          window.attempts++;
+          if (!window.allowOpen) throw Object.assign(new Error("collaboration_unavailable"), { status: 503 });
+          client.state = "syncing";
+          const closed = new Promise(resolve => {
+            window.disconnect = () => { client.state = "offline"; resolve({ code: 1006 }); };
+          });
+          return { closed };
+        }
+      ` });
+      else await route.fulfill({ contentType: "text/html", body: "<html></html>" });
+    });
+    await page.goto("https://reconnect.test/");
+    const actual = await page.evaluate(`(async () => {
+      const { openLiveAuthoring } = await import("/live-authoring.js");
+      let timerId = 0;
+      const timers = new Map();
+      const delays = [];
+      const values = [0, 0.25, 0.999, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+      Math.random = () => values.shift();
+      window.setTimeout = (fn, delay) => { delays.push(delay); timers.set(timerId, fn); return timerId++; };
+      window.clearTimeout = id => timers.delete(id);
+      const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
+      const fire = async () => {
+        if (timers.size !== 1) throw new Error("Expected exactly one reconnect timer");
+        const [id, fn] = timers.entries().next().value;
+        timers.delete(id);
+        fn();
+        await flush();
+      };
+      window.attempts = 0;
+      window.allowOpen = false;
+      const binding = await openLiveAuthoring({ role: "editor" }, 1, {
+        signal: new AbortController().signal, onAccessEnded: () => { throw new Error("Unexpected access hold"); }
+      });
+      await flush();
+      const refused = binding.read().state;
+      for (let i = 0; i < 6; i++) await fire();
+      const beforeRetry = window.attempts;
+      window.allowOpen = true;
+      binding.retry();
+      await flush();
+      const afterRetry = window.attempts;
+      const afterOpen = binding.read().state;
+      const staleTimers = timers.size;
+      window.disconnect();
+      await flush();
+      const resetDelay = delays.at(-1);
+      binding.close();
+      return { delays: delays.slice(0, 7), refused, beforeRetry, afterRetry, afterOpen, staleTimers, resetDelay, remaining: timers.size };
+    })()`);
+    expect(actual).toEqual({
+      delays: [0, 500, 3996, 4000, 8000, 15000, 15000], refused: "sync failed",
+      beforeRetry: 7, afterRetry: 8, afterOpen: "syncing", staleTimers: 0, resetDelay: 500, remaining: 0,
+    });
+  } finally { await browser.close(); }
+}, 30_000);
+
+it("#870 backs off refused tickets and reconnects with buffered narration exactly once", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const original = await firstNarration(editor).innerText();
+    const expected = original + " Buffered during ticket refusal.";
+    let arrivals = 0;
+    let unavailable = true;
+    await editor.route("**/authoring/projects/*/collaboration-ticket", async (route) => {
+      arrivals++;
+      if (unavailable) await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
+      else await route.continue();
+    });
+    // Measure actual ticket starts on the browser's monotonic clock, not
+    // delivery of intercepted requests to the Node/Playwright process.
+    // Fix only this fixture's jitter sample so request spacing is reproducible.
+    await editor.evaluate(() => {
+      Math.random = () => 0.5;
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (typeof input === "string" && input.endsWith("/collaboration-ticket")) {
+          performance.mark("test-reconnect-ticket-start");
+        }
+        return nativeFetch(input, init);
+      };
+      window.dispatchEvent(new Event("test-network-disconnect"));
+    });
+    const ticketStarts = () => editor.evaluate(() => performance
+      .getEntriesByName("test-reconnect-ticket-start", "mark").map((entry) => entry.startTime));
+    const status = editor.locator("#save-status");
+    await expect.poll(() => status.innerText()).toBe("sync failed");
+    expect(await editor.locator("#retry-save").isVisible()).toBe(true);
+    await firstNarration(editor).fill(expected);
+    await firstNarration(editor).blur();
+    await expect.poll(() => arrivals, { timeout: 10_000 }).toBe(3);
+    const refusedStarts = await ticketStarts();
+    expect(refusedStarts).toHaveLength(3);
+    expect(refusedStarts[1]! - refusedStarts[0]!).toBeGreaterThanOrEqual(900);
+    expect(refusedStarts[2]! - refusedStarts[1]!).toBeGreaterThanOrEqual(1900);
+    expect(await firstNarration(editor).innerText()).toBe(expected);
+    unavailable = false;
+    await expect.poll(() => status.innerText(), { timeout: 15_000 }).toBe("Saved");
+    expect(arrivals).toBe(4);
+    const recoveredStarts = await ticketStarts();
+    expect(recoveredStarts).toHaveLength(4);
+    expect(recoveredStarts[3]! - recoveredStarts[2]!).toBeGreaterThanOrEqual(3900);
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks[0], { timeout: 15_000 }).toMatchObject({ text: expected });
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
