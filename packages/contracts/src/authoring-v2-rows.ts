@@ -3,7 +3,7 @@ import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequence
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
-import { validateScriptDocumentV2, isMusicCuePointCurrentV2 } from "./authoring-v2-validation.js";
+import { validateScriptDocumentV2, isMusicCuePointCurrentV2, wordBoundaryOrderV2 } from "./authoring-v2-validation.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
 import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
@@ -153,9 +153,23 @@ export type PlaceRowAudioV2 = PlaceRowAudioBaseV2 & (
   | { role: "effects"; sourceOutFrame: number }
   // By default the measured end is a desired boundary; exactEnd opts into strict pin review.
   | { role: "ambience"; endPoint: Extract<NonNullable<MusicCueTimingV2["timelineOut"]>, { kind: "word" }>; exactEnd?: true }
+  | { role: "dialogue"; sourceOutFrame: number; endPoint: Extract<NonNullable<MusicCueTimingV2["timelineOut"]>, { kind: "word" }>; acknowledgeNarrationOverlap?: boolean }
 );
 
+/** Edit only occurrence-owned fields; source identity is never a command argument. */
+export type EditSavedRowAudioV2 = {
+  kind: "edit_saved_row_audio";
+  cueId: string;
+  expectedRevision: number;
+  edit:
+    | { kind: "move_endpoint"; endpoint: "timelineIn" | "timelineOut"; point: PlaceRowAudioBaseV2["point"] }
+    | { kind: "gain"; gainDb: number }
+    | { kind: "trim"; sourceInFrame: number; sourceOutFrame?: number }
+    | { kind: "delete" };
+};
+
 export type RowEditCommandV2 =
+  | EditSavedRowAudioV2
   | ResearchStashCommandV2
   | { kind: "move_rows"; rowIds: string[]; destination: RowGapV2 }
   | { kind: "move_section"; sectionId: string; destination: { afterSectionId: string | null; beforeSectionId: string | null } }
@@ -206,6 +220,8 @@ export type RowEditCommandV2 =
       destinationSlotId?: string; replacementPayloadId?: string; expectedDestinationSequenceVersion?: number }
   /** Explicitly match or unmatch one untimed visual to one saved music cue. */
   | { kind: "set_visual_only_audio_match"; rowId: string; payloadId: string; cueId: string | null }
+  /** Start a bounded cue with a source selected from the caller's trusted project catalog. */
+  | { kind: "create_row_audio_span"; cueId: string; rowId: string; expectedRowVersion: number; source: RowAudioSourceV2 }
   /** Delete one saved music cue and restore fixed holds for visuals explicitly matched to it. */
   | { kind: "delete_row_audio_span"; cueId: string }
   | MoveMusicCueEndpointV2
@@ -397,6 +413,17 @@ function validTransitionCommand(value: unknown): boolean {
 
 function validVisualOnlyCommand(value: unknown): boolean {
   if (!plainObject(value) || !isJsonValue(value)) return false;
+  if (value.kind === "create_row_audio_span") {
+    const source = value.source;
+    return exactKeys(value, ["kind", "cueId", "rowId", "expectedRowVersion", "source"]) &&
+      uuid(value.cueId) && uuid(value.rowId) &&
+      Number.isSafeInteger(value.expectedRowVersion) && (value.expectedRowVersion as number) > 0 &&
+      plainObject(source) && exactKeys(source, ["mediaReferenceId", "artifactId", "artifactVersion", "contentHash",
+        ...(Object.hasOwn(source, "researchSelection") ? ["researchSelection"] : [])]) &&
+      uuid(source.mediaReferenceId) && uuid(source.artifactId) &&
+      Number.isSafeInteger(source.artifactVersion) && (source.artifactVersion as number) > 0 &&
+      typeof source.contentHash === "string" && /^sha256:[a-f0-9]{64}$/u.test(source.contentHash);
+  }
   if (value.kind === "delete_row_audio_span") {
     return exactKeys(value, ["kind", "cueId"]) && typeof value.cueId === "string" && value.cueId.length > 0;
   }
@@ -1237,6 +1264,7 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     if (!touches) continue;
     const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This audio-span edit has no adopted audible policy. Review it explicitly before moving these rows.");
     if (!oldRows || command.kind === "stash_rows" || command.kind === "stash_group_rows" || command.kind === "restore_stash" || command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") return problem();
+    if (span.role === "dialogue") return problem();
     if ((span.role ?? "music") !== "music") continue;
     const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
     if (overlaps) return problem();
@@ -1271,10 +1299,11 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   return null;
 }
 
-function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>): boolean {
+function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>, musicOnly = false): boolean {
   const activeRows = document.activeDraft.blocks.filter((block): block is Row => block.type !== "section");
   const places = locations(document);
   return (document.rowAudioSpans ?? []).some((span) => {
+    if (musicOnly && (span.role ?? "music") !== "music") return false;
     if (selected.has(span.startRowId) || selected.has(span.endRowId)) return true;
     if ([span.timing?.timelineIn, span.timing?.timelineOut].some((point) =>
       point?.kind === "word" ? selected.has(point.anchor.blockId) : point?.kind === "row_edge" && selected.has(point.blockId))) return true;
@@ -1511,11 +1540,117 @@ function saveStashGroup(working: ScriptDocumentV2, command: SaveStashGroupComman
   return null;
 }
 
+/** Reuse the exact saved occurrence and existing word pins, not a source lookup or a new placement. */
+function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: number, command: EditSavedRowAudioV2, verifiedSourceFrames?: number): RowEditResultV2 {
+  const fail = (code: string, message: string) => refused(document, code, message);
+  if (!isJsonValue(command) || !exactKeys(command, ["kind", "cueId", "expectedRevision", "edit"]) ||
+      typeof command.cueId !== "string" || !plainObject(command.edit)) {
+    return fail("ROW_COMMAND_INVALID", "Choose one saved audio occurrence and an exact edit.");
+  }
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+      expectedRevision === Number.MAX_SAFE_INTEGER || command.expectedRevision !== expectedRevision ||
+      expectedRevision !== (document.rowEditRevision ?? 0)) {
+    return fail("ROW_REVISION_STALE", "The script changed before this audio edit. Choose the occurrence again.");
+  }
+  const spans = document.rowAudioSpans ?? [];
+  const index = spans.findIndex(span => span.id === command.cueId);
+  const span = spans[index];
+  if (!span || !span.role || span.role === "music") {
+    return fail("ROW_AUDIO_NOT_FOUND", "Choose an existing non-Music audio occurrence.");
+  }
+  const edit = command.edit;
+  const working = structuredClone(document);
+  // A document may reuse nested source, timing or settings objects across
+  // occurrences. Clone the selected occurrence separately so edits cannot
+  // follow shared object references into a neighbouring saved placement.
+  const target = structuredClone(span);
+  working.rowAudioSpans![index] = target;
+  if (edit.kind === "delete") {
+    if (!exactKeys(edit, ["kind"])) return fail("ROW_COMMAND_INVALID", "Choose one exact audio occurrence to remove.");
+    working.rowAudioSpans!.splice(index, 1);
+    if (!working.rowAudioSpans!.length) delete working.rowAudioSpans;
+  } else {
+    if (!target.timing || target.review) return fail("ROW_AUDIO_REVIEW_REQUIRED", "Review the saved audio timing before editing it.");
+    const blocks = document.activeDraft.blocks;
+    const word = (point: MusicCueTimingV2["timelineIn"], affinity: "before" | "after", fresh = false) => {
+      if (!point || point.kind !== "word" || !plainObject(point.anchor) || point.anchor.affinity !== affinity) return null;
+      const rowIndex = blocks.findIndex(row => row.id === point.anchor.blockId);
+      const row = blocks[rowIndex];
+      if (row?.type !== "narration" || fresh && row.version !== point.anchor.anchorVersion ||
+          !isMusicCuePointCurrentV2(point, row)) return null;
+      const order = wordBoundaryOrderV2(point.anchor, row);
+      return order === null ? null : { rowIndex, order, rowId: row.id };
+    };
+    if (edit.kind === "move_endpoint") {
+      if (!exactKeys(edit, ["kind", "endpoint", "point"]) ||
+          (edit.endpoint !== "timelineIn" && edit.endpoint !== "timelineOut") ||
+          !plainObject(edit.point) || (span.role === "effects" && edit.endpoint !== "timelineIn") ||
+          !word(edit.point, edit.endpoint === "timelineIn" ? "before" : "after", true)) {
+        return fail("ROW_AUDIO_ANCHOR_INVALID", "Choose a current spoken word at the appropriate audio boundary.");
+      }
+      const prior = target.timing[edit.endpoint];
+      if (prior?.kind === "word" && prior.anchor.blockId === edit.point.anchor.blockId &&
+          prior.anchor.tokenId === edit.point.anchor.tokenId && prior.anchor.affinity === edit.point.anchor.affinity &&
+          prior.anchor.quotedWord === edit.point.anchor.quotedWord) return fail("ROW_EDIT_NO_CHANGE", "The audio boundary is unchanged.");
+      target.timing[edit.endpoint] = structuredClone(edit.point);
+    } else if (edit.kind === "gain") {
+      if (!exactKeys(edit, ["kind", "gainDb"]) || !Number.isFinite(edit.gainDb) || edit.gainDb < -60 || edit.gainDb > 0) {
+        return fail("ROW_AUDIO_GAIN_INVALID", "Choose a gain between −60 and 0 dB.");
+      }
+      const defaultGain = span.role === "ambience" ? -18 : span.role === "dialogue" ? -6 : -12;
+      if (edit.gainDb === (span.settings.gainDb ?? defaultGain)) return fail("ROW_EDIT_NO_CHANGE", "The audio gain is unchanged.");
+      target.settings.gainDb = edit.gainDb;
+    } else if (edit.kind === "trim") {
+      const fixedWindow = span.role === "effects" || span.role === "dialogue";
+      if (!exactKeys(edit, ["kind", "sourceInFrame", ...(fixedWindow ? ["sourceOutFrame"] : [])]) ||
+          !Number.isSafeInteger(edit.sourceInFrame) || edit.sourceInFrame < 0 ||
+          (fixedWindow && (!Number.isSafeInteger(edit.sourceOutFrame) || edit.sourceOutFrame! <= edit.sourceInFrame))) {
+        return fail("ROW_AUDIO_TRIM_INVALID", "Choose an ordered source trim in whole frames.");
+      }
+      const oldIn = target.timing.sourceInFrame;
+      const oldOut = target.timing.sourceOutFrame;
+      // A verified host clock authorizes a larger window. Without it, only
+      // an inward fixed-window trim or reducing a previously saved range offset
+      // is knowable from the authored pins alone.
+      const verified = Number.isSafeInteger(verifiedSourceFrames) && verifiedSourceFrames! > 0;
+      if (oldIn === undefined || fixedWindow && oldOut === undefined ||
+          (verified ? edit.sourceInFrame >= verifiedSourceFrames! || fixedWindow && edit.sourceOutFrame! > verifiedSourceFrames! :
+            fixedWindow ? edit.sourceInFrame < oldIn || edit.sourceOutFrame! > oldOut! : edit.sourceInFrame > oldIn)) {
+        return fail("ROW_AUDIO_TRIM_UNVERIFIED", "Choose a trim within the verified source window. Prepare the source to edit a wider window.");
+      }
+      if (edit.sourceInFrame === target.timing.sourceInFrame && edit.sourceOutFrame === target.timing.sourceOutFrame) {
+        return fail("ROW_EDIT_NO_CHANGE", "The audio trim is unchanged.");
+      }
+      target.timing.sourceInFrame = edit.sourceInFrame;
+      if (fixedWindow) target.timing.sourceOutFrame = edit.sourceOutFrame!;
+    } else return fail("ROW_COMMAND_INVALID", "Choose a supported audio edit.");
+    const start = word(target.timing.timelineIn, "before");
+    const end = span.role === "effects" ? start : word(target.timing.timelineOut, "after");
+    if (!start || !end || end.rowIndex < start.rowIndex ||
+        (span.role !== "effects" && start.rowIndex === end.rowIndex && start.order >= end.order) ||
+        blocks.slice(start.rowIndex, end.rowIndex + 1).some(row => row.type === "section")) {
+      return fail("ROW_AUDIO_ANCHOR_INVALID", "Choose ordered current spoken words within one section.");
+    }
+    if (edit.kind !== "move_endpoint" && (target.startRowId !== start.rowId || target.endRowId !== end.rowId)) {
+      return fail("ROW_AUDIO_ANCHOR_INVALID", "Review the saved audio row anchors before changing its settings.");
+    }
+    target.startRowId = start.rowId;
+    target.endRowId = end.rowId;
+  }
+  working.rowEditRevision = expectedRevision + 1;
+  const saved = serializedDocument(working);
+  return saved && validateScriptDocumentV2(saved).valid
+    ? { ok: true, document: saved, diagnostics: [] }
+    : fail("ROW_CONTENT_INVALID", "The audio edit cannot be saved without changing other intent.");
+}
+
 /** One immutable local transaction. A refusal returns the original input object. */
 export function applyRowEditV2(
   document: ScriptDocumentV2, expectedRevision: number, command: RowEditCommandV2,
   projectHoldMs = LEGACY_VISUAL_HOLD_MS,
   trustedRowAudioSource?: RowAudioSourceV2,
+  eligibleMusicSources: readonly RowAudioSourceV2[] = [],
+  verifiedRowAudioSourceFrames?: number,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -1538,7 +1673,7 @@ export function applyRowEditV2(
     }
     if (groupKind(command.kind) && !validGroupCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact Stash group command with distinct row IDs and an unambiguous location.");
     if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "create_row" || command.kind === "delete_rows") && !validAuthoredRowCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a complete authored row edit command with exact row IDs and destinations.");
-    if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, audio-match, or wordless picture command.");
+    if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, music cue, audio-match, or wordless picture command.");
     if (command.kind === "rename_visual_placement" && !validRenameVisualPlacementCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide one visual placement and a text name, with no extra fields.");
     if (draftSectionKind(command.kind) && !validDraftSectionCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact script section command with a valid ID, nonblank title, and current row gap.");
     if ((command.kind === "rename_stash_section" || command.kind === "delete_stash_section") && !validStashSectionChangeCommand(command)) {
@@ -1564,26 +1699,32 @@ export function applyRowEditV2(
   } catch {
     return refused(document, "ROW_COMMAND_INVALID", "Provide a complete row edit command with plain JSON values.");
   }
+  if (command.kind === "edit_saved_row_audio") return editSavedRowAudioV2(document, expectedRevision, command, verifiedRowAudioSourceFrames);
   if (command.kind === "place_row_audio") {
     const ambience = command.role === "ambience";
+    const dialogue = command.role === "dialogue";
     const keys = ["kind", "role", "cueId", "expectedRevision", "point", "sourceInFrame",
       ...(ambience ? ["endPoint", ...(command.exactEnd === undefined ? [] : ["exactEnd"])] : ["sourceOutFrame"])];
+    if (dialogue) {
+      keys.push("endPoint");
+      if (Object.hasOwn(command, "acknowledgeNarrationOverlap")) keys.push("acknowledgeNarrationOverlap");
+    }
     if (!trustedRowAudioSource || !isJsonValue(command) || !isJsonValue(trustedRowAudioSource) ||
-        !exactKeys(command, keys) || (!ambience && command.role !== "effects") ||
+        !exactKeys(command, keys) || !["effects", "ambience", "dialogue"].includes(command.role) ||
         !plainObject(command.point) || command.point.kind !== "word" ||
         !plainObject(command.point.anchor) || command.point.anchor.affinity !== "before" ||
         !Number.isSafeInteger(command.sourceInFrame) || command.sourceInFrame < 0 ||
         (ambience ? command.exactEnd !== undefined && command.exactEnd !== true :
           !Number.isSafeInteger(command.sourceOutFrame) || command.sourceOutFrame <= command.sourceInFrame)) {
-      return refused(document, "ROW_COMMAND_INVALID", ambience ? "Choose a verified Ambience source and exact spoken-word range through the authorized host." : "Choose a verified Effects source window and an exact spoken-word start through the authorized host.");
+      return refused(document, "ROW_COMMAND_INVALID", ambience ? "Choose a verified Ambience source and exact spoken-word range through the authorized host." : dialogue ? "Choose a verified audio source window and exact spoken-word start through the authorized host." : "Choose a verified Effects source window and an exact spoken-word start through the authorized host.");
     }
     if (command.expectedRevision !== expectedRevision || expectedRevision !== (document.rowEditRevision ?? 0)) {
-      return refused(document, "ROW_REVISION_STALE", ambience ? "The row document changed before Ambience was placed." : "The row document changed before the sound effect was placed.");
+      return refused(document, "ROW_REVISION_STALE", ambience ? "The row document changed before Ambience was placed." : dialogue ? "The row document changed before the audio was placed." : "The row document changed before the sound effect was placed.");
     }
     const blocks = document.activeDraft.blocks;
     const row = blocks.find((row) => row.id === command.point.anchor.blockId);
     if (row?.version !== command.point.anchor.anchorVersion || !isMusicCuePointCurrentV2(command.point, row)) {
-      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", ambience ? "Choose a current spoken word for the Ambience start." : "Choose a current spoken word for the sound effect.");
+      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", ambience ? "Choose a current spoken word for the Ambience start." : dialogue ? "Choose a current spoken word for the audio start." : "Choose a current spoken word for the sound effect.");
     }
     if (ambience) {
       const end = command.endPoint;
@@ -1599,6 +1740,25 @@ export function applyRowEditV2(
             row.tokens.findIndex((token) => token.id === command.point.anchor.tokenId) >
             row.tokens.findIndex((token) => token.id === end.anchor.tokenId))) {
         return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose ordered current spoken words within one section for Ambience.");
+      }
+    }
+    if (dialogue) {
+      const end = command.endPoint;
+      if (!plainObject(end) || end.kind !== "word" || !plainObject(end.anchor) || end.anchor.affinity !== "after" ||
+          Object.hasOwn(command, "acknowledgeNarrationOverlap") && typeof command.acknowledgeNarrationOverlap !== "boolean") {
+        return refused(document, "ROW_COMMAND_INVALID", "Choose the audible end of the last spoken word for Speech.");
+      }
+      const last = blocks.find((block) => block.id === end.anchor.blockId);
+      const from = blocks.indexOf(row);
+      const through = last ? blocks.indexOf(last) : -1;
+      if (last?.version !== end.anchor.anchorVersion || !isMusicCuePointCurrentV2(end, last) ||
+          through < from || blocks.slice(from, through + 1).some((block) => block.type === "section") ||
+          row?.type === "narration" && row === last &&
+            row.tokens.findIndex((token) => token.id === command.point.anchor.tokenId) > row.tokens.findIndex((token) => token.id === end.anchor.tokenId)) {
+        return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose ordered current spoken words within one Draft section.");
+      }
+      if (command.acknowledgeNarrationOverlap !== true) {
+        return { ok: false, document, diagnostics: [{ ...diagnostic("SPEECH_NARRATION_OVERLAP", "Speech will play over the existing narration. Confirm the overlap to place it without changing narration."), severity: "warning" }] };
       }
     }
   }
@@ -1674,11 +1834,11 @@ export function applyRowEditV2(
     const rowId = command.point.anchor.blockId;
     (working.rowAudioSpans ??= []).push({
       id: command.cueId, role: command.role, startRowId: rowId,
-      endRowId: command.role === "ambience" ? command.endPoint.anchor.blockId : rowId,
+      endRowId: command.role !== "effects" ? command.endPoint.anchor.blockId : rowId,
       source: structuredClone(trustedRowAudioSource!),
-      settings: command.role === "ambience" ? { gainDb: -18, ...(command.exactEnd ? { exactEnd: true } : {}) } : { gainDb: -12 },
+      settings: command.role === "ambience" ? { gainDb: -18, ...(command.exactEnd ? { exactEnd: true } : {}) } : command.role === "dialogue" ? { gainDb: -6, narrationOverlapAcknowledged: true } : { gainDb: -12 },
       timing: { sourceInFrame: command.sourceInFrame, timelineIn: structuredClone(command.point),
-        ...(command.role === "ambience" ? { timelineOut: structuredClone(command.endPoint) } : { sourceOutFrame: command.sourceOutFrame }) },
+        ...(command.role === "ambience" ? { timelineOut: structuredClone(command.endPoint) } : { sourceOutFrame: command.sourceOutFrame, ...(command.role === "dialogue" ? { timelineOut: structuredClone(command.endPoint) } : {}) }) },
     });
   } else if (command.kind === "add_row_transition" || command.kind === "remove_row_transition") {
     const transitions = working.rowTransitions ?? [];
@@ -2124,6 +2284,29 @@ export function applyRowEditV2(
       else delete attached.clip.payload.displayName;
     }
     markStashOriginEditedV2(row);
+  } else if (command.kind === "create_row_audio_span") {
+    const row = blocks.find((block) => block.id === command.rowId);
+    if (!row || row.type === "section" || row.version !== command.expectedRowVersion ||
+        row.type === "narration" && (row.state !== "active" || row.plainDirection === true || spokenTokensV2(row).length === 0)) {
+      return refused(document, "MUSIC_CUE_ROW_INVALID", "Choose the start of a current timed Draft row.");
+    }
+    const source = eligibleMusicSources.find((candidate) => sameAuthoringJsonV2(candidate, command.source));
+    if (!source) return refused(document, "MUSIC_CUE_SOURCE_UNAVAILABLE", "Choose an eligible music source from this project.");
+    if (documentUuids(document).has(command.cueId.toLowerCase()) ||
+        [source.mediaReferenceId, source.artifactId].some((id) => id.toLowerCase() === command.cueId.toLowerCase())) {
+      return refused(document, "MUSIC_CUE_ID_OCCUPIED", "Use a new music cue ID.");
+    }
+    if (audioSpanTouchesRows(document, new Set([row.id]), true)) {
+      return refused(document, "MUSIC_CUE_ROW_OCCUPIED", "Review the existing music cue on this row before adding another.");
+    }
+    // Initial intent uses the existing bounded row-span planner: from the
+    // row's start to its end, source starts at zero and short audio is not
+    // looped. No guessed source length, frame clock or change to still holds.
+    // #587's explicit three-pin timing can be set later by its existing editor.
+    (working.rowAudioSpans ??= []).push({
+      id: command.cueId, startRowId: row.id, endRowId: row.id,
+      source: structuredClone(source), settings: { gainDb: -12 },
+    });
   } else if (command.kind === "delete_row_audio_span") {
     const spanIndex = working.rowAudioSpans?.findIndex((span) => span.id === command.cueId) ?? -1;
     if (spanIndex < 0) return refused(document, "MUSIC_CUE_NOT_FOUND", "Choose an existing music cue to remove.");
@@ -2277,8 +2460,11 @@ export function applyRowEditV2(
       if (first!.frameBinding) row.frameBinding = first!.frameBinding; else delete row.frameBinding;
       row.additionalVisuals = rest as NonNullable<VisualOnlyBlockV2["additionalVisuals"]>;
     } else if (command.kind === "set_visual_only_hold") {
-      const milliseconds = command.holdSeconds * 1000;
-      if (!Number.isFinite(milliseconds) || milliseconds <= 0 || !Number.isSafeInteger(milliseconds)) {
+      // Convert the canonical decimal, not its binary floating-point product.
+      // A numeric command must represent an exact, positive millisecond hold.
+      const matched = /^(\d+)(?:\.(\d{1,3}))?$/u.exec(String(command.holdSeconds));
+      const milliseconds = matched ? Number(matched[1] + (matched[2] ?? "").padEnd(3, "0")) : NaN;
+      if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds / 1000 !== command.holdSeconds) {
         return refused(document, "VISUAL_HOLD_INVALID", "Hold must be a positive number of seconds, precise to one millisecond (for example 4.0 or 2.5).");
       }
       const target = visuals.find((item) => item.payload.payloadId === command.payloadId);
@@ -2882,7 +3068,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
@@ -2931,7 +3117,8 @@ export function deserializeAuthoringDocumentV2(json: string): { ok: true; docume
 }
 
 /** Session-owned history is independent of consumer views; no collaborative undo is implied. */
-export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs = LEGACY_VISUAL_HOLD_MS) {
+export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs = LEGACY_VISUAL_HOLD_MS,
+  eligibleMusicSources: readonly RowAudioSourceV2[] = []) {
   let current = structuredClone(initial);
   let revision = current.rowEditRevision ?? 0;
   const history: ScriptDocumentV2[] = [];
@@ -2950,7 +3137,7 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
       if (kind === "stash") return structuredClone(current.stash ?? []);
       return structuredClone(kind === "outline" ? current.activeDraft.blocks.filter((block) => block.type === "section") : current.activeDraft.blocks);
     },
-    apply(command: RowEditCommandV2, expectedRevision = revision): RowEditResultV2 {
+    apply(command: RowEditCommandV2, expectedRevision = revision, trustedRowAudioSource?: RowAudioSourceV2): RowEditResultV2 {
       if (expectedRevision !== revision) return refused(structuredClone(current), "ROW_REVISION_STALE", "The session changed before this edit.");
       const split = lastSplit;
       if (split && split.revision === revision && revision !== Number.MAX_SAFE_INTEGER &&
@@ -2965,7 +3152,7 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
         current = { ...structuredClone(split.before), rowEditRevision: revision };
         return { ok: true, document: structuredClone(current), diagnostics: [] };
       }
-      const result = applyRowEditV2(current, current.rowEditRevision ?? 0, command, projectHoldMs);
+      const result = applyRowEditV2(current, current.rowEditRevision ?? 0, command, projectHoldMs, trustedRowAudioSource, eligibleMusicSources);
       if (result.ok) {
         lastSplit = command.kind === "split_row"
           ? { revision: revision + 1, before: current, rowIds: [command.rowId, command.newRowId] }

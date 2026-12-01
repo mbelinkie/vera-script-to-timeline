@@ -105,6 +105,13 @@ function setSelection(root, start, end, backward = false) {
   }
 }
 
+export { setSelection as setNarrationSelection };
+const liveSelections = new WeakMap();
+
+export function liveNarrationSelection(editor, text) {
+  return liveSelections.get(editor)?.(text) ?? null;
+}
+
 function setCaret(root, offset) {
   setSelection(root, offset, offset);
 }
@@ -191,7 +198,7 @@ function translateDirectionRanges(row, startOffset, endOffset, insertedText) {
   });
 }
 
-function normalizedTextEdit(row, startOffset, endOffset, insertedText) {
+export function normalizedTextEdit(row, startOffset, endOffset, insertedText) {
   let editStart = startOffset;
   let editEnd = endOffset;
   let replacement = insertedText;
@@ -615,9 +622,10 @@ function mountRangeBrackets(surface, editor, row, projectedRow, visualCommand) {
   };
 }
 
-/** Saved music pins are an overlay over the whole Draft, not narration text. */
+/** Saved audio pins overlay the Draft without modifying narration text. */
 export function mountMusicBrackets(root, model, command) {
-  const spans = (model.rowAudioSpans ?? []).filter(span => (span.role ?? "music") === "music");
+  const spans = model.rowAudioSpans ?? [];
+  const musicSpans = spans.filter(span => (span.role ?? "music") === "music");
   if (!spans.length) return () => undefined;
   const doc = root.ownerDocument;
   const overlay = element(doc, "div", "music-bracket-overlay");
@@ -667,7 +675,7 @@ export function mountMusicBrackets(root, model, command) {
       }
     }
   }
-  const candidates = handle => targets.filter(target => target.wordless ||
+  const candidates = handle => targets.filter(target => (handle.music && target.wordless) ||
     target.point.kind === "word" && target.point.anchor.affinity === (handle.endpoint === "timelineIn" ? "before" : "after") ||
     samePoint(target.point, handle.saved.point));
   function position(handle) {
@@ -682,9 +690,10 @@ export function mountMusicBrackets(root, model, command) {
     // Separate the music markers vertically from the visual range brackets.
     button.style.top = `${(box.y - frame.top + box.height - 1) / scale}px`;
     button.dataset.pending = String(Boolean(pending));
-    button.dataset.musicRow = target.point.kind === "word" ? target.point.anchor.blockId : target.point.blockId;
-    button.dataset.musicToken = target.point.kind === "word" ? target.point.anchor.tokenId : "";
-    button.dataset.musicAffinity = target.point.kind === "word" ? target.point.anchor.affinity : target.point.edge;
+    const prefix = handle.music ? "music" : "audio";
+    button.dataset[prefix + "Row"] = target.point.kind === "word" ? target.point.anchor.blockId : target.point.blockId;
+    button.dataset[prefix + "Token"] = target.point.kind === "word" ? target.point.anchor.tokenId : "";
+    button.dataset[prefix + "Affinity"] = target.point.kind === "word" ? target.point.anchor.affinity : target.point.edge;
     button.setAttribute("aria-label", `${handle.name} ${handle.endpoint === "timelineIn" ? "starts" : "ends"} at ${target.label}`);
     button.querySelector(".music-bracket-label").textContent = button.getAttribute("aria-label");
   }
@@ -723,8 +732,13 @@ export function mountMusicBrackets(root, model, command) {
     const next = handle.pending;
     reset(handle);
     if (!next || samePoint(next.point, handle.saved.point)) return;
-    void command({ kind: "move_music_cue_endpoint", cueId: handle.cueId, endpoint: handle.endpoint,
-      point: next.point, expectedRevision: model.rowEditRevision ?? 0 }, "Adjust music bracket");
+    if (handle.music) {
+      void command({ kind: "move_music_cue_endpoint", cueId: handle.cueId, endpoint: handle.endpoint,
+        point: next.point, expectedRevision: model.rowEditRevision ?? 0 }, "Adjust music bracket");
+    } else {
+      void command({ kind: "edit_saved_row_audio", cueId: handle.cueId, expectedRevision: model.rowEditRevision ?? 0,
+        edit: { kind: "move_endpoint", endpoint: handle.endpoint, point: next.point } }, "Adjust " + handle.name);
+    }
   }
   function nearest(handle, event) {
     let best = null, distance = Infinity;
@@ -739,11 +753,70 @@ export function mountMusicBrackets(root, model, command) {
     }
     return best;
   }
-  spans.forEach((span, index) => {
-    // The saved source contract contains IDs/hash only, not a display filename.
-    const name = spans.length === 1 ? "Music cue" : `Music cue ${index + 1}`;
-    const timing = span.timing ?? { timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
-      timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } };
+  const controls = element(doc, "div", "row-audio-controls");
+  for (const span of spans.filter(item => item.role && item.role !== "music")) {
+    const role = ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[span.role];
+    const panel = element(doc, "section", "row-audio-control");
+    panel.dataset.audioOccurrence = span.id;
+    const title = span.source.researchSelection?.title || role;
+    panel.append(element(doc, "strong", "", title === role ? role : role + ": " + title));
+    const submitEdit = (edit, label) => command({ kind: "edit_saved_row_audio", cueId: span.id,
+      expectedRevision: model.rowEditRevision ?? 0, edit }, label);
+    function editForm(label, fields, makeEdit) {
+      const form = element(doc, "form", "row-audio-form");
+      form.setAttribute("aria-label", label);
+      const inputs = fields.map(({ name, value, min, max, step }) => {
+        const field = element(doc, "label", "", name + " ");
+        const input = element(doc, "input", "");
+        input.type = "number"; input.required = true; input.defaultValue = String(value);
+        input.min = String(min); input.max = String(max); input.step = String(step);
+        field.append(input); form.append(field);
+        return input;
+      });
+      const save = element(doc, "button", "", "Save " + label);
+      save.type = "submit";
+      const cancel = element(doc, "button", "", "Cancel");
+      cancel.type = "reset";
+      form.append(save, cancel);
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (!form.reportValidity() || save.disabled) return;
+        save.disabled = true;
+        try { await submitEdit(makeEdit(inputs.map(input => input.valueAsNumber)), label); }
+        finally { save.disabled = false; }
+      });
+      panel.append(form);
+    }
+    editForm(role + " gain", [{ name: "Gain (dB)", value: span.settings.gainDb ?? (span.role === "ambience" ? -18 : span.role === "dialogue" ? -6 : -12), min: -60, max: 0, step: "any" }],
+      ([gainDb]) => ({ kind: "gain", gainDb }));
+    if ((span.role === "effects" || span.role === "dialogue") && Number.isSafeInteger(span.timing?.sourceInFrame) && Number.isSafeInteger(span.timing?.sourceOutFrame)) {
+      const start = span.timing.sourceInFrame, end = span.timing.sourceOutFrame;
+      editForm(role + " trim", [{ name: "Source in (frame)", value: start, min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 },
+        { name: "Source out (frame)", value: end, min: 1, max: Number.MAX_SAFE_INTEGER, step: 1 }],
+        ([sourceInFrame, sourceOutFrame]) => ({ kind: "trim", sourceInFrame, sourceOutFrame }));
+    }
+    if (span.role === "ambience" && Number.isSafeInteger(span.timing?.sourceInFrame)) {
+      editForm(role + " trim", [{ name: "Source in (frame)", value: span.timing.sourceInFrame, min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 }],
+        ([sourceInFrame]) => ({ kind: "trim", sourceInFrame }));
+    }
+    const remove = element(doc, "button", "", "Remove " + role);
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (remove.disabled) return;
+      remove.disabled = true;
+      try { await submitEdit({ kind: "delete" }, "Remove " + role); }
+      finally { remove.disabled = false; }
+    });
+    panel.append(remove);
+    controls.append(panel);
+  }
+  spans.forEach(span => {
+    // Keep the existing Music names and selectors independent of other roles.
+    const music = (span.role ?? "music") === "music";
+    const role = ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[span.role];
+    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : role + " cue";
+    const timing = span.timing ?? (music ? { timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
+      timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } } : {});
     for (const endpoint of ["timelineIn", "timelineOut"]) {
       const point = timing[endpoint];
       if (!point || point.kind === "frame") continue; // no authored word/row anchor to display
@@ -752,20 +825,27 @@ export function mountMusicBrackets(root, model, command) {
         review.append(element(doc, "p", "", `${name}: ${endpoint === "timelineIn" ? "start" : "end"} anchor needs review; the saved position is no longer current.`));
         continue;
       }
-      const button = element(doc, "button", `music-bracket music-bracket--${endpoint}`, endpoint === "timelineIn" ? "⌈♪" : "♪⌋");
+      const button = element(doc, "button", `music-bracket music-bracket--${endpoint}`, music ? (endpoint === "timelineIn" ? "⌈♪" : "♪⌋") : (endpoint === "timelineIn" ? "⌈" + role[0] : role[0] + "⌋"));
       button.type = "button";
-      button.dataset.musicCue = span.id;
-      button.dataset.musicEndpoint = endpoint;
+      if (music) {
+        button.dataset.musicCue = span.id;
+        button.dataset.musicEndpoint = endpoint;
+      } else {
+        button.dataset.audioCue = span.id;
+        button.dataset.audioEndpoint = endpoint;
+      }
       button.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Escape");
       button.append(element(doc, "span", "music-bracket-label"));
-      const handle = { button, saved, name, endpoint, cueId: span.id, pending: null, drag: null };
+      const handle = { button, saved, name, music, endpoint, cueId: span.id, pending: null, drag: null };
       handles.push(handle);
       overlay.append(button);
       button.addEventListener("pointerdown", event => {
         if (event.button !== 0) return;
         event.preventDefault(); event.stopPropagation();
         reset(handle);
-        button.focus();
+        // The pointer and word boxes use viewport coordinates. Focusing a
+        // handle must not scroll the document out from under the drag.
+        button.focus({ preventScroll: true });
         handle.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
         button.setPointerCapture(event.pointerId);
       });
@@ -802,6 +882,7 @@ export function mountMusicBrackets(root, model, command) {
     }
   });
   if (review.childElementCount) root.append(review);
+  if (controls.childElementCount) root.append(controls);
   root.append(overlay);
   const observer = new ResizeObserver(positions);
   observer.observe(root);
@@ -816,7 +897,8 @@ export function mountMusicBrackets(root, model, command) {
     observer.disconnect(); mutations.disconnect();
     doc.defaultView?.removeEventListener("resize", positions);
     doc.defaultView?.removeEventListener("blur", cancel);
-    overlay.remove(); review.remove();
+    overlay.remove();
+    controls.remove(); review.remove();
   };
 }
 
@@ -1009,12 +1091,20 @@ function mountReselectEditor(surface, editor, row, projectedRow, state, cancel, 
     // Use model word offsets, not character or pixel guesses.
     if (event.shiftKey && event.altKey && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
       event.preventDefault(); event.stopPropagation();
-      const base = bracket.startTokenIndex;
-      const currentEnd = pending?.startIndex === base ? pending.endIndexExclusive : base;
-      const nextEnd = Math.max(base, Math.min(words.length, currentEnd + (event.key === "ArrowRight" ? 1 : -1)));
-      const start = tokens.get(words[base].tokenId).startOffset;
-      const end = nextEnd > base ? tokens.get(words[nextEnd - 1].tokenId).endOffset : start;
-      setSelection(editor, start, end);
+      const anchor = bracket.startTokenIndex;
+      // The normalized proposal retains the focus on either side of the
+      // opening anchor, including after a projection remount.
+      const focus = pending?.startIndex === anchor ? pending.endIndexExclusive
+        : pending?.endIndexExclusive === anchor ? pending.startIndex : anchor;
+      const nextFocus = Math.max(0, Math.min(words.length, focus + (event.key === "ArrowRight" ? 1 : -1)));
+      const anchorOffset = tokens.get(words[anchor].tokenId).startOffset;
+      if (nextFocus < anchor) {
+        const start = tokens.get(words[nextFocus].tokenId).startOffset;
+        setSelection(editor, start, anchorOffset, true);
+      } else {
+        const end = nextFocus > anchor ? tokens.get(words[nextFocus - 1].tokenId).endOffset : anchorOffset;
+        setSelection(editor, anchorOffset, end);
+      }
       updateSelection();
       return true;
     }
@@ -1056,8 +1146,9 @@ function mountReselectEditor(surface, editor, row, projectedRow, state, cancel, 
     const start = tokens.get(words[bracket.startTokenIndex].tokenId).startOffset;
     if (pending) {
       const first = tokens.get(words[pending.startIndex].tokenId).startOffset;
-      const last = tokens.get(words[pending.endIndexExclusive - 1].tokenId).endOffset;
-      setSelection(editor, first, last);
+      const backward = pending.endIndexExclusive === bracket.startTokenIndex;
+      const last = backward ? start : tokens.get(words[pending.endIndexExclusive - 1].tokenId).endOffset;
+      setSelection(editor, first, last, backward);
     } else setSelection(editor, start, start);
     highlight();
   });
@@ -1082,7 +1173,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const row = narrationRow(scriptDocument, root);
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
-    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, stashWords } =
+    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, stashWords, watchLiveText } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1170,6 +1261,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   let localRow = { ...row, tokens: Array.isArray(row.tokens) ? row.tokens.map((token) => ({ ...token })) : [] };
   let composing = false;
   let compositionText = knownText;
+  let compositionRange = null;
+  let liveTextBasis = watchLiveText?.(row.id, knownText);
   let savedSelection = null;
   let selectionGuard = false;
   let editingBlocked = false;
@@ -1179,6 +1272,19 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   let typingBoundary = 0;
   let expectedCaret = null;
   let visualMenuOpen = false;
+
+  if (watchLiveText) liveSelections.set(editor, (text) => {
+    const selection = document.getSelection();
+    if (!selectionInside(editor, selection)) return null;
+    const anchor = textAtPoint(editor, selection.anchorNode, selection.anchorOffset);
+    const focus = textAtPoint(editor, selection.focusNode, selection.focusOffset);
+    if (anchor === null || focus === null) return null;
+    const start = Math.min(anchor, focus);
+    const end = Math.max(anchor, focus);
+    const mapped = liveTextBasis?.basis === knownText && liveTextBasis.map(start, end, false);
+    return mapped ? { ...mapped, backward: anchor > focus } :
+      knownText === text ? { start, end, backward: anchor > focus } : null;
+  });
 
   function currentSelection() {
     const selection = rangeSelection(editor);
@@ -1311,8 +1417,9 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     });
   }
 
-  function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", sourceText = editor.textContent ?? "") {
-    const oldText = sourceText;
+  function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", {
+    sourceText: oldText = editor.textContent ?? "", mayRebase = true, composition = false,
+  } = {}) {
     if (startOffset < 0 || endOffset < startOffset || endOffset > oldText.length) return;
     const priorRow = localRow;
     const delimiterOffset = directionDelimiterAt(priorRow, startOffset, endOffset, oldText);
@@ -1352,19 +1459,50 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     setCaret(editor, expectedCaret);
     savedSelection = null;
     updateActions();
+    const draft = localRow;
+    const liveText = watchLiveText && {
+      mayRebase, composition,
+      edit: localEdit,
+      basis: () => liveTextBasis?.basis === priorRow.text ? liveTextBasis : null,
+      accepted(row, caret) {
+        if (!mounted) return;
+        const accepted = row.type === "narration" ? row : { ...row, type: "narration", text: "", tokens: [] };
+        liveTextBasis?.close();
+        liveTextBasis = watchLiveText(row.id, accepted.text);
+        if (composing || localRow !== draft) return;
+        const redraw = knownText !== accepted.text;
+        localRow = accepted;
+        knownText = accepted.text;
+        if (redraw) renderEditor(editor, accepted);
+        if (document.activeElement === editor && (redraw || caret !== expectedCaret)) {
+          expectedCaret = caret;
+          setCaret(editor, caret);
+        }
+      },
+    };
     return dispatch({
       kind: "edit_narration_text", rowId: priorRow.id, startOffset, endOffset, insertedText, editId: newId(),
     }, nextText === "" ? "Cleared narration" : label, priorRow,
-    label === "Edit narration" ? { typingSession, typingBoundary } : {});
+    { ...(liveText && { liveText }), ...(label === "Edit narration" && { typingSession, typingBoundary }) });
   }
 
-  function fallbackInput() {
+  function fallbackInput(event) {
     if (composing || editingBlocked) return;
     const nextText = editor.textContent ?? "";
     if (nextText === knownText) return;
     const oldText = knownText;
+    const caret = targetRange({}, editor);
+    const inserted = event.data;
+    if (watchLiveText && event.inputType === "insertText" && caret && typeof inserted === "string" &&
+        caret.startOffset === caret.endOffset && caret.startOffset >= inserted.length) {
+      const at = caret.startOffset - inserted.length;
+      if (nextText === oldText.slice(0, at) + inserted + oldText.slice(at)) {
+        replaceText(at, at, inserted, "Edit narration", { sourceText: oldText });
+        return;
+      }
+    }
     const edit = changedRange(oldText, nextText);
-    replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", oldText);
+    replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", { sourceText: oldText, mayRebase: false });
   }
 
   function paragraphBreak(range) {
@@ -1655,6 +1793,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     typingBoundary += 1;
     composing = true;
     compositionText = knownText;
+    compositionRange = targetRange({}, editor);
     if (typeof compositionChange === "function") compositionChange(row.id, true);
   }
 
@@ -1667,9 +1806,18 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     }
     const nextText = editor.textContent ?? "";
     if (nextText !== compositionText) {
-      const edit = changedRange(compositionText, nextText);
+      // The composition starts on the browser's selection. Retain that
+      // exact range even when the same characters occur beside it.
+      const prefix = compositionRange && compositionText.slice(0, compositionRange.startOffset);
+      const suffix = compositionRange && compositionText.slice(compositionRange.endOffset);
+      const exact = compositionRange && nextText.length >= prefix.length + suffix.length &&
+        nextText.startsWith(prefix) && nextText.endsWith(suffix);
+      const edit = exact ? { ...compositionRange, insertedText: nextText.slice(prefix.length, nextText.length - suffix.length) } :
+        changedRange(compositionText, nextText);
       knownText = compositionText;
-      replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", compositionText);
+      replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", {
+        sourceText: compositionText, mayRebase: Boolean(exact), composition: true,
+      });
     }
     typingBoundary += 1;
     if (wasComposing && typeof compositionChange === "function") compositionChange(row.id, false);
@@ -1810,7 +1958,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
 
   function onSelectionChange() {
     if (reselect) { reselectEditor?.updateSelection(); actions.hidden = true; return; }
-    if (selectionGuard || !selectionInside(editor, document.getSelection())) return;
+    if (composing || selectionGuard || !selectionInside(editor, document.getSelection())) return;
     const selection = rangeSelection(editor);
     if (!selection) {
       const focusInEditor = document.activeElement === editor || editor.contains(document.activeElement);
@@ -1889,6 +2037,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
 
   return () => {
     mounted = false;
+    liveSelections.delete(editor);
+    liveTextBasis?.close();
     unmountBrackets();
     if (reselectEditor) {
       editor.removeEventListener("pointerup", reselectEditor.onPointerup);

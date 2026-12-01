@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { LiveStatus } from "./service.js";
-import { applyRootChange, readRoot, ROOT_KEY, type JsonObject } from "./tree.js";
+import { applyRootChange, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -68,10 +68,12 @@ export class CollaborationClient {
       }
       this.localSeq += 1;
       this.failure = undefined;
-      this.batch.push(update);
-      if (!this.batching) {
-        this.batching = true;
-        queueMicrotask(() => { this.batching = false; this.sendBatch(); });
+      if (this.transport) {
+        this.batch.push(update);
+        if (!this.batching) {
+          this.batching = true;
+          queueMicrotask(() => { this.batching = false; this.sendBatch(); });
+        }
       }
       this.notify();
     });
@@ -129,9 +131,8 @@ export class CollaborationClient {
     this.handshaken = false;
     this.awaitingRemoteStatus = false;
     this.failure = undefined;
-    if (this.awareness.getLocalState() !== null) {
-      this.send({ type: "awareness", update: awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) });
-    }
+    const presence = this.awareness.getLocalState();
+    if (presence !== null) this.awareness.setLocalState(presence);
     this.notify();
   }
 
@@ -140,8 +141,10 @@ export class CollaborationClient {
     if (!this.transport) return;
     this.transport = undefined;
     this.handshaken = false;
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID);
+    this.batch = [];
+    const others = [...this.awareness.meta.keys()].filter((id) => id !== this.doc.clientID);
     awarenessProtocol.removeAwarenessStates(this.awareness, others, REMOTE);
+    for (const id of others) this.awareness.meta.delete(id);
     this.roster = [];
     this.notify();
   }
@@ -201,12 +204,12 @@ export class CollaborationClient {
    * changes it in place; only the difference is applied, so text edits merge
    * character by character with what other people are typing.
    */
-  change(mutate: (root: JsonObject) => void): void {
+  change(mutate: (root: JsonObject) => void, draftEdit?: DraftTextEdit): void {
     if (!this.loaded) throw new Error("The shared document has not been loaded yet.");
     const before = this.read();
     const after = structuredClone(before);
     mutate(after);
-    this.doc.transact(() => { applyRootChange(this.doc, before, after); }, this.origin);
+    this.doc.transact(() => { applyRootChange(this.doc, before, after, draftEdit); }, this.origin);
   }
 
   /** Send again whatever the server refused (for example after a brief outage). */

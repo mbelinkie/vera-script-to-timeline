@@ -1135,6 +1135,24 @@ def test_longer_row_moves_later_rows_in_place_and_keeps_their_finishing(
     assert (grown.duration, graded.start, editor.start) == (10, 20, 22)
 
 
+def test_atomic_retime_clears_only_the_overlap_from_the_editor_clips_old_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    coupled = Item("moves-with-row-3", 22, 4, Media("b-roll"))
+    unrelated = Item("spans-rows-1-and-2", 8, 4, Media("b-roll"))
+    for clip in (coupled, unrelated):
+        clip.timeline = case.timeline
+    case.timeline.tracks["video", 2] = [unrelated, coupled]
+
+    report = case.run("safe")
+
+    assert report["status"] == "unchanged"
+    assert "An unassigned editor clip overlaps" in case.said[0]
+    assert "An editor clip attributed to another row overlaps" not in case.said[0]
+    assert (unrelated.start, coupled.start) == (8, 22)
+
+
 def test_all_safe_rows_waits_when_a_row_of_a_length_change_is_in_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
