@@ -64,6 +64,13 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
   const h = await accountFixture();
   const browsers: Browser[] = [];
   try {
+    // Project creation is revision zero, but the compiler contract requires a
+    // positive saved revision. Persist a real fixture revision before joining.
+    const seed = { ...h.document, title: "Synthetic comments compiler fixture" };
+    const receipt = await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+    });
+    expect(receipt.revision).toBe(1);
     for (let i = 0; i < 3; i++) browsers.push(await chromium.launch());
     const viewer = await actor(browsers[0]!, h, "viewer");
     const editor = await actor(browsers[1]!, h, "editor");
@@ -71,6 +78,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     expect(await outsider.page.locator("#open-comments").isVisible()).toBe(false);
     expect((await h.request(url(h.projectId), "outsider")).status).toBe(403);
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(before.revision).toBe(receipt.revision);
     const row = before.document.activeDraft.blocks[0]!;
     if (row.type !== "narration") throw new Error("Expected narration");
     const text = viewer.page.locator(".narration-text").first();
@@ -110,7 +118,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     Object.assign(dependencies.document, { projectId: before.document.projectId, documentId: before.document.id,
       liveHeadSequence: before.document.liveHeadSequence, contentHash: before.document.liveContentHash, revision: before.revision });
     const compiled = compileTimelineV2(before.document, dependencies);
-    expect(compiled.ok).toBe(true);
+    expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
     expect(compileTimelineV2(after.document, dependencies)).toEqual(compiled);
 
     const narration = editor.page.locator("[data-narration-editor]").first();
