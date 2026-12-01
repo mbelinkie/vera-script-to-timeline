@@ -815,6 +815,103 @@ it("observes acknowledged saved heads without forcing materialization while typi
 }, 120_000);
 
 
+it("#910 retains an unstorable warning when reconnect is refused", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    const seed = structuredClone(h.document);
+    const row = seed.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Expected the fixture's narration row");
+    const picture = row.primaryVisualSequence?.slots[0];
+    if (picture?.kind !== "content" || picture.payload.kind !== "visual") {
+      throw new Error("Expected the fixture's base picture");
+    }
+    row.text = "hello world";
+    row.tokens = [
+      { id: randomUUID(), value: "hello", startOffset: 0, endOffset: 5 },
+      { id: randomUUID(), value: "world", startOffset: 6, endOffset: 11 },
+    ];
+    const waiting = { slotId: randomUUID(), payload: { ...picture.payload, payloadId: randomUUID() }, version: 1 };
+    row.unattachedVisuals = [waiting];
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+    });
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const read = (page: Page) => page.evaluate(`import('/app.js').then(app => {
+      const live = app.currentLiveAuthoring().read();
+      const row = live.document.activeDraft.blocks[0];
+      return { state: live.state, connectionRefused: live.connectionRefused,
+        materialization: live.status?.materialization, text: row.text,
+        waiting: row.unattachedVisuals, savedHead: app.acknowledgedSavedHead().head };
+    })`);
+    // Use the real browser binding and its Y.Text merge, as in the shared
+    // collaboration regression. This avoids selection normalization hiding a
+    // complementary deletion; no status frame or materialization is mocked.
+    const changeText = async (page: Page, text: string) => {
+      expect(await page.evaluate(`import('/app.js').then(app => {
+        const binding = app.currentLiveAuthoring();
+        const basis = binding.read().document;
+        const next = structuredClone(basis);
+        next.activeDraft.blocks[0].text = ${JSON.stringify(text)};
+        return binding.change(basis, next, { label: "Fixture narration edit" });
+      })`)).toBe(true);
+    };
+    await editor.context().setOffline(true);
+    await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+    await expect.poll(() => read(editor)).toMatchObject({ state: "offline", text: "hello world" });
+    await changeText(editor, "hello ");
+    await expect.poll(() => read(editor)).toMatchObject({ text: "hello " });
+    await changeText(owner, "world");
+    await expect.poll(() => read(owner), { timeout: 15_000 }).toMatchObject({ state: "synced", materialization: "current", text: "world" });
+    const lastGood = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(lastGood.document.activeDraft.blocks[0]).toMatchObject({ text: "world", unattachedVisuals: [waiting] });
+
+    await editor.context().setOffline(false);
+    const status = editor.locator("#save-status");
+    const warning = "Live changes cannot be saved yet";
+    await expect.poll(() => read(editor), { timeout: 15_000 }).toMatchObject({
+      state: "synced", materialization: "unstorable", text: "", waiting: [waiting], savedHead: null,
+    });
+    await expect.poll(() => status.innerText()).toBe(warning);
+    expect(await editor.locator("#retry-save").isHidden()).toBe(true);
+
+    let refuse = true;
+    await editor.route("**/authoring/projects/*/collaboration-ticket", async (route) => {
+      if (refuse) await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
+      else await route.continue();
+    });
+    await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+    await expect.poll(() => read(editor), { timeout: 15_000 }).toMatchObject({
+      state: "sync failed", connectionRefused: true, materialization: "unstorable", text: "", waiting: [waiting], savedHead: null,
+    });
+    await expect.poll(() => status.innerText()).toBe(`sync failed · ${warning}`);
+    expect(await editor.locator("#retry-save").isVisible()).toBe(true);
+    expect(await editor.locator(".collaboration-panel__sync").innerText()).toBe("Sync failed");
+    expect(await editor.locator(".collaboration-panel__retry").isHidden()).toBe(true);
+    const held = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(held.revision).toBe(lastGood.revision);
+    expect(held.digest).toBe(lastGood.digest);
+
+    refuse = false;
+    await editor.locator("#retry-save").click();
+    await expect.poll(() => read(editor), { timeout: 15_000 }).toMatchObject({
+      state: "synced", connectionRefused: false, materialization: "unstorable", savedHead: null,
+    });
+    await expect.poll(() => status.innerText()).toBe(warning);
+    expect(await editor.locator("#retry-save").isHidden()).toBe(true);
+    await changeText(editor, "Recovered narration.");
+    await expect.poll(() => status.innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => read(owner)).toMatchObject({ materialization: "current", text: "Recovered narration.", waiting: [waiting] });
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0])
+      .toMatchObject({ text: "Recovered narration.", unattachedVisuals: [waiting] });
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 90_000);
+
 it("#870 uses full jitter, caps automatic reconnects, resets after open and retries immediately", async () => {
   const browser = await chromium.launch();
   try {
