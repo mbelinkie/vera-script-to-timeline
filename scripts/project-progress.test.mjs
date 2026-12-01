@@ -5,6 +5,7 @@ import {
   buildProgressModel,
   buildSharedRoadmap,
   fetchNativeDependencies,
+  fetchProjectItemsRest,
   loadProgressModel,
   parseProjectItems,
   requiredGraphqlReadBudget,
@@ -392,4 +393,57 @@ test("loads a complete Project with more than 500 cards through the CLI", async 
     projectConfig, codeStats: {},
     execFile: async () => ({ stdout: JSON.stringify({ totalCount: 506, items: items.slice(0, 500) }) }),
   }), /received 500 of 506 items/);
+});
+
+const restItem = (number, extra = {}) => ({
+  id: number, node_id: `PVTI_${number}`, content_type: "Issue",
+  content: {
+    number, title: `Issue ${number}`, body: "Body", html_url: `https://github.com/example/roadmap/issues/${number}`,
+    repository_url: "https://api.github.com/repos/example/roadmap", labels: ["type:implementation", "model:terra", "effort:high"],
+  },
+  fields: [
+    { id: 1, name: "Status", data_type: "single_select", value: { name: { raw: "Ready", html: "Ready" } } },
+    { id: 2, name: "Queue Order", data_type: "number", value: 15.5 },
+    { id: 3, name: "Program Milestone", data_type: "text", value: { raw: "M1", html: "M1" } },
+    { id: 4, name: "Priority", data_type: "single_select", value: null },
+  ],
+  ...extra,
+});
+
+test("reads Project items through REST with the same shape and result as the GraphQL CLI", async () => {
+  const calls = [];
+  const exec = async (command, args) => {
+    calls.push(args.join(" "));
+    assert.equal(command, "gh");
+    assert.equal(args[0], "api");
+    if (args[1].includes("/fields")) return { stdout: JSON.stringify([[{ id: 1, name: "Status" }, { id: 2, name: "Queue Order" }, { id: 3, name: "Program Milestone" }, { id: 9, name: "Title" }]]) };
+    assert.match(args[1], /fields=1,2,3(&|$)/);
+    return { stdout: JSON.stringify([[restItem(1), restItem(2)], [restItem(3), { id: 99, node_id: "PVTI_d", content_type: "DraftIssue", content: { id: 7, title: "Historical — X", body: "b" }, fields: [{ id: 1, name: "Status", data_type: "single_select", value: { name: { raw: "Done" } } }] }]]) };
+  };
+  const document = await fetchProjectItemsRest({ owner: "example", projectNumber: 2 }, "/fixture", exec);
+  assert.equal(calls.every((call) => !call.includes("graphql") && !call.includes("project item-list")), true);
+  assert.equal(document.totalCount, 4);
+  assert.deepEqual(document.items[0].labels, ["type:implementation", "model:terra", "effort:high"]);
+  assert.equal(document.items[0].status, "Ready");
+  assert.equal(document.items[0]["queue Order"], 15.5);
+  assert.equal(document.items[0].content.repository, "example/roadmap");
+  const parsed = parseProjectItems(document);
+  assert.equal(parsed.workItems.length, 4);
+  assert.equal(parsed.workItems[0].queueOrder, 15.5);
+  assert.equal(parsed.workItems[0].programMilestone, "M1");
+  assert.equal(parsed.workItems.find((item) => item.type === "historical").status, "Done");
+});
+
+test("loadProgressModel prefers REST and falls back to the CLI when REST fails", async () => {
+  const projectConfig = { owner: "example", projectNumber: 2, projectTitle: "Fixture" };
+  const good = async (command, args) => ({ stdout: JSON.stringify(args[1].includes("/fields") ? [[{ id: 1, name: "Status" }]] : [[restItem(1)]]) });
+  const viaRest = await loadProgressModel("/fixture", { projectConfig, codeStats: {}, restExec: good });
+  assert.equal(viaRest.workItems.length, 1);
+  const bad = async () => { throw new Error("REST unavailable"); };
+  const cli = async (command, args) => {
+    assert.deepEqual(args.slice(0, 3), ["project", "item-list", "2"]);
+    return { stdout: JSON.stringify({ totalCount: 1, items: [projectData.items[1]] }) };
+  };
+  const fellBack = await loadProgressModel("/fixture", { projectConfig, codeStats: {}, restExec: bad, execFile: cli });
+  assert.equal(fellBack.workItems.length, 1);
 });

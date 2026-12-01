@@ -10,6 +10,7 @@
 // Read-only: reads GitHub through the local `gh` CLI. DeepSeek is only ever
 // launched by the ChatGPT grooming chat, after it has prepared a brief.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -25,6 +26,10 @@ const PORT = Number(process.env.VERA_PREP_PORT ?? 51750);
 const REFRESH_MS = 3 * 60_000;
 const DEPENDENCY_TTL_MS = 10 * 60_000;
 const WATCH_MS = 5 * 60_000;
+// The conductor starts a fresh board process for every refresh, so the dependency read is also
+// cached on disk. A forced refresh may still reuse a read younger than the floor.
+const DEPENDENCY_FILE = path.join(ROOT, "out", "prep-board-dependencies.json");
+const DEPENDENCY_FORCE_FLOOR_MS = 2 * 60_000;
 const PIPELINE_DEPTH = 3; // keep about this many tickets prepped or in flight ahead of Codex
 const STATE_FILE = path.join(ROOT, "out", "prep-board-state.json");
 const OWNER = "mbelinkie";
@@ -311,12 +316,39 @@ async function announce(rows) {
   await writeFile(STATE_FILE, JSON.stringify(Object.fromEntries(rows.map((row) => [row.key, row.stage]))));
 }
 
-async function gh(args) {
-  const { stdout } = await run("gh", args, { cwd: ROOT, maxBuffer: 32 * 1024 * 1024 });
+async function gh(args, rest = false) {
+  const { stdout } = await run("gh", rest ? ["api", ...args] : args, { cwd: ROOT, maxBuffer: 32 * 1024 * 1024 });
   return JSON.parse(stdout);
 }
 
 let dependencyCache = null;
+const queueSignature = (models) => createHash("sha256")
+  .update(JSON.stringify(buildSharedRoadmap(models).queue.map((item) => item.key).sort())).digest("hex");
+
+async function dependenciesFor(models, { force }) {
+  const signature = queueSignature(models);
+  const maxAge = force ? DEPENDENCY_FORCE_FLOOR_MS : DEPENDENCY_TTL_MS;
+  const fresh = (entry) => entry?.signature === signature && Date.now() - entry.at <= maxAge
+    && !(entry.value?.errors?.length);
+  if (fresh(dependencyCache)) return dependencyCache.value;
+  try {
+    const entry = JSON.parse(await readFile(DEPENDENCY_FILE, "utf8"));
+    if (fresh(entry)) { dependencyCache = entry; return entry.value; }
+  } catch { /* no usable shared copy */ }
+  dependencyCache = { at: Date.now(), signature, value: await fetchNativeDependencies(ROOT, models) };
+  try {
+    await mkdir(path.dirname(DEPENDENCY_FILE), { recursive: true });
+    await writeFile(DEPENDENCY_FILE, JSON.stringify(dependencyCache));
+  } catch { /* the in-memory copy still works */ }
+  return dependencyCache.value;
+}
+
+// Open pull requests come from the REST API (separate allowance); `gh pr list` uses GraphQL.
+async function openPulls(repo) {
+  const pages = await gh([`repos/${OWNER}/${repo}/pulls?state=open&per_page=100`, "--paginate", "--slurp"], true);
+  return pages.flat().slice(0, 200).map((pull) => ({ number: pull.number, url: pull.html_url, headRefName: pull.head?.ref }));
+}
+
 async function loadBoard({ forceDependencies = false } = {}) {
   const config = JSON.parse(await readFile(path.join(ROOT, ".github", "vera-roadmap.json"), "utf8"));
   const templates = {
@@ -326,19 +358,17 @@ async function loadBoard({ forceDependencies = false } = {}) {
   const errors = [];
   const models = await Promise.all((config.progressProjects ?? [config]).map((projectConfig) =>
     loadProgressModel(ROOT, { projectConfig })));
-  if (forceDependencies || !dependencyCache || Date.now() - dependencyCache.at > DEPENDENCY_TTL_MS) {
-    dependencyCache = { at: Date.now(), value: await fetchNativeDependencies(ROOT, models) };
-  }
+  const dependencies = await dependenciesFor(models, { force: forceDependencies });
   const pulls = {};
   await Promise.all(Object.keys(REPOS).map(async (repo) => {
     try {
-      pulls[repo] = await gh(["pr", "list", "-R", `${OWNER}/${repo}`, "--state", "open", "--limit", "200", "--json", "number,url,headRefName"]);
+      pulls[repo] = await openPulls(repo);
     } catch (error) {
       pulls[repo] = [];
       errors.push(`${REPOS[repo].name} PRs: ${String(error?.stderr || error?.message || error).trim().slice(0, 200)}`);
     }
   }));
-  const board = buildBoard(models, dependencyCache.value, pulls, templates);
+  const board = buildBoard(models, dependencies, pulls, templates);
   if (board.dependencyErrors.length) errors.push(`${board.dependencyErrors.length} dependency checks failed; those issues show as not verified.`);
   return { ...board, errors, at: new Date().toISOString() };
 }

@@ -511,10 +511,68 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
   return { dependencies, verified, errors };
 }
 
+// Project items are read through the REST API (its own 5,000/hour allowance) instead of
+// `gh project item-list`, which costs hundreds of GraphQL points per project per read and
+// shares the single-user GraphQL allowance with Zodex, Codex and every other agent.
+// The result has the same shape `gh project item-list --format json` returns.
+const REST_ITEM_FIELDS = ["Status", "Priority", "Size", "Workstream", "Acceptance", "Queue Order", "Program Milestone", "Milestone Order"];
+
+function restFieldValue(field) {
+  const value = field?.value;
+  if (value === null || value === undefined) return null;
+  if (field.data_type === "single_select") return value.name?.raw ?? value.name ?? null;
+  if (typeof value === "object") return value.raw ?? value.title ?? value.name ?? null;
+  return value;
+}
+
+export function ghShapedItemsFromRest(restItems, owner) {
+  const items = restItems.map((item) => {
+    const content = item.content ?? {};
+    const issueLike = item.content_type === "Issue" || item.content_type === "PullRequest";
+    const flattened = {};
+    for (const field of item.fields ?? []) {
+      if (!REST_ITEM_FIELDS.includes(field.name)) continue;
+      // The CLI lower-cases the first letter of each field name ("queue Order").
+      flattened[field.name.charAt(0).toLowerCase() + field.name.slice(1)] = restFieldValue(field);
+    }
+    const repoMatch = /\/repos\/([^/]+\/[^/]+)$/.exec(content.repository_url ?? "");
+    return {
+      id: item.node_id ?? String(item.id),
+      title: content.title ?? null,
+      ...flattened,
+      labels: (content.labels ?? []).map((label) => (typeof label === "string" ? label : label?.name)).filter(Boolean),
+      content: issueLike
+        ? {
+          type: item.content_type, number: content.number, title: content.title, body: content.body ?? "",
+          url: content.html_url, repository: repoMatch ? repoMatch[1] : `${owner}`,
+        }
+        : { type: item.content_type, id: content.id, title: content.title, body: content.body ?? "" },
+    };
+  });
+  return { items, totalCount: items.length };
+}
+
+export async function fetchProjectItemsRest(projectConfig, repositoryRoot, execImpl = execFileAsync) {
+  const base = `users/${projectConfig.owner}/projectsV2/${projectConfig.projectNumber}`;
+  const gh = async (args) => JSON.parse((await execImpl("gh", ["api", ...args],
+    { cwd: repositoryRoot, maxBuffer: 64 * 1024 * 1024 })).stdout);
+  const fields = (await gh([`${base}/fields?per_page=100`, "--paginate", "--slurp"])).flat();
+  const ids = REST_ITEM_FIELDS.map((name) => fields.find((field) => field.name === name)?.id).filter(Boolean);
+  const pages = await gh([`${base}/items?per_page=100&fields=${ids.join(",")}`, "--paginate", "--slurp"]);
+  return ghShapedItemsFromRest(pages.flat(), projectConfig.owner);
+}
+
 export async function loadProgressModel(repositoryRoot, options = {}) {
   const projectConfig = options.projectConfig
     ?? JSON.parse(await readFile(path.join(repositoryRoot, ".github", "vera-roadmap.json"), "utf8"));
   let projectDocument = options.projectData;
+  if (!projectDocument && (!options.execFile || options.restExec) && process.env.VERA_PROJECT_ITEMS_TRANSPORT !== "graphql") {
+    try {
+      projectDocument = await fetchProjectItemsRest(projectConfig, repositoryRoot, options.restExec);
+    } catch {
+      projectDocument = undefined; // fall back to the GraphQL CLI read below
+    }
+  }
   if (!projectDocument) {
     try {
       const { stdout } = await (options.execFile ?? execFileAsync)("gh", [
