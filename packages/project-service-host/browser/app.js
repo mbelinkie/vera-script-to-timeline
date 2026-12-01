@@ -13,6 +13,7 @@ import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
+import { mountAuthoringComments } from "./comments-authoring.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -96,6 +97,7 @@ let occurrenceFootage;
 let researchStillPanel;
 let sortingTrial = null;
 let stashPanel;
+let comments;
 let stashScriptDrag = null;
 let researchStashDrag = null;
 let stashPickerLocation = null;
@@ -152,6 +154,7 @@ function openResearchStashPicker(kind, location, from) {
   if (kind === "still") {
     researchPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
+    comments?.close();
     void researchStillPanel.open({ from, placement: null });
   } else {
     researchStillPanel.close();
@@ -308,6 +311,7 @@ function observeLiveAuthoring(binding) {
     updateSortingControls();
     scheduleSortingRebase();
   }
+  comments?.sync();
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
@@ -351,6 +355,7 @@ function updateAccountAccess(access) {
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
+  comments?.sync();
 }
 element("account-discard").addEventListener("click", async () => {
   const button = element("account-discard");
@@ -619,6 +624,7 @@ async function showScript(projectId) {
     element("account-access-ended").hidden = true;
   }
   activeProjectId = projectId;
+  comments?.sync();
   await accountPanel.setProject(projectId);
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
   accountWriteSession = "";
@@ -768,6 +774,7 @@ function renderEditor() {
     rowsCleanup = undefined;
     renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet });
     selectedDropDrag?.afterRedraw();
+    comments?.paint();
     return;
   }
   const requestedFocus = structuralFocus;
@@ -877,6 +884,7 @@ function renderEditor() {
       requestRender: scheduleRender,
       chooseFootage: sortingTrial ? undefined : openFootageForWords,
       chooseStill: sortingTrial ? undefined : openStillForWords,
+      commentWords: accountPanel.accountMode() && !accountHold ? (...args) => comments?.words(...args) : undefined,
       stashWords(rowId, selection, displayedText) {
         const row = editorDocument()?.activeDraft.blocks.find((item) => item.id === rowId);
         if (row?.text !== displayedText) {
@@ -893,6 +901,7 @@ function renderEditor() {
   if (sortingTrial) decorateSortingRows(root, model);
   else narrationCleanup.push(mountMusicBrackets(root, model,
     (command, label) => queueCommand(command, label, { structural: true })));
+  comments?.paint();
   if (requestedCardFocus) {
     const row = [...root.querySelectorAll("[data-row-id]")]
       .find((item) => item.dataset.rowId === requestedCardFocus.rowId);
@@ -2214,6 +2223,7 @@ function openStillForWords({ rowId, text, selection, from }) {
   stashPickerLocation = null;
   occurrenceFootage?.close(false);
   stashPanel.close(false);
+  comments?.close();
   void researchStillPanel.open({ from, placement: (latest) => {
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
     if (row?.type !== "narration" || row.text !== text) {
@@ -4235,7 +4245,7 @@ stashPanel = mountStashPanel({
   },
   selectedDropTarget: (event) => selectedDropDrag?.target(event),
   getScriptDrag: () => stashScriptDrag, clearScriptDrag: () => { stashScriptDrag = null; },
-  onOpen: () => occurrenceFootage?.close(false),
+  onOpen: () => { comments?.close(); occurrenceFootage?.close(false); },
   pickResearch: openResearchStashPicker,
   startResearchDrag: (event, source, model) => {
     researchStashDrag = { source, model };
@@ -4274,11 +4284,12 @@ element("script-rows").addEventListener("click", event => {
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);
+  comments?.close();
   occurrenceFootage.show(card.closest("[data-row-id]").dataset.rowId, card.dataset.footagePlacement);
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => occurrenceFootage.close(false),
+  onOpen: () => { comments?.close(); occurrenceFootage.close(false); },
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
@@ -4322,6 +4333,56 @@ researchStillPanel = mountResearchStillPanel({
   onClose: () => { stashPickerLocation = null; },
 });
 selectedDropDrag = mountSelectedDropDragging(element("script-rows"));
+comments = mountAuthoringComments({
+  sidebar: element("comments-sidebar"), root: element("comments-panel"), toggle: element("open-comments"),
+  closeButton: element("close-comments"), feedback: element("comments-feedback"), rows: element("script-rows"),
+  request: async (path, options) => {
+    await connecting;
+    return accountFetch(path.replace(/^\/v1\/projects\//u, "/authoring/projects/"), {
+      ...options, headers: { ...options.headers, "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
+      signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(options.signal ? [options.signal] : [])]),
+    });
+  },
+  getContext: () => {
+    const member = accountPanel.accountMode() && !accountHold && !accountEnded &&
+      ["producer", "editor", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
+    return {
+      projectId: activeProjectId, actorId: accountAccess?.actorId,
+      canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
+      liveSequence: liveAuthoring?.read().status?.liveSequence,
+    };
+  },
+  getModel: editorDocument,
+  capture: async (basis, anchor) => {
+    const binding = liveAuthoring;
+    if (!binding || accountHold || accountEnded || !liveHeadReady() || composingRows.size ||
+        basis !== editorDocument() || basis?.projectId !== activeProjectId) return null;
+    // Sorting can move rows provisionally. Its order is not an anchor basis:
+    // only targets still identical to the synchronized document are eligible.
+    const row = basis.activeDraft.blocks.find(item => item.id === anchor.blockId);
+    const saved = scriptDocument.activeDraft.blocks.find(item => item.id === anchor.blockId);
+    if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
+    return binding.captureCommentAnchor(scriptDocument, anchor);
+  },
+  focusTarget(anchor) {
+    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+    if (sortingTrial && !sortingTrial.preview && !sortingTrial.pending && !sortingTrial.busy) {
+      // D103: navigate without touching the trial's commands, undo, or order.
+      sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId);
+      renderEditor();
+    }
+    const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
+    const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
+      .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
+    (card || row)?.scrollIntoView({ block: "start", inline: "nearest" });
+  },
+  onOpen() {
+    if (!element("footage-panel").hidden) researchPanel?.close();
+    if (!element("research-still-panel").hidden) researchStillPanel?.close();
+    if (!element("stash-panel").hidden) stashPanel?.close(false);
+    if (!element("occurrence-footage").hidden) occurrenceFootage?.close(false);
+  },
+});
 const initialProject = new URLSearchParams(location.search).get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;

@@ -117,6 +117,7 @@ export function mountCommentsPanel({ root, ...initial }) {
   }
 
   function composer(parent, key, intent, isReply) {
+    if (props.renderComposer) { props.renderComposer(parent, intent); return; }
     const form = node("form", undefined, "comments-panel__composer");
     const label = node("label", isReply ? "Reply" : "New comment");
     const input = node("textarea");
@@ -210,6 +211,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     slot.dataset.commentsActionSlot = "";
     root.append(slot);
     actionSlot = slot;
+    props.renderActions?.(slot, thread.id);
   }
 
   function render() {
@@ -232,8 +234,8 @@ export function mountCommentsPanel({ root, ...initial }) {
     if (creating) {
       root.append(button("Back to all comments", closeThread));
       const label = currentLabel(creating);
-      if (label && canCompose()) {
-        root.append(node("h3", targetTitle(creating, label)));
+      if ((label || props.renderComposer) && canCompose()) {
+        root.append(node("h3", label ? targetTitle(creating, label) : "Original target unavailable"));
         composer(root, createKey(creating), { kind: "create", anchor: structuredClone(creating) }, false);
         const slot = node("div");
         slot.dataset.commentsActionSlot = "";
@@ -279,6 +281,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     },
     openThread,
     closeThread,
+    reset() { selected = creating = null; drafts.clear(); groups.orphaned = groups.resolved = false; render(); },
     beginCreate(anchor) {
       if (!canCompose() || anchor.kind === "between_blocks" || !currentLabel(anchor)) return false;
       creating = structuredClone(anchor);

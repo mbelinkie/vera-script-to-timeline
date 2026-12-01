@@ -194,11 +194,16 @@ export function mountCommentComposer({ root, ...options }) {
         choice.prepend(check); root.append(choice);
       }
     }
-    if (draft?.kind === "reattach" && canSubmit) {
-      root.append(button("Choose selected target", () => composer.chooseReattachment()));
-      if (draft.selected) root.append(node("p", "Selected target: " + (draft.selected.quotedText ?? draft.selected.anchor.kind)));
+    function selectionButton(label, apply) {
+      const el = button(label, () => options.captureSelection ? options.captureSelection(apply) : apply());
+      el.addEventListener("mousedown", event => event.preventDefault());
+      return el;
     }
-    if (draft?.kind === "create" && canSubmit && status !== "editing") root.append(button("Use current selection", () => composer.recapture()));
+    if (draft?.kind === "reattach" && canSubmit) {
+      root.append(selectionButton("Choose selected target", composer.chooseReattachment));
+      if (draft.selected) root.append(node("p", "Selected target: " + (draft.selected.liveText?.quote ?? draft.selected.anchor.kind)));
+    }
+    if (draft?.kind === "create" && canSubmit && status !== "editing") root.append(selectionButton("Use current selection", composer.recapture));
     if (canSubmit) {
       const submit = button(status === "confirm" ? "Confirm submission" : draft.kind === "reattach" ? "Attach discussion here" :
         ({ create: "Post", reply: "Post reply", resolve: "Resolve", reopen: "Reopen" })[draft.kind], () => composer.submit());

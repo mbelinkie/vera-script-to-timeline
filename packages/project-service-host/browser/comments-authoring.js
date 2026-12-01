@@ -1,0 +1,345 @@
+import { createCommentsClient } from "./comments-client.js";
+import { mountCommentComposer } from "./comments-composer.js";
+import { cardCommentCount, mountCommentsPanel, scriptCommentLabel } from "./comments-panel.js";
+import { commentDOMRange, commentSelectionIn } from "./narration-editor.js";
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const keyOf = intent => intent.kind === "create" ? JSON.stringify(["create", intent.anchor]) :
+  JSON.stringify([intent.kind, intent.threadId]);
+
+// Discussion UI has its own revision and lifetime. Nothing here writes the
+// authoring document or changes the operation log of a provisional Sorting trial.
+export function mountAuthoringComments({ sidebar, root, toggle, closeButton, feedback, rows, request,
+  getContext, getModel, capture, focusTarget, onOpen }) {
+  const doc = root.ownerDocument;
+  const client = createCommentsClient(request);
+  const drafts = new Map();
+  let projectKey = null, context = {}, view = null, directory = [], failure = false;
+  let requestEpoch = 0, inFlight, captureEpoch = 0, currentCapture = null, selected = null;
+  let pendingOpen = null, activeActions = new Map(), painted = [], viewerButton = null;
+  let pendingRefresh = false;
+  const button = (label, handler) => {
+    const el = doc.createElement("button");
+    el.type = "button"; el.textContent = label; el.addEventListener("click", handler);
+    return el;
+  };
+  const rowElement = id => [...rows.querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === id);
+  const cardElement = (row, id) => [...(row?.querySelectorAll(".visual-card") ?? [])]
+    .find(el => (el.dataset.slotId || el.dataset.payloadId) === id);
+  const modelRow = (model, id) => model?.activeDraft?.blocks.find(row => row.id === id);
+  const narration = row => row?.querySelector(".narration-text");
+  function labelForAnchor(anchor) {
+    const model = getModel();
+    if (anchor.kind === "card") {
+      const card = cardElement(rowElement(anchor.blockId), anchor.cardId);
+      return scriptCommentLabel(model, anchor, () => card?.querySelector(".visual-card__label")?.textContent ||
+        card?.getAttribute("aria-label") || "Visual");
+    }
+    return scriptCommentLabel(model, anchor);
+  }
+  const composerContext = () => ({ projectId: context.projectId ?? null, canComment: !!context.canComment,
+    canEdit: !!context.canEdit, liveSequence: context.liveSequence, view: failure ? null : view });
+  const authorized = () => context.canComment && view && !failure;
+  function open() {
+    if (!context.canComment) return;
+    onOpen?.(); sidebar.hidden = false; toggle.setAttribute("aria-expanded", "true");
+    void refresh();
+  }
+  function close(focus = false) {
+    sidebar.hidden = true; toggle.setAttribute("aria-expanded", "false");
+    if (focus) toggle.focus();
+  }
+  toggle.onclick = () => sidebar.hidden ? open() : close(true);
+  closeButton.onclick = () => close(true);
+  sidebar.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(true); }
+  });
+  const panel = mountCommentsPanel({ root, view, labelForAnchor, canComment: false, canEdit: false,
+    focusTarget(anchor, id) { focusTarget(anchor, id); paint(); },
+    renderComposer(parent, intent) {
+      const draft = getDraft(intent);
+      if (!draft.controller.snapshot().draft && draft.controller.snapshot().status === "idle" && intent.kind === "reply") {
+        draft.controller.begin(intent);
+      }
+      parent.append(draft.root);
+    },
+    renderActions(parent, threadId) {
+      const action = activeActions.get(threadId);
+      if (action) parent.append(action.root);
+    },
+    onAction(intent) {
+      if (!context.canEdit || !authorized()) return;
+      const draft = getDraft(intent);
+      const previous = activeActions.get(intent.threadId);
+      if (previous && previous !== draft && previous.controller.snapshot().draft) return;
+      activeActions.set(intent.threadId, draft);
+      if (!draft.controller.snapshot().draft) draft.controller.begin(intent);
+      if (intent.kind !== "reattach") void draft.controller.submit();
+      publish();
+    },
+  });
+
+  function getDraft(intent) {
+    const key = keyOf(intent);
+    if (drafts.has(key)) return drafts.get(key);
+    const container = doc.createElement("div");
+    container.className = "comments-panel__composer";
+    const entry = { intent, root: container, basis: null };
+    entry.controller = mountCommentComposer({
+      root: container, client, directory: () => directory, selection: () => currentCapture,
+      captureSelection: apply => void captureCurrent(apply),
+      onChange(state) {
+        // Controller reads after a confirmed receipt and after a 409 are just
+        // as authoritative as a sidebar read. Don't echo older revisions.
+        if (context.canComment && state.view && state.view.projectId === context.projectId &&
+            state.view.commentRevision >= (view?.commentRevision ?? -1) &&
+            state.view.documentRevision >= (view?.documentRevision ?? -1) && !same(view, state.view)) {
+          view = state.view; schedulePublish();
+        }
+      },
+      onAccepted(accepted) {
+        if (accepted.kind === "create") pendingOpen = accepted.threadId;
+        if (activeActions.get(accepted.threadId) === entry) activeActions.delete(accepted.threadId);
+        schedulePublish();
+      },
+    });
+    drafts.set(key, entry);
+    entry.basis = composerContext();
+    entry.controller.setContext(entry.basis);
+    return entry;
+  }
+  function schedulePublish() {
+    if (pendingRefresh) return;
+    pendingRefresh = true;
+    queueMicrotask(() => { pendingRefresh = false; publish(); });
+  }
+  function publish() {
+    const next = composerContext();
+    for (const entry of drafts.values()) {
+      if (!same(entry.basis, next) || entry.directory !== directory) {
+        entry.basis = next; entry.directory = directory; entry.controller.setContext(next);
+      }
+    }
+    const active = doc.activeElement;
+    const caret = active?.matches("textarea") ? [active.selectionStart, active.selectionEnd] : null;
+    panel.update({ view, error: failure, canComment: !!context.canComment, canEdit: !!context.canEdit });
+    if (pendingOpen && view?.threads.some(thread => thread.id === pendingOpen)) {
+      const id = pendingOpen; pendingOpen = null; panel.openThread(id);
+    }
+    if (caret && active.isConnected && doc.activeElement !== active) {
+      active.focus({ preventScroll: true }); active.setSelectionRange(...caret);
+    }
+    paint();
+  }
+  function refresh() {
+    if (inFlight) return inFlight.task;
+    if (!context.canComment || !context.projectId) return Promise.resolve();
+    const projectId = context.projectId, epoch = requestEpoch;
+    const abort = new AbortController();
+    const flight = { abort, task: null };
+    inFlight = flight;
+    flight.task = (async () => {
+    try {
+      const fresh = await client.read(projectId, abort.signal);
+      if (epoch !== requestEpoch || !context.canComment) return;
+      if (fresh.projectId !== projectId || fresh.commentRevision < (view?.commentRevision ?? -1) ||
+          fresh.documentRevision < (view?.documentRevision ?? -1)) return;
+      if (failure || !same(view, fresh)) { view = fresh; failure = false; publish(); }
+      // Labels are not presently available from the trusted identity store.
+      // Use the authorized member code, never a guessed person or role.
+      if (!sidebar.hidden) {
+        try {
+        const targets = [];
+        let afterActorId;
+        do {
+          const result = await client.mentionTargets(projectId, { limit: 100, afterActorId }, abort.signal);
+          targets.push(...result.targets.map(item => ({ actorId: item.actorId, label: item.label || item.actorId })));
+          afterActorId = result.nextAfterActorId ?? undefined;
+        } while (afterActorId && !abort.signal.aborted);
+        if (epoch === requestEpoch && !same(directory, targets)) { directory = targets; publish(); }
+        } catch { if (epoch === requestEpoch && directory.length) { directory = []; publish(); } }
+      }
+    } catch {
+      if (epoch === requestEpoch && !abort.signal.aborted) {
+        failure = true; directory = []; publish();
+      }
+    } finally { if (inFlight === flight) inFlight = null; }
+    })();
+    return flight.task;
+  }
+  function sync() {
+    const next = getContext();
+    const key = next.projectId ? JSON.stringify([next.projectId, next.actorId]) : null;
+    const switched = key !== projectKey;
+    const accessChanged = switched || next.canComment !== context.canComment || next.canEdit !== context.canEdit;
+    const changed = !same(context, next);
+    if (accessChanged) {
+      requestEpoch++; inFlight?.abort.abort(); inFlight = null;
+      captureEpoch++; currentCapture = selected = null; directory = [];
+    }
+    if (switched) {
+      for (const entry of drafts.values()) entry.controller.setContext({ projectId: null, canComment: false, canEdit: false, view: null });
+      drafts.clear(); activeActions.clear(); pendingOpen = null; panel.reset(); view = null; failure = false; close();
+      projectKey = key;
+    }
+    context = next;
+    toggle.hidden = !context.canComment;
+    if (!context.canComment) { view = null; close(); }
+    if (changed) { publish(); void refresh(); }
+  }
+
+  function selectionAtDOM() {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return null;
+    const node = selection.anchorNode;
+    const el = (node?.nodeType === 1 ? node : node?.parentElement)?.closest(".narration-text");
+    const row = el?.closest("[data-row-id]");
+    if (!row || !rows.contains(row)) return null;
+    const model = getModel();
+    const anchor = commentSelectionIn(el, modelRow(model, row.dataset.rowId));
+    return anchor ? { anchor, model } : null;
+  }
+  function updateSelection() {
+    const next = selectionAtDOM();
+    if (!next && viewerButton?.isConnected && doc.activeElement === viewerButton && selected?.model === getModel()) return;
+    const changed = !same(next?.anchor, selected?.anchor) || next?.model !== selected?.model;
+    if (changed) captureEpoch++;
+    if (!changed && viewerButton?.isConnected && authorized()) return;
+    selected = next;
+    viewerButton?.remove(); viewerButton = null;
+    if (!authorized() || !next || context.canEdit && rowElement(next.anchor.blockId)?.querySelector("[data-narration-editor]")) return;
+    const el = rowElement(next.anchor.blockId)?.querySelector(".narration-cell");
+    if (!el) return;
+    const action = button("Add comment", () => void start(next.anchor, next.model));
+    action.className = "comment-selection";
+    action.dataset.commentSelection = "";
+    action.addEventListener("mousedown", event => event.preventDefault());
+    el.append(action); viewerButton = action;
+  }
+  doc.addEventListener("selectionchange", updateSelection);
+  doc.addEventListener("keydown", event => {
+    if (event.key === "Tab" && !event.shiftKey && viewerButton && selected &&
+        (doc.activeElement === doc.body || doc.activeElement?.closest(".narration-text"))) {
+      event.preventDefault(); viewerButton.focus();
+    }
+  });
+  async function takeCapture(anchor, basis) {
+    const epoch = ++captureEpoch;
+    const result = await Promise.resolve().then(() => capture(basis, anchor)).catch(() => null);
+    if (result && result.documentRevision !== view?.documentRevision) await refresh();
+    if (epoch !== captureEpoch || !authorized() || !result || result.documentRevision !== view.documentRevision) {
+      if (context.canComment) open();
+      feedback.textContent = "Select the target again after the script is synced.";
+      return null;
+    }
+    return result;
+  }
+  async function captureCurrent(apply) {
+    const selection = selectionAtDOM();
+    if (!selection) { feedback.textContent = "Select new words in the script first."; return; }
+    const result = await takeCapture(selection.anchor, selection.model);
+    if (!result) return;
+    currentCapture = result;
+    apply();
+    currentCapture = null;
+    feedback.textContent = "";
+  }
+  async function start(anchor, basis) {
+    if (!authorized()) return;
+    const result = await takeCapture(anchor, basis);
+    if (!result) return;
+    open();
+    feedback.textContent = "";
+    const intent = { kind: "create", anchor };
+    const draft = getDraft(intent);
+    if (!draft.controller.snapshot().draft) {
+      currentCapture = result;
+      if (!draft.controller.begin(intent)) { currentCapture = null; feedback.textContent = "Comments changed. Select the target again."; return; }
+      currentCapture = null;
+    } else if (draft.controller.snapshot().status !== "retry") {
+      currentCapture = result; draft.controller.recapture(); currentCapture = null;
+    }
+    panel.beginCreate(anchor);
+  }
+  function words(rowId, text, selection) {
+    const model = getModel();
+    const row = modelRow(model, rowId);
+    if (row?.type !== "narration" || row.text !== text) return;
+    const tokens = row.tokens.filter(token => token.endOffset > selection.start && token.startOffset < selection.end);
+    if (tokens.length && tokens[0].id && tokens.at(-1).id) void start({
+      kind: "text", blockId: rowId, startTokenId: tokens[0].id, endTokenId: tokens.at(-1).id,
+    }, model);
+  }
+
+  function openThread(id) { open(); panel.openThread(id); }
+  function marker(parent, label, handler) {
+    const el = button(label, handler); el.className = "comment-marker"; el.dataset.commentMarker = "";
+    parent.append(el);
+    return el;
+  }
+  function paint() {
+    viewerButton = null;
+    rows.querySelectorAll("[data-comment-marker], [data-comment-context], .comment-selection").forEach(el => el.remove());
+    painted = [];
+    globalThis.CSS?.highlights?.delete("vera-comments");
+    if (!authorized()) return;
+    const model = getModel();
+    for (const row of rows.querySelectorAll("[data-row-id]")) {
+      const blockId = row.dataset.rowId;
+      const block = modelRow(model, blockId);
+      if (!block) continue;
+      const menu = row.querySelector("[data-row-action-menu]");
+      const blockButton = button("Comment on row", () => { if (menu) menu.hidden = true; void start({ kind: "block", blockId }, model); });
+      blockButton.dataset.commentContext = "";
+      if (menu) { blockButton.setAttribute("role", "menuitem"); menu.append(blockButton); }
+      else { blockButton.className = "comment-context"; row.querySelector(".narration-cell")?.append(blockButton); }
+      for (const card of row.querySelectorAll(".visual-card")) {
+        const cardId = card.dataset.slotId || card.dataset.payloadId;
+        const anchor = { kind: "card", blockId, cardId };
+        if (!cardId || !labelForAnchor(anchor)) continue;
+        const cardMenu = card.querySelector("[data-visual-action-menu]");
+        const action = button("Comment on visual", () => { if (cardMenu) cardMenu.hidden = true; void start(anchor, model); });
+        action.dataset.commentContext = "";
+        if (cardMenu) { action.textContent = "Comment"; action.setAttribute("role", "menuitem"); cardMenu.append(action); }
+        else { action.className = "comment-context"; card.append(action); }
+        const count = cardCommentCount(view, blockId, cardId);
+        const threads = view.threads.filter(t => !t.resolved && t.attachment.status === "attached" &&
+          t.attachment.anchor.kind === "card" && t.attachment.anchor.blockId === blockId && t.attachment.anchor.cardId === cardId);
+        if (count) marker(card, count + (count === 1 ? " comment" : " comments"), () => openThread(threads[0].id));
+      }
+    }
+    for (const thread of view.threads) {
+      if (thread.resolved || thread.attachment.status !== "attached") continue;
+      const anchor = thread.attachment.anchor;
+      if (!labelForAnchor(anchor) || anchor.kind === "card") continue;
+      const row = rowElement(anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId);
+      if (!row) continue;
+      const range = anchor.kind === "text" && commentDOMRange(narration(row), modelRow(model, anchor.blockId), anchor);
+      // A provisional row may have different words from the accepted head.
+      if (anchor.kind === "text") {
+        const tokens = modelRow(model, anchor.blockId)?.tokens ?? [];
+        const start = tokens.findIndex(token => token.id === anchor.startTokenId);
+        const end = tokens.findIndex(token => token.id === anchor.endTokenId);
+        const evidence = tokens.slice(start, end + 1).map(({ id, value }) => ({ id, value }));
+        if (!range || start < 0 || end < start || !same(evidence, thread.attachment.tokens)) continue;
+      }
+      if (range) painted.push({ range, id: thread.id });
+      marker(row.querySelector(".narration-cell") ?? row,
+        anchor.kind === "text" ? "Discussion: " + thread.attachment.quotedText :
+          anchor.kind === "between_blocks" ? "Gap discussion" : "Row discussion", () => openThread(thread.id));
+    }
+    if (painted.length && globalThis.Highlight) CSS.highlights.set("vera-comments", new Highlight(...painted.map(item => item.range)));
+    updateSelection();
+  }
+  rows.addEventListener("click", event => {
+    if (event.target.closest("button, a") || !event.target.closest(".narration-text") ||
+        !doc.getSelection()?.isCollapsed) return;
+    const hit = painted.find(item => [...item.range.getClientRects()].some(rect =>
+      event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom));
+    if (hit) openThread(hit.id);
+  });
+  // Comments have an independent revision. Refresh only while the tab is
+  // visible, with one in-flight request and project/access epoch isolation.
+  setInterval(() => { if (!doc.hidden) void refresh(); }, 2500);
+  return { sync, paint, words, close };
+}
