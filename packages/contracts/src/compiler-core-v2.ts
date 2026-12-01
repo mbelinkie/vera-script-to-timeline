@@ -53,7 +53,7 @@ import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { decideTransitionBoundary, requestedTransitionFrames } from "./transition-boundary-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
-import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planPointAudioFrames, planAmbienceFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
+import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planPointAudioFrames, planAmbienceFrames, planSpeechSpanFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
 
 export interface CompileDiagnosticV2 {
   code: string;
@@ -338,14 +338,24 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     const role = span.role ?? "music";
     const point = role === "effects";
     const ambience = role === "ambience";
-    if (role !== "music" && !point && !ambience) { blockPlacement("This row-audio role is not implemented."); continue; }
+    const speech = role === "dialogue";
     if (point && (span.startRowId !== span.endRowId ||
       span.timing?.timelineIn?.kind !== "word" || span.timing.timelineIn.anchor.affinity !== "before" ||
       span.timing.timelineIn.anchor.blockId !== span.startRowId || span.timing.sourceInFrame === undefined ||
       span.timing.sourceOutFrame === undefined || span.timing.timelineOut !== undefined ||
       matchedVisuals.has(span.id) || Object.keys(span.settings).some((key) => key !== "gainDb") ||
       (span.settings.gainDb !== undefined && span.settings.gainDb !== -12))) {
-      blockPlacement("Choose a current spoken word and a fixed Effects source window; other row-audio roles are not implemented.");
+      blockPlacement("Choose a current spoken word and a fixed Effects source window.");
+      continue;
+    }
+    if (speech && (span.timing?.timelineIn?.kind !== "word" || span.timing.timelineIn.anchor.affinity !== "before" ||
+      span.timing.timelineIn.anchor.blockId !== span.startRowId ||
+      span.timing.timelineOut?.kind !== "word" || span.timing.timelineOut.anchor.affinity !== "after" ||
+      span.timing.timelineOut.anchor.blockId !== span.endRowId || span.timing.sourceInFrame === undefined ||
+      span.timing.sourceOutFrame === undefined || matchedVisuals.has(span.id) ||
+      Object.keys(span.settings).some((key) => key !== "gainDb" && key !== "narrationOverlapAcknowledged") ||
+      span.settings.narrationOverlapAcknowledged !== true)) {
+      blockPlacement("Speech requires exact spoken-word bounds, a fixed source window, and affirmative narration overlap acknowledgement.");
       continue;
     }
     const settings = span.settings;
@@ -363,13 +373,14 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       blockPlacement("The music cue has both an explicit fade-out duration and a legacy fade-out. Set the fade-out again to replace the legacy value.");
       continue;
     }
-    if (!ambience && !musicSettingsSupported(settings)) {
+    if (!ambience && !musicSettingsSupported(speech ? { gainDb: settings.gainDb ?? -6 } : settings)) {
+      if (speech) { blockPlacement("Speech gain must be within the supported range."); continue; }
       warn("MUSIC_SETTINGS_UNSUPPORTED", `Music span ${span.id} requests an unsupported gain, trim, endpoint, loop or fade; the cue was omitted for review.`);
       continue;
     }
     const binding = bindings.get(span.id);
     if (!binding || binding.status === "missing") {
-      if (point || ambience) { blockPlacement(`The ${ambience ? "Ambience" : "Effects"} source is missing. Prepare the exact pinned WAV again.`); continue; }
+      if (point || speech || ambience) { blockPlacement(`The ${speech ? "Speech" : ambience ? "Ambience" : "Effects"} source is missing. Prepare the exact pinned WAV again.`); continue; }
       warn("MUSIC_FILE_MISSING", `Music file ${binding?.displayFilename ?? span.source.artifactId} for span ${span.id} is missing; the cue was omitted.`);
       continue;
     }
@@ -400,6 +411,17 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
         if (start === undefined) throw new RangeError("The Effects word has no measured start.");
         geometry = planPointAudioFrames(timing.sourceInFrame!, timing.sourceOutFrame!, start,
           availableMusicFrames(binding.durationSamples, binding.sampleRate, deps.timeline.frameRate), sectionEnd);
+      } else if (speech && timing) {
+        const first = bounds.findIndex((candidate) => candidate.id === span.startRowId);
+        const last = bounds.findIndex((candidate) => candidate.id === span.endRowId);
+        if (first < 0 || last < first || bounds.slice(first, last + 1).some((row) => row.sectionId !== bounds[first]!.sectionId)) {
+          throw new RangeError("Choose ordered measured Speech words within one section.");
+        }
+        const start = fixedFrame(timing.timelineIn, "Speech start");
+        const end = fixedFrame(timing.timelineOut, "Speech end");
+        if (start === undefined || end === undefined) throw new RangeError("Speech requires measured word start and audible end.");
+        geometry = planSpeechSpanFrames(timing.sourceInFrame!, timing.sourceOutFrame!, start, end,
+          availableMusicFrames(binding.durationSamples, binding.sampleRate, deps.timeline.frameRate));
       } else geometry = timing
         ? planAnchoredMusicFrames(
           timing.sourceInFrame, timing.sourceOutFrame,
@@ -419,7 +441,11 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     }
     if (!geometry) {
       if (ambience) { blockPlacement("Ambience cannot supply a complete frame after the source trim. Choose a longer source or reduce the trim."); continue; }
-      warn("MUSIC_SOURCE_SHORTER", `Music file ${binding.displayFilename} cannot supply one complete timeline frame; the cue was omitted.`);
+      // Only the validated row-span planner can return null here; its endpoints
+      // still describe the entire uncovered interval.
+      const start = bounds.find((row) => row.id === span.startRowId)!.startFrame;
+      const end = bounds.find((row) => row.id === span.endRowId)!.endFrame;
+      warn("MUSIC_SOURCE_SHORTER", `Music file ${binding.displayFilename} cannot supply one complete timeline frame; the cue was omitted at timeline frame ${start}; ${end - start} frames are uncovered.`, start);
       continue;
     }
     let fadeOutFrames = geometry.fadeOutFrames;
@@ -444,13 +470,13 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     const sourceId = stableId(`music-source:${span.id}:${span.source.artifactId}`);
     const eventId = stableId(`music:${document.id}:${span.id}:${span.source.artifactId}`);
     sources.push({ id: sourceId, musicAudio: binding });
-    events.push({ eventId, kind: point || ambience ? "row_audio" : "music", trackId, trackRole: role, recordRange: geometry.recordRange,
+    events.push({ eventId, kind: point || speech || ambience ? "row_audio" : "music", trackId, trackRole: role, recordRange: geometry.recordRange,
       provenance: { documentId: document.id, blockId: matchedVisual?.block.id ?? span.startRowId, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId,
         originalSourceHash: span.source.contentHash, deliveredSourceHash: span.source.contentHash, timingMapHash: null, compilerVersion: deps.compiler.version },
       sourceRange: geometry.sourceRange, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
-      music: { spanId: span.id, startRowId: span.startRowId, endRowId: span.endRowId, audioHash: span.source.contentHash, gainDb: settings.gainDb ?? (ambience ? -18 : -12),
+      music: { spanId: span.id, startRowId: span.startRowId, endRowId: span.endRowId, audioHash: span.source.contentHash, gainDb: settings.gainDb ?? (speech ? -6 : ambience ? -18 : -12),
         fadeInFrames: geometry.fadeInFrames, fadeOutFrames, requestedEndFrame: geometry.requestedEndFrame } });
-    if (geometry.shorterThanRows) warn("MUSIC_SOURCE_SHORTER", `${ambience ? "Ambience" : "Music"} file ${binding.displayFilename} ends early at timeline frame ${geometry.recordRange.endFrame}; ${geometry.requestedEndFrame - geometry.recordRange.endFrame} frames are uncovered.${ambience ? " Choose a longer source or move the end word." : ""}`, geometry.recordRange.endFrame);
+    if (geometry.shorterThanRows) warn("MUSIC_SOURCE_SHORTER", `${speech ? "Speech selection" : ambience ? "Ambience file" : "Music file"} ${binding.displayFilename} ends early at timeline frame ${geometry.recordRange.endFrame}; ${geometry.requestedEndFrame - geometry.recordRange.endFrame} frames are uncovered.${speech ? " Choose a longer source or shorten the word range if needed." : ambience ? " Choose a longer source or move the end word." : ""}`, geometry.recordRange.endFrame);
   }
   // Validate the emitted ranges, not the requested row spans: a short source
   // can end before the next cue, and touching half-open intervals are valid.
@@ -463,7 +489,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       const firstId = cue.music!.spanId;
       const secondId = other.music!.spanId;
       diagnostics.push(diagnostic("MUSIC_SPAN_INVALID",
-        cue.kind === "music" ? `Music cue ${secondId} overlaps music cue ${firstId} on track ${cue.trackId}. Move or trim one cue.` : `${cue.trackRole === "ambience" ? "Ambience" : "Effects"} cue ${secondId} overlaps ${cue.trackRole === "ambience" ? "Ambience" : "Effects"} cue ${firstId} on track ${cue.trackId}. Move or trim one cue.`,
+        cue.kind === "music" ? `Music cue ${secondId} overlaps music cue ${firstId} on track ${cue.trackId}. Move or trim one cue.` : `${cue.trackRole === "dialogue" ? "Dialogue" : cue.trackRole === "ambience" ? "Ambience" : "Effects"} cue ${secondId} overlaps ${cue.trackRole === "dialogue" ? "Dialogue" : cue.trackRole === "ambience" ? "Ambience" : "Effects"} cue ${firstId} on track ${cue.trackId}. Move or trim one cue.`,
         entity("block", secondId, `rowAudioSpans/${secondId}`)));
     }
   }
@@ -1108,7 +1134,9 @@ function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: Resolve
     }
     return { id: pair.id, fromRowId: pair.fromRowId!, toRowId: pair.toRowId, trackId: dependencies.roles.primaryRootTrackId, boundaryFrame,
       outgoingEventId: outgoing.eventId, incomingEventId: incoming.eventId, effectIdentity: qualifiedCrossDissolve, requestedDurationFrames: durationFrames, alignment,
-      startFrame: Math.max(0, boundaryFrame - left), endFrame: safe(BigInt(boundaryFrame) + BigInt(right), "transition endpoint"),
+      // Only a named cut may describe a requested span clipped at frame zero.
+      startFrame: frozen.disposition === "cut_insufficient_handles" ? Math.max(0, boundaryFrame - left) : boundaryFrame - left,
+      endFrame: safe(BigInt(boundaryFrame) + BigInt(right), "transition endpoint"),
       disposition: frozen.disposition,
       ...(frozen.reason ? { reason: frozen.reason } : {}) };
   });
@@ -1339,7 +1367,9 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
                 (uncertainty && uncertainty.n > 0n && compare(safeEnd, incoming) === 0)) {
               diagnostics.push(speechCutTimingWarning(slot.id));
             } else {
-              start = Math.max(start - 3, priorEnd, earliestCut);
+              const candidate = Math.max(start - 3, priorEnd, earliestCut);
+              if (candidate === start) diagnostics.push(speechCutTimingWarning(slot.id));
+              start = candidate;
             }
           } else if (index > 0) {
             const pairs = quietPairs.filter((pair) => pair.afterTokenId === anchorId);

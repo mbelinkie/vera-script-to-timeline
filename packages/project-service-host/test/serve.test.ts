@@ -660,6 +660,10 @@ const RESEARCH_STILL_SOURCE = researchId(710005);
 const RESEARCH_QUOTE = researchId(710006);
 const RESEARCH_QUOTE_SOURCE = researchId(710007);
 const RESEARCH_QUOTE_PICTURE = researchId(710008);
+const RESEARCH_AUDIO = researchId(710009);
+const RESEARCH_AUDIO_SOURCE = researchId(710010);
+const audioBytes = Buffer.from("synthetic kept audio");
+const audioHash = createHash("sha256").update(audioBytes).digest("hex");
 // A tiny generated WebP thumbnail. No source page is part of the kept API.
 const thumbnailBytes = Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64");
 const keptStillAsset = { versionId: "immutable-kept-still", sha256: createHash("sha256").update(thumbnailBytes).digest("hex"),
@@ -674,7 +678,7 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
-    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT };
+    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -694,6 +698,26 @@ function fakeResearchCatalog() {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
         speaker: "Sam Producer", hidden: RESEARCH_SECRET,
       } };
+    const audio = { kind: "audio", id: RESEARCH_AUDIO, projectId: RESEARCH_PROJECT,
+      sourceId: RESEARCH_AUDIO_SOURCE, version: state.audioVersion, content: {
+        title: "Named interview", startMs: 100, endMs: 400, role: "speech", text: "A saved speech excerpt",
+      } };
+    if (pathname === `${project}/items` && searchParams.get("kind") === "audio") {
+      // A full raw page can have no eligible named selections.
+      if (searchParams.get("offset") === "0") return Promise.resolve(Response.json(
+        Array.from({ length: 13 }, (_, i) => ({ ...audio, id: researchId(710100 + i), content: {} }))));
+      return Promise.resolve(Response.json([audio]));
+    }
+    if (pathname === `${project}/items/${RESEARCH_AUDIO}`) return Promise.resolve(Response.json(audio));
+    if (pathname === `${project}/sources/${RESEARCH_AUDIO_SOURCE}`) return Promise.resolve(Response.json({
+      id: RESEARCH_AUDIO_SOURCE, projectId: RESEARCH_PROJECT, kind: "audio", version: 2, bibliography: {}, details: {},
+    }));
+    if (pathname === `${project}/audio/${RESEARCH_AUDIO_SOURCE}`) return Promise.resolve(Response.json({
+      durationMs: 1000, playbackDurationMs: 1000, mimeType: "audio/wav", playbackSha256: audioHash,
+      origin: state.audioRelink ? { kind: "file", originalSha256: audioHash } : { kind: "url" }, peaks: Array(256).fill(0.2),
+    }));
+    if (pathname === `${project}/audio/${RESEARCH_AUDIO_SOURCE}/playback`) return Promise.resolve(
+      new Response(audioBytes, { headers: { "Content-Type": "audio/wav" } }));
     if (pathname === `${project}/items` && searchParams.get("kind") === "quote") {
       return Promise.resolve(Response.json([quote]));
     }
@@ -981,6 +1005,29 @@ describe("same-origin, independently authorized Research catalog", () => {
     active = false;
     expect((await get()).status).toBe(403);
     expect(fake.calls).toHaveLength(1);
+  });
+});
+
+describe("saved Research Audio Library", () => {
+  it("returns real reader pages and rechecks the saved selection version without a production media adapter", async () => {
+    const h = await researchBrowserRequests();
+    const base = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}/audio`;
+    expect(await (await h.read(`${base}?offset=0`)).json()).toEqual({ audio: [], nextOffset: 12 });
+    const page = await h.read(`${base}?offset=12`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    const selection = { researchProjectId: RESEARCH_PROJECT, itemId: RESEARCH_AUDIO, sourceId: RESEARCH_AUDIO_SOURCE,
+      itemVersion: 3, title: "Named interview", startMs: 100, endMs: 400, role: "speech", speechExcerpt: "A saved speech excerpt" };
+    expect(await page.json()).toEqual({ audio: [{ status: "candidate", selection: {
+      ...selection, sourceVersion: 2, playbackHash: "sha256:" + audioHash,
+    } }], nextOffset: null });
+    const detail = `${base}/${RESEARCH_AUDIO}?version=3`;
+    h.fake.state.audioRelink = true;
+    expect(await (await h.read(detail)).json()).toEqual({ status: "relink_required", selection });
+    h.fake.state.audioVersion = 4;
+    expect((await h.read(detail)).status).toBe(409);
+    h.fake.state.visible = false;
+    expect((await h.read(`${base}?offset=12`)).status).toBe(403);
   });
 });
 

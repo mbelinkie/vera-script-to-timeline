@@ -120,7 +120,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
       reveal.textContent = message;
       presence.setAttribute("aria-label", message);
       lastPresence = message;
-      dismissed = false;
+      // Presence updates change the content, not the current reveal interaction.
     }
     presence.hidden = !message;
     const announcement = [status, message].filter(Boolean).join(". ");

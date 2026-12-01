@@ -25,6 +25,318 @@ async function editorPage(browser: Browser, h: Fixture, who: string): Promise<Pa
   return page;
 }
 
+function firstNarration(page: Page) {
+  return page.locator("[data-narration-editor]").first();
+}
+
+async function setOffsets(page: Page, anchor: number, focus = anchor, insertText?: string) {
+  await firstNarration(page).evaluate((root, offsets) => {
+    (root as HTMLElement).focus();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const point = (offset: number) => {
+      walker.currentNode = root;
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (offset <= node.length) return [node, offset] as const;
+        offset -= node.length;
+      }
+      throw new Error("Selection is outside the fixture row");
+    };
+    const [a, start] = point(offsets.anchor);
+    const [b, end] = point(offsets.focus);
+    document.getSelection()!.setBaseAndExtent(a, start, b, end);
+    // Keep fixture placement and this native input in one browser task, so
+    // an unrelated projection refresh cannot intervene in the test setup.
+    if (offsets.insertText !== undefined && !document.execCommand("insertText", false, offsets.insertText)) {
+      throw new Error("Chromium could not insert edit at the fixture selection");
+    }
+  }, { anchor, focus, insertText });
+}
+
+async function offsets(page: Page) {
+  return firstNarration(page).evaluate((root) => {
+    const selection = document.getSelection()!;
+    if (document.activeElement !== root || !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return null;
+    const offset = (node: Node, length: number) => {
+      const range = document.createRange();
+      range.selectNodeContents(root);
+      range.setEnd(node, length);
+      return range.toString().length;
+    };
+    return [offset(selection.anchorNode!, selection.anchorOffset), offset(selection.focusNode!, selection.focusOffset)];
+  });
+}
+
+async function insertOnPeerUpdate(page: Page, peerText: string, inserted: string) {
+  // A synchronous browser input on receipt exercises the window before
+  // the app's queued repaint, without delaying or replacing the socket.
+  await page.evaluate(`import('/app.js').then(({ currentLiveAuthoring }) => {
+    const binding = currentLiveAuthoring();
+    const stop = binding.subscribe(() => {
+      if (binding.read().document.activeDraft.blocks[0].text !== ${JSON.stringify(peerText)}) return;
+      stop();
+      const root = document.querySelector('[data-narration-editor]');
+      if (document.activeElement !== root) throw new Error('Editor lost focus');
+      document.execCommand('insertText', false, ${JSON.stringify(inserted)});
+    });
+  })`);
+}
+
+it("#826 accepts a second live edit before a peer's update has painted", async () => {
+  const h = await accountFixture();
+  let ownerBrowser: Browser | undefined;
+  let editorBrowser: Browser | undefined;
+  try {
+    // Separate Chromium processes keep both native editing surfaces focused.
+    ownerBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch();
+    const owner = await editorPage(ownerBrowser, h, "owner");
+    const editor = await editorPage(editorBrowser, h, "editor");
+    const original = await firstNarration(owner).innerText();
+    await setOffsets(editor, original.length);
+    await editor.keyboard.insertText(" Editor");
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(original + " Editor");
+
+    await insertOnPeerUpdate(editor, "Owner " + original + " Editor", "!");
+    await setOffsets(owner, 0, 0, "Owner ");
+    const combined = "Owner " + original + " Editor!";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(combined);
+    await expect.poll(() => offsets(editor)).toEqual([combined.length, combined.length]);
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(combined);
+    await owner.keyboard.insertText("next ");
+    const final = "Owner next " + original + " Editor!";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(final);
+    await expect.poll(() => offsets(editor)).toEqual([final.length, final.length]);
+    expect(await editor.locator("#discard-edit").isHidden()).toBe(true);
+
+    await setOffsets(editor, final.length, final.indexOf("Editor"));
+    await setOffsets(owner, 0, 0, "Start ");
+    await expect.poll(() => offsets(editor)).toEqual([final.length + 6, final.indexOf("Editor") + 6]);
+    const beforeRepeat = "Start " + final;
+    const repeatAt = beforeRepeat.indexOf("hello") + 2;
+    await setOffsets(editor, repeatAt + 1);
+    await insertOnPeerUpdate(editor, beforeRepeat.slice(0, repeatAt) + "l" + beforeRepeat.slice(repeatAt), "?");
+    await setOffsets(owner, repeatAt, repeatAt, "l");
+    const repeated = beforeRepeat.slice(0, repeatAt) + "ll?" + beforeRepeat.slice(repeatAt + 1);
+    for (const page of [owner, editor]) await expect.poll(() => firstNarration(page).innerText()).toBe(repeated);
+    await expect.poll(() => offsets(editor)).toEqual([repeatAt + 3, repeatAt + 3]);
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks[0], { timeout: 15_000 }).toMatchObject({ text: repeated });
+  } finally {
+    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
+    await h.stop();
+  }
+}, 60_000);
+
+it("#826 keeps a Chromium IME composition alive across accepted same-row edits", async () => {
+  const h = await accountFixture();
+  let ownerBrowser: Browser | undefined;
+  let editorBrowser: Browser | undefined;
+  try {
+    ownerBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch();
+    const owner = await editorPage(ownerBrowser, h, "owner");
+    const editor = await editorPage(editorBrowser, h, "editor");
+    const original = await firstNarration(owner).innerText();
+    const start = 2;
+    const end = start;
+    await setOffsets(editor, start);
+    const cdp = await editor.context().newCDPSession(editor);
+    const mounted = await firstNarration(editor).elementHandle();
+    await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(original.slice(0, start) + "に" + original.slice(end));
+
+    await setOffsets(owner, 0);
+    await owner.keyboard.insertText("Owner ");
+    await setOffsets(owner, "Owner ".length + original.length);
+    await owner.keyboard.insertText(" suffix");
+    await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => editor.evaluate<string>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe("Owner " + original + " suffix");
+    expect(await mounted.evaluate((node) => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(await firstNarration(editor).innerText()).toBe(original.slice(0, start) + "に" + original.slice(end));
+
+    await cdp.send("Input.insertText", { text: "日本" });
+    const before = "Owner " + original.slice(0, start) + "日本";
+    const expected = before + original.slice(end) + " suffix";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(expected);
+    await expect.poll(() => offsets(editor)).toEqual([before.length, before.length]);
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
+    await editor.keyboard.insertText("!");
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(before + "!" + original.slice(end) + " suffix");
+    await editor.locator("#undo").click();
+    await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
+    await editor.locator("#undo").click();
+    const beforeOverlap = "Owner " + original + " suffix";
+    for (const page of [owner, editor]) {
+      await expect.poll(() => firstNarration(page).innerText()).toBe(beforeOverlap);
+      await expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    }
+
+    // An insertion inside a peer's removed range has no surviving basis.
+    const overlapAt = "Owner ".length + start;
+    const composingDraft = beforeOverlap.slice(0, overlapAt) + "に" + beforeOverlap.slice(overlapAt);
+    await setOffsets(editor, overlapAt);
+    await expect.poll(() => offsets(editor)).toEqual([overlapAt, overlapAt]);
+    const overlapEditor = await firstNarration(editor).elementHandle();
+    await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(composingDraft);
+    // No characters from the old row can survive this peer replacement.
+    await firstNarration(owner).fill("ZZZ");
+    await expect.poll(() => editor.evaluate<string>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe("ZZZ");
+    expect(await overlapEditor.evaluate((node) => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(await firstNarration(editor).innerText()).toBe(composingDraft);
+    await cdp.send("Input.insertText", { text: "日本" });
+    await expect.poll(() => editor.locator("#save-status").innerText()).toBe(
+      "The script changed while you were typing. Your unsaved text is still here; copy it or discard it to continue.");
+    expect(await firstNarration(editor).innerText()).toBe(expected);
+    expect(await firstNarration(owner).innerText()).toBe("ZZZ");
+  } finally {
+    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
+    await h.stop();
+  }
+}, 60_000);
+
+it("#827 orders narration and Stash history and preserves peer edits and moves", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const rows = (page: Page) => page.locator("[data-narration-editor]");
+    const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
+      { timeout: 15_000 }).toBe(true);
+    const row = (page: Page, text: string) => page.locator("#script-rows [data-row-id]").filter({ hasText: text });
+    const stash = async (page: Page, text: string) => {
+      const target = row(page, text);
+      await target.hover();
+      await target.locator("[data-row-action-trigger]").click();
+      await target.getByRole("menuitem", { name: "Stash row" }).click();
+    };
+    const type = async (page: Page, at: number, text: string) => {
+      await setOffsets(page, at, at, text);
+      await firstNarration(page).blur();
+      await saved(page);
+    };
+    for (const [index, text] of ["Row to stash.", "Peer's movable row."].entries()) {
+      await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
+      await expect.poll(() => rows(owner).count()).toBe(index + 2);
+      await rows(owner).last().fill(text);
+      await rows(owner).last().blur();
+      await saved(owner);
+      await expect.poll(() => rows(editor).last().innerText()).toBe(text);
+    }
+    const targetId = await row(editor, "Row to stash.").getAttribute("data-row-id");
+    const peerId = await row(editor, "Peer's movable row.").getAttribute("data-row-id");
+    const original = await firstNarration(editor).innerText();
+    await type(editor, original.length, " Editor.");
+    await stash(editor, "Row to stash.");
+    await expect.poll(() => rows(owner).count()).toBe(2);
+    await saved(owner);
+    await type(owner, 0, "Peer. ");
+    await stash(owner, "Peer's movable row.");
+    await expect.poll(() => rows(editor).count()).toBe(1);
+    await saved(editor);
+    const peer = "Peer. " + original;
+    const earlier = peer + " Editor.";
+    const later = earlier + " Later.";
+    await expect.poll(() => firstNarration(editor).innerText()).toBe(earlier);
+
+    const verify = async (text: string, targetInDraft: boolean) => {
+      const count = targetInDraft ? 2 : 1;
+      for (const page of [owner, editor]) {
+        await expect.poll(() => rows(page).allTextContents()).toEqual(targetInDraft ? [text, "Row to stash."] : [text]);
+        await saved(page);
+      }
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      expect(document.activeDraft.blocks).toHaveLength(count);
+      expect(document.activeDraft.blocks[0]).toMatchObject({ text });
+      const stashed = document.stash?.flatMap((bundle) => bundle.rows.map(({ id }) => id));
+      expect(stashed).toContain(peerId);
+      if (targetInDraft) {
+        expect(document.activeDraft.blocks[1]?.id).toBe(targetId);
+        expect(stashed).not.toContain(targetId);
+      } else expect(stashed).toContain(targetId);
+    };
+
+    // Reproduce the wrong Undo target before checking any history labels.
+    await editor.locator("#undo").click();
+    await verify(earlier, true);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(earlier, false);
+    await type(editor, earlier.length, " Later.");
+    expect(await editor.locator("#undo-history li").allTextContents()).toEqual([
+      "Edit narration", "Stash row", "Edit narration",
+    ]);
+
+    const undo = async (label: string) => {
+      await expect.poll(() => editor.locator("#undo").getAttribute("aria-label")).toBe(label);
+      await editor.locator("#undo").click();
+    };
+    await undo("Undo Edit narration");
+    await verify(earlier, false);
+    await undo("Undo Stash row");
+    await verify(earlier, true);
+    await undo("Undo Edit narration");
+    await verify(peer, true);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(earlier, true);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(earlier, false);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(later, false);
+    await undo("Undo Edit narration");
+    await verify(earlier, false);
+
+    // Move the affected row as a peer while the editor's Undo is already in flight.
+    let received!: () => void;
+    let release!: () => void;
+    const prepared = new Promise<void>((resolve) => { received = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
+    await editor.route(`**${path}`, async (route) => {
+      received();
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    const staleResponse = editor.waitForResponse((response) =>
+      response.url().endsWith(path) && response.request().method() === "POST");
+    try {
+      await undo("Undo Stash row");
+      await prepared;
+      const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const destination = { sectionId: null, afterRowId: head.document.activeDraft.blocks[0]?.id, beforeRowId: null };
+      expect(await owner.evaluate<boolean>(`import('/app.js').then(app => app.queueExtrasOperation(
+        () => (${JSON.stringify({ kind: "place_stash_rows", rowIds: [targetId], destination })}),
+        'Place Stash row'))`)).toBe(true);
+      await saved(owner);
+    } finally {
+      release();
+    }
+    const refusal = await staleResponse;
+    expect(refusal.status(), await refusal.text()).toBe(409);
+    expect(await refusal.json()).toMatchObject({ error: "version_conflict", liveHead: "conflict" });
+    await expect.poll(() => editor.locator("#save-status").innerText()).toContain("could not be applied to the current saved head");
+    await expect.poll(() => rows(editor).count()).toBe(2);
+    await saved(editor);
+    const advanced = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const incompatibleResponse = editor.waitForResponse((response) =>
+      response.url().endsWith(path) && response.request().method() === "POST");
+    await undo("Undo Stash row");
+    const incompatible = await incompatibleResponse;
+    expect(incompatible.status(), await incompatible.text()).toBe(409);
+    expect(await incompatible.json()).toMatchObject({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+    await expect.poll(() => editor.locator("#save-status").innerText()).toContain("affected rows or Stash placement changed");
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(advanced);
+    expect(await firstNarration(editor).innerText()).toBe(earlier);
+    expect(await editor.locator("#undo").getAttribute("aria-label")).toBe("Undo Stash row");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
+
 it("merges offline and disjoint editor changes and refuses a stale structural command", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
@@ -134,6 +446,171 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
     await expect.poll(() => editor.locator("#script-title").innerText(), { timeout: 15_000 }).toBe(nextDocument.title);
     expect(await first(editor).innerText()).not.toContain("Owner draft.");
     expect(puts).toEqual([]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
+
+it.each([false, true])("#825 settles an uncertain Stash retry (original committed: %s)", async (committed) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    // Begin with two already-storable narration rows. The compiler fixture's
+    // external footage and a live Add row are not part of this retry scenario.
+    const seed = structuredClone(h.document);
+    const first = seed.activeDraft.blocks[0];
+    if (first?.type !== "narration") throw new Error("Expected a narration row");
+    const base = first.primaryVisualSequence?.slots[0];
+    if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
+    base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
+    const second = structuredClone(first);
+    second.id = randomUUID();
+    second.orderKey = "a1";
+    second.tokens = second.tokens.map((token) => ({ ...token, id: randomUUID() }));
+    const sequence = second.primaryVisualSequence;
+    if (!sequence) throw new Error("Expected the fixture's visual sequence");
+    sequence.id = randomUUID();
+    sequence.slots = sequence.slots.map((slot) => ({ ...slot, id: randomUUID() }));
+    seed.activeDraft.blocks.push(second);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+    });
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const rows = (page: Page) => page.locator("[data-narration-editor]");
+    for (const page of [owner, editor]) {
+      await expect.poll(() => rows(page).count()).toBe(2);
+      await expect.poll(() => page.locator("#open-prompter").isEnabled(), { timeout: 15_000 }).toBe(true);
+    }
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const id = before.document.activeDraft.blocks.find((block) => block.type === "narration")!.id;
+    const target = editor.locator(`#script-rows [data-row-id="${id}"]`);
+    const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
+    const bodies: Array<string | null> = [];
+    type Receipt = { projectId: string; clientMutationId: string; revision: number; digest: string; duplicateDelivery: boolean };
+    let original: Receipt | undefined;
+    await editor.route(`**${path}`, async (route) => {
+      const request = route.request();
+      bodies.push(request.postData());
+      if (bodies.length === 1) {
+        if (committed) {
+          // Deliver through the disposable account fixture, then lose the response.
+          const result = await h.request(path, "editor", { method: "POST", body: request.postData(),
+            headers: { "content-type": "application/json",
+              "x-vera-write-session": request.headers()["x-vera-write-session"]! } });
+          expect(result.status).toBe(200);
+          original = await result.json() as Receipt;
+        }
+        await route.abort();
+      } else if (bodies.length === 2) {
+        // An untyped conflict does not establish whether the original committed.
+        await route.fulfill({ status: 409, json: { error: "version_conflict" } });
+      } else await route.continue();
+    });
+    const locked = () => editor.locator("#script-rows").evaluate((el) => (el as HTMLElement).inert);
+    const status = editor.locator("#save-status");
+    const retry = editor.locator("#retry-save");
+    await target.hover();
+    await target.locator("[data-row-action-trigger]").click();
+    await target.getByRole("menuitem", { name: "Stash row" }).click();
+    await expect.poll(() => status.innerText()).toContain("delivery is unconfirmed");
+    expect(await locked()).toBe(true);
+    await retry.click();
+    await expect.poll(() => bodies.length).toBe(2);
+    await expect.poll(() => status.innerText()).toContain("delivery is unconfirmed");
+    expect(await locked()).toBe(true);
+
+    // Advance the real saved head while the editor retains the original request.
+    if (committed) await expect.poll(() => rows(owner).count()).toBe(1);
+    await rows(owner).last().fill("Independent row changed while Stash was uncertain.");
+    await rows(owner).last().blur();
+    await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => owner.locator("#open-prompter").isEnabled(), { timeout: 15_000 }).toBe(true);
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks.some((block) => block.type === "narration" &&
+        block.text === "Independent row changed while Stash was uncertain.")).toBe(true);
+    const advanced = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(advanced.revision).toBeGreaterThan(before.revision);
+    const reply = editor.waitForResponse((response) => response.url().endsWith(path) && response.request().method() === "POST");
+    await retry.click();
+    const response = await reply;
+    expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
+    if (committed) {
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toEqual({ ...original, duplicateDelivery: true });
+      expect(advanced.document.stash?.flatMap((entry) => entry.rows).filter((row) => row.id === id)).toHaveLength(1);
+    } else {
+      expect(response.status()).toBe(409);
+      expect(await response.json()).toMatchObject({ error: "version_conflict", liveHead: "conflict" });
+      await expect.poll(() => status.innerText()).toContain("script changed before that Stash edit");
+      expect(advanced.document.stash).toEqual(before.document.stash);
+    }
+    await expect.poll(locked).toBe(false);
+    expect(await retry.isHidden()).toBe(true);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(advanced);
+    await expect.poll(() => target.count()).toBe(committed ? 0 : 1);
+    // The released lane must allow another ordinary edit.
+    await rows(editor).last().fill("Edited after the retry settled.");
+    await rows(editor).last().blur();
+    await expect.poll(() => rows(owner).last().innerText()).toContain("Edited after the retry settled.");
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 120_000);
+
+it("observes acknowledged saved heads without forcing materialization while typing", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    console.log("saved-head fixture actors ready");
+    const first = owner.locator("[data-narration-editor]").first();
+    const original = await first.innerText();
+    const baseline = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const readbacks: string[] = [];
+    for (const page of [owner, editor]) {
+      await page.route("**/authoring/projects/*/document", async (route) => {
+        if (route.request().method() === "GET") {
+          readbacks.push(route.request().url());
+          // Exercise the race between the status notification and HTTP read.
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await route.continue();
+      });
+    }
+    const started = Date.now();
+    let edits = 0;
+    while (Date.now() - started < 7_000) {
+      await first.fill(original + " " + "word ".repeat(++edits).trimEnd());
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    const elapsed = Date.now() - started;
+    const during = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    console.log("saved-head cadence", { elapsed, edits, revisions: during.revision - baseline.revision, readbacks: readbacks.length });
+
+    type SavedHead = { revision: number; digest: string; liveSequence: number };
+    // Evaluate a browser expression, not a Vite-transformed Node import.
+    const head = (page: Page) => page.evaluate<SavedHead | null>(
+      "import('/app.js').then(app => app.acknowledgedSavedHead().head)");
+    const expectedText = "word ".repeat(edits).trimEnd();
+    await expect.poll(async () => {
+      const [a, b] = await Promise.all([head(owner), head(editor)]);
+      const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = saved.document.activeDraft.blocks.find((block) => block.type === "narration");
+      return a !== null && b !== null && a.revision === b.revision && a.digest === b.digest &&
+        a.liveSequence === b.liveSequence && a.revision === saved.revision && a.digest === saved.digest &&
+        a.liveSequence === saved.document.liveHeadSequence && row?.text.includes(expectedText) === true;
+    }, { timeout: Math.max(1, 3_000 - (Date.now() - started - elapsed)) }).toBe(true);
+    console.log("saved-head acknowledgement", { elapsedAfterTyping: Date.now() - started - elapsed });
+    expect(await editor.locator("[data-narration-editor]").first().innerText()).toContain("word ".repeat(edits).trimEnd());
+    expect(edits).toBeGreaterThan(7);
+    expect(during.revision - baseline.revision).toBeLessThanOrEqual(Math.ceil(elapsed / 2_000) + 2);
+    expect(readbacks).toEqual([]);
   } finally {
     await browser?.close();
     await h.stop();

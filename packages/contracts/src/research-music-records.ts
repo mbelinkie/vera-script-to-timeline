@@ -7,7 +7,7 @@ const audioMimeTypes = new Set(["audio/mpeg", "audio/wav", "audio/mp4", "audio/o
 
 export type MusicSelection = Omit<ResearchMusicSelectionV2, "sourceVersion" | "playbackHash">;
 export type ResearchAudioRole = "sound_effect" | "ambience" | "music" | "speech";
-export type AudioSelection = MusicSelection & { role?: ResearchAudioRole };
+export type AudioSelection = MusicSelection & { role?: ResearchAudioRole; speechExcerpt?: string; createdAt?: string };
 export type VerifiedAudioSelection = AudioSelection & { sourceVersion: number; playbackHash: string };
 export type ResearchAudioChoice =
   | { status: "candidate"; selection: VerifiedAudioSelection & { role: ResearchAudioRole } }
@@ -27,13 +27,18 @@ function milliseconds(value: unknown, minimum: number): value is number {
 
 export function readAudioSelection(value: unknown, projectId: string, itemId: string): AudioSelection | null {
   const item = readResearchLibraryItem(value, projectId, itemId, "audio");
-  const { role, title, startMs, endMs } = item.content;
+  const { role, title, startMs, endMs, text } = item.content;
+  const createdAt = record(value) && typeof value.createdAt === "string" && value.createdAt.length <= 40 &&
+    Number.isFinite(Date.parse(value.createdAt)) ? value.createdAt : undefined;
+  const speechExcerpt = role === "speech" && typeof text === "string" && text.trim() &&
+    text.length <= 100_000 && !/[\0\p{Surrogate}]/u.test(text) ? text : undefined;
   if ((role !== undefined && role !== "music" && role !== "sound_effect" && role !== "ambience" && role !== "speech") ||
       typeof title !== "string" || !title.trim() || title.length > 500 ||
       /[\0\p{Surrogate}]/u.test(title) || !milliseconds(startMs, 0) || !milliseconds(endMs, 1) || endMs <= startMs) return null;
   return {
     researchProjectId: projectId.toLowerCase(), sourceId: item.sourceId, itemId: itemId.toLowerCase(),
     itemVersion: item.version, title, startMs, endMs, ...(role === undefined ? {} : { role }),
+    ...(speechExcerpt === undefined ? {} : { speechExcerpt }), ...(createdAt === undefined ? {} : { createdAt }),
   };
 }
 

@@ -38,6 +38,8 @@ export interface LiveStatus {
   stateVector: string;
   /** Newest saved script revision. This is the only thing a build may freeze. */
   documentRevision: number;
+  /** Digest of that exact saved revision, not of the pending live text. */
+  documentDigest?: string;
   ideasRevision: number;
   restoreRevision?: number;
   materialization: Materialization;
@@ -91,6 +93,7 @@ interface Room {
   doc: Y.Doc;
   liveSequence: number;
   documentRevision: number;
+  documentDigest?: string;
   ideasRevision: number;
   materializedSequence: number;
   restoreRevision: number | undefined;
@@ -158,6 +161,7 @@ export class ProjectCollaborationService {
   private readonly waiting = new Set<string>();
   private readonly delay: number;
   private readonly maxUpdateBytes: number;
+  private closing = false;
 
   constructor(
     private readonly pool: SqlPool,
@@ -224,6 +228,7 @@ export class ProjectCollaborationService {
       liveSequence: room.liveSequence,
       stateVector: base64(Y.encodeStateVector(room.doc)),
       documentRevision: room.documentRevision,
+      ...(room.documentDigest !== undefined && { documentDigest: room.documentDigest }),
       ideasRevision: room.ideasRevision,
       ...(room.restoreRevision !== undefined && { restoreRevision: room.restoreRevision }),
       materialization: room.materialization,
@@ -239,7 +244,7 @@ export class ProjectCollaborationService {
   }
 
   private schedule(projectId: string): void {
-    if (this.timers.has(projectId)) return;
+    if (this.closing || this.timers.has(projectId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
       // A failed write-back is tried again; the project stays marked as waiting.
@@ -310,7 +315,7 @@ export class ProjectCollaborationService {
     if (!sameJson(readRoot(doc), seed)) throw new ProjectDocumentInputError("Script cannot be shared losslessly.");
     const room: Room = {
       doc, liveSequence: 0,
-      documentRevision: basis.documentRevision, ideasRevision: basis.ideasRevision,
+      documentRevision: basis.documentRevision, documentDigest: basis.documentDigest, ideasRevision: basis.ideasRevision,
       materializedSequence: 1, materialization: "current", restoreRevision: undefined,
       diagnostics: diagnosticsFor(basis.document), lastActor: basis.documentUpdatedBy,
     };
@@ -332,6 +337,8 @@ export class ProjectCollaborationService {
    */
   private async reconcile(db: SqlClient, projectId: string, room: Room, updates: Uint8Array[]): Promise<void> {
     const basis = await this.documents.readLiveBasis(db, projectId);
+    // The same locked saved basis supplies both the revision and digest.
+    room.documentDigest = basis.documentDigest;
     const saved = basis.documentRevision !== room.documentRevision || basis.ideasRevision !== room.ideasRevision;
     if (!saved && !needsRowUpgrade(room.doc)) return;
     const old = saved
@@ -440,6 +447,7 @@ export class ProjectCollaborationService {
       if (storable) {
         const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
         room.documentRevision = documentRevision = receipt.revision;
+        room.documentDigest = receipt.digest;
       } else {
         const found = diagnosticsFor(stamped);
         problems.push(...(found.length ? found : [{ code: "SCRIPT_UNSTORABLE", message: "The merged script cannot be saved yet." }]));
@@ -549,6 +557,10 @@ export class ProjectCollaborationService {
     await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "edit_document", writeSessionId);
   }
 
+  async closeWriteSession(projectId: string, writeSessionId: string): Promise<void> {
+    await this.serial(projectId, () => this.auth.closeWriteSession(writeSessionId));
+  }
+
   /**
    * Accept one person's change. Permission and the write session are checked
    * in the same transaction that stores it, so a viewer or a removed member is
@@ -623,7 +635,13 @@ export class ProjectCollaborationService {
         if (changed) await this.save(db, projectId, room);
         return { room, changed };
       });
-      return result ? this.finish(projectId, result.room, updates, result.changed) : null;
+      if (!result) return null;
+      const status = this.finish(projectId, result.room, updates, result.changed);
+      if (!this.listeners.has(projectId)) {
+        this.rooms.delete(projectId);
+        result.room.doc.destroy();
+      }
+      return status;
     }));
   }
 
@@ -723,9 +741,13 @@ export class ProjectCollaborationService {
 
   /** Stop timers. Pending write-backs are flushed first. */
   async close(): Promise<void> {
+    this.closing = true;
     const pending = [...this.timers.keys()];
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
+    await Promise.allSettled([...this.chains.values()]);
+    for (const room of this.rooms.values()) room.doc.destroy();
+    this.rooms.clear();
   }
 }

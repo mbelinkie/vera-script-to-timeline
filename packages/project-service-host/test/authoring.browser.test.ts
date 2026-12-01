@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
 import { applyRowEditV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
-import { matchingResearchCutTranscript, ResearchReadError } from "@vera/contracts/research-clip-client";
+import { matchingResearchCutTranscript, ResearchReadError, type ResearchAudioChoice, type ResearchAudioRole } from "@vera/contracts/research-clip-client";
 import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
@@ -593,6 +593,25 @@ describe("browser authoring over the local project service", () => {
     [typedQuoteWithPicture.itemId, picturePin(typedQuoteWithPicture)],
   ]);
   let observedRetainedPins: unknown[] | undefined;
+  const audioPin = {
+    researchProjectId: loggedClip.projectId, sourceId: randomUUID(), itemVersion: 3,
+    startMs: 100, endMs: 2450,
+  };
+  const audioCandidate = (title: string, role: ResearchAudioRole): ResearchAudioChoice => ({
+    status: "candidate", selection: { ...audioPin, itemId: randomUUID(), title, role,
+      sourceVersion: 2, playbackHash: "sha256:" + "1".repeat(64),
+      ...(role === "speech" ? { speechExcerpt: "The saved harbor interview" } : {}) },
+  });
+  const audioFixtures: ResearchAudioChoice[] = [
+    audioCandidate("Named interview", "speech"), audioCandidate("Quiet harbor", "ambience"),
+    audioCandidate("Door closing", "sound_effect"), audioCandidate("Theme music", "music"),
+    { status: "relink_required", selection: { ...audioPin, itemId: randomUUID(), title: "Local original", role: "music" } },
+    { status: "unavailable", selection: { ...audioPin, itemId: randomUUID(), title: "Missing original", role: "speech" } },
+    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio" } },
+  ];
+  let audioEnabled = false;
+  let audioStale = false;
+  const audioOffsets: number[] = [];
   let researchVisible = true;
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
   let researchClips = [loggedClip];
@@ -649,6 +668,18 @@ describe("browser authoring over the local project service", () => {
         musicPlayback: () => {
           if (!musicFixture) return Promise.reject(new ResearchReadError(404, "Music unavailable."));
           return Promise.resolve(musicFixture.wav);
+        },
+        audioSelections: (projectId, offset) => {
+          if (!audioEnabled || projectId !== loggedClip.projectId) return Promise.resolve({ audio: [], nextOffset: null });
+          audioOffsets.push(offset);
+          return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
+            { audio: structuredClone(audioFixtures), nextOffset: null });
+        },
+        audioSelection: (projectId, itemId, expectedVersion) => {
+          const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
+            selection.itemId === itemId && selection.itemVersion === expectedVersion);
+          if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          return Promise.resolve(structuredClone(choice));
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
         stills: (projectId) => {
@@ -1532,6 +1563,181 @@ describe("browser authoring over the local project service", () => {
     await relay.close();
     await page.close();
   }, 90_000);
+
+  it("#846 clears only a successfully submitted Stash note across panel dismissal", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Delayed Stash note");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor();
+      const toggle = page.getByRole("button", { name: "Stash", exact: true });
+      const close = page.getByRole("button", { name: "Close Stash", exact: true });
+      const input = page.locator("#stash-note");
+      const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
+      const status = page.locator("[data-stash-status]");
+      const savedNotes = page.locator(".stash-entry-text");
+      const documentPath = `/authoring/projects/${projectId}/document`;
+      async function delayAdd(text: string, beforeRelease: () => Promise<void>): Promise<void> {
+        let release!: () => void;
+        let intercepted = false;
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        await page.route("**/authoring/command", async (route) => {
+          intercepted = true;
+          await hold;
+          await route.continue();
+        }, { times: 1 });
+        let save: ReturnType<Page["waitForResponse"]>;
+        try {
+          await input.fill(text);
+          await add.click();
+          await expect.poll(() => intercepted).toBe(true);
+          await beforeRelease();
+          // Wait for persistence before reading the saved document.
+          save = page.waitForResponse((response) =>
+            response.url() === origin + documentPath && response.request().method() === "PUT", { timeout: 12_000 });
+        } finally { release(); }
+        expect((await save).status()).toBe(200);
+        const response = await appRequest(page, documentPath);
+        expect(response.status).toBe(200);
+        const saved = response.body as SavedDocument;
+        expect((saved.document.stash ?? []).flatMap((bundle) => bundle.rows)
+          .filter((row) => row.type === "narration").map((row) => row.text)).toContain(text);
+      }
+
+      await toggle.click();
+      await delayAdd("Submitted while closing", async () => { await close.click(); });
+      await toggle.click();
+      await expect.poll(() => savedNotes.allTextContents()).toContain("Submitted while closing");
+      await expect.poll(() => input.inputValue()).toBe("");
+      expect(await status.textContent()).toBe("");
+
+      await delayAdd("Submitted before reopening", async () => {
+        await close.click();
+        await toggle.click();
+        await input.fill("New unsent text");
+      });
+      await expect.poll(() => savedNotes.allTextContents()).toContain("Submitted before reopening");
+      expect(await input.inputValue()).toBe("New unsent text");
+      expect(await status.textContent()).toBe("");
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("#846 Stash draft completion respects failure, reset, project ownership and transient UI", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const markup = readFileSync(new URL("../browser/index.html", import.meta.url), "utf8")
+      .match(/<aside id="stash-panel"[\s\S]*?<\/aside>/u)?.[0];
+    if (!markup) throw new Error("Missing Stash panel markup");
+    try {
+      await page.route("**/stash-note-draft-fixture", (route) => route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><button id="open-stash">Stash</button><div id="script"></div>${markup}
+          <script type="module">
+            import { mountStashPanel } from "/stash-panel.js";
+            let model = { projectId: "first-project", id: "first-document", activeDraft: { blocks: [] } };
+            let settle;
+            const panel = mountStashPanel({
+              root: document.getElementById("stash-panel"),
+              script: document.getElementById("script"),
+              getDocument: () => model, onOpen: () => {},
+              actions: {
+                view: () => [{ id: null, title: "Unsectioned", entries: [] }],
+                addNote: () => new Promise(resolve => { settle = resolve; }),
+              },
+            });
+            window.__stashNoteDraftFixture = {
+              async resolve(ok) {
+                if (!settle) throw new Error("No pending add");
+                const resolve = settle;
+                settle = undefined;
+                resolve(ok);
+                await Promise.resolve();
+              },
+              reset(projectId, documentId) {
+                panel.close(false, true);
+                model = { ...model, projectId, id: documentId };
+                panel.open();
+              },
+              changeOwner(projectId, documentId) {
+                model = { ...model, projectId, id: documentId };
+              },
+            };
+            panel.open();
+          </script>`,
+      }));
+      await page.goto(`${origin}/stash-note-draft-fixture`);
+      const input = page.locator("#stash-note");
+      const toggle = page.locator("#open-stash");
+      const close = page.getByRole("button", { name: "Close Stash", exact: true });
+      const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
+      const status = page.locator("[data-stash-status]");
+      const submit = async (text: string) => { await input.fill(text); await add.click(); };
+      const resolve = (ok: boolean) => page.evaluate((value) => {
+        const fixture = (window as unknown as { __stashNoteDraftFixture: { resolve(ok: boolean): Promise<void> } }).__stashNoteDraftFixture;
+        return fixture.resolve(value);
+      }, ok);
+      const changeProject = (reset: boolean, projectId: string, documentId: string) =>
+        page.evaluate(({ reset, projectId, documentId }) => {
+          const fixture = (window as unknown as { __stashNoteDraftFixture: {
+            reset(projectId: string, documentId: string): void;
+            changeOwner(projectId: string, documentId: string): void;
+          } }).__stashNoteDraftFixture;
+          if (reset) fixture.reset(projectId, documentId);
+          else fixture.changeOwner(projectId, documentId);
+        }, { reset, projectId, documentId });
+
+      await submit("Same draft");
+      await close.click();
+      await toggle.click();
+      await input.focus();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("");
+      expect(await input.evaluate((element) => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(await status.textContent()).toBe("");
+
+      await submit("Retry me");
+      await close.click();
+      await resolve(false);
+      await toggle.click();
+      expect(await input.inputValue()).toBe("Retry me");
+      expect(await status.textContent()).toBe("");
+      await add.click();
+      await resolve(false);
+      expect(await input.inputValue()).toBe("Retry me");
+      expect(await status.textContent()).toContain("Note was not saved");
+
+      await submit("Identical text");
+      await changeProject(true, "second-project", "second-document");
+      await input.fill("Identical text");
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+      expect(await status.textContent()).toBe("");
+
+      // Even reopening/resetting the very same document invalidates the draft.
+      await add.click();
+      await changeProject(true, "second-project", "second-document");
+      await input.fill("Identical text");
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+
+      // A project identity may change before the panel receives its reset.
+      await add.click();
+      await close.click();
+      await changeProject(false, "third-project", "third-document");
+      await toggle.click();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+      expect(await status.textContent()).toBe("");
+
+      await add.click();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("");
+      expect(await status.textContent()).toBe("Note added.");
+    } finally { await page.close(); }
+  }, 60_000);
 
   it("#674 opens saved Stash, adds a sectioned note, stashes words, reloads, drops at an interior gap and undoes", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -2748,6 +2954,7 @@ describe("browser authoring over the local project service", () => {
     const placedSlot = placed.primaryVisualSequence.slots.find((slot) => slot.kind === "content" &&
       slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId);
     if (placedSlot?.kind !== "content") throw new Error("missing placed still slot");
+    expect(placedSlot.payload).not.toHaveProperty("displayName");
     expect(placedSlot.boundaryBefore).toEqual({ kind: "row_start" });
     const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const range = projectPrimarySequenceV2((saved.body as SavedDocument).document).rows
@@ -2798,6 +3005,83 @@ describe("browser authoring over the local project service", () => {
     }).toMatchObject({ showResearchStillCredit: false, researchStill: loggedStill });
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#801 shows real host Audio Library pages, details and project changes at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      const previousProjects = researchProjects;
+      const emptyProject = { id: randomUUID(), name: "Empty audio project" };
+      audioEnabled = true;
+      audioOffsets.length = 0;
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Audio Library proof");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const library = page.getByRole("button", { name: "Library", exact: true });
+        const search = page.getByRole("searchbox", { name: "Search Library" });
+        const kind = page.getByRole("button", { name: "Audio", exact: true });
+        const card = (title: string) => page.getByRole("button", { name: `Inspect audio ${title}`, exact: true });
+        const details = page.locator("[data-audio-selected]");
+        const status = page.locator("[data-footage-status]");
+        const choose = page.locator("[data-footage-project]");
+        await library.click();
+        await expect.poll(() => page.locator(".footage-item--still").count()).toBeGreaterThan(0);
+        expect(await page.locator(".footage-item--clip").count()).toBeGreaterThan(0);
+        expect(await page.locator(".footage-item--quote").count()).toBeGreaterThan(0);
+        await kind.click();
+        await search.fill("harbor interview");
+        await expect.poll(() => status.textContent()).toContain("No matches in loaded audio");
+        await page.getByRole("button", { name: "Search more audio" }).click();
+        await card("Named interview").waitFor();
+        expect(audioOffsets).toEqual([0, 12]);
+        expect(await page.locator(".footage-item--audio").count()).toBe(1);
+        await card("Named interview").focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(() => details.textContent()).toContain("Speech · 0.100s – 2.450s · Available");
+        expect(await details.textContent()).toContain("The saved harbor interview");
+        expect(await details.textContent()).toContain("Placement and playback from the Library are not available yet.");
+        await page.keyboard.press("Escape");
+        expect(await details.isVisible()).toBe(false);
+        expect(await card("Named interview").evaluate((el) => el === document.activeElement)).toBe(true);
+        await search.fill("");
+        await expect.poll(() => page.locator(".footage-item--audio").count()).toBe(7);
+        const list = page.locator("[data-footage-results]");
+        for (const text of ["Sound effect", "Ambience", "Music", "Speech", "Unassigned", "Relink required", "Unavailable"]) {
+          expect(await list.textContent()).toContain(text);
+        }
+        await card("Local original").click();
+        await expect.poll(() => details.textContent()).toContain("Relink the original in Research before use.");
+        await page.getByRole("button", { name: "Close audio details" }).click();
+        audioStale = true;
+        await card("Named interview").click();
+        await expect.poll(() => details.textContent()).toContain("Saved audio changed or is unavailable");
+        expect(await card("Named interview").count()).toBe(0);
+        audioStale = false;
+        // Reopen to pick up a newly visible project; selecting it must clear the prior catalog.
+        researchProjects = [...previousProjects, emptyProject];
+        await page.getByRole("button", { name: "Close Library" }).click();
+        await library.click();
+        await choose.selectOption(emptyProject.id);
+        await expect.poll(() => status.textContent()).toContain("No saved audio in this Research project.");
+        expect(await page.locator(".footage-item--audio").count()).toBe(0);
+        expect(await details.isVisible()).toBe(false);
+        await choose.selectOption(loggedClip.projectId);
+        await page.getByRole("button", { name: "Load more audio" }).click();
+        await card("Named interview").waitFor();
+        researchVisible = false;
+        await card("Named interview").click();
+        await expect.poll(() => status.textContent()).toContain("Research access is unavailable");
+        expect(await page.locator(".footage-item--audio").count()).toBe(0);
+        expect(await details.isVisible()).toBe(false);
+        expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta");
+      } finally {
+        audioEnabled = false; audioStale = false; researchVisible = true; researchProjects = previousProjects;
+        await page.close();
+      }
+    }, 90_000);
 
   it("places kept stills from mixed Library search, quick picker and row drag without changing narration", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -6500,6 +6784,76 @@ describe("browser authoring over the local project service", () => {
     expect(await row.locator(".narration-editor__actions").isVisible()).toBe(false);
     expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
     await editor.press("Escape");
+    await page.close();
+  }, 90_000);
+
+  it("Reselects earlier spoken words by keyboard, reverses across the anchor, and preserves text and Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Earlier keyboard Reselect");
+    const seeded = foldedLetterRangeFixture(projectId);
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
+    const card = row.locator(`.visual-card[data-slot-id="${seeded.secondSlotId}"]`);
+    const button = card.locator("[data-reselect-open='button']");
+    const editor = row.locator("[data-narration-editor]");
+    const panel = row.locator("[data-reselect-panel]");
+    const set = row.locator("[data-reselect-set]");
+    const handle = (edge: string) =>
+      row.locator(`[data-range-slot="${seeded.secondSlotId}"][data-range-edge="${edge}"]`);
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("18");
+    const original = await narrationRowFromApi(page, projectId, seeded.rowId);
+    if (!original?.primaryVisualSequence) throw new Error("missing original sequence");
+    const originalText = await editor.textContent();
+    const open = async () => {
+      await card.focus();
+      await button.click();
+      await expect.poll(async () => await panel.isVisible()).toBe(true);
+    };
+    const step = async (direction: "Left" | "Right", expected: number[]) => {
+      await editor.press(`Alt+Shift+Arrow${direction}`);
+      await expect.poll(async () => await row.locator("[data-reselect-highlight]").evaluateAll((nodes) =>
+        [...new Set(nodes.map((node) => Number(node.getAttribute("data-reselect-highlight"))))])).toEqual(expected);
+      expect(await editor.textContent()).toBe(originalText);
+      expect(await set.isVisible()).toBe(false);
+    };
+    await open();
+    await step("Left", [17]);
+    await step("Left", [16, 17]);
+    await step("Right", [17]);
+    await step("Right", []);
+    await step("Right", [18]);
+    await step("Left", []);
+    await step("Left", [17]);
+    await step("Left", [16, 17]);
+    await step("Left", [15, 16, 17]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    expect(await narrationRowFromApi(page, projectId, seeded.rowId)).toEqual(original);
+    await editor.press("Enter");
+    await expect.poll(async () => await set.isVisible() && await set.isEnabled()).toBe(true);
+    expect(await panel.textContent()).toContain("3 words selected");
+    expect(await narrationRowFromApi(page, projectId, seeded.rowId)).toEqual(original);
+    await set.press("Enter");
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("15");
+    await expect.poll(async () => await handle("end").getAttribute("data-word-index")).toBe("18");
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))
+      ?.primaryVisualSequence?.version).toBe(original.primaryVisualSequence.version + 1);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(original.text);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set visual range"]);
+    await page.getByRole("button", { name: "Undo Set visual range" }).click();
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))
+      ?.primaryVisualSequence).toEqual(original.primaryVisualSequence);
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("18");
+    await open();
+    await step("Left", [17]);
+    await editor.press("Escape");
+    await expect.poll(async () => await panel.count()).toBe(0);
+    await expect.poll(async () => await button.evaluate((node) => node === node.ownerDocument.activeElement)).toBe(true);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence).toEqual(original.primaryVisualSequence);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(original.text);
     await page.close();
   }, 90_000);
 

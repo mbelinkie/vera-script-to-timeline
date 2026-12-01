@@ -38,8 +38,10 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
 const MAX_ENGLISH_LENGTH = 16_000;
 
 function hasInvalidControls(value: string): boolean {
-  for (const character of value) {
-    const code = character.charCodeAt(0);
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    // Accept CRLF without normalizing the frozen or editable text.
+    if (code === 13 && value.charCodeAt(index + 1) === 10) continue;
     if ((code < 32 && code !== 9 && code !== 10) || code === 127) return true;
   }
   return false;

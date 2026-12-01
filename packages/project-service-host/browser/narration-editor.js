@@ -105,6 +105,13 @@ function setSelection(root, start, end, backward = false) {
   }
 }
 
+export { setSelection as setNarrationSelection };
+const liveSelections = new WeakMap();
+
+export function liveNarrationSelection(editor, text) {
+  return liveSelections.get(editor)?.(text) ?? null;
+}
+
 function setCaret(root, offset) {
   setSelection(root, offset, offset);
 }
@@ -191,7 +198,7 @@ function translateDirectionRanges(row, startOffset, endOffset, insertedText) {
   });
 }
 
-function normalizedTextEdit(row, startOffset, endOffset, insertedText) {
+export function normalizedTextEdit(row, startOffset, endOffset, insertedText) {
   let editStart = startOffset;
   let editEnd = endOffset;
   let replacement = insertedText;
@@ -1011,12 +1018,20 @@ function mountReselectEditor(surface, editor, row, projectedRow, state, cancel, 
     // Use model word offsets, not character or pixel guesses.
     if (event.shiftKey && event.altKey && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
       event.preventDefault(); event.stopPropagation();
-      const base = bracket.startTokenIndex;
-      const currentEnd = pending?.startIndex === base ? pending.endIndexExclusive : base;
-      const nextEnd = Math.max(base, Math.min(words.length, currentEnd + (event.key === "ArrowRight" ? 1 : -1)));
-      const start = tokens.get(words[base].tokenId).startOffset;
-      const end = nextEnd > base ? tokens.get(words[nextEnd - 1].tokenId).endOffset : start;
-      setSelection(editor, start, end);
+      const anchor = bracket.startTokenIndex;
+      // The normalized proposal retains the focus on either side of the
+      // opening anchor, including after a projection remount.
+      const focus = pending?.startIndex === anchor ? pending.endIndexExclusive
+        : pending?.endIndexExclusive === anchor ? pending.startIndex : anchor;
+      const nextFocus = Math.max(0, Math.min(words.length, focus + (event.key === "ArrowRight" ? 1 : -1)));
+      const anchorOffset = tokens.get(words[anchor].tokenId).startOffset;
+      if (nextFocus < anchor) {
+        const start = tokens.get(words[nextFocus].tokenId).startOffset;
+        setSelection(editor, start, anchorOffset, true);
+      } else {
+        const end = nextFocus > anchor ? tokens.get(words[nextFocus - 1].tokenId).endOffset : anchorOffset;
+        setSelection(editor, anchorOffset, end);
+      }
       updateSelection();
       return true;
     }
@@ -1058,8 +1073,9 @@ function mountReselectEditor(surface, editor, row, projectedRow, state, cancel, 
     const start = tokens.get(words[bracket.startTokenIndex].tokenId).startOffset;
     if (pending) {
       const first = tokens.get(words[pending.startIndex].tokenId).startOffset;
-      const last = tokens.get(words[pending.endIndexExclusive - 1].tokenId).endOffset;
-      setSelection(editor, first, last);
+      const backward = pending.endIndexExclusive === bracket.startTokenIndex;
+      const last = backward ? start : tokens.get(words[pending.endIndexExclusive - 1].tokenId).endOffset;
+      setSelection(editor, first, last, backward);
     } else setSelection(editor, start, start);
     highlight();
   });
@@ -1084,7 +1100,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const row = narrationRow(scriptDocument, root);
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
-    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, stashWords } =
+    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, stashWords, watchLiveText } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1172,6 +1188,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   let localRow = { ...row, tokens: Array.isArray(row.tokens) ? row.tokens.map((token) => ({ ...token })) : [] };
   let composing = false;
   let compositionText = knownText;
+  let compositionRange = null;
+  let liveTextBasis = watchLiveText?.(row.id, knownText);
   let savedSelection = null;
   let selectionGuard = false;
   let editingBlocked = false;
@@ -1181,6 +1199,19 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   let typingBoundary = 0;
   let expectedCaret = null;
   let visualMenuOpen = false;
+
+  if (watchLiveText) liveSelections.set(editor, (text) => {
+    const selection = document.getSelection();
+    if (!selectionInside(editor, selection)) return null;
+    const anchor = textAtPoint(editor, selection.anchorNode, selection.anchorOffset);
+    const focus = textAtPoint(editor, selection.focusNode, selection.focusOffset);
+    if (anchor === null || focus === null) return null;
+    const start = Math.min(anchor, focus);
+    const end = Math.max(anchor, focus);
+    const mapped = liveTextBasis?.basis === knownText && liveTextBasis.map(start, end, false);
+    return mapped ? { ...mapped, backward: anchor > focus } :
+      knownText === text ? { start, end, backward: anchor > focus } : null;
+  });
 
   function currentSelection() {
     const selection = rangeSelection(editor);
@@ -1313,8 +1344,9 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     });
   }
 
-  function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", sourceText = editor.textContent ?? "") {
-    const oldText = sourceText;
+  function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", {
+    sourceText: oldText = editor.textContent ?? "", mayRebase = true, composition = false,
+  } = {}) {
     if (startOffset < 0 || endOffset < startOffset || endOffset > oldText.length) return;
     const priorRow = localRow;
     const delimiterOffset = directionDelimiterAt(priorRow, startOffset, endOffset, oldText);
@@ -1354,19 +1386,50 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     setCaret(editor, expectedCaret);
     savedSelection = null;
     updateActions();
+    const draft = localRow;
+    const liveText = watchLiveText && {
+      mayRebase, composition,
+      edit: localEdit,
+      basis: () => liveTextBasis?.basis === priorRow.text ? liveTextBasis : null,
+      accepted(row, caret) {
+        if (!mounted) return;
+        const accepted = row.type === "narration" ? row : { ...row, type: "narration", text: "", tokens: [] };
+        liveTextBasis?.close();
+        liveTextBasis = watchLiveText(row.id, accepted.text);
+        if (composing || localRow !== draft) return;
+        const redraw = knownText !== accepted.text;
+        localRow = accepted;
+        knownText = accepted.text;
+        if (redraw) renderEditor(editor, accepted);
+        if (document.activeElement === editor && (redraw || caret !== expectedCaret)) {
+          expectedCaret = caret;
+          setCaret(editor, caret);
+        }
+      },
+    };
     return dispatch({
       kind: "edit_narration_text", rowId: priorRow.id, startOffset, endOffset, insertedText, editId: newId(),
     }, nextText === "" ? "Cleared narration" : label, priorRow,
-    label === "Edit narration" ? { typingSession, typingBoundary } : {});
+    { ...(liveText && { liveText }), ...(label === "Edit narration" && { typingSession, typingBoundary }) });
   }
 
-  function fallbackInput() {
+  function fallbackInput(event) {
     if (composing || editingBlocked) return;
     const nextText = editor.textContent ?? "";
     if (nextText === knownText) return;
     const oldText = knownText;
+    const caret = targetRange({}, editor);
+    const inserted = event.data;
+    if (watchLiveText && event.inputType === "insertText" && caret && typeof inserted === "string" &&
+        caret.startOffset === caret.endOffset && caret.startOffset >= inserted.length) {
+      const at = caret.startOffset - inserted.length;
+      if (nextText === oldText.slice(0, at) + inserted + oldText.slice(at)) {
+        replaceText(at, at, inserted, "Edit narration", { sourceText: oldText });
+        return;
+      }
+    }
     const edit = changedRange(oldText, nextText);
-    replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", oldText);
+    replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", { sourceText: oldText, mayRebase: false });
   }
 
   function paragraphBreak(range) {
@@ -1657,6 +1720,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     typingBoundary += 1;
     composing = true;
     compositionText = knownText;
+    compositionRange = targetRange({}, editor);
     if (typeof compositionChange === "function") compositionChange(row.id, true);
   }
 
@@ -1669,9 +1733,18 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     }
     const nextText = editor.textContent ?? "";
     if (nextText !== compositionText) {
-      const edit = changedRange(compositionText, nextText);
+      // The composition starts on the browser's selection. Retain that
+      // exact range even when the same characters occur beside it.
+      const prefix = compositionRange && compositionText.slice(0, compositionRange.startOffset);
+      const suffix = compositionRange && compositionText.slice(compositionRange.endOffset);
+      const exact = compositionRange && nextText.length >= prefix.length + suffix.length &&
+        nextText.startsWith(prefix) && nextText.endsWith(suffix);
+      const edit = exact ? { ...compositionRange, insertedText: nextText.slice(prefix.length, nextText.length - suffix.length) } :
+        changedRange(compositionText, nextText);
       knownText = compositionText;
-      replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", compositionText);
+      replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", {
+        sourceText: compositionText, mayRebase: Boolean(exact), composition: true,
+      });
     }
     typingBoundary += 1;
     if (wasComposing && typeof compositionChange === "function") compositionChange(row.id, false);
@@ -1812,7 +1885,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
 
   function onSelectionChange() {
     if (reselect) { reselectEditor?.updateSelection(); actions.hidden = true; return; }
-    if (selectionGuard || !selectionInside(editor, document.getSelection())) return;
+    if (composing || selectionGuard || !selectionInside(editor, document.getSelection())) return;
     const selection = rangeSelection(editor);
     if (!selection) {
       const focusInEditor = document.activeElement === editor || editor.contains(document.activeElement);
@@ -1891,6 +1964,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
 
   return () => {
     mounted = false;
+    liveSelections.delete(editor);
+    liveTextBasis?.close();
     unmountBrackets();
     if (reselectEditor) {
       editor.removeEventListener("pointerup", reselectEditor.onPointerup);

@@ -159,7 +159,14 @@ describe("persisted Stash note and clip checklist (issue #373)", () => {
     const returned = applyRowEditV2(edited.document, 2, { kind: "stash_rows", rowIds: [copy.id], bundleId: id(910) });
     expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
     expect(returned.document.stashOutline?.some((entry) => entry.rowId === copy.id && entry.kind === "row")).toBe(true);
-    expect((returned.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === copy.id) as NarrationBlockV2).attachedFootage).toEqual(copy.attachedFootage);
+    const savedCopy = savedNote(returned.document, copy.id);
+    // A full row keeps its exact authored visual, not the note-owned mirror.
+    expect(savedCopy.attachedFootage).toBeUndefined();
+    expect(savedCopy.primaryVisualSequence).toEqual(copy.primaryVisualSequence);
+    expect(savedNote(returned.document, source.id).attachedFootage).toEqual(source.attachedFootage);
+    const replaced = place(returned.document, [copy.id]);
+    expect(replaced.ok, JSON.stringify(replaced.diagnostics)).toBe(true);
+    expect((replaced.document.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence).toEqual(copy.primaryVisualSequence);
     expect(savedNote(returned.document, source.id).stashChecklist?.completed).toBe(true);
 
     const other = fixture();

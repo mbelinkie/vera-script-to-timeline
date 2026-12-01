@@ -16,6 +16,8 @@ export interface ConnectionTransport {
 
 export { CLOSE_ACCESS_REMOVED } from "./browser-socket.js";
 export const CLOSE_SERVER_STOPPING = 1001;
+const MAX_QUEUED_MESSAGES = 64;
+const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 
 export interface PresenceEntry { actorId: string; canEdit: boolean; states: unknown[] }
 
@@ -32,7 +34,9 @@ function base64ToBytes(text: string): Uint8Array {
 /** One signed-in person's live connection to one project. */
 export class CollaborationConnection {
   readonly awarenessIds = new Set<number>();
-  private queue: Promise<void> = Promise.resolve();
+  private readonly inbox: Uint8Array[] = [];
+  private queuedBytes = 0;
+  private processing: Promise<void> | undefined;
   private ackedSeq = 0;
   open = true;
 
@@ -49,7 +53,7 @@ export class CollaborationConnection {
 
   send(message: Message): void {
     if (!this.open) return;
-    try { this.transport.send(encodeMessage(message)); } catch { /* the close handler tidies up */ }
+    try { this.transport.send(encodeMessage(message)); } catch { this.close(1013, "send_unavailable"); }
   }
 
   sendStatus(status: LiveStatus): void {
@@ -58,11 +62,33 @@ export class CollaborationConnection {
 
   /** Feed one incoming binary message. Messages are handled strictly in order. */
   receive(bytes: Uint8Array): void {
-    this.queue = this.queue.then(() => this.handle(bytes)).catch(() => undefined);
+    if (!this.open) return;
+    if (this.inbox.length >= MAX_QUEUED_MESSAGES || this.queuedBytes + bytes.byteLength > MAX_QUEUED_BYTES) {
+      this.close(1013, "receive_limit");
+      return;
+    }
+    this.inbox.push(bytes);
+    this.queuedBytes += bytes.byteLength;
+    this.processing ??= this.drain();
   }
 
   /** Resolves when everything received so far has been handled. */
-  settled(): Promise<void> { return this.queue; }
+  settled(): Promise<void> { return this.processing ?? Promise.resolve(); }
+
+  private async drain(): Promise<void> {
+    try {
+      while (this.inbox.length) {
+        const bytes = this.inbox.shift()!;
+        this.queuedBytes -= bytes.byteLength;
+        await this.handle(bytes);
+      }
+    } catch {
+      // A failed state read cannot leave this client waiting for its handshake.
+      this.close(1011, "unavailable");
+    } finally {
+      this.processing = undefined;
+    }
+  }
 
   private async handle(bytes: Uint8Array): Promise<void> {
     if (!this.open) return;
@@ -132,15 +158,16 @@ export class CollaborationConnection {
 
   close(code: number, reason: string): void {
     if (!this.open) return;
-    this.open = false;
+    this.disconnected();
     try { this.transport.close(code, reason); } catch { /* already gone */ }
-    this.hub.left(this);
   }
 
   /** Call when the transport closed on its own. */
   disconnected(): void {
     if (!this.open) return;
     this.open = false;
+    this.inbox.length = 0;
+    this.queuedBytes = 0;
     this.hub.left(this);
   }
 }
@@ -159,26 +186,43 @@ export interface HubOptions {
 export class CollaborationHub {
   private readonly projects = new Map<string, ProjectPresence>();
   private readonly timer: ReturnType<typeof setInterval> | undefined;
+  private readonly closingWork = new Set<Promise<unknown>>();
+  private sweep: Promise<void> | undefined;
+  private closing = false;
 
   constructor(readonly service: ProjectCollaborationService, options: HubOptions = {}) {
     const interval = options.revalidateIntervalMs ?? 5_000;
     if (interval > 0) {
-      this.timer = setInterval(() => { void this.revalidateAll().catch(() => undefined); }, interval);
+      this.timer = setInterval(() => {
+        this.sweep ??= this.revalidateAll().catch(() => undefined).finally(() => { this.sweep = undefined; });
+      }, interval);
       this.timer.unref();
     }
   }
 
   /** Authorizes, joins and greets one connection. Throws ProjectAuthError if the person may not view. */
-  async connect(
+  connect(
     projectId: string, principal: PrincipalRef, transport: ConnectionTransport,
-    browserAuthority?: () => Promise<void>,
+    browserAuthority?: () => Promise<void>, stillConnected = () => true,
   ): Promise<CollaborationConnection> {
+    const joining = this.join(projectId, principal, transport, browserAuthority, stillConnected);
+    this.trackClose(joining);
+    return joining;
+  }
+
+  private async join(
+    projectId: string, principal: PrincipalRef, transport: ConnectionTransport,
+    browserAuthority: (() => Promise<void>) | undefined, stillConnected: () => boolean,
+  ): Promise<CollaborationConnection> {
+    if (this.closing || !stillConnected()) throw new Error("connection_closed");
     const session = await this.service.open(projectId, principal);
     const id = session.status.projectId;
     const connection = new CollaborationConnection(this, id, principal, session.actorId,
       session.canEdit, session.writeSessionId, transport, browserAuthority);
+    if (this.closing || !stillConnected()) { connection.disconnected(); return connection; }
     // Check again after creating the lease, before greeting the browser.
     if (browserAuthority && !await connection.checkBrowserAuthority()) return connection;
+    if (this.closing || !stillConnected()) { connection.disconnected(); return connection; }
     let project = this.projects.get(id);
     if (!project) {
       const awareness = new awarenessProtocol.Awareness(new Y.Doc());
@@ -230,7 +274,7 @@ export class CollaborationHub {
   acceptAwareness(connection: CollaborationConnection, update: Uint8Array): void {
     const project = this.projects.get(connection.projectId);
     const ids = awarenessClientIds(update);
-    if (!project || !ids) return;
+    if (!project?.connections.has(connection) || !ids) return;
     for (const other of project.connections) {
       if (other !== connection && ids.some((id) => other.awarenessIds.has(id))) return;
     }
@@ -241,18 +285,31 @@ export class CollaborationHub {
   }
 
   left(connection: CollaborationConnection): void {
+    this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+    connection.writeSessionId = undefined;
     const project = this.projects.get(connection.projectId);
     if (!project?.connections.delete(connection)) return;
     awarenessProtocol.removeAwarenessStates(project.awareness, [...connection.awarenessIds], connection);
+    for (const id of connection.awarenessIds) project.awareness.meta.delete(id);
+    connection.awarenessIds.clear();
     if (project.connections.size) {
       this.sendRoster(project);
     } else {
       project.unsubscribe();
-      project.awareness.destroy();
+      project.awareness.doc.destroy();
       this.projects.delete(connection.projectId);
       // The last person left: make sure the saved script holds everything.
-      void this.service.flush(connection.projectId).catch(() => undefined);
+      this.trackClose(this.service.flush(connection.projectId));
     }
+  }
+
+  private trackClose(work: Promise<unknown>): void {
+    const tracked = work.catch(() => undefined).finally(() => { this.closingWork.delete(tracked); });
+    this.closingWork.add(tracked);
+  }
+
+  private releaseWriteSession(projectId: string, id: string | undefined): void {
+    if (id !== undefined) this.trackClose(this.service.closeWriteSession(projectId, id));
   }
 
   /** Who is connected right now, with whatever presence state they published. */
@@ -295,9 +352,15 @@ export class CollaborationHub {
       // The write session is stale (role changed) or editing is no longer allowed.
       try {
         const session = await this.service.open(connection.projectId, connection.principal);
+        if (!connection.open) {
+          this.releaseWriteSession(connection.projectId, session.writeSessionId);
+          return "gone";
+        }
+        this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = session.canEdit;
         connection.writeSessionId = session.writeSessionId;
       } catch {
+        this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = false;
         connection.writeSessionId = undefined;
       }
@@ -310,20 +373,23 @@ export class CollaborationHub {
   async revalidate(projectId: string): Promise<void> {
     const project = this.projects.get(projectId.toLowerCase());
     if (!project) return;
-    await Promise.all([...project.connections].map(async (connection) => {
+    for (const connection of [...project.connections]) {
       if (await this.recheck(connection) === "gone") connection.close(CLOSE_ACCESS_REMOVED, "access_removed");
-    }));
+    }
   }
 
   async revalidateAll(): Promise<void> {
-    await Promise.all([...this.projects.keys()].map((projectId) => this.revalidate(projectId)));
+    for (const projectId of [...this.projects.keys()]) await this.revalidate(projectId);
   }
 
   async close(): Promise<void> {
+    this.closing = true;
     if (this.timer) clearInterval(this.timer);
     for (const project of [...this.projects.values()]) {
       for (const connection of [...project.connections]) connection.close(CLOSE_SERVER_STOPPING, "server_stopping");
     }
+    await this.sweep;
+    while (this.closingWork.size) await Promise.all(this.closingWork);
     await this.service.close();
   }
 }

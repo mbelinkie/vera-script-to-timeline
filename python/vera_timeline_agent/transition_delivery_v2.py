@@ -301,12 +301,21 @@ def validate_signed_transitions(
         )
         assert isinstance(outgoing, Mapping) and isinstance(incoming, Mapping)
         boundary = plan.get("boundaryFrame")
+        disposition = plan.get("disposition")
+        _need(
+            disposition in {"apply", "cut_insufficient_handles"},
+            "transition disposition is unsupported",
+        )
+        # A named cut records the authored request, not an applied effect.
+        # Its requested left span is clipped at frame zero by the compiler.
+        is_cut = disposition == "cut_insufficient_handles"
         _need(
             _frame(boundary)
-            and boundary >= left
+            and (is_cut or boundary >= left)
             and _frame(plan.get("startFrame"))
             and _frame(plan.get("endFrame"))
-            and plan["startFrame"] == boundary - left
+            and plan["startFrame"]
+            == (max(0, boundary - left) if is_cut else boundary - left)
             and plan["endFrame"] == boundary + right
             and plan.get("requestedDurationFrames") == duration
             and plan.get("alignment") == alignment,
@@ -339,11 +348,6 @@ def validate_signed_transitions(
             == incoming["recordRange"]["startFrame"]
             and outgoing["recordRange"]["endFrame"] == boundary,
             "transition track or cut geometry changed",
-        )
-        disposition = plan.get("disposition")
-        _need(
-            disposition in {"apply", "cut_insufficient_handles"},
-            "transition disposition is unsupported",
         )
         if disposition == "apply":
             _need("reason" not in plan, "applicable transition has a cut reason")
