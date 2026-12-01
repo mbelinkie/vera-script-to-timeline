@@ -185,3 +185,22 @@ recorded SHA(s), noting cold/warm order and load.
 
 Quick local check: `node --test scripts/fast-workspace-tests.test.mjs scripts/validate-fast.test.mjs`
 13 passed, zero failed. This is not the managed preflight or full fast gate.
+
+### Final-gate recovery (2026-12-01 UTC)
+
+The first delegated final run (`3deafd8f-1a6c-4956-8174-af442834ef32`,
+`018ebcc7f9aa0329111915165bd954b7df190428`) acquired the shared lock and
+completed locked setup (46 s), but preflight exited 1 after 45 s with
+`Require exact clean disposable and retained SHA/branch`. The terminal
+receipt recorded both trees clean, assignment and intent unchanged, and
+no aggregate gate or focused command ran. No separate preflight/focused
+receipt was published for that execution. The integrity helper uses a
+45-second timeout on each Git command and maps subprocess errors to false;
+the timing suggests a transient Git/filesystem timeout, not a proven cause.
+The original disposable tree is no longer available. On recovery the same
+retained SHA/branch and empty porcelain status were confirmed using the
+helper's exact Git arguments (0.026, 1.057, 0.024 s respectively), and the
+recorded wrapper/child PIDs were no longer running. Retry once through the
+unchanged delegated path; no integrity check, timeout, scheduler or test
+changes. If the failure recurs, preserve the blocker for infrastructure
+repair rather than treating the gate as passed.
