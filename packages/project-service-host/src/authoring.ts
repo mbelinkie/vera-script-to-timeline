@@ -7,7 +7,7 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION } from "@vera/contracts/compiler-core-v2";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -22,7 +22,7 @@ import {
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { resolveResearchMusicSource } from "./research-music-authoring.js";
-import { handleResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchMedia, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
@@ -1455,6 +1455,54 @@ export function createAuthoringHandler(
         const body = await request.json() as { document: ScriptDocumentV2; command: RowEditCommandV2;
           splitProof?: string; expectedSequenceVersion?: unknown; expectedRowEditRevision?: unknown };
         const { command, document, splitProof } = body;
+        if (record(command) && ["get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(String(command.kind))) {
+          const selector: Record<string, unknown> = command;
+          const reading = selector.kind === "get_music_cue_settings";
+          const keys = ["kind", "cueId", "expectedRevision", ...(reading ? [] :
+            [selector.kind === "set_music_cue_source_trim" ? "sourceInFrame" : "fadeOutMs"])];
+          if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
+              !exact(selector, keys) || !uuid(selector.cueId) || !revision(selector.expectedRevision) ||
+              !revision(body.expectedRowEditRevision) || !validateScriptDocumentV2(document).valid) {
+            return researchResponse(400, { error: "invalid_command" });
+          }
+          const refuse = (message: string, status = 422) => researchResponse(status, { ok: false, diagnostics: [{ message }] });
+          const stale = () => refuse("The saved script changed. Select the music cue again.", 409);
+          if (selector.expectedRevision !== body.expectedRowEditRevision ||
+              selector.expectedRevision !== (document.rowEditRevision ?? 0)) return stale();
+          if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
+            return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+          }
+          try {
+            await authorizeTimelineProject?.(document.projectId, "edit_document");
+            const readHead = () => projects(new Request(`${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+            const saved = await readHead();
+            if (!saved.ok) return saved;
+            const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+            if (!isDeepStrictEqual(head.document, document)) return stale();
+            const holdMs = await projectVisualHoldMs(document.projectId);
+            const inputs: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
+              action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs,
+            })).toString());
+            await authorizeTimelineProject?.(document.projectId, "edit_document");
+            const latest = await readHead();
+            if (!latest.ok) return latest;
+            const current = await latest.json() as typeof head;
+            if (current.revision !== head.revision || current.digest !== head.digest ||
+                holdMs !== await projectVisualHoldMs(document.projectId)) return stale();
+            if (reading) {
+              const settings = projectMusicCueSettingsV2(head.document, selector.cueId, inputs);
+              return settings ? researchResponse(200, { ok: true, settings }) :
+                refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+            }
+            const result = editMusicCueSettingsV2(head.document, body.expectedRowEditRevision,
+              selector as MusicCueSettingsCommandV2, inputs);
+            if (result.ok) lastSplit = null;
+            return researchResponse(200, result);
+          } catch (error) {
+            if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+            return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+          }
+        }
         if (record(command) && command.kind === "create_row_audio_span") {
           const selector: Record<string, unknown> = command;
           // The browser sends the candidate DTO, never a prepared pin.

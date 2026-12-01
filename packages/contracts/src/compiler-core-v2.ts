@@ -2460,6 +2460,37 @@ export type MusicCueSettingsCommandV2 = {
 } & ({ kind: "set_music_cue_source_trim"; sourceInFrame: number } |
   { kind: "set_music_cue_fade_out"; fadeOutMs: number });
 
+/** Exact values for the panel, from the same verified compiler geometry as edits. */
+export function projectMusicCueSettingsV2(document: ScriptDocumentV2, cueId: string, input: unknown) {
+  if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
+      input.document.documentId !== document.id || musicBindingProblem(document, input)) return null;
+  const span = document.rowAudioSpans?.find((item) => item.id === cueId && (item.role ?? "music") === "music");
+  const binding = input.musicBindings?.find((item) => item.spanId === cueId);
+  if (!span || binding?.status !== "ready") return null;
+  try {
+    const built = buildTimedRows(document, input);
+    if (built.diagnostics.length) return null;
+    const validation = validateScriptDocumentV2(document);
+    if (!validation.valid) return null;
+    const reviews = new Map(validation.diagnostics.flatMap((item) => item.code === "MUSIC_CUE_ANCHOR_REVIEW" && item.entityId
+      ? [[item.entityId, item.message] as const] : []));
+    const music = compileMusicSpans(document, input, built.rows, reviews);
+    const cue = music.events.find((item) => item.music?.spanId === cueId);
+    if (!cue?.music || !cue.sourceRange) return null;
+    const rate = input.timeline.frameRate;
+    const sourceFrames = availableMusicFrames(binding.durationSamples, binding.sampleRate, rate);
+    return {
+      sourceInFrame: cue.sourceRange.startFrame,
+      sourceFrames,
+      trimDerived: span.timing !== undefined && span.timing.sourceInFrame === undefined,
+      fadeOutMs: span.settings.fadeOutMs ?? null,
+      defaultFadeFrames: cue.music.fadeOutFrames,
+      defaultFadeMs: Math.floor(cue.music.fadeOutFrames * 1000 * rate.denominator / rate.numerator),
+      sourceDurationMs: Math.floor(binding.durationSamples * 1000 / binding.sampleRate),
+    };
+  } catch { return null; }
+}
+
 export function editMusicCueSettingsV2(
   document: ScriptDocumentV2, expectedRevision: number, command: MusicCueSettingsCommandV2,
   dependenciesInput: unknown,

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -794,6 +794,9 @@ describe("#100 verified A5 music compilation", () => {
       expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
       expect(fade.document.rowAudioSpans![0]).toEqual({ ...span, timing: { ...timing, sourceInFrame: 24 }, settings: { gainDb: -12, fadeOutMs } });
       const saved = JSON.parse(JSON.stringify(fade.document)) as ScriptDocumentV2;
+      expect(projectMusicCueSettingsV2(saved, span.id, deps)).toMatchObject({
+        sourceInFrame: 24, trimDerived: false, fadeOutMs,
+      });
       const { manifest, report } = compile(saved, deps);
       expect(report.status).toBe("ready");
       expect(manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
