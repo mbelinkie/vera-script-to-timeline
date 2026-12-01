@@ -10,14 +10,37 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   let connecting = false;
   let held = false;
   let closed = false;
+  let actionOrder = 0;
+  let restoreRevision;
+  let replaying = false;
+  const extrasUndo = [];
+  const extrasRedo = [];
+  const manager = client.undoManager;
+  const actionKey = Symbol("authoring action");
 
-  const notify = () => { for (const listener of subscribers) listener(); };
+  const notify = () => {
+    if (replaying) return;
+    if (client.status?.restoreRevision !== restoreRevision) {
+      restoreRevision = client.status?.restoreRevision;
+      extrasUndo.length = extrasRedo.length = 0;
+    }
+    for (const listener of subscribers) listener();
+  };
+  const history = (direction) => {
+    const undo = direction === "undo";
+    const live = (undo ? manager.undoStack : manager.redoStack)
+      .slice(-10).map((item) => item.meta.get(actionKey));
+    const extras = undo ? extrasUndo : extrasRedo;
+    return [...live, ...extras.slice(-10)].sort((a, b) => undo ? a.order - b.order : b.order - a.order);
+  };
   const unsubscribe = client.onChange(notify);
   const read = () => ({
     document: client.read().document, state: client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
     role: access.role, held, failure: client.failure,
-    canUndo: client.undoManager.canUndo(), canRedo: client.undoManager.canRedo(),
+    acknowledged: client.hasAcknowledgedDocument,
+    canUndo: manager.canUndo() || extrasUndo.length > 0,
+    canRedo: manager.canRedo() || extrasRedo.length > 0,
   });
   const retryLater = () => {
     if (!reconnect && !socketSignal.aborted && !held) {
@@ -59,6 +82,30 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     subscribers.clear();
     client.destroy();
   };
+  function replayLive(direction) {
+    if (!editable()) return false;
+    const action = history(direction).at(-1);
+    if (!action || action.extras) return false;
+    const undo = direction === "undo";
+    const stack = undo ? manager.undoStack : manager.redoStack;
+    const opposite = undo ? manager.redoStack : manager.undoStack;
+    // Yjs skips inapplicable stack items. Limit it to this action so it
+    // cannot silently cross an intervening server-committed Extras action.
+    const older = stack.splice(0, stack.length - 1);
+    replaying = true;
+    try {
+      manager.stopCapturing();
+      if (!manager[direction]()) return false;
+      opposite.at(-1).meta.set(actionKey, action);
+      return true;
+    } finally {
+      const remaining = stack.pop();
+      for (const item of older) stack.push(item);
+      if (remaining) stack.push(remaining);
+      replaying = false;
+      notify();
+    }
+  }
   signal.addEventListener("abort", close, { once: true });
   void connect();
   return {
@@ -75,26 +122,53 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       const capture = await module.captureLiveCommentAnchor(client.doc, status, anchor);
       return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
     },
-    change(basis, next, separateUndo = false, draftEdit) {
+    change(basis, next, { label, draftEdit, continueUndo, groupTyping }) {
       if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
-      if (separateUndo) client.undoManager.stopCapturing();
-      client.change((root) => {
-        const changed = { ...next };
-        for (const field of ["liveHeadSequence", "liveStateVector", "liveContentHash"]) {
-          if (field in root.document) changed[field] = root.document[field];
+      if (!continueUndo) manager.stopCapturing();
+      const previous = manager.undoStack.at(-1);
+      replaying = true;
+      try {
+        client.change((root) => {
+          const changed = { ...next };
+          for (const field of ["liveHeadSequence", "liveStateVector", "liveContentHash"]) {
+            if (field in root.document) changed[field] = root.document[field];
+          }
+          root.document = changed;
+        }, draftEdit);
+        const item = manager.undoStack.at(-1);
+        if (item && item !== previous) {
+          item.meta.set(actionKey, { label, order: ++actionOrder });
+          extrasRedo.length = 0;
         }
-        root.document = changed;
-      }, draftEdit);
-      if (separateUndo) client.undoManager.stopCapturing();
+        if (!groupTyping) manager.stopCapturing();
+      } finally {
+        replaying = false;
+        notify();
+      }
       return true;
+    },
+    history,
+    recordExtras(label, originalMutationId, originalOperation) {
+      manager.stopCapturing();
+      manager.clear(false, true);
+      extrasRedo.length = 0;
+      extrasUndo.push({ label, order: ++actionOrder, extras: { originalMutationId, originalOperation } });
+      notify();
+    },
+    completeExtrasHistory(direction, action) {
+      const [from, to] = direction === "undo" ? [extrasUndo, extrasRedo] : [extrasRedo, extrasUndo];
+      if (from.at(-1) === action) {
+        to.push(from.pop());
+        notify();
+      }
     },
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
     },
     retry() { if (editable()) { client.retry(); void connect(); } },
-    undo() { if (editable()) client.undo(); },
-    redo() { if (editable()) client.redo(); },
+    undo() { return replayLive("undo"); },
+    redo() { return replayLive("redo"); },
     setPresence(state) { if (!socketSignal.aborted && !held) client.setPresence(state); },
     close,
   };
