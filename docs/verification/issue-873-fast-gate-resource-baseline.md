@@ -204,3 +204,58 @@ recorded wrapper/child PIDs were no longer running. Retry once through the
 unchanged delegated path; no integrity check, timeout, scheduler or test
 changes. If the failure recurs, preserve the blocker for infrastructure
 repair rather than treating the gate as passed.
+
+### Second delegated run: collaboration timeout (2026-12-01 UTC)
+
+Execution `a84f0824-880c-441a-bad1-eadc7bfdb0e5`, candidate
+`1e1a35a68e24fa7db5bfe52d98d357e847df873e`, pinned merge base
+`850a16238855eb05097eac2a7264a8fcbd1e6cdc`. Its terminal final receipt
+records clean trees, unchanged assignment/intent and complete log; setup
+87 s, preflight 41 s (exit 0, no affected-workspace checks), focused 4 s
+(exit 0, all 13 scheduler/timer tests passed), gate 1315 s (exit 1).
+The recorded wrapper and child PIDs are no longer live. Exact evidence:
+`final-gate-a84f0824-880c-441a-bad1-eadc7bfdb0e5.{log,receipt.json}`,
+`phase-preflight-a84f0824-880c-441a-bad1-eadc7bfdb0e5.receipt.json`,
+`focused-checks-a84f0824-880c-441a-bad1-eadc7bfdb0e5.receipt.json`.
+
+| Completed or failed phase/workspace | Seconds | Result |
+|---|---:|---|
+| contracts generation | 7.438 | pass |
+| TS lint | 408.433 | pass |
+| TS types | 129.143 | pass |
+| project-service-host | 379.267 | pass |
+| contracts workspace | 66.836 | pass |
+| project-authorization | 70.080 | pass |
+| project-builds | 149.441 | pass |
+| project-collaboration | 97.135 | fail |
+| TS tests phase | 763.874 | fail |
+| validator total | 1308.935 | fail |
+
+Remaining workspaces and Python phases did not run; CPU and RSS are
+unavailable for this attempt. Workspace limit remained 1. Collaboration
+reported 48 passed, 1 failed: `test/collaboration.test.ts:30`,
+`merges two people typing in the same paragraph at once and saves the result`,
+33,463 ms observed versus unchanged 30,000 ms limit. This is the first
+case in that file and includes cold in-memory PGlite initialization and
+six migrations through `harness()`; subsequent cases reuse its database.
+The log does not identify which await consumed the time. Cold setup or
+host contention is plausible, but neither is proven. The entire tracked
+diff against the pinned merge base is this report, so the test, helper,
+fixture, package lock, scheduler and config are identical; there is no
+runtime change to repair in #873. Do not infer that the isolated test or
+full gate passes from source identity.
+
+For the last bounded repair, delegate an exact-case comparison on both
+candidate and pinned merge-base main under the normal managed shared lock:
+
+```sh
+npm run test:fast --workspace @vera/project-collaboration -- test/collaboration.test.ts -t 'merges two people typing in the same paragraph at once and saves the result'
+```
+
+The command preserves the configured single worker, 30 s limit, assertions
+and real database harness. Record both exits and timings before the
+unchanged aggregate retry; a focused pass does not waive the aggregate.
+Comparison is pending in Conductor, not claimed as an observed result.
+If the comparison or full gate fails, keep delivery blocked; investigate
+shared validator capacity or the collaboration test separately rather than
+changing validation under this profiling issue.
