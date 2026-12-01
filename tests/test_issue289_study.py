@@ -75,6 +75,7 @@ def test_plan_has_25_unique_takes_and_reserves_under_one_dollar() -> None:
         )
 
 
+@pytest.mark.usefixtures("fish_clock")
 def test_invalid_fish_sse_is_retained_verbatim(tmp_path: Path) -> None:
     row = study.load_corpus()["pairedTexts"][0]
     request = study._request(
