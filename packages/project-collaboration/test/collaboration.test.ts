@@ -260,6 +260,49 @@ describe("live collaboration", () => {
     expect(sameJson(a.read(), b.read())).toBe(true);
   });
 
+  // Yjs keeps one winner per map key. By default an Undo cannot restore a key
+  // that another person changed concurrently, so whichever side won lost the
+  // key outright (here the row's `version`) and the merged script became
+  // unstorable until a later edit. Try both sides so the winner always undoes.
+  for (const undoer of ["first", "second"] as const) {
+    it(`keeps a row's fields when the ${undoer} of two concurrent offline edits is undone`, async () => {
+      const h = await harness(["hello world"]);
+      const [row] = h.rowIds as [string];
+      const a = client();
+      const b = client();
+      let la = await link(h.hub, h.projectId, h.owner, a);
+      let lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      la.drop();
+      lb.drop();
+      const edit = (item: CollaborationClient, version: number, suffix: string) => item.change((root) => {
+        const block = (root as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks
+          .find((candidate) => candidate.id === row) as NarrationBlockV2;
+        block.text += suffix;
+        block.version = version;
+      });
+      edit(a, 5, " A");
+      edit(b, 6, " B");
+      la = await link(h.hub, h.projectId, h.owner, a);
+      lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      expect(sameJson(a.read(), b.read())).toBe(true);
+
+      (undoer === "first" ? a : b).undo();
+      await settle(la, lb);
+      for (const item of [a, b]) {
+        const block = documentOf(item).activeDraft.blocks.find((candidate) => candidate.id === row) as NarrationBlockV2;
+        expect(typeof block.version).toBe("number");
+      }
+      expect(sameJson(a.read(), b.read())).toBe(true);
+      await vi.waitFor(async () => {
+        const saved = await h.documents.getDocument(h.projectId, h.owner);
+        const block = saved.document.activeDraft.blocks.find((candidate) => candidate.id === row) as NarrationBlockV2;
+        expect(block.text).toBe(rowText(a, row));
+      }, { timeout: 4_000 });
+    });
+  }
+
   it("lets a viewer watch but refuses a viewer's change", async () => {
     const h = await harness(["hello world"]);
     const [row] = h.rowIds as [string];

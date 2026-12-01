@@ -59,6 +59,12 @@ export class CollaborationClient {
     this.undoManager = new Y.UndoManager(this.doc.getMap(ROOT_KEY), {
       trackedOrigins: new Set([this.origin]),
       captureTimeout: options.undoCaptureMs ?? 500,
+      // Row fields are Y.Map keys with one winner per key. Without this, Undo
+      // cannot restore a key a peer changed concurrently, so the winner's Undo
+      // deleted it outright (e.g. a row's `version`) and the merged script
+      // stayed unstorable until another edit. Row text is Y.Text, so peers'
+      // text edits are never overwritten.
+      ignoreRemoteMapChanges: true,
     });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === REMOTE) {
