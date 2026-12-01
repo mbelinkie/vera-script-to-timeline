@@ -843,7 +843,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const origin = "http://127.0.0.1:38429";
     const host = createAuthoringHandler(origin, `Bearer ${privateToken}`,
       vi.fn(() => Promise.resolve(Response.json({ error: "unexpected" }, { status: 500 }))));
-    for (const path of ["/", "/research-panel.js", "/footage-player.js"]) {
+    for (const path of ["/", "/research-panel.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
       const response = await host.handle(new Request(`${origin}${path}`));
       expect(response?.status).toBe(200);
       const csp = response?.headers.get("Content-Security-Policy");

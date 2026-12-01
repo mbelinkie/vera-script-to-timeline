@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import replace
+from datetime import timedelta
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -325,8 +326,11 @@ def test_authentication_and_pricing_fail_before_transport() -> None:
         )
 
 
-def test_free_promotion_cutoff_refuses_before_transport(fish_clock: Mock) -> None:
-    fish_clock.now.return_value = FREE_UNTIL
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(days=1)])
+def test_free_promotion_cutoff_refuses_before_transport(
+    fish_clock: Mock, offset: timedelta
+) -> None:
+    fish_clock.now.return_value = FREE_UNTIL + offset
     transport = Mock()
     provider = FishProvider(transport=transport)
 

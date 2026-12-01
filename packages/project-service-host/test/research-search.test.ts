@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { indexResearchClipUsageV2 } from "../../contracts/src/research-clip-usage-v2.js";
+import { validateScriptDocumentV2 } from "../../contracts/src/authoring-v2-validation.js";
+import { researchMirroredNote, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
 
-import { researchAudioUsage, researchQuoteUsage, researchStillUsage } from "../browser/research-panel.js";
+import { footageUsage, researchAudioUsage, researchQuoteUsage, researchStillUsage } from "../browser/research-panel.js";
 import { filterLoggedResearchClips, filterResearchLibraryItems, libraryFilterOptions } from "../browser/research-search.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -25,6 +29,50 @@ const quotes = [
   { itemId: "q3", researchProjectId: otherProject, createdAt: "2026-11-14T12:00:00Z",
     text: "Secret text", sourceTitle: "Private source", citationText: "" },
 ];
+
+describe("Research footage usage mirrors", () => {
+  it("counts a reordered saved mirror once without collapsing distinct placements", () => {
+    const { doc } = researchStashFixture(false);
+    const note = researchMirroredNote(760200, false);
+    const slot = note.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual" || !slot.payload.researchClip) {
+      throw new Error("Expected a Research mirror");
+    }
+    const snapshot = slot.payload.researchClip;
+    const reversed = <T extends object>(value: T): T =>
+      Object.fromEntries(Object.entries(value).reverse()) as T;
+    slot.payload.researchClip = reversed({
+      ...snapshot, video: reversed(snapshot.video), loggedSelection: reversed(snapshot.loggedSelection),
+    });
+    expect(JSON.stringify(slot.payload.researchClip)).not.toBe(JSON.stringify(snapshot));
+    doc.activeDraft.blocks = [note];
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const expected = [{ rowId: note.id, placementId: slot.id }];
+    expect(footageUsage(doc)[0]).toMatchObject({ scriptCount: 1, scriptUses: expected, stashCount: 1 });
+    expect(indexResearchClipUsageV2(doc)[0]).toMatchObject({ scriptCount: 1, scriptUses: expected, stashCount: 1 });
+
+    const other = researchMirroredNote(760300, false);
+    const standalone = researchOccurrence(760400, false);
+    doc.activeDraft.blocks.push(other, standalone);
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const placements = [...expected, { rowId: other.id, placementId: other.primaryVisualSequence!.slots[0]!.id },
+      { rowId: standalone.id, placementId: standalone.id }];
+    expect(footageUsage(doc)[0]).toMatchObject({ scriptCount: 3, scriptUses: placements, stashCount: 1 });
+    expect(indexResearchClipUsageV2(doc)[0]).toMatchObject({ scriptCount: 3, scriptUses: placements, stashCount: 1 });
+
+    // A different source use is not an equivalent mirror.
+    slot.payload.sourceUsage = { sourceInFrame: 12 };
+    const distinct = [expected[0]!, { rowId: note.id, placementId: note.attachedFootage!.clip.id }, ...placements.slice(1)];
+    expect(footageUsage(doc)[0]).toMatchObject({ scriptCount: 4, scriptUses: distinct });
+    expect(indexResearchClipUsageV2(doc)[0]).toMatchObject({ scriptCount: 4, scriptUses: distinct });
+  });
+
+  it("retains array order and exact values in the shared JSON comparison", () => {
+    expect(sameAuthoringJsonV2([{ a: 1, b: 2 }], [{ b: 2, a: 1 }])).toBe(true);
+    expect(sameAuthoringJsonV2([1, 2], [2, 1])).toBe(false);
+    expect(sameAuthoringJsonV2({ a: 1 }, { a: 2 })).toBe(false);
+  });
+});
 
 describe("authorized Research title and full transcript filtering", () => {
   it("matches full text and title, but never incidental metadata or other projects", () => {
