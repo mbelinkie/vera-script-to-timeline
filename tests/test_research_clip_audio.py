@@ -205,7 +205,12 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             document["rowAudioSpans"].append(span)
             lane = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}[role]
             expected[occurrence_id] = (
-                f"{role}-a{lane}", start, end, 0, end - start, kept["source"]
+                f"{role}-a{lane}",
+                start,
+                end,
+                0,
+                end - start,
+                kept["source"],
             )
         assert locate_research_music(document, media, paths)
     document.pop("liveContentHash")
@@ -225,23 +230,27 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     )
     package, _, _ = package_compiled(compiled, timings=StageTimings())
     audio = [
-        event for event in package.manifest["events"]
+        event
+        for event in package.manifest["events"]
         if event["kind"] in {"row_audio", "music"}
     ]
     assert len(audio) == len(expected)
     for occurrence_id, geometry in expected.items():
         lane, start, end, source_start, source_end, pin = geometry
         binding = next(
-            binding for binding in frozen.dependencies["musicBindings"]
+            binding
+            for binding in frozen.dependencies["musicBindings"]
             if binding["spanId"] == occurrence_id
         )
         manifest_source = next(
-            item for item in package.manifest["sources"]
+            item
+            for item in package.manifest["sources"]
             if (item.get("musicAudio") or {}).get("spanId") == occurrence_id
         )
         assert manifest_source["musicAudio"] == binding
         event = next(
-            event for event in audio
+            event
+            for event in audio
             if event["provenance"]["sourceId"] == manifest_source["id"]
         )
         assert event["trackId"] == lane
@@ -256,6 +265,4 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         {key: event[key] for key in unchanged_fields}
         for event in package.manifest["events"]
         if event["kind"] not in {"row_audio", "music"}
-    ] == [
-        {key: event[key] for key in unchanged_fields} for event in baseline["events"]
-    ]
+    ] == [{key: event[key] for key in unchanged_fields} for event in baseline["events"]]
