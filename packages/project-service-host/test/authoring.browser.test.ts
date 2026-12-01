@@ -2572,6 +2572,7 @@ describe("browser authoring over the local project service", () => {
   it("loads a sandboxed public YouTube preview only on Play, honors saved bounds, replays and tears down on switch/close", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
+    await page.clock.install();
     const playable = { ...loggedClip, id: researchId(711001),
       video: { ...loggedClip.video, title: "Public playback test", youtubeVideoId: "p0W_cxbbTQA" } };
     const other = { ...playable, id: researchId(711002),
@@ -2602,7 +2603,8 @@ describe("browser authoring over the local project service", () => {
           if (item.event === 'command' && ready) {
             window.commands.push({ func: item.func, args: item.args });
             if (item.func === 'loadVideoById') {
-              window.emitState(window.holdNextPlay ? 0 : 1);
+              window.emitState(window.bufferNextPlay ? 3 : window.holdNextPlay ? 0 : 1);
+              window.bufferNextPlay = false;
               window.holdNextPlay = false;
             }
           }
@@ -2653,6 +2655,11 @@ describe("browser authoring over the local project service", () => {
       await emitState(1);
       await preview.getByRole("button", { name: "Pause", exact: true }).click();
       await expect.poll(async () => (await commands()).some((entry) => entry.func === "pauseVideo")).toBe(true);
+      await preview.getByRole("button", { name: "Resume", exact: true }).click();
+      await expect.poll(async () => (await commands()).some((entry) => entry.func === "playVideo")).toBe(true);
+      // The resumed range can finish without a new playing notification.
+      await emitState(0);
+      await expect.poll(() => status.textContent()).toBe("Saved range finished.");
       await playerDocument.evaluate(() => {
         (window as unknown as { holdNextPlay: boolean }).holdNextPlay = true;
       });
@@ -2670,8 +2677,28 @@ describe("browser authoring over the local project service", () => {
         (window as unknown as { emitAutoplayBlocked: () => void }).emitAutoplayBlocked());
       await expect.poll(() => status.textContent()).toBe("Press Play inside the YouTube player.");
       await expect.poll(commands).toContainEqual({ ...loadRange, func: "cueVideoById" });
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toBe("Press Play inside the YouTube player.");
       await emitState(1);
       await expect.poll(() => status.textContent()).toBe("Playing saved range…");
+
+      // A ready player that never starts must become retryable, even when
+      // buffering notifications continue. A retry uses a fresh iframe.
+      await playerDocument.evaluate(() => {
+        (window as unknown as { bufferNextPlay: boolean }).bufferNextPlay = true;
+      });
+      await preview.getByRole("button", { name: "Replay from start" }).click();
+      await expect.poll(rangeLoads).toEqual([loadRange, loadRange, loadRange, loadRange]);
+      await emitState(3);
+      await expect.poll(() => status.textContent()).toBe("Starting saved range…");
+      await page.clock.fastForward(15_001);
+      await expect.poll(() => status.textContent()).toContain("YouTube playback did not start");
+      await expect.poll(() => iframe.count()).toBe(0);
+      await preview.getByRole("button", { name: "Try playback again" }).click();
+      await expect.poll(rangeLoads).toEqual([loadRange]);
+      await expect.poll(() => status.textContent()).toBe("Playing saved range…");
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toBe("Playing saved range…");
 
       await page.evaluate(() => {
         (window as unknown as { oldFrame: HTMLIFrameElement | undefined }).oldFrame =
@@ -2687,13 +2714,25 @@ describe("browser authoring over the local project service", () => {
         (window as unknown as { oldFrame?: HTMLIFrameElement }).oldFrame?.dispatchEvent(new Event("error"));
       });
       await expect.poll(() => iframe.count()).toBe(1);
-      expect(new URL(externalRequests[1]!.url).pathname).toBe("/embed/M7lc1UVf-VE");
+      expect(new URL(externalRequests[2]!.url).pathname).toBe("/embed/M7lc1UVf-VE");
+      await expect.poll(() => status.textContent()).toBe("Playing saved range…");
+      await playerDocument.evaluate(() => {
+        (window as unknown as { bufferNextPlay: boolean }).bufferNextPlay = true;
+      });
+      await preview.getByRole("button", { name: "Replay from start" }).click();
+      await expect.poll(() => status.textContent()).toBe("Starting saved range…");
+      await preview.getByRole("button", { name: "Pause", exact: true }).click();
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toBe("Paused.");
+      await preview.getByRole("button", { name: "Resume", exact: true }).click();
       await preview.getByRole("button", { name: "Close preview" }).click();
       await expect.poll(() => iframe.count()).toBe(0);
       await page.getByRole("button", { name: "Preview footage: Frozen research source" }).click();
       await expect.poll(() => preview.getByRole("button", { name: "Play saved range" }).isDisabled()).toBe(true);
       await expect.poll(() => preview.locator("[data-footage-player-status]").textContent()).toContain("Playback unavailable");
-      expect(externalRequests).toHaveLength(2);
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toContain("Playback unavailable");
+      expect(externalRequests).toHaveLength(3);
       await page.getByRole("button", { name: "Choose footage: Frozen research source" }).click();
       await expect.poll(() => page.getByRole("button", { name: "Place in script" }).isEnabled()).toBe(true);
       await page.getByRole("button", { name: "Close Library" }).click();
