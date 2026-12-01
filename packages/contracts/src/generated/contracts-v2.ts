@@ -1447,6 +1447,7 @@ export interface RowAudioSpanIntentV2 {
 }
 export interface RowAudioSourceV2 {
   researchSelection?: ResearchMusicSelectionV2;
+  researchClipAudio?: ResearchClipAudioV2;
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
@@ -1465,6 +1466,18 @@ export interface ResearchMusicSelectionV2 {
   startMs: number;
   endMs: number;
   playbackHash: string;
+}
+/**
+ * Verified logged cut and decoded audio source window used for the project WAV.
+ */
+export interface ResearchClipAudioV2 {
+  snapshot: ResearchClipSnapshotV2;
+  cutHash: string;
+  probeHash: string;
+  streamIndex: number;
+  sourceAudioHash: string;
+  firstSample: number;
+  endSample: number;
 }
 /**
  * Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.

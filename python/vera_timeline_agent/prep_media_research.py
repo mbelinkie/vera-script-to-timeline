@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import stat
+import tempfile
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, cast
@@ -27,6 +30,10 @@ Json = dict[str, Any]
 
 class ResearchCutError(ValueError):
     """A Research transport, authorization, or response-integrity refusal."""
+
+
+class ResearchCutAuthorizationError(ResearchCutError):
+    """Current Research authorization was refused."""
 
 
 @dataclass(frozen=True)
@@ -113,12 +120,153 @@ def acquire_research_cut(
         if failure is not None:
             return ResearchAcquisitionFailure(clip.clip_id, failure)
         if response.status in (401, 403):
-            raise ResearchCutError("Research cut authorization was refused.")
+            raise ResearchCutAuthorizationError(
+                "Research cut authorization was refused."
+            )
         raise ResearchCutError(f"Research cut request failed (HTTP {response.status}).")
 
     _verify_cut_result(result, clip, root, package)
     _require_package_directory(root, package)
     return package
+
+
+def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Json:
+    """Derive a zero-based project-profile WAV from an authorized logged cut.
+
+    The caller must first authorize the current catalog revision and obtain the
+    package through the existing cut acquisition path. Never use preview or
+    alignment audio as media. The returned evidence is separate from any
+    Timeline record anchors.
+    """
+    from .build_stage_receipt import hash_file
+    from .media_preparation import (
+        MediaPreparationError,
+        MediaTools,
+        inspect_media,
+    )
+    from .music_input import inspect_music
+    from .research_cut_binding import (
+        copy_cut,
+        verified_transcript_clock,
+        verify_cut,
+    )
+
+    clip = _frozen_clip(snapshot)
+    duration_ms = clip.export_end_ms - clip.export_start_ms
+    if duration_ms > 30 * 60_000:
+        raise ResearchCutError("Logged clip exceeds the project audio range limit.")
+    if (
+        not output.is_absolute()
+        or any(path.is_symlink() for path in (output, *output.parents))
+        or output.exists()
+    ):
+        raise ResearchCutError("Choose a new private WAV output path.")
+    tools = MediaTools()
+    with tempfile.TemporaryDirectory(prefix="vera-logged-audio-") as staging:
+        # Reverify the private copy before decoding; the original cut and its
+        # sidecars are never modified or used as the output.
+        cut = copy_cut(folder, snapshot, Path(staging).resolve() / "cut")
+        video, digest = verify_cut(cut, snapshot)
+        try:
+            media = inspect_media(
+                video, video_stream_index=0, audio_stream_index=1, tools=tools
+            )
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip audio is unavailable or cannot be verified."
+            ) from error
+        if (
+            media.content_hash != digest
+            or media.audio is None
+            or media.audio_origin is None
+            or media.audio_hash is None
+        ):
+            raise ResearchCutError("Logged clip has no verified audio stream.")
+        start = Fraction(clip.export_start_ms, 1000)
+        end = Fraction(clip.export_end_ms, 1000)
+        manifest = _json_object(
+            (cut / f"{clip.clip_id}.json").read_bytes(), "Research cut manifest"
+        )
+        # The ordinary cutter defines MP4 time as clip-relative; when a
+        # stronger transcript-clock binding exists, use that actual source
+        # origin rather than assuming the first decoded frame is at the
+        # requested export start.
+        if "transcriptClock" in manifest:
+            clock = verified_transcript_clock(cut, snapshot, media)
+            if clock is None:
+                raise ResearchCutError(
+                    "Logged clip source clock could not be verified."
+                )
+            first = clock["firstFrame"]
+            source_at_audio_origin = (
+                Fraction(first["numerator"], first["denominator"])
+                + media.audio_origin
+                - media.pts_origin
+            )
+        else:
+            source_at_audio_origin = start + media.audio_origin
+        offset_start = start - source_at_audio_origin
+        offset_end = end - source_at_audio_origin
+        if offset_start < 0 or offset_end > Fraction(
+            media.audio_samples, int(media.audio["sample_rate"])
+        ):
+            raise ResearchCutError(
+                "Logged clip audio does not cover the exact saved window."
+            )
+        first_sample = math.ceil(offset_start * 48_000)
+        end_sample = math.ceil(offset_end * 48_000)
+        wav = Path(staging).resolve() / "audio.wav"
+        tools.run(
+            [
+                tools.ffmpeg,
+                "-v",
+                "error",
+                "-nostdin",
+                "-xerror",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                "mov",
+                "-i",
+                str(video),
+                "-map",
+                f"0:{media.audio['index']}",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-af",
+                f"aresample=48000,atrim=start_sample={first_sample}:end_sample={end_sample}",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                "-fflags",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                str(wav),
+            ],
+            timeout=90,
+        )
+        wav_hash = "sha256:" + hash_file(wav)
+        if inspect_music(wav, wav_hash) != duration_ms * 48:
+            raise ResearchCutError(
+                "Logged clip audio cannot supply the exact saved window."
+            )
+        # Exclusive output: never replace another prepared artifact.
+        with output.open("xb") as stream:
+            stream.write(wav.read_bytes())
+        return {
+            "snapshot": snapshot,
+            "cutHash": digest,
+            "probeHash": media.probe_hash,
+            "streamIndex": media.audio["index"],
+            "sourceAudioHash": media.audio_hash,
+            "firstSample": first_sample,
+            "endSample": end_sample,
+            "contentHash": wav_hash,
+            "durationSamples": duration_ms * 48,
+        }
 
 
 def _frozen_clip(snapshot: Mapping[str, Any]) -> _FrozenClip:
@@ -335,7 +483,9 @@ def _assert_current_catalog(
     if response.oversized:
         raise ResearchCutError("Research catalog response exceeded its size limit.")
     if response.status in (401, 403):
-        raise ResearchCutError("Research catalog authorization was refused.")
+        raise ResearchCutAuthorizationError(
+            "Research catalog authorization was refused."
+        )
     if response.status != 200:
         raise ResearchCutError(
             f"Research catalog request failed (HTTP {response.status})."

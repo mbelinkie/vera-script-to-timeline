@@ -3989,6 +3989,57 @@ describe("#799 measured Speech placement", () => {
     expect(built.manifest.events.filter((event) => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
   });
 
+  it("#800 uses logged clip audio without picture and shares the named Speech collision lane", () => {
+    const { doc, deps, source, command, bind, compile } = speechFixture();
+    const baseline = compile(doc);
+    bind(command.cueId);
+    const artifact = { mediaReferenceId: source.mediaReferenceId, artifactId: id(8107),
+      artifactVersion: source.artifactVersion, contentHash: digest("logged clip WAV") };
+    const logged = { ...artifact, researchClipAudio: {
+      snapshot: { researchProjectId: id(8101), clipId: id(8102), clipVersion: 3, catalogVideoId: id(8103),
+        video: { youtubeVideoId: "dQw4w9WgXcQ", canonicalUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "Synthetic logged clip" },
+        loggedSelection: { trackId: id(8104), transcriptVersion: 2, firstSegmentId: id(8105), lastSegmentId: id(8106),
+          transcriptStartMs: 12000, transcriptEndMs: 14000, exportStartMs: 12000, exportEndMs: 14000,
+          text: "Generated excerpt", timingPrecision: "cue" as const }, englishText: "Generated excerpt" },
+      cutHash: digest("cut"), probeHash: digest("probe"), sourceAudioHash: digest("stream"),
+      streamIndex: 1, firstSample: 6000, endSample: 102000,
+    } };
+    const result = applyRowEditV2(doc, 0, { ...command, sourceInFrame: 0, sourceOutFrame: 48 }, undefined, logged);
+    expect(result.ok).toBe(true);
+    expect(result.document.activeDraft).toEqual(doc.activeDraft);
+    const binding = deps.musicBindings![0]!;
+    binding.source = logged;
+    if (binding.status !== "ready") throw new Error("Expected ready audio fixture");
+    binding.durationSamples = 96000;
+    const built = compile(result.document);
+    expect(built.report.status).toBe("ready");
+    const audio = built.manifest.events.filter(event => event.kind === "row_audio");
+    expect(audio).toHaveLength(1);
+    expect(audio[0]).toMatchObject({ trackId: "dialogue-a8", trackRole: "dialogue",
+      sourceRange: { startFrame: 0, endFrame: 48 }, recordRange: { startFrame: 48, endFrame: 96 },
+      music: { requestedEndFrame: 126, audioHash: logged.contentHash } });
+    // The two-second clip ends 30 frames before the selected word span.
+    // Preserve the existing Speech warning rather than mistaking it for picture use.
+    const warnings = built.manifest.events.filter(event => event.kind === "script_marker" &&
+      event.marker?.supportingItemId === command.cueId);
+    const message = "Speech selection synthetic.wav ends early at timeline frame 96; 30 frames are uncovered. Choose a longer source or shorten the word range if needed.";
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ trackRole: "marker", recordRange: { startFrame: 96, endFrame: 97 },
+      marker: { supportingItemId: command.cueId, text: message }, sourceRange: null });
+    expect(built.report.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: "MUSIC_SOURCE_SHORTER", message,
+    })]));
+    expect(built.manifest.events.filter(event => event.kind !== "row_audio" && event.eventId !== warnings[0]!.eventId)).toEqual(baseline.manifest.events);
+    const second = { ...command, cueId: id(8110), expectedRevision: 1 };
+    const collision = applyRowEditV2(result.document, 1, second, undefined, source);
+    expect(collision.ok).toBe(true);
+    bind(second.cueId);
+    const blocked = compile(collision.document);
+    expect(blocked.report.status).toBe("blocked");
+    expect(blocked.report.diagnostics.some(item => item.code === "MUSIC_SPAN_INVALID" &&
+      /Dialogue cue .* overlaps Dialogue cue .* on track dialogue-a8/.test(item.message))).toBe(true);
+  });
+
   it("#802 trims both Speech source bounds and retains acknowledgement, safety fades and Undo", () => {
     const { doc, source, command, bind, compile } = speechFixture();
     const session = createRowEditSessionV2(doc);

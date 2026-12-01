@@ -234,23 +234,6 @@ class CompilerIdentityV2(TypedDict):
     profileHash: ContentHash
 
 
-class ReadyMusicBindingV2(TypedDict):
-    spanId: EntityId
-    source: script_document_v2_schema.RowAudioSourceV2
-    displayFilename: NonEmptyString
-    status: Literal["ready"]
-    sampleRate: Literal[48000]
-    channels: Literal[1]
-    durationSamples: PositiveSafeInteger
-
-
-class MissingMusicBindingV2(TypedDict):
-    spanId: EntityId
-    source: script_document_v2_schema.RowAudioSourceV2
-    displayFilename: NonEmptyString
-    status: Literal["missing"]
-
-
 class NarrationAudioBindingV2(TypedDict):
     narrationAssetId: EntityId
     audioHash: ContentHash
@@ -590,7 +573,21 @@ class AuthoringDefaultsV2(TypedDict):
     sourceAudioLevelPolicy: SourceAudioLevelPolicy
 
 
-type MusicBindingV2 = ReadyMusicBindingV2 | MissingMusicBindingV2
+class ReadyMusicBindingV2(TypedDict):
+    spanId: EntityId
+    source: script_document_v2_schema.RowAudioSourceV2
+    displayFilename: NonEmptyString
+    status: Literal["ready"]
+    sampleRate: Literal[48000]
+    channels: Literal[1]
+    durationSamples: PositiveSafeInteger
+
+
+class MissingMusicBindingV2(TypedDict):
+    spanId: EntityId
+    source: script_document_v2_schema.RowAudioSourceV2
+    displayFilename: NonEmptyString
+    status: Literal["missing"]
 
 
 class NarrationTokenTimingMapV2(TypedDict):
@@ -647,6 +644,9 @@ class MeasuredBoundaryVerificationV1(TypedDict):
     onsetBasis: Literal["provider_word_marks_lag_verified", "local_acoustic_alignment"]
     onsetUncertainty: NonNegativeRationalTime
     audibleEndUncertainty: NonNegativeRationalTime
+
+
+type MusicBindingV2 = ReadyMusicBindingV2 | MissingMusicBindingV2
 
 
 type BoundaryVerificationV1 = (

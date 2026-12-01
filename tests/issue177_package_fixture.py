@@ -572,6 +572,7 @@ def make_package_case(
     rate: str = "25fps",
     scenario: str = "default",
     large_media_mib: int | None = None,
+    recompile_ready: bool = False,
 ) -> PackageCase:
     """Make hash-consistent synthetic inputs; large media is explicit and streamed."""
     if large_media_mib is not None and not 256 <= large_media_mib <= 384:
@@ -873,7 +874,13 @@ def make_package_case(
                 }
             )
         old_source_id = source["id"]
-        if scenario == "verified-reuse" or requirement_key == "prep:child":
+        # Most package-only fixtures keep their checked-in source IDs. A caller
+        # that recompiles needs the IDs derived from the final synthetic binding.
+        if (
+            recompile_ready
+            or scenario == "verified-reuse"
+            or requirement_key == "prep:child"
+        ):
             source["id"] = _stable_id(
                 f"delivered-source:{source['mediaReferenceId']}:{_compiler_hash(binding)}"
             )

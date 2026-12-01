@@ -518,6 +518,14 @@ export function validateScriptDocumentV2(
   }
   for (const [index, span] of (document.rowAudioSpans ?? []).entries()) {
     addId(span.id, `/rowAudioSpans/${index}/id`);
+    const clipAudio = span.source.researchClipAudio;
+    if (clipAudio && (span.source.researchSelection || span.role !== "dialogue" ||
+        clipAudio.endSample - clipAudio.firstSample !==
+          (clipAudio.snapshot.loggedSelection.exportEndMs - clipAudio.snapshot.loggedSelection.exportStartMs) * 48 ||
+        clipAudio.endSample <= clipAudio.firstSample)) {
+      diagnostics.push({ code: "RESEARCH_CLIP_INVALID", message: "Logged clip audio requires a verified Dialogue source window.",
+        jsonPath: `/rowAudioSpans/${index}/source/researchClipAudio`, entityId: span.id });
+    }
     if (!allRows.has(span.startRowId) || !allRows.has(span.endRowId)) referenceProblem(span.id, `/rowAudioSpans/${index}`);
     for (const endpoint of ["timelineIn", "timelineOut"] as const) {
       const point = span.timing?.[endpoint];

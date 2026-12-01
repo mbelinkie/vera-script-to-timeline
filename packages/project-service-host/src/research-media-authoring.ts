@@ -9,7 +9,7 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { ResearchReadError, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import type {
-  OccurrenceMediaResolutionV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, SourceFrameMapV1,
+  OccurrenceMediaResolutionV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, RowAudioSourceV2, ScriptDocumentV2, SourceFrameMapV1,
 } from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
@@ -37,7 +37,7 @@ export function runResearchMediaWorker(config: ResearchMediaConfig, command: obj
     const child = execFile(config.python,
       ["-m", "vera_timeline_agent.research_authoring_media", config.mediaRoot,
         ...(config.exportRoot ? [config.exportRoot] : [])],
-      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer" },
+      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer" },
       (error, stdout) => {
         if (error instanceof Error) reject(error);
         else if (error) reject(new Error("Verified Research media worker failed"));
@@ -47,6 +47,48 @@ export function runResearchMediaWorker(config: ResearchMediaConfig, command: obj
     child.stdin?.write(JSON.stringify(command) + "\n");
     child.stdin?.end(bytes);
   });
+}
+
+/** The client supplies only a logged clip identity, never media or source pins. */
+export async function resolveResearchClipAudioSource(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig,
+  projectId: string, researchProjectId: string, clipId: string, clipVersion: number,
+): Promise<{ source: RowAudioSourceV2; durationSamples: number }> {
+  if (config.projectId !== projectId || !config.exportRoot) {
+    throw new ResearchReadError(503, "Verified logged clip audio is unavailable for this project.");
+  }
+  const readCurrent = async () => {
+    await research.authorizeTimelineProject(projectId, "edit_document");
+    if (!(await research.catalog.projects()).some(item => item.id.toLowerCase() === researchProjectId)) {
+      throw new ResearchReadError(403, "Research project access was refused.");
+    }
+    const pin = snapshotResearchCandidateV2(await research.catalog.clip(researchProjectId, clipId));
+    if (pin.researchProjectId !== researchProjectId || pin.clipId !== clipId || pin.clipVersion !== clipVersion) {
+      throw new ResearchReadError(409, "The logged clip changed. Choose it again.");
+    }
+    return pin;
+  };
+  const pin = await readCurrent();
+  let prepared: { source: RowAudioSourceV2; durationSamples: number };
+  try {
+    prepared = JSON.parse((await runResearchMediaWorker(config, {
+      action: "prepare_clip_audio", projectId, pin,
+    })).toString()) as typeof prepared;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === 5) {
+      throw new ResearchReadError(403, "Research cut authorization was refused.");
+    }
+    throw new ResearchReadError(422, "Logged clip audio is unavailable or the saved source window could not be verified.");
+  }
+  const current = await readCurrent();
+  if (!isDeepStrictEqual(pin, current)) throw new ResearchReadError(409, "The logged clip changed during preparation.");
+  const evidence = prepared.source?.researchClipAudio;
+  if (!evidence || !isDeepStrictEqual(pin, evidence.snapshot) ||
+      prepared.durationSamples !== (pin.loggedSelection.exportEndMs - pin.loggedSelection.exportStartMs) * 48 ||
+      prepared.durationSamples !== evidence.endSample - evidence.firstSample) {
+    throw new ResearchReadError(422, "Prepared audio did not match the exact logged clip.");
+  }
+  return prepared;
 }
 
 export async function resolveResearchMedia(

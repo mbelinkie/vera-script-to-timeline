@@ -22,6 +22,7 @@
     "./selective-outbound-file-store": "./src/selective-outbound-file-store.ts",
     "./compiler-core": "./src/compiler-core.ts",
     "./compiler-core-v2": "./src/compiler-core-v2.ts",
+    "./row-audio-music": "./src/row-audio-music.ts",
     "./research-clip-replacement": "./src/research-clip-replacement.ts",
     "./prompter-export": "./src/prompter-export.ts",
     "./template-library": "./src/template-library.ts",

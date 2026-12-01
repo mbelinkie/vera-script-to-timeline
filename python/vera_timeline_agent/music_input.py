@@ -187,6 +187,7 @@ def resolve_music_bindings(
         if raw is not None and not isinstance(raw, str):
             raise BuildJobError("invalid music locator")
         selection = source.get("researchSelection")
+        clip = source.get("researchClipAudio")
         cue = research_music_cue(span, ordinal) if selection is not None else None
         try:
             path = _plain_music_path(raw) if raw is not None else None
@@ -202,6 +203,8 @@ def resolve_music_bindings(
             else (old or {}).get("displayFilename", source["artifactId"])
         )
         if path is None or not path.exists():
+            if clip is not None:
+                raise BuildJobError("Prepared logged clip audio is missing")
             if cue is not None:
                 reason = (
                     "Prepared Research Music is missing "
@@ -230,6 +233,15 @@ def resolve_music_bindings(
                 raise research_music_error(
                     cue, "Prepared Research Music duration differs from its saved range"
                 )
+            if clip is not None:
+                window = clip["snapshot"]["loggedSelection"]
+                if (
+                    samples != clip["endSample"] - clip["firstSample"]
+                    or samples != (window["exportEndMs"] - window["exportStartMs"]) * 48
+                ):
+                    raise BuildJobError(
+                        "Prepared clip audio duration differs from its saved window"
+                    )
             binding = {
                 "spanId": span_id,
                 "source": source,
