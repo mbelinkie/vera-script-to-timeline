@@ -61,7 +61,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
     role: access.role, held, hold: held, failure: client.failure,
     actorId: access.actorId, presence: presence(),
-    recoverableFailure: client.failure === "service_unavailable",
+    // A refused ticket is a transient limit the person can retry at once.
+    recoverableFailure: client.failure === "service_unavailable" || connectionRefused,
     acknowledged: client.hasAcknowledgedDocument,
     canUndo: manager.canUndo() || extrasUndo.length > 0,
     canRedo: manager.canRedo() || extrasRedo.length > 0,
