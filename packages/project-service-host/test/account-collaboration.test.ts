@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { request } from "node:http";
-import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/project-collaboration";
+import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { chromium, type Browser, type Page } from "playwright";
 import { expect, it, vi } from "vitest";
@@ -254,6 +254,98 @@ it("loads the browser client under authoring CSP and enforces account revocation
     await h.stop();
   }
 }, 90_000);
+
+it("#828 reconnects and saves buffered edits after the service cannot complete a handshake", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let restoreRead: (() => void) | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await openPage(browser, h, "owner");
+    await startClient(owner, h.projectId);
+    const roster = () => owner.evaluate(() => window.collaborationFixture.client.roster.map(({ actorId }) => actorId));
+    const editor = await openPage(browser, h, "editor");
+    await editor.addInitScript(() => {
+      const NativeSocket = window.WebSocket;
+      window.WebSocket = class extends NativeSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          window.addEventListener("test-disconnect", () => { this.close(); }, { once: true });
+        }
+      };
+    });
+    await editor.goto(h.origin + `/?project=${h.projectId}`);
+    const status = () => editor.locator("#save-status").innerText();
+    const row = editor.locator("[data-narration-editor]").first();
+    const leaseCount = async () => {
+      const db = await h.pool.connect();
+      try {
+        const result = await db.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM vera_project_write_sessions WHERE project_id=$1 AND actor_id=$2",
+          [h.projectId, h.actors.editor!.principalId],
+        );
+        return result.rows[0]!.count;
+      } finally { db.release?.(); }
+    };
+    await expect.poll(status, { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(roster).toContain(h.actors.editor!.principalId);
+    const openLeases = await leaseCount();
+
+    const read = vi.spyOn(ProjectCollaborationService.prototype, "encodeState")
+      .mockRejectedValueOnce(new Error("Transient state read failure"));
+    restoreRead = () => { read.mockRestore(); };
+    const sessions = h.mode.sessions!;
+    const session = sessions.session.bind(sessions);
+    let failedAccess = 0;
+    let failedTickets = 0;
+    let ticketServiceAvailable = false;
+    sessions.session = async (request) => {
+      const { pathname } = new URL(request.url);
+      if (request.headers.get("cookie") === h.cookies.editor) {
+        if (pathname === `/authoring/projects/${h.projectId}/access`) {
+          failedAccess += 1;
+          throw new Error("Transient access lookup failure");
+        }
+        if (pathname === collaborationPath(h) + "-ticket" && !ticketServiceAvailable) {
+          failedTickets += 1;
+          throw new Error("Transient ticket lookup failure");
+        }
+      }
+      return await session(request);
+    };
+    // Close the live socket while ticket renewal is unavailable. Other HTTP
+    // requests can still run, as can the peer's independently authorized edit.
+    await editor.evaluate(() => { window.dispatchEvent(new Event("test-disconnect")); });
+    await expect.poll(status).toBe("offline");
+    await expect.poll(roster).toEqual([h.actors.owner!.principalId]);
+    await expect.poll(leaseCount).toBe(openLeases - 1);
+    await row.fill((await row.innerText()) + " Buffered during interruption.");
+    await edit(owner, " Saved by the other editor.");
+    await owner.evaluate(async () => await window.collaborationFixture.client.whenSynced());
+    await expect.poll(() => failedAccess > 0 && failedTickets > 0, { timeout: 5_000 }).toBe(true);
+    expect(await row.innerText()).toContain("Buffered during interruption.");
+    expect(await editor.locator("#account-notice").isHidden()).toBe(true);
+    ticketServiceAvailable = true;
+    await expect.poll(status, { timeout: 8_000 }).toBe("Saved");
+    sessions.session = session;
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await row.innerText()).toContain("Saved by the other editor.");
+    await expect.poll(() => owner.evaluate(() => JSON.stringify(window.collaborationFixture.client.read())))
+      .toContain("Buffered during interruption.");
+    await expect.poll(roster).toContain(h.actors.editor!.principalId);
+    await expect.poll(leaseCount).toBe(openLeases);
+    await editor.context().close();
+    await expect.poll(roster).toEqual([h.actors.owner!.principalId]);
+    await expect.poll(leaseCount).toBe(openLeases - 1);
+    const saved = JSON.stringify(await (await h.request(`/authoring/projects/${h.projectId}/document`)).json());
+    expect(saved).toContain("Saved by the other editor.");
+    expect(saved).toContain("Buffered during interruption.");
+  } finally {
+    restoreRead?.();
+    await browser?.close();
+    await h.stop();
+  }
+}, 45_000);
 
 it("posts from an acknowledged browser capture through the composer and verified comment route", async () => {
   const h = await accountFixture();

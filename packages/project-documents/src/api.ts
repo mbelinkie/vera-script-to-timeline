@@ -463,12 +463,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
         const data = fields(await jsonBody(request),
-          ["expectedRevision", "clientMutationId", "operation", "writeSessionId", "liveHead"],
+          ["expectedRevision", "clientMutationId", "operation", "writeSessionId", "liveHead", "recordHistory"],
           ["expectedRevision", "clientMutationId", "operation"]);
         return response(200, await deps.documents.applyExtrasOperation(extras[1]!, principal, {
           expectedRevision: data.expectedRevision as number,
           clientMutationId: data.clientMutationId as string,
           operation: data.operation,
+          recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
       }

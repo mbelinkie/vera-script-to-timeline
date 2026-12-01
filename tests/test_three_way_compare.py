@@ -614,6 +614,63 @@ def test_attributed_editor_clip_changes_only_its_row() -> None:
     assert _by_row(result)[b]["state"] == "resolve_changed"
     assert result["otherEditorClips"][0]["rowId"] == b
     assert result["unassignedEditorClips"] == []
+    assert all(row["editorOverlaps"] == [] for row in result["rows"])
+
+
+@pytest.mark.parametrize(
+    ("end", "clip_start", "blocked"),
+    [
+        (15, 12, True),
+        (5, 12, False),
+        (12, 12, False),
+        (15, 15, False),
+        (5, 8, True),  # Old position overlaps, even though proposed is clear.
+    ],
+)
+def test_other_row_editor_clip_overlap(
+    end: int, clip_start: int, blocked: bool
+) -> None:
+    case, observation = _case(), _observation()
+    a, b, c = _rows(case)
+    case["currentManifest"]["events"][0]["recordRange"]["endFrame"] = end
+    _shift_event(case, 1, end)
+    _shift_event(case, 2, end + 10)
+    _editor_addition(observation, clip_start, 2)
+    item = observation["rows"].pop()["items"][0]
+    item.update(trackIndex=2)
+    del item["rowAttribution"]
+    observation["rows"][1]["items"].append(item)
+    result = _three_way(case, observation)
+    rows = _by_row(result)
+    assert rows[a]["blocked"] is blocked
+    assert rows[a]["state"] == ("both_conflict" if blocked else "script_changed")
+    assert rows[a]["editorOverlaps"] == (["editor-clip-1"] if blocked else [])
+    assert rows[b]["blocked"] and rows[b]["editorOverlaps"] == []
+    assert rows[c]["editorOverlaps"] == []
+    assert result["otherEditorClips"][0]["rowId"] == b
+    assert result["unassignedEditorClips"] == []
+    if blocked:
+        assert "another row" in rows[a]["reason"]
+        assert any("another row" in hazard for hazard in rows[a]["hazards"])
+        assert not any("unassigned" in hazard for hazard in rows[a]["hazards"])
+
+
+def test_mixed_editor_overlaps_are_sorted_and_unique() -> None:
+    case, observation = _case(), _observation()
+    a, _, _ = _rows(case)
+    case["currentManifest"]["events"][0]["recordRange"]["endFrame"] = 15
+    _editor_addition(observation, 8, 5)
+    item = deepcopy(observation["rows"][-1]["items"][0])
+    item.pop("rowAttribution")
+    observation["rows"][1]["items"].extend(
+        [dict(item, resolveItemId="z-clip"), dict(item, resolveItemId="a-clip")]
+    )
+    row = _by_row(_three_way(case, observation))[a]
+    assert row["editorOverlaps"] == ["a-clip", "editor-clip-1", "z-clip"]
+    assert row["blocked"]
+    assert "another row" in row["reason"] and "unassigned" in row["reason"]
+    assert any("another row" in hazard for hazard in row["hazards"])
+    assert any("unassigned" in hazard for hazard in row["hazards"])
 
 
 def test_unassigned_baseline_managed_clip_is_not_dropped_from_observation() -> None:
@@ -783,7 +840,10 @@ def test_reordering_transition_endpoint_is_an_explicit_boundary_hazard() -> None
     assert rows[b]["scriptChange"] == "reordered"
 
 
-def test_editor_at_transition_boundary_blocks_both_without_clip_overlap() -> None:
+@pytest.mark.parametrize("attributed", [False, True])
+def test_editor_at_transition_boundary_blocks_both_without_clip_overlap(
+    attributed: bool,
+) -> None:
     case, observation = _case(), _observation()
     a, b, c = _rows(case)
     _transition(case)
@@ -794,6 +854,10 @@ def test_editor_at_transition_boundary_blocks_both_without_clip_overlap() -> Non
     }
     case["currentManifest"]["transitions"][0].update(startFrame=8, endFrame=12)
     _editor_addition(observation, 9, 2)  # Only the transition, not A/B's clips.
+    if attributed:
+        item = observation["rows"].pop()["items"][0]
+        item.pop("rowAttribution")
+        observation["rows"][2]["items"].append(item)
     rows = _by_row(_three_way(case, observation))
     for row_id in (a, b):
         assert rows[row_id]["editorOverlaps"] == ["editor-clip-1"]
@@ -888,7 +952,10 @@ def test_shifted_music_requested_end_does_not_change_own_row_contents() -> None:
     assert rows[b]["dependencyImpacts"] == rows[c]["dependencyImpacts"] == []
 
 
-def test_editor_in_music_only_gap_blocks_all_rows_of_changed_span() -> None:
+@pytest.mark.parametrize("attributed", [False, True])
+def test_editor_in_music_only_gap_blocks_all_rows_of_changed_span(
+    attributed: bool,
+) -> None:
     case, observation = _case(), _observation()
     a, b, c = _rows(case)
     _music_span(case, a, c)
@@ -901,8 +968,13 @@ def test_editor_in_music_only_gap_blocks_all_rows_of_changed_span() -> None:
     )
     case["currentManifest"]["events"][1]["recordRange"]["endFrame"] = 12
     _editor_addition(observation, 14, 2)  # Between B and C clips, within A5.
+    if attributed:
+        item = observation["rows"].pop()["items"][0]
+        item.pop("rowAttribution")
+        observation["rows"][1]["items"].append(item)
     rows = _by_row(_three_way(case, observation))
-    assert all(rows[row]["editorOverlaps"] == ["editor-clip-1"] for row in (a, b, c))
+    assert all(rows[row]["editorOverlaps"] == ["editor-clip-1"] for row in (a, c))
+    assert rows[b]["editorOverlaps"] == ([] if attributed else ["editor-clip-1"])
     assert all(rows[row]["state"] == "both_conflict" for row in (a, b, c))
 
 
