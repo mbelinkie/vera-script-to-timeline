@@ -64,3 +64,15 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Only the connected account shell gets the extra status row. At the
+   accepted narrow width, the existing actions can flow below it rather
+   than squeezing recovery out of the document heading. */
+@media (max-width: 1100px) {
+  .app-bar:has(#collaboration-status .collaboration-panel) { flex-wrap: wrap; }
+  .app-bar:has(#collaboration-status .collaboration-panel) .toolbar-controls {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+}

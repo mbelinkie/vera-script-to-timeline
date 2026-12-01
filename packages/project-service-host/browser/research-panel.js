@@ -1,3 +1,4 @@
+import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
 import { audioRoleLabel, filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
 import { mountFootagePlayer, mountVerifiedFootagePlayer } from "./footage-player.js";
@@ -38,15 +39,16 @@ export function footageUsage(model) {
         const clip = row.attachedFootage.clip;
         const slot = row.primaryVisualSequence?.slots?.length === 1 ? row.primaryVisualSequence.slots[0] : null;
         const payload = slot?.kind === "content" ? slot.payload : null;
-        const same = (left, right) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
         const range = clip.visualOnlyTiming?.selectedSourceRange;
         const mirror = payload?.kind === "visual" &&
           payload.pictureKind === clip.payload?.pictureKind &&
           payload.framingPolicy === clip.payload?.framingPolicy &&
           payload.audioPolicy === (clip.payload?.audioPolicy === "quiet" ? "quiet" : "mute") &&
-          same(payload.source, clip.payload?.source) && same(payload.researchClip, clip.researchClip) &&
-          same(payload.frameBinding, clip.frameBinding) && same(payload.selectedSourceRange, range) &&
-          same(payload.sourceUsage, range ? { sourceInFrame: range.startFrame } : null);
+          sameAuthoringJsonV2(payload.source, clip.payload?.source) &&
+          sameAuthoringJsonV2(payload.researchClip, clip.researchClip) &&
+          sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) &&
+          sameAuthoringJsonV2(payload.selectedSourceRange, range) &&
+          sameAuthoringJsonV2(payload.sourceUsage, range ? { sourceInFrame: range.startFrame } : null);
         if (!mirror) add(row.attachedFootage.clip.researchClip, row.id, row.attachedFootage.clip.id, surface);
       }
     }

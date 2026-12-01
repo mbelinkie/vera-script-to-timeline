@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+
+import type {
+  ContributionCutoff, ContributionLocation, ContributionPage, ContributionRecord, ContributionText,
+} from "../src/contribution-evidence.js";
+import {
+  projectContributions, type ContributionProjectionRequest, type CurrentContributionTarget,
+} from "../src/contribution-projection.js";
+
+const start: ContributionCutoff = { liveSequence: 0, documentRevision: 0, commentRevision: 0 };
+const cutoff: ContributionCutoff = { liveSequence: 20, documentRevision: 20, commentRevision: 20 };
+const script = (collection = "row", parentId: string | null = null, index = 0): ContributionLocation =>
+  ({ surface: "script", collection, parentId, sectionId: null, index });
+const stash = (collection = "row", parentId: string | null = null): ContributionLocation =>
+  ({ surface: "stash", collection, parentId, sectionId: "section", index: 0 });
+
+function words(...items: [string, string][]): ContributionText {
+  let value = "";
+  const tokens = items.map(([id, word]) => {
+    if (value) value += " ";
+    const startOffset = value.length;
+    value += word;
+    return { id, startOffset, endOffset: value.length };
+  });
+  return { value, tokens };
+}
+type Entity = Extract<ContributionRecord["evidence"], { kind: "entity" }>;
+function event(position: number, actorId: string, semanticId: string, changeKind: ContributionRecord["changeKind"],
+  evidence: Partial<Entity>, options: Partial<Omit<ContributionRecord, "evidence">> = {}): ContributionRecord {
+  return { sourceCursor: { stream: "live", position, ordinal: 0 }, actorId, semanticId, changeKind,
+    occurredAt: "2026-11-29T12:00:00.000Z", origin: "user", targetKind: "script", ...options,
+    evidence: { kind: "entity", fields: [], before: script(), after: script(), beforeContentId: null,
+      afterContentId: null, beforeText: null, afterText: null, ...evidence } };
+}
+function target(semanticId: string, location: ContributionLocation, extra: Partial<CurrentContributionTarget> = {}):
+  CurrentContributionTarget {
+  return { semanticId, collection: location.collection, location, state: "present", ...extra };
+}
+function page(records: ContributionRecord[], options: Partial<ContributionPage> = {}): ContributionPage {
+  return { boundaryToken: "frozen", cutoff, records, coverage: "complete", gaps: [], nextPageToken: null, ...options };
+}
+function project(records: ContributionRecord[], current: CurrentContributionTarget[],
+  options: Partial<ContributionProjectionRequest> = {}) {
+  return projectContributions({ pages: [page(records)], current, selfActorId: "me", reviewed: start,
+    window: { includeSelf: false }, showRemoved: true, ...options });
+}
+
+describe("trusted contribution projection", () => {
+  it("attributes independent current words to their latest editor without painting unchanged words or a move", () => {
+    const before = words(["a", "Hello"], ["b", "world"]);
+    const dana = words(["a", "Hello"], ["d", "wet"], ["b", "world"]);
+    const jonah = words(["a", "Hello"], ["d", "wet"], ["b", "world"], ["j", "today"]);
+    const records = [
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: dana }),
+      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: dana, afterText: jonah }),
+      event(3, "Dana", "row", "moved", { before: script(), after: stash(), beforeText: jonah, afterText: jonah },
+        { targetKind: "stash" }),
+    ];
+    const result = project(records, [target("row", stash(), { text: jonah })]);
+    expect(result.pendingCount).toBe(3);
+    expect(result.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => [part.part, part.state, part.interval])]))
+      .toEqual([
+        ["Dana", [["word:d", "current", { startOffset: 6, endOffset: 9 }]]],
+        ["Jonah", [["word:j", "current", { startOffset: 16, endOffset: 21 }]]],
+        ["Dana", [["location", "current", null]]],
+      ]);
+    expect(result.visibleReferences[0]?.parts[0]?.location).toEqual(stash());
+    expect(result.coverage).toBe("complete");
+  });
+
+  it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
+    const first = words(["a", "Hello"]);
+    const second = words(["a", "Hello"], ["b", "there"]);
+    const visual = script("visual", "row");
+    const records = [
+      event(1, "Dana", "card", "added", { before: null, after: visual, afterContentId: "old" }),
+      event(1, "Dana", "row", "added", { before: null, afterText: first },
+        { sourceCursor: { stream: "live", position: 1, ordinal: 1 } }),
+      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: first, afterText: second }),
+      event(3, "Jonah", "card", "modified", { before: visual, after: visual,
+        beforeContentId: "old", afterContentId: "old", fields: ["payload.framing"] }),
+      event(4, "me", "card", "modified", { before: visual, after: visual,
+        beforeContentId: "old", afterContentId: "new", fields: ["payload.payloadId", "payload.framing"] }),
+      event(5, "Dana", "card", "modified", { before: visual, after: visual,
+        beforeContentId: "new", afterContentId: "new", fields: ["payload.framing"] }),
+    ];
+    const result = project(records, [target("row", script(), { text: second }),
+      target("card", visual, { contentId: "new" })], { window: { includeSelf: true } });
+    expect(result.pendingCount).toBe(4);
+    expect(result.rangeCount).toBe(5);
+    expect(result.visibleReferences[0]).toMatchObject({ semanticId: "row", records: [{ semanticId: "card" }, { semanticId: "row" }] });
+    expect(result.visibleReferences.find(ref => ref.sourceCursor.position === 4)?.parts.map(part => part.part)).toEqual(["payload"]);
+    expect(result.visibleReferences.find(ref => ref.sourceCursor.position === 5)?.parts.map(part => part.part)).toEqual(["field:payload.framing"]);
+    expect(result.overwrittenSummaries.map(ref => ref.actorId)).toContain("Jonah");
+    expect(result.visibleReferences.some(ref => ref.sourceCursor.position === 3)).toBe(false);
+  });
+
+  it("keeps an overwritten pending word until reviewed, and never restores the old word", () => {
+    const old = words(["a", "Hello"]);
+    const middle = words(["a", "Hello"], ["b", "wet"]);
+    const last = words(["a", "Hello"], ["c", "dry"]);
+    const records = [
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: old, afterText: middle }),
+      event(2, "me", "row", "modified", { fields: ["text"], beforeText: middle, afterText: last }),
+    ];
+    const current = [target("row", script(), { text: last })];
+    const result = project(records, current, { actorId: "Dana", showRemoved: false });
+    expect(result).toMatchObject({ pendingCount: 1, rangeCount: 1, boundaryToken: "frozen",
+      visibleReferences: [], overwrittenSummaries: [{ actorId: "Dana" }] });
+    expect(project(records, current, { reviewed: { ...start, liveSequence: 1 },
+      window: { after: { ...start, liveSequence: 1 }, includeSelf: false } }).overwrittenSummaries).toEqual([]);
+  });
+
+  it("coalesces atomic Stash moves and deletion, and does not shrink global acknowledgment when filtered", () => {
+    const records = [
+      event(1, "Dana", "row", "moved", { before: script(), after: stash() }, { targetKind: "stash" }),
+      event(1, "Dana", "card", "moved", { before: script("visual", "row"), after: stash("visual", "row") },
+        { targetKind: "stash", sourceCursor: { stream: "live", position: 1, ordinal: 1 } }),
+      event(2, "Jonah", "row2", "removed", { before: script(), after: null }),
+      event(2, "Jonah", "card2", "removed", { before: script("visual", "row2"), after: null },
+        { sourceCursor: { stream: "live", position: 2, ordinal: 1 } }),
+    ];
+    const current = [target("row", stash()), target("card", stash("visual", "row"))];
+    const all = project(records, current);
+    expect(all.pendingCount).toBe(2);
+    expect(all.visibleReferences.map(ref => [ref.removed, ref.records.length])).toEqual([[false, 2], [true, 2]]);
+    const filtered = project(records, current, { actorId: "Dana", showRemoved: false });
+    expect(filtered.pendingCount).toBe(all.pendingCount);
+    expect(filtered.cutoff).toEqual(all.cutoff);
+    expect(filtered.boundaryToken).toBe(all.boundaryToken);
+    expect(filtered.removedSummaries).toEqual([]);
+    expect(filtered.visibleReferences).toHaveLength(1);
+  });
+
+  it("counts actual discussion actions, excludes system and unknown actions, and uses inclusive exact dates and stable paging", () => {
+    const comment = (position: number, actorId: string, changeKind: ContributionRecord["changeKind"], occurredAt: string):
+      ContributionRecord => ({
+      sourceCursor: { stream: "comment", position, ordinal: 0 }, actorId, changeKind, occurredAt,
+      origin: "user", semanticId: "thread", targetKind: "comment", evidence: { kind: "comment", documentRevision: 1 },
+    });
+    const records = [
+      comment(1, "Dana", "create", "2026-11-29T11:59:59.999Z"),
+      comment(2, "Dana", "reply", "2026-11-29T12:00:00.000Z"),
+      comment(3, "me", "resolve", "2026-11-29T12:00:59.999Z"),
+      comment(4, "Jonah", "reopen", "2026-11-29T12:01:00.000Z"),
+      { ...event(1, "ignored", "project", "seed", {}), origin: "system" as const, actorId: null, evidence: { kind: "system" as const, reason: "seed" as const } },
+      { ...event(2, "ignored", "project", "unattributed", {}), origin: "unknown" as const, actorId: null, evidence: { kind: "unknown" as const, reason: "unlinked_reconciliation" as const } },
+    ];
+    const current = [target("thread", script(), { collection: "comment" })];
+    const window = { includeSelf: true, from: "2026-11-29T12:00:00.000Z", to: "2026-11-29T12:00:59.999Z" };
+    const first = project(records, current, { window, limit: 1 });
+    expect(first).toMatchObject({ pendingCount: 3, rangeCount: 2, contributors: [{ actorId: "Dana", count: 1 }, { actorId: "me", count: 1 }] });
+    expect(first.visibleReferences[0]?.changeKind).toBe("reply");
+    const next = project(records.slice().reverse(), current, { window, limit: 1, afterReferenceId: first.nextReferenceId! });
+    expect(next.visibleReferences[0]?.changeKind).toBe("resolve");
+    expect(next.nextReferenceId).toBeNull();
+  });
+
+  it("keeps missing locations and competing independent-stream writers honest", () => {
+    const records = [
+      event(1, "Dana", "card", "modified", { fields: ["payload.framing"], before: script("visual"), after: script("visual") }),
+      event(1, "Jonah", "card", "modified", { fields: ["payload.framing"], before: script("visual"), after: script("visual") },
+        { sourceCursor: { stream: "document", position: 1, ordinal: 0 } }),
+      event(2, "Dana", "missing", "modified", { fields: ["title"] }),
+    ];
+    const result = project(records, [target("card", script("visual"))]);
+    expect(result.coverage).toBe("partial");
+    expect(result.pendingCount).toBe(3);
+    expect(result.visibleReferences.flatMap(ref => ref.parts).map(part => [part.state, part.location]))
+      .toEqual([["unknown", null], ["unknown", null], ["unknown", null]]);
+    expect(project([], [], { pages: [page([], { coverage: "unavailable", gaps: [{ stream: "live", position: 1, reason: "missing_history" }] })] }))
+      .toMatchObject({ coverage: "unavailable", pendingCount: 0, gaps: [{ reason: "missing_history" }] });
+    expect(project([], [], { pages: [page([], { nextPageToken: "more" })] }).coverage).toBe("partial");
+    expect(() => project([], [], { pages: [page([]), page([], { boundaryToken: "different" })] })).toThrow("different boundaries");
+  });
+
+  it("retains a pending discussion action without inventing its missing location", () => {
+    const record: ContributionRecord = {
+      sourceCursor: { stream: "comment", position: 1, ordinal: 0 }, actorId: "Dana",
+      occurredAt: "2026-11-29T12:00:00.000Z", origin: "user", semanticId: "thread",
+      targetKind: "comment", changeKind: "reply", evidence: { kind: "comment", documentRevision: 1 },
+    };
+    const result = project([record], [target("thread", script(), { collection: "comment", location: null })]);
+    expect(result).toMatchObject({ pendingCount: 1, coverage: "partial",
+      visibleReferences: [{ parts: [{ state: "unknown", location: null }] }] });
+  });
+});

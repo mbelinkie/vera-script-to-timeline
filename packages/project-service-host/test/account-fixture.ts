@@ -62,16 +62,19 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     } }),
   };
   const port = await unusedLoopbackPort();
-  const host = await startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
+  const startHost = (migrate: boolean) => startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
     sourceSha: "a".repeat(40), databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account",
     databaseName: "vera_stt_qa_account", databaseUser: "qa", identityFile, authoringToken: qaToken,
   }, { accountMode: mode, ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
-    createPool: () => pool, migrate: async () => {
+    // The fixture owns the disposable DB; stopping a host must not destroy it.
+    createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
+    if (!migrate) return [];
     await applyProjectAuthorizationMigration(db); await applyProjectDocumentsMigration(db);
     await applyProjectCommentsMigration(db); await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
     await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
   } });
+  let host = await startHost(true);
   const origin = `http://127.0.0.1:${port}`;
   const auth = new ProjectAuthorizationService(pool);
   const documents = new ProjectDocumentService(pool, auth);
@@ -85,8 +88,12 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   await auth.changeMembership(projectId, actors.owner!, actors.editor!.principalId, "editor");
   await auth.changeMembership(projectId, actors.owner!, actors.viewer!.principalId, "viewer");
   return { origin, projectId, document, auth, documents, actors, cookies, bearers, mode, qaToken,
-    host, db, pool, sessions,
-    stop: async () => { await host.stop(); await rm(directory, { recursive: true, force: true }); },
+    get host() { return host; }, db, pool, sessions,
+    restart: async () => { await host.stop(); host = await startHost(false); },
+    stop: async () => {
+      try { await host.stop(); }
+      finally { try { await pool.close(); } finally { await rm(directory, { recursive: true, force: true }); } }
+    },
     request: (path: string, who = "owner", options: RequestInit = {}) => fetch(origin + path, {
       ...options, headers: { cookie: cookies[who]!, "sec-fetch-site": "same-origin", "x-vera-authoring": "1",
         origin, "x-vera-csrf": sessions.get(cookies[who]!)?.csrfToken ?? "", ...options.headers,

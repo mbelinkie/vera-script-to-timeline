@@ -1,4 +1,5 @@
 import { openLiveAuthoring } from "./live-authoring.js";
+import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
@@ -180,16 +181,67 @@ let accountGeneration = 0;
 let accountAccess;
 let projectLifetime;
 let liveAuthoring;
+let collaborationPanel;
 let liveSavedHead;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
 function closeLiveAuthoring() {
+  collaborationPanel?.destroy();
+  collaborationPanel = undefined;
   projectLifetime?.abort();
   projectLifetime = undefined;
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
   liveReadReady = false;
+}
+
+// Reuse the current binding and lifetime; presence never opens another socket.
+function mountLivePanel(binding, signal) {
+  const root = element("script-rows");
+  const panel = mountCollaborationPanel({
+    root: element("collaboration-status"), binding,
+    // Account metadata currently supplies verified actor IDs, not display names.
+    labelForRow(id) {
+      const row = scriptDocument?.activeDraft.blocks.find(item => item.id === id);
+      return row ? rowLabel(row) : undefined;
+    },
+    labelForCard(id) {
+      return [...root.querySelectorAll(".visual-card[data-slot-id]")]
+        .find(card => card.dataset.slotId === id)?.getAttribute("aria-label");
+    },
+  });
+  let previous = "";
+  function announce(target) {
+    if (signal.aborted || binding !== liveAuthoring || accountHold) return;
+    const row = target?.closest?.("[data-row-id]");
+    const state = {};
+    if (!document.hidden && !sortingTrial && row && root.contains(row)) {
+      state.selectedRowId = row.dataset.rowId;
+      const card = target.closest(".visual-card[data-slot-id]");
+      if (card?.dataset.slotId) state.selectedCardId = card.dataset.slotId;
+      const editor = target.closest("[data-narration-editor]");
+      if (editor && canEditAccount() && editor === document.activeElement) {
+        const modelRow = binding.read().document?.activeDraft.blocks.find(item => item.id === state.selectedRowId);
+        const selection = liveNarrationSelection(editor, modelRow?.text ?? "");
+        if (selection) state.cursor = selection.backward ? selection.start : selection.end;
+      }
+    }
+    const serialized = JSON.stringify(state);
+    if (serialized === previous) return;
+    previous = serialized;
+    binding.setPresence(state);
+  }
+  const onTarget = event => announce(event.target);
+  const onSelection = () => {
+    if (document.activeElement?.matches("[data-narration-editor]")) announce(document.activeElement);
+  };
+  const onVisibility = () => announce(document.activeElement);
+  document.addEventListener("focusin", onTarget, { signal });
+  document.addEventListener("click", onTarget, { signal });
+  document.addEventListener("selectionchange", onSelection, { signal });
+  document.addEventListener("visibilitychange", onVisibility, { signal });
+  return panel;
 }
 
 function adoptCommandDocument(basis, next, label, { draftEdit, continueUndo, groupTyping } = {}) {
@@ -634,7 +686,10 @@ async function showScript(projectId) {
   history.replaceState(null, "", projectLink(projectId));
   home.hidden = true;
   authoring.hidden = false;
-  if (liveAuthoring) observeLiveAuthoring(liveAuthoring);
+  if (liveAuthoring) {
+    collaborationPanel = mountLivePanel(liveAuthoring, lifetime.signal);
+    observeLiveAuthoring(liveAuthoring);
+  }
   setSaveStatus("Saved");
   if (accountPanel.accountMode()) updateAccountAccess({ role: accountRole });
   element("script-title").focus();
@@ -3908,11 +3963,13 @@ function setSaveStatus(message = "Saved") {
       const live = liveAuthoring.read();
       message = live.status?.materialization === "unstorable" ? "Live changes cannot be saved yet" :
         live.state === "synced" ? liveHeadReady() ? "Saved" : "Saving…" : live.state;
-      if (live.state === "sync failed" || live.state === "offline") action = "retry";
+      // The live panel owns retry for transient server refusals. Keep the
+      // existing feedback for materialization and independent HTTP writes.
+      if (live.state === "offline") action = "retry";
     }
     else if (visualFeedback) message = `Saved · ${visualFeedback}`;
   }
-  saveStatus.textContent = message;
+  if (saveStatus.textContent !== message) saveStatus.textContent = message;
   retrySave.hidden = action !== "retry" || !canEditAccount();
   openSaved.hidden = action !== "conflict";
   updatePrompterControls();
