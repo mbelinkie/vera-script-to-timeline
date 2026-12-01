@@ -1265,6 +1265,7 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
       allowMusic: options.allowMusic,
       musicProjects: options.musicProjects,
       musicChoices: options.musicChoices,
+      musicSettings: options.musicSettings,
       stashGroup: options.stashGroup,
       onRowDrag: options.onRowDrag,
       createBlankRow: options.createBlankRow,
