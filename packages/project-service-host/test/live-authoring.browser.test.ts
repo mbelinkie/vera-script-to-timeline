@@ -505,9 +505,16 @@ it.each([false, true])("#872 clears Extras history across checkpoint restore (de
       await editor.locator("#account-discard").click();
       await editor.locator("#account-notice").waitFor({ state: "hidden" });
     }
-    for (const page of [owner, editor]) await expect.poll(() => rows(page).count(), { timeout: 15_000 }).toBe(2);
-    expect(await rows(editor).last().innerText()).toBe("Recovery row.");
+    await expect.poll(() => rows(owner).count(), { timeout: 15_000 }).toBe(2);
+    // Viewers render plain narration paragraphs, not mounted narration editors.
+    const restoredRows = demoted
+      ? editor.locator('#script-rows .script-row[data-row-kind="narration"] .narration-text')
+      : rows(editor);
+    await expect.poll(() => restoredRows.count(), { timeout: 15_000 }).toBe(2);
+    expect(await restoredRows.last().innerText()).toBe("Recovery row.");
     if (demoted) {
+      expect(await rows(editor).count()).toBe(0);
+      expect(await editor.locator('#script-rows [contenteditable="true"]').count()).toBe(0);
       expect(await editor.locator("#undo").isHidden()).toBe(true);
     } else {
       await saved(editor);
