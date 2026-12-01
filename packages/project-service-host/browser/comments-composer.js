@@ -184,7 +184,10 @@ export function mountCommentComposer({ root, ...options }) {
       const input = node("textarea"); input.value = draft.body; input.disabled = !canSubmit;
       input.oninput = () => composer.edit(input.value); label.append(input); root.append(label);
       if (focused && !input.disabled) { input.focus(); input.setSelectionRange(caret, caret); }
-      for (const item of choices) {
+      // Keep a removal control for selected IDs that have left the current
+      // directory. They are not directory choices and disappear on deselection.
+      const unavailable = draft.mentionActorIds.filter(id => !choices.some(item => item.actorId === id));
+      for (const item of [...choices, ...unavailable.map(actorId => ({ actorId, label: "Unavailable mention" }))]) {
         const choice = node("label", item.label);
         const check = node("input"); check.type = "checkbox"; check.checked = draft.mentionActorIds.includes(item.actorId);
         check.disabled = !canSubmit; check.onchange = () => composer.mention(item.actorId, check.checked);
