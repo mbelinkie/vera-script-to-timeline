@@ -755,6 +755,10 @@ def _dependency_clip_ranges(
     ]
 
 
+def _overlaps(interval: tuple[int, int], ranges: Sequence[tuple[int, int]]) -> bool:
+    return any(start < interval[1] and interval[0] < end for start, end in ranges)
+
+
 def compare_three_way_rows(
     baseline_manifest: Mapping[str, Any],
     baseline_map: Mapping[str, Any],
@@ -762,12 +766,20 @@ def compare_three_way_rows(
     current_manifest: Mapping[str, Any],
     current_document: Mapping[str, Any],
     observation: Mapping[str, Any],
+    *,
+    retime_rows: frozenset[str] = frozenset(),
+    retime_editor_moves: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Read-only classification with ripple, unknowns and cross-row hazards.
 
     Reports are review evidence, never an authorized outbound selection. The
     #101 observation identifies exactly the original target; a future executor
     must independently re-observe under ownership before writing.
+
+    Supply retime evidence only after the entire atomic batch passes precheck.
+    It can explain a proposed row overlap with an editor clip's old position
+    when the clip and its owner move together. Baseline and dependency
+    overlaps still require review.
     """
     script = compare_script_rows(
         baseline_manifest,
@@ -812,6 +824,25 @@ def compare_three_way_rows(
         if _statuses(item) == ("added",)
     ]
     all_additions.sort(key=lambda item: (item["resolveItemId"], item["rowId"] or ""))
+    projected_additions: dict[str, tuple[int, int]] = {}
+    if retime_editor_moves:
+        shifted_members = {
+            row["rowId"]
+            for row in script["rows"]
+            if row["rowId"] in retime_rows and row["scriptChange"] == "unchanged"
+        }
+        for item in all_additions:
+            item_id, owner = item["resolveItemId"], item["rowId"]
+            delta = retime_editor_moves.get(item_id, 0)
+            if (
+                delta
+                and owner in shifted_members
+                and delta == shifts.get(owner)
+                and not item.get("cannotRead")
+                and (interval := _clip_interval(item)) is not None
+            ):
+                start, end = interval
+                projected_additions[item_id] = (start + delta, end + delta)
     unassigned = [item for item in all_additions if item["rowId"] is None]
     unknown_additions = [item for item in unassigned if _clip_interval(item) is None]
     global_managed = [
@@ -839,15 +870,13 @@ def compare_three_way_rows(
             or impacts
             or global_conflict
         )
-        clips = _row_clip_ranges(current_manifest, row_id)
-        # Both positions matter: a moved row can collide with an editor clip
-        # left behind at the original location, even if its new range is clear.
-        clips.extend(_row_clip_ranges(baseline_manifest, row_id))
+        proposed_clips = _row_clip_ranges(current_manifest, row_id)
+        protected_ranges = _row_clip_ranges(baseline_manifest, row_id)
         for impact in impacts:
             # An editor clip may intersect only a transition boundary or A5
             # span even when it lies between this row's actual clips.
-            clips.extend(_dependency_clip_ranges(baseline_manifest, impact))
-            clips.extend(_dependency_clip_ranges(current_manifest, impact))
+            protected_ranges.extend(_dependency_clip_ranges(baseline_manifest, impact))
+            protected_ranges.extend(_dependency_clip_ranges(current_manifest, impact))
         # Attribution alone does not qualify a coupled move. Same-row editor
         # edits remain classified locally; other rows' additions can block a
         # proposed update just like unassigned clips.
@@ -856,7 +885,15 @@ def compare_three_way_rows(
             for item in all_additions
             if (item["rowId"] is None or (script_affected and item["rowId"] != row_id))
             and (interval := _clip_interval(item)) is not None
-            and any(start < interval[1] and interval[0] < end for start, end in clips)
+            and (
+                _overlaps(interval, protected_ranges)
+                or _overlaps(
+                    projected_additions.get(item["resolveItemId"], interval)
+                    if row_id in retime_rows
+                    else interval,
+                    proposed_clips,
+                )
+            )
         ]
         overlaps = sorted({item["resolveItemId"] for item in overlapping_additions})
         cross_row_overlap = any(
