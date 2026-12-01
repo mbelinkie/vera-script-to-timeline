@@ -1850,6 +1850,8 @@ describe("pure v2 compiler", () => {
   for (const scenario of [
     { name: "long pause", previousEnd: { numerator: 3, denominator: 2 }, cutFrame: 45 },
     { name: "short pause", previousEnd: { numerator: 47, denominator: 24 }, cutFrame: 47 },
+    { name: "sub-frame pause", previousEnd: { numerator: 199, denominator: 100 }, cutFrame: 48 },
+    { name: "connected speech", previousEnd: { numerator: 2, denominator: 1 }, cutFrame: 48 },
     { name: "missing previous audible end", previousEnd: undefined, cutFrame: 48 },
   ] as const) {
     it(`places a sequential visual cut correctly for a ${scenario.name}`, () => {
@@ -1865,11 +1867,12 @@ describe("pure v2 compiler", () => {
       expect(incoming?.recordRange.startFrame).toBe(scenario.cutFrame);
       expect(presenter?.recordRange).toEqual({ startFrame: 72, endFrame: 96 });
 
-      const wordTimingWarning = compiled.report.diagnostics.find((item) => item.code === "WORD_TIMING_REQUIRED");
-      if (scenario.previousEnd === undefined) {
-        expect(wordTimingWarning).toMatchObject({ severity: "warning" });
+      const wordTimingWarnings = compiled.report.diagnostics.filter((item) => item.code === "WORD_TIMING_REQUIRED");
+      if (scenario.cutFrame === 48) {
+        expect(wordTimingWarnings).toHaveLength(1);
+        expect(wordTimingWarnings[0]).toMatchObject({ severity: "warning", entity: { id: incomingSlotId } });
       } else {
-        expect(wordTimingWarning).toBeUndefined();
+        expect(wordTimingWarnings).toHaveLength(0);
       }
     });
   }
