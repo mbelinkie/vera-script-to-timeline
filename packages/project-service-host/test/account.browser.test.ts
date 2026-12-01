@@ -97,12 +97,33 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     expect(await editor.locator("#script-rows").innerText()).not.toContain("REFUSED SYNTHETIC TEXT");
     expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("REFUSED SYNTHETIC TEXT");
     // Complete both role changes while the socket write waits for authority.
-    await holdLiveWrite(" OLD LEASE TEXT", ["viewer", "editor"]);
-    await visible(editor, "#account-notice");
-    expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
-    await editor.getByRole("button", { name: "Discard unsaved edits" }).click();
+    // Delay the periodic account read so the socket refusal is observed first.
+    // Discard must supersede that pre-discard read, not require another click.
+    const accessPath = `**/authoring/projects/${h.projectId}/access`;
+    let releaseAccess!: () => void;
+    let accessArrived!: () => void;
+    const accessHeld = new Promise<void>(resolve => { releaseAccess = resolve; });
+    const accessStarted = new Promise<void>(resolve => { accessArrived = resolve; });
+    let delayAccess = true;
+    await editor.route(accessPath, async route => {
+      if (delayAccess) { accessArrived(); await accessHeld; }
+      await route.continue();
+    });
+    try {
+      await holdLiveWrite(" OLD LEASE TEXT", ["viewer", "editor"]);
+      await visible(editor, "#account-notice");
+      await accessStarted;
+      expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
+      delayAccess = false;
+      await editor.getByRole("button", { name: "Discard unsaved edits" }).click();
+    } finally {
+      releaseAccess();
+      await editor.unroute(accessPath);
+    }
     await editor.locator("#account-notice").waitFor({ state: "hidden" });
+    await visible(editor, '[data-narration-editor]');
     expect(await editor.locator("#script-rows").innerText()).not.toContain("OLD LEASE TEXT");
+    expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
     await change(null);
     await visible(editor, "#account-access-ended");
     expect(await editor.locator("#authoring-view").isVisible()).toBe(false);

@@ -369,6 +369,12 @@ element("account-discard").addEventListener("click", async () => {
     documentDirty = false; editRefused = false; refusedMessage = "";
     composingRows.clear(); undoStack.length = 0;
     element("discard-edit").hidden = true;
+    // A socket refusal can precede the account panel's membership update.
+    // Consume that update while the old edit is still held, then reopen
+    // through the normal fresh-read and write-session path. A further
+    // membership change during reopening must still reinstate the hold.
+    const access = await accountPanel.refreshForDiscard();
+    if (!access || accountEnded) throw new ApiError(403, { error: "access_changed" });
     accountHold = false;
     await showScript(activeProjectId);
     element("account-notice").hidden = true;
