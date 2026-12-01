@@ -826,9 +826,8 @@ it("#870 uses full jitter, caps automatic reconnects, resets after open and retr
       else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
         export class CollaborationClient {
           state = "offline";
-          // The binding reads verified presence (#782) from these two members.
-          roster = [];
           awareness = { getStates: () => new Map() };
+          roster = [];
           undoManager = { canUndo: () => false, canRedo: () => false };
           onChange() { return () => {}; }
           read() { return {}; }
@@ -927,13 +926,10 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
       .getEntriesByName("test-reconnect-ticket-start", "mark").map((entry) => entry.startTime));
     const status = editor.locator("#save-status");
     await expect.poll(() => status.innerText()).toBe("sync failed");
-    // #782 moved Retry into the live panel, which offers it once there is
-    // something buffered to send; the toolbar button no longer duplicates it.
-    expect(await editor.locator("#retry-save").isHidden()).toBe(true);
+    expect(await editor.locator("#retry-save").isVisible()).toBe(true);
+    expect(await editor.locator(".collaboration-panel__retry").isHidden()).toBe(true);
     await firstNarration(editor).fill(expected);
     await firstNarration(editor).blur();
-    await expect.poll(() => editor.locator(".collaboration-panel__retry").isVisible()).toBe(true);
-    expect(await editor.locator("#retry-save").isHidden()).toBe(true);
     await expect.poll(() => arrivals, { timeout: 10_000 }).toBe(3);
     const refusedStarts = await ticketStarts();
     expect(refusedStarts).toHaveLength(3);
@@ -942,6 +938,7 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
     expect(await firstNarration(editor).innerText()).toBe(expected);
     unavailable = false;
     await expect.poll(() => status.innerText(), { timeout: 15_000 }).toBe("Saved");
+    expect(await editor.locator("#retry-save").isHidden()).toBe(true);
     expect(arrivals).toBe(4);
     const recoveredStarts = await ticketStarts();
     expect(recoveredStarts).toHaveLength(4);
