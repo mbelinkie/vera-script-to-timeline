@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,8 @@ from vera_timeline_agent.narration.normalize import Normalizer
 from vera_timeline_agent.narration.provider import SpeechProviderError
 from vera_timeline_agent.narration.service import NarrationService, ServiceConfig
 
+pytestmark = pytest.mark.usefixtures("fish_clock")
+
 
 def config() -> ServiceConfig:
     return ServiceConfig(
@@ -38,6 +42,21 @@ def config() -> ServiceConfig:
 
 def request(text: str = "Hello, world!") -> SynthesisRequest:
     return config().request_for({"id": "row", "version": 1, "text": text})
+
+
+@pytest.mark.parametrize(
+    "instant", [datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC)]
+)
+def test_expired_free_promotion_refuses_before_transport(
+    fish_clock: Callable[[datetime], None], instant: datetime
+) -> None:
+    fish_clock(instant)
+
+    def transport(payload: bytes, model: str) -> list[bytes]:
+        raise AssertionError("expired offer must not reach transport")
+
+    with pytest.raises(FishError, match="free promotion must be reverified"):
+        FishProvider(transport=transport).synthesize(request())
 
 
 def snapshot(

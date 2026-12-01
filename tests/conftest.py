@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,25 @@ import pytest
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
+
+
+@pytest.fixture
+def fish_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
+    """Use an explicit clock for offline tests of the time-limited Fish offer."""
+    from vera_timeline_agent.narration import fish
+
+    def set_time(instant: datetime) -> None:
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> datetime:
+                if tz is None:
+                    return instant.astimezone().replace(tzinfo=None)
+                return instant.astimezone(tz)
+
+        monkeypatch.setattr(fish, "datetime", FrozenDateTime)
+
+    set_time(datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
+    return set_time
 
 
 @pytest.fixture(autouse=True)
