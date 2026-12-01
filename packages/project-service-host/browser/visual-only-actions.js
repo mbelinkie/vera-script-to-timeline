@@ -32,5 +32,11 @@ export function parseHoldSeconds(raw) {
   const wholeMs = Number(matched[1] ?? "0") * 1000;
   const fractionalMs = Number((matched[2] ?? matched[3] ?? "").padEnd(3, "0"));
   const milliseconds = wholeMs + fractionalMs;
-  return Number.isSafeInteger(milliseconds) && milliseconds > 0 ? milliseconds / 1000 : null;
+  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) return null;
+  // At very large magnitudes the numeric command can lose a millisecond.
+  // Refuse instead of silently saving a different decimal hold.
+  const seconds = milliseconds / 1000;
+  const fraction = (matched[2] ?? matched[3] ?? "").replace(/0+$/u, "");
+  const canonical = String(Number(matched[1] ?? "0")) + (fraction ? `.${fraction}` : "");
+  return String(seconds) === canonical ? seconds : null;
 }

@@ -34,7 +34,8 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "set_visual_only_audio_match"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -729,6 +730,9 @@ function renderEditor() {
   const musicFocus = active?.matches("[data-music-cue]") ? {
     cueId: active.dataset.musicCue, endpoint: active.dataset.musicEndpoint,
   } : null;
+  const audioFocus = active?.matches("[data-audio-cue]") ? {
+    cueId: active.dataset.audioCue, endpoint: active.dataset.audioEndpoint,
+  } : null;
   const reselectFocus = active?.matches("[data-reselect-open]") ? {
     rowId: active.closest("[data-row-id]")?.dataset.rowId,
     slotId: active.closest("[data-slot-id]")?.dataset.slotId,
@@ -774,6 +778,14 @@ function renderEditor() {
   narrationCleanup.push(mountWordlessControls(root));
   rowsCleanup = mountRowsEditor(root, model, {
     createBlankRow: createBlankNarrationRow,
+    allowMusic: !sortingTrial,
+    musicProjects: () => researchCatalogGet(),
+    musicChoices: researchMusicCatalogGet,
+    musicSettings: async (basis, cueId) => {
+      if (!await waitForDocumentSave() || scriptDocument !== basis) throw new Error("The script changed. Select the music cue again.");
+      const result = await applyBrowserCommand(basis, { kind: "get_music_cue_settings", cueId, expectedRevision: basis.rowEditRevision ?? 0 });
+      return result.settings;
+    },
     command: (command, label) => queueCommand(command, label, { structural: true }),
     stashRow: async (rowId) => {
       const ok = await stashActions.stashRow(rowId);
@@ -857,6 +869,8 @@ function renderEditor() {
   }
   if (musicFocus) [...root.querySelectorAll("[data-music-cue]")].find(button =>
     button.dataset.musicCue === musicFocus.cueId && button.dataset.musicEndpoint === musicFocus.endpoint)?.focus();
+  if (audioFocus) [...root.querySelectorAll("[data-audio-cue]")].find(button =>
+    button.dataset.audioCue === audioFocus.cueId && button.dataset.audioEndpoint === audioFocus.endpoint)?.focus();
   if (reselectFocus) focusReselectOpener(reselectFocus);
   if (transitionFocus) {
     const divider = [...root.querySelectorAll("[data-row-gap]")]
@@ -1362,7 +1376,7 @@ async function applyBrowserCommand(document, command, splitProof, expectedSequen
     body: JSON.stringify({ document, command, ...(splitProof ? { splitProof } : {}),
       ...(expectedSequenceVersion === undefined ? {} : { expectedSequenceVersion }),
       ...(revisionedRowCommandKinds.has(command.kind) ? { expectedRowEditRevision: document.rowEditRevision ?? 0 } : {}) }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(["create_row_audio_span", "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(command.kind) ? 135_000 : 12_000),
   });
   const result = await response.json();
   if (!response.ok || !result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
@@ -1410,6 +1424,17 @@ export async function researchCatalogGet(researchProjectId, clipId) {
   const catalog = await response.json();
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the footage list.");
   return catalog;
+}
+
+async function researchMusicCatalogGet(researchProjectId, offset = 0) {
+  const timelineId = activeProjectId;
+  if (!uuid.test(timelineId ?? "") || !uuid.test(researchProjectId ?? "") ||
+      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Choose a current Research project.");
+  const response = await researchStillRequest(
+    `/authoring/research/${timelineId}/projects/${researchProjectId}/music?offset=${offset}`);
+  const choices = await response.json();
+  if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload Music choices.");
+  return choices;
 }
 
 /** The browser sees only quotes exposed by the current authorized Research project. */
@@ -3500,6 +3525,10 @@ function queueCommand(command, label, options = {}) {
       scriptDocument.activeDraft.blocks.findIndex((item) => item.id === resolved.rowId) - 1
     ] : null;
     const prior = scriptDocument;
+    if (["set_music_cue_source_trim", "set_music_cue_fade_out"].includes(resolved.kind) &&
+        (!await waitForDocumentSave() || scriptDocument !== prior)) {
+      throw new Error("Save the current script before adjusting this music cue.");
+    }
     const result = options.selectedStashDrop
       ? await applySelectedStashTransfer(prior, resolved, options.selectedStashDrop, applyBrowserCommand, () => {
         if (scriptDocument !== prior || activeProjectId !== options.selectedStashDrop.projectId ||
