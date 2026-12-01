@@ -447,3 +447,37 @@ test("loadProgressModel prefers REST and falls back to the CLI when REST fails",
   const fellBack = await loadProgressModel("/fixture", { projectConfig, codeStats: {}, restExec: bad, execFile: cli });
   assert.equal(fellBack.workItems.length, 1);
 });
+
+test("reads shared blocker states once per batch instead of once per issue", async () => {
+  const issues = Array.from({ length: 6 }, (_, index) => ({
+    number: index + 1, title: `Issue ${index + 1}`, url: `https://github.com/example/roadmap/issues/${index + 1}`,
+    status: "Blocked", labels: ["type:implementation", "model:terra", "effort:high"], "queue Order": index + 1,
+    content: {
+      type: "Issue", number: index + 1, title: `Issue ${index + 1}`, url: `https://github.com/example/roadmap/issues/${index + 1}`,
+      body: "## Dependencies\n\n- Blocked by #100\n- Blocked by #101\n",
+    },
+  }));
+  const model = buildProgressModel(parseProjectItems({ totalCount: issues.length, items: issues }));
+  let stateQueries = 0;
+  const queryGraphql = async (query) => {
+    if (query.includes("VeraQueueDependencies")) {
+      const data = {};
+      issues.forEach((issue, index) => {
+        data[`i${index}`] = { issue: { url: issue.url, body: issue.content.body, blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } };
+      });
+      return { data };
+    }
+    stateQueries += 1;
+    const data = {};
+    for (const match of query.matchAll(/(d\d+): repository\(owner:"example",name:"roadmap"\) \{ issue\(number:(\d+)\)/g)) {
+      data[match[1]] = { issue: { url: `https://github.com/example/roadmap/issues/${match[2]}`, state: match[2] === "100" ? "CLOSED" : "OPEN" } };
+    }
+    return { data };
+  };
+  const result = await fetchNativeDependencies("/tmp", [model], { queryGraphql });
+  assert.equal(stateQueries, 1);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.verified.length, 6);
+  assert.equal(Object.keys(result.dependencies).length, 6);
+  assert.deepEqual(Object.values(result.dependencies)[0].map((node) => node.state).sort(), ["CLOSED", "OPEN"]);
+});

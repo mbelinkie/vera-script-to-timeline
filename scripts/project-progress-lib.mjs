@@ -451,6 +451,27 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
   // Keep individual GraphQL documents small, and do not silently claim to have
   // audited issues if a request fails or returns a partial dependency list.
   const BATCH_SIZE = 15;
+  // Issue states already read in this pass. Many queued issues share the same blockers, so
+  // looking each one up once per pass, in bulk, costs far fewer GraphQL points than one
+  // lookup query per issue.
+  const stateCache = new Map();
+  const loadStates = async (urls) => {
+    for (let at = 0; at < urls.length; at += 50) {
+      const chunk = urls.slice(at, at + 50);
+      const fields = chunk.map((url, index) => {
+        const location = issueLocation(url);
+        if (!location) throw new Error("Invalid dependency identity");
+        return `d${index}: repository(owner:${JSON.stringify(location.owner)},name:${JSON.stringify(location.repo)}) { issue(number:${location.number}) { url state } }`;
+      });
+      const states = await fetchGraphql(`query VeraCanonicalDependencyStates { ${fields.join(" ")} }`);
+      if (states.errors?.length) throw new Error("Canonical dependency states unavailable");
+      for (const [index, url] of chunk.entries()) {
+        const state = states.data?.[`d${index}`]?.issue;
+        if (state?.url !== url || !["OPEN", "CLOSED"].includes(state?.state)) throw new Error("Canonical dependency identity mismatch");
+        stateCache.set(url, state);
+      }
+    }
+  };
   for (let start = 0; start < items.length; start += BATCH_SIZE) {
     const batch = items.slice(start, start + BATCH_SIZE);
     const fields = batch.map((item, index) =>
@@ -458,6 +479,21 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
     try {
       const data = await fetchGraphql(`query VeraQueueDependencies { ${fields.join(" ")} }`);
       if (data.errors?.length) throw new Error(data.errors.map((entry) => entry.message).join("; "));
+      const wanted = new Set();
+      for (const [index, item] of batch.entries()) {
+        const issue = data.data?.[`i${index}`]?.issue;
+        const nodes = issue?.blockedBy?.nodes;
+        if (!Array.isArray(nodes) || typeof issue.body !== "string") continue;
+        for (const node of nodes) if (["OPEN", "CLOSED"].includes(node?.state)) stateCache.set(node.url, node);
+        try {
+          for (const dependency of parseDependencies(issue.body, `${item.owner}/${item.repo}`)) {
+            wanted.add(`https://github.com/${dependency.repository}/issues/${dependency.number}`);
+          }
+        } catch { /* reported per issue below */ }
+      }
+      const unknownStates = [...wanted].filter((url) => !stateCache.has(url));
+      // Best effort: if the bulk read fails, each issue falls back to its own lookup below.
+      if (unknownStates.length && unknownStates.length <= 50 * 4) await loadStates(unknownStates).catch(() => {});
       for (const [index, item] of batch.entries()) {
         const issue = data.data?.[`i${index}`]?.issue;
         const result = issue?.blockedBy;
@@ -481,6 +517,9 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
         for (const dependency of canonical) {
           const url = `https://github.com/${dependency.repository}/issues/${dependency.number}`;
           if (!byUrl.has(url)) byUrl.set(url, { url });
+        }
+        for (const [url, node] of byUrl) {
+          if (!["OPEN", "CLOSED"].includes(node.state) && stateCache.has(url)) byUrl.set(url, stateCache.get(url));
         }
         const missingStates = [...byUrl.values()].filter((node) => !["OPEN", "CLOSED"].includes(node.state));
         if (missingStates.length > 50) {
