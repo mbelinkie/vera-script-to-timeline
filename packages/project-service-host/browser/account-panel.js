@@ -145,7 +145,10 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       membershipVersion = access.membershipVersion;
       onAccess({ role, actorId, membershipVersion, changed });
     } catch (error) {
-      if (refreshPending !== pending || membershipVersion !== undefined && error.status === undefined) return;
+      if (refreshPending !== pending) return;
+      // Keep the current editor and its buffer through an outage. The socket
+      // still has to verify current authority before it can accept any edits.
+      if (membershipVersion !== undefined && (error.status === undefined || error.status >= 500)) return;
       manage.hidden = true;
       if (dialog.open) dialog.close();
       roster.replaceChildren();
