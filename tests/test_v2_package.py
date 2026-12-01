@@ -239,7 +239,9 @@ def _music_package_case(
 
 
 @pytest.mark.parametrize("gain", [-12, -24])
-@pytest.mark.parametrize("mutation", [None, "track", "geometry", "source", "fade", "gain"])
+@pytest.mark.parametrize(
+    "mutation", [None, "track", "geometry", "source", "fade", "gain"]
+)
 def test_effects_signed_word_point_and_native_refusal(
     tmp_path: Path, mutation: str | None, gain: int
 ) -> None:
