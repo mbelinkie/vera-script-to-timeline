@@ -36,18 +36,30 @@ async function actor(browser: Browser, h: Fixture, who: string, project = h.proj
   }
   return { page, errors };
 }
-async function selectWords(root: Locator, replace?: string) {
-  await root.evaluate((element, text) => {
+async function selectWords(root: Locator, replace?: string, insertAt?: number) {
+  await root.evaluate((element, { text, insertAt }) => {
     const active = document.activeElement as HTMLElement | null;
     active?.blur();
     if (element.matches("[contenteditable=true]")) (element as HTMLElement).focus();
     const range = document.createRange();
     range.selectNodeContents(element);
+    if (insertAt !== undefined) {
+      // Match the existing live-authoring fixture: set an exact collapsed
+      // caret and deliver native input in the same browser task.
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let offset = insertAt;
+      let found = false;
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (offset <= node.length) { range.setStart(node, offset); range.collapse(true); found = true; break; }
+        offset -= node.length;
+      }
+      if (!found) throw new Error("Insertion is outside the fixture row");
+    }
     const selection = document.getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);
     if (text !== undefined && !document.execCommand("insertText", false, text)) throw new Error("Fixture insertion refused");
-  }, replace);
+  }, { text: replace, insertAt });
 }
 async function post(page: Page, body: string, reply = false) {
   await panel(page).getByRole("textbox").fill(body);
@@ -122,18 +134,30 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     expect(compileTimelineV2(after.document, dependencies)).toEqual(compiled);
 
     const narration = editor.page.locator("[data-narration-editor]").first();
-    await selectWords(narration, "changed");
+    // C74-A's evidence hashes every original CRDT character. A whole-word
+    // replacement deletes those characters; Yjs Undo recreates them with new
+    // identities, which must remain stale. Insert inside the original word
+    // instead, so Undo removes only the inserted character and actually
+    // restores the exact captured endpoints and character digest.
+    expect(row.text.length).toBeGreaterThan(1);
+    const persistedRow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks.find(block => block.id === row.id);
+    await selectWords(narration, "x", 1);
     await saved(editor.page);
+    await expect.poll(persistedRow, wait).toMatchObject({ text: row.text.slice(0, 1) + "x" + row.text.slice(1) });
     await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("stale");
     await editor.page.locator("#undo").click();
     await saved(editor.page);
+    await expect.poll(persistedRow, wait).toMatchObject({ text: row.text, tokens: row.tokens });
     await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
     expect((await view(h)).threads[0]!.attachment.anchor).toEqual(thread.attachment.anchor);
     await selectWords(narration, "first edit");
     await saved(editor.page);
+    await expect.poll(persistedRow, wait).toMatchObject({ text: "first edit" });
     await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("stale");
     await selectWords(narration, "second edit");
     await saved(editor.page);
+    await expect.poll(persistedRow, wait).toMatchObject({ text: "second edit" });
     expect((await view(h)).threads[0]!.attachment.status).toBe("stale");
     await openList(editor.page);
     await panel(editor.page).getByRole("button", { name: "Orphaned comments (1)" }).click();
