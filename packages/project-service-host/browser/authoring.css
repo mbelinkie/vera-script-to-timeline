@@ -1346,6 +1346,7 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
 .sorting-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .sorting-view button, .sorting-row-controls button { min-height: 2.25rem; padding: .35rem .7rem; border: 1px solid var(--line); border-radius: .3rem; background: white; color: var(--ink); }
 .sorting-view button:disabled { opacity: .5; }
+.sorting-conflict { margin: .6rem 0 0; padding: .5rem .7rem; border: 1px solid #b4531f; border-left-width: .35rem; border-radius: .3rem; background: #fff4ec; color: var(--ink); overflow-wrap: anywhere; }
 .sorting-row-controls {
   display: flex;
   grid-column: 1 / -1;
