@@ -2264,3 +2264,64 @@ describe("independent Stash rows and optional sections", () => {
     expect(trial.accept(stashed)).toMatchObject({ ok: true, changed: true });
   });
 });
+
+describe("#802 saved non-Music audio edits", () => {
+  it("moves, trims, changes gain and deletes only one occurrence, with exact Undo", () => {
+    const a = row(31), b = row(32);
+    const point = (r: NarrationBlockV2, i: number, affinity: "before" | "after") => ({
+      kind: "word" as const, anchor: { blockId: r.id, tokenId: r.tokens[i]!.id,
+        quotedWord: r.tokens[i]!.value, affinity, anchorVersion: r.version },
+    });
+    const effect: RowAudioSpanIntentV2 = { ...audioSpan(77, a.id, a.id, { gainDb: -12 }),
+      role: "effects", timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(a, 0, "before") } };
+    const neighbour: RowAudioSpanIntentV2 = { ...effect, id: id(78) };
+    const initial = documentWith([a, b], { rowAudioSpans: [effect, neighbour] });
+    type Edit = Extract<RowEditCommandV2, { kind: "edit_saved_row_audio" }>["edit"];
+    // Exercise each mutation directly on the shared-object input, before any
+    // JSON round trip can incidentally break those aliases.
+    const independentEdits: Edit[] = [
+      { kind: "gain", gainDb: -24 },
+      { kind: "trim", sourceInFrame: 4, sourceOutFrame: 17 },
+    ];
+    for (const edit of independentEdits) {
+      const before = structuredClone(initial);
+      const result = applyRowEditV2(initial, 0, { kind: "edit_saved_row_audio", cueId: effect.id, expectedRevision: 0, edit });
+      expect(result.ok).toBe(true);
+      expect(result.document.rowAudioSpans![1]).toEqual(before.rowAudioSpans![1]);
+      expect(result.document.rowAudioSpans![0]).not.toEqual(before.rowAudioSpans![0]);
+      expect(initial).toEqual(before);
+    }
+    const session = createRowEditSessionV2(initial);
+    const apply = (edit: Edit, expectedRevision = session.revision) => session.apply({
+      kind: "edit_saved_row_audio", cueId: effect.id, expectedRevision, edit,
+    });
+    expect(apply({ kind: "move_endpoint", endpoint: "timelineIn", point: point(b, 1, "before") }).ok).toBe(true);
+    const moved = session.document;
+    expect(moved.rowAudioSpans).toEqual([{ ...effect, startRowId: b.id, endRowId: b.id,
+      timing: { ...effect.timing, timelineIn: point(b, 1, "before") } }, neighbour]);
+    expect(apply({ kind: "gain", gainDb: -24 }).ok).toBe(true);
+    expect(apply({ kind: "trim", sourceInFrame: 4, sourceOutFrame: 17 }).ok).toBe(true);
+    const trimmed = session.document;
+    expect(trimmed.rowAudioSpans![0]).toMatchObject({ source: effect.source, settings: { gainDb: -24 },
+      timing: { sourceInFrame: 4, sourceOutFrame: 17 } });
+    expect(apply({ kind: "trim", sourceInFrame: 4, sourceOutFrame: 18 }).ok).toBe(false);
+    expect(apply({ kind: "gain", gainDb: 1 }).ok).toBe(false);
+    expect(apply({ kind: "gain", gainDb: -24 }).ok).toBe(false);
+    expect(apply({ kind: "delete" }, 0).ok).toBe(false);
+    const stale = point(a, 1, "before");
+    stale.anchor.anchorVersion = 0;
+    expect(apply({ kind: "move_endpoint", endpoint: "timelineIn", point: stale }).ok).toBe(false);
+    expect(session.document).toEqual(trimmed);
+    expect(session.undoDepth).toBe(3);
+    expect(apply({ kind: "delete" }).ok).toBe(true);
+    expect(session.document.rowAudioSpans).toEqual([neighbour]);
+    expect(session.undo().ok).toBe(true);
+    expect(session.document.rowAudioSpans).toEqual(trimmed.rowAudioSpans);
+    expect(session.undo().ok).toBe(true);
+    expect(session.undo().ok).toBe(true);
+    expect(session.document.rowAudioSpans).toEqual(moved.rowAudioSpans);
+    expect(session.undo().ok).toBe(true);
+    expect(session.document.rowAudioSpans).toEqual(initial.rowAudioSpans);
+    expect(session.document.activeDraft).toEqual(initial.activeDraft);
+  });
+});
