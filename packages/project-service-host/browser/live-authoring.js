@@ -34,10 +34,31 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     return [...live, ...extras.slice(-10)].sort((a, b) => undo ? a.order - b.order : b.order - a.order);
   };
   const unsubscribe = client.onChange(notify);
+  // Map awareness client IDs through the verified server roster, never through
+  // self-reported actor IDs, display names or claims of accepted edits.
+  function presence() {
+    const states = client.awareness.getStates();
+    const activities = new Map();
+    const rank = item => item?.cursor !== undefined ? 3 : item?.selectedCardId ? 2 : item ? 1 : 0;
+    for (const member of client.roster) {
+      for (const id of member.awarenessClientIds) {
+        const state = states.get(id);
+        if (!state || typeof state.selectedRowId !== "string") continue;
+        const activity = { actorId: member.actorId, selectedRowId: state.selectedRowId };
+        if (typeof state.selectedCardId === "string") activity.selectedCardId = state.selectedCardId;
+        if (member.canEdit && Number.isSafeInteger(state.cursor) && state.cursor >= 0) activity.cursor = state.cursor;
+        // Prefer an editing cursor over a card or row when an actor has several tabs.
+        if (rank(activity) >= rank(activities.get(member.actorId))) activities.set(member.actorId, activity);
+      }
+    }
+    return [...activities.values()];
+  }
   const read = () => ({
     document: client.read().document, state: client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
-    role: access.role, held, failure: client.failure,
+    role: access.role, held, hold: held, failure: client.failure,
+    actorId: access.actorId, presence: presence(),
+    recoverableFailure: client.failure === "service_unavailable",
     acknowledged: client.hasAcknowledgedDocument,
     canUndo: manager.canUndo() || extrasUndo.length > 0,
     canRedo: manager.canRedo() || extrasRedo.length > 0,
