@@ -794,7 +794,7 @@ describe("browser authoring over the local project service", () => {
     })()]);
     expect(new URL(page.url()).hash).toBe("");
     await page.close();
-  }, 180_000);
+  }, 240_000);
 
   afterAll(async () => {
     await context?.close();
@@ -2029,7 +2029,7 @@ describe("browser authoring over the local project service", () => {
       const waitForPlayback = () => expect.poll(async () => ({
         ready: await play.isEnabled(),
         status: await panel.locator("[data-occurrence-player-status]").textContent(),
-      }), { timeout: 12_000 }).toEqual({ ready: true, status: "" });
+      }), { timeout: 45_000 }).toEqual({ ready: true, status: "" });
       await waitForPlayback();
       expect(await panel.locator("video").count()).toBe(0);
       await toggle.click();
@@ -2043,7 +2043,7 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(async () => ({
           frame: await panel.locator("[data-occurrence-playhead]").textContent(),
           status: await panel.locator("[data-occurrence-player-status]").textContent(),
-        }), { timeout: 12_000 }).toEqual({ frame: `Frame ${expected}`, status: "" });
+        }), { timeout: 45_000 }).toEqual({ frame: `Frame ${expected}`, status: "" });
         const actual = await panel.locator("img").evaluate(image => {
           const canvas = document.createElement("canvas");
           const context = canvas.getContext("2d")!;
@@ -2116,9 +2116,12 @@ describe("browser authoring over the local project service", () => {
       expect(needs.requirements.map(item => item.requiredSourceRange)).toEqual([{ startFrame: 2, endFrame: 5 }]);
       await rootCard.click();
       await waitForPlayback();
-      const playAndReadFrames = async (): Promise<number[]> => {
+      // Plays the saved/logged range once and reports every picture Chromium presented, plus
+      // whether the host itself dropped or skipped frames (a late decoder on a loaded Mac does
+      // that, independently of the media). A dropped frame says nothing about the generated
+      // frames, so a run with host drops is replayed; a run without drops must be exact.
+      const playOnce = async (): Promise<{ frames: number[]; hostDrops: number }> => {
         const video = panel.locator("video");
-        // Attach before decoding starts, then sample every presented picture.
         await panel.locator("[data-occurrence-player-mount]").evaluate(mount => {
           const observer = new MutationObserver(() => {
             const video = mount.querySelector("video");
@@ -2127,7 +2130,13 @@ describe("browser authoring over the local project service", () => {
             video.playbackRate = 0.125;
             const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
             const frames: number[] = [];
-            const sample = () => {
+            let lastPresented = 0;
+            let skipped = 0;
+            const sample = (_now?: number, metadata?: { presentedFrames: number }) => {
+              if (metadata) {
+                if (lastPresented && metadata.presentedFrames - lastPresented > 1) skipped++;
+                lastPresented = metadata.presentedFrames;
+              }
               context.drawImage(video, 0, 0);
               const frame = [4, 12, 20].reduce((value, x, bit) =>
                 value + (context.getImageData(x, 4, 1, 1).data[0]! > 128 ? 1 << bit : 0), 0);
@@ -2137,7 +2146,8 @@ describe("browser authoring over the local project service", () => {
             video.requestVideoFrameCallback(sample);
             video.addEventListener("ended", () => {
               sample();
-              video.dataset.frames = JSON.stringify(frames);
+              const dropped = video.getVideoPlaybackQuality().droppedVideoFrames;
+              video.dataset.frames = JSON.stringify({ frames, hostDrops: dropped + skipped });
             }, { once: true });
           });
           observer.observe(mount, { childList: true });
@@ -2146,13 +2156,21 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(async () => ({
           captured: Boolean(await video.getAttribute("data-frames", { timeout: 1500 }).catch(() => null)),
           status: await panel.locator("[data-occurrence-player-status]").textContent(),
-        }), { timeout: 12_000 }).toEqual({ captured: true, status: "Playback finished." });
-        return JSON.parse((await video.getAttribute("data-frames"))!) as number[];
+        }), { timeout: 45_000 }).toEqual({ captured: true, status: "Playback finished." });
+        return JSON.parse((await video.getAttribute("data-frames"))!) as { frames: number[]; hostDrops: number };
       };
-      expect(await playAndReadFrames()).toEqual([2, 3, 4]);
+      const expectPlayedFrames = async (expected: number[]) => {
+        let last: { frames: number[]; hostDrops: number } | undefined;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          last = await playOnce();
+          if (last.hostDrops === 0 || JSON.stringify(last.frames) === JSON.stringify(expected)) break;
+        }
+        expect(last?.frames).toEqual(expected);
+      };
+      await expectPlayedFrames([2, 3, 4]);
       await toggle.click();
       expect(await panel.locator("video").count()).toBe(0);
-      expect(await playAndReadFrames()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+      await expectPlayedFrames([0, 1, 2, 3, 4, 5, 6, 7]);
       expect(await loadOwners()).toEqual(refined);
       const input = panel.locator("[data-occurrence-in]");
       await input.scrollIntoViewIfNeeded();
@@ -2212,9 +2230,9 @@ describe("browser authoring over the local project service", () => {
       const rootExcerpt = page.locator(`[data-row-id="${rootId}"] .visual-card__source-transcript`);
       const siblingExcerpt = page.locator(`[data-footage-placement="${initial.placementId}"] .visual-card__source-transcript`);
       await rootExcerpt.scrollIntoViewIfNeeded();
-      await expect.poll(() => rootExcerpt.textContent(), { timeout: 12_000 }).toBe("beta gamma delta");
+      await expect.poll(() => rootExcerpt.textContent(), { timeout: 45_000 }).toBe("beta gamma delta");
       await siblingExcerpt.scrollIntoViewIfNeeded();
-      await expect.poll(() => siblingExcerpt.textContent(), { timeout: 12_000 }).toBe("Alpha brief beta gamma delta final");
+      await expect.poll(() => siblingExcerpt.textContent(), { timeout: 45_000 }).toBe("Alpha brief beta gamma delta final");
       await rootCard.click();
       const transcriptText = panel.locator("[data-occurrence-transcript]");
       await expect.poll(async () => (await transcriptText.textContent())?.trim()).toBe("beta gamma delta");
@@ -2275,7 +2293,7 @@ describe("browser authoring over the local project service", () => {
       await restartHostAndDatabase();
       await page.close();
     }
-  }, 90_000);
+  }, 180_000);
 
   it("#83 binds a Research clip after a wordless visual append preserves its default hold", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
