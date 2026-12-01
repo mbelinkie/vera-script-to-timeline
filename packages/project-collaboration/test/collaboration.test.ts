@@ -28,6 +28,89 @@ function content(document: unknown): JsonObject {
 const documentOf = (item: CollaborationClient) => (item.read() as unknown as { document: ScriptDocumentV2 }).document;
 
 describe("live collaboration", () => {
+  it("#871 releases only the disconnected write lease after the database recovers", async () => {
+    const h = await harness();
+    const transport = { send: () => undefined, close: () => undefined };
+    try {
+      const disconnected = await h.hub.connect(h.projectId, h.editor, transport);
+      const live = await h.hub.connect(h.projectId, h.editor, transport);
+      const disconnectedId = disconnected.writeSessionId;
+      const liveId = live.writeSessionId;
+      expect(disconnectedId).toBeDefined();
+      expect(liveId).toBeDefined();
+      expect(liveId).not.toBe(disconnectedId);
+      const leaseIds = async () => (await h.db.query<{ id: string }>(
+        "SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId],
+      )).rows.map(({ id }) => id);
+      expect(await leaseIds()).toEqual(expect.arrayContaining([disconnectedId, liveId]));
+      const pool = vi.spyOn(h.pool, "connect").mockRejectedValue(new Error("database unavailable"));
+      const release = vi.spyOn(h.collaboration, "closeWriteSession");
+      try {
+        disconnected.disconnected();
+        disconnected.disconnected();
+        await expect(release.mock.results[0]!.value).rejects.toThrow();
+        expect(await leaseIds()).toContain(disconnectedId);
+      } finally { pool.mockRestore(); }
+      await vi.waitFor(async () => {
+        expect(await leaseIds()).toEqual([liveId]);
+        expect(h.hub["pendingLeaseReleases"].size).toBe(0);
+        expect(h.hub["closingWork"].size).toBe(0);
+      }, { timeout: 4_000 });
+      expect(live.open).toBe(true);
+      await expect(h.auth.authorizeRequest(h.projectId, h.editor, "edit_document", liveId!)).resolves.toBeDefined();
+      expect(release.mock.calls.every(([, id]) => id === disconnectedId)).toBe(true);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#871 retries pending releases during shutdown without waiting for backoff", async () => {
+    const h = await harness();
+    const connection = await h.hub.connect(h.projectId, h.owner, { send: () => undefined, close: () => undefined });
+    const id = connection.writeSessionId;
+    expect(id).toBeDefined();
+    const release = vi.spyOn(h.collaboration, "closeWriteSession");
+    const pool = vi.spyOn(h.pool, "connect").mockRejectedValue(new Error("database unavailable"));
+    try {
+      connection.disconnected();
+      await expect(release.mock.results[0]!.value).rejects.toThrow();
+    } finally { pool.mockRestore(); }
+    await h.hub.close();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenLastCalledWith(h.projectId, id);
+    expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE id=$1", [id])).rows).toEqual([]);
+    expect(h.hub["pendingLeaseReleases"].size).toBe(0);
+    expect(h.hub["closingWork"].size).toBe(0);
+  });
+
+  it("#871 drops exhausted retry tracking after the bounded retry window", async () => {
+    const h = await harness();
+    const transport = { send: () => undefined, close: () => undefined };
+    const connection = await h.hub.connect(h.projectId, h.owner, transport);
+    const live = await h.hub.connect(h.projectId, h.editor, transport);
+    const id = connection.writeSessionId!;
+    const release = vi.spyOn(h.collaboration, "closeWriteSession").mockRejectedValue(new Error("database unavailable"));
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      connection.disconnected();
+      await vi.advanceTimersByTimeAsync(249);
+      expect(release).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(release).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(15_500);
+      expect(release).toHaveBeenCalledTimes(7);
+      expect(h.hub["pendingLeaseReleases"].size).toBe(0);
+      expect(h.hub["closingWork"].size).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(release).toHaveBeenCalledTimes(7);
+      expect(release.mock.calls.every(([, leaseId]) => leaseId === id)).toBe(true);
+      expect(live.open).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      release.mockRestore();
+      await h.hub.close();
+      await h.auth.closeWriteSession(id);
+    }
+  });
+
   it("merges two people typing in the same paragraph at once and saves the result", async () => {
     const h = await harness(["hello world"]);
     const [row] = h.rowIds as [string];
