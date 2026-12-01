@@ -126,6 +126,7 @@ export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
   let frame = null;
   let handshake = null;
   let watchdog = null;
+  let mediaWatchdog = null;
   let playback = "idle";
   let ready = false;
   let rangeName = "saved range";
@@ -136,10 +137,15 @@ export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
     }), YOUTUBE_ORIGIN);
   };
   const command = (func, args = []) => send({ event: "command", func, args });
+  const clearMediaWatchdog = () => {
+    window.clearTimeout(mediaWatchdog);
+    mediaWatchdog = null;
+  };
   const teardown = () => {
     window.removeEventListener("message", receive);
     window.clearInterval(handshake);
     window.clearTimeout(watchdog);
+    clearMediaWatchdog();
     handshake = null;
     watchdog = null;
     // Removing the frame, rather than just pausing it, stops playback when
@@ -160,14 +166,22 @@ export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
     videoId: range.id, startSeconds: range.startMs / 1000, endSeconds: range.endMs / 1000,
   }]);
   const showPlayback = (next, buttonLabel, message) => {
+    if (next !== "starting" && next !== "resuming") clearMediaWatchdog();
     playback = next;
     play.textContent = buttonLabel;
     status.textContent = message;
   };
+  const startPlayback = (next) => {
+    clearMediaWatchdog();
+    showPlayback(next, "Pause", `Starting ${rangeName}…`);
+    mediaWatchdog = window.setTimeout(() => {
+      unavailable("YouTube playback did not start. You can still place this clip.");
+    }, 15_000);
+  };
   const playRange = () => {
     // Reload both bounds on replay. YouTube's seekTo drops a queued end time.
     loadRange("loadVideoById");
-    showPlayback("starting", "Pause", `Starting ${rangeName}…`);
+    startPlayback("starting");
   };
   function receive(event) {
     if (!frame || event.origin !== YOUTUBE_ORIGIN || event.source !== frame.contentWindow) return;
@@ -203,7 +217,8 @@ export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
       showPlayback("playing", "Pause", `Playing ${rangeName}…`);
     } else if (message.info?.playerState === 2 && playback === "playing") {
       showPlayback("paused", "Resume", "Paused.");
-    } else if (message.info?.playerState === 0 && (playback === "playing" || playback === "paused")) {
+    } else if (message.info?.playerState === 0 &&
+      (playback === "playing" || playback === "paused" || playback === "resuming")) {
       showPlayback("ended", `Replay ${rangeName}`, `${rangeName[0].toUpperCase() + rangeName.slice(1)} finished.`);
     }
   }
@@ -242,14 +257,16 @@ export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
   play.addEventListener("click", () => {
     if (!range) return;
     if (!frame) { load(); return; }
-    if (playback === "playing" || playback === "starting") {
+    if (playback === "playing" || playback === "starting" || playback === "resuming") {
       command("pauseVideo");
       showPlayback("paused", "Resume", "Paused.");
     } else if (playback === "ended") {
       playRange();
     } else if (playback === "paused") {
       command("playVideo");
-      showPlayback("starting", "Pause", `Starting ${rangeName}…`);
+      // Unlike a fresh load/replay, a resumed range can finish before another
+      // playing notification arrives.
+      startPlayback("resuming");
     }
   });
   replay.addEventListener("click", () => {
