@@ -99,6 +99,79 @@ describe("durable Extras operations", () => {
     )).rows[0]?.n).toBe(4);
   }, 180_000);
 
+  it("replays each recorded Extras operation and refuses Undo across peer edits or checkpoint Restore", async () => {
+    const { auth, service, owner, editor } = await setup();
+    const projectId = randomUUID();
+    const { document, rowId, sectionId } = extrasDocumentFor(projectId);
+    await service.createProject(owner, { projectId, title: "Extras history", clientRequestId: randomUUID(), document });
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    const writeSessionId = await auth.openWriteSession(projectId, editor);
+    const guard = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const read = () => service.getDocument(projectId, owner);
+    const apply = async (operation: unknown, recordHistory?: true) => {
+      const { revision: expectedRevision } = await read();
+      const clientMutationId = randomUUID();
+      await service.applyExtrasOperation(projectId, editor, {
+        expectedRevision, clientMutationId, writeSessionId, operation, recordHistory,
+      }, guard);
+      return clientMutationId;
+    };
+    const bundleId = randomUUID();
+    const destination = { sectionId, afterRowId: null, beforeRowId: null };
+    const park = { kind: "stash_rows", rowIds: [rowId], bundleId };
+    const history = (direction: "undo" | "redo", originalMutationId: string, originalOperation: unknown) =>
+      ({ kind: "extras_history", direction, originalMutationId, originalOperation });
+    const initial = await read();
+    const parkId = await apply(park, true);
+    const parked = await read();
+    await apply(history("undo", parkId, park));
+    expect((await read()).document).toEqual({ ...initial.document, rowEditRevision: 2 });
+    await apply(history("redo", parkId, park));
+    expect((await read()).document).toEqual({ ...parked.document, rowEditRevision: 3 });
+
+    for (const operation of [
+      { kind: "restore_stash", bundleId, destination },
+      { kind: "restore_stash_rows", rowIds: [rowId], destination },
+      { kind: "place_stash_rows", rowIds: [rowId], destination },
+      { kind: "duplicate_stash_rows", rowIds: [rowId], destination },
+    ]) {
+      const before = await read();
+      const id = await apply(operation, true);
+      const after = await read();
+      await apply(history("undo", id, operation));
+      expect((await read()).document).toEqual({ ...before.document, rowEditRevision: after.revision + 1 });
+      await apply(history("redo", id, operation));
+      expect((await read()).document).toEqual({ ...after.document, rowEditRevision: after.revision + 2 });
+      await apply(history("undo", id, operation));
+    }
+
+    const checkpointId = randomUUID();
+    const beforeEdit = await read();
+    await service.createCheckpoint(projectId, owner, { checkpointId, clientMutationId: randomUUID(),
+      sourceRevision: beforeEdit.revision, name: "Parked row" });
+    const edited = structuredClone(beforeEdit.document);
+    const stashed = edited.stash?.[0]?.rows[0];
+    if (stashed?.type !== "narration") throw new Error("Expected a stashed narration row");
+    stashed.notes.push("Peer edited the stashed row");
+    await service.putDocument(projectId, owner, { expectedRevision: beforeEdit.revision,
+      clientMutationId: randomUUID(), document: edited });
+    const undoPark = history("undo", parkId, park);
+    const refuseUndo = async () => {
+      const head = await read();
+      await expect(apply(undoPark)).rejects.toMatchObject({
+        status: 409, metadata: { operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" },
+      });
+      expect(await read()).toEqual(head);
+      return head.revision;
+    };
+    expect((await read()).document).toEqual(edited);
+    const editedRevision = await refuseUndo();
+    await service.restoreCheckpoint(projectId, owner, checkpointId, { expectedRevision: editedRevision,
+      clientMutationId: randomUUID() });
+    expect((await read()).document).toEqual(beforeEdit.document);
+    await refuseUndo();
+  }, 180_000);
+
   it("refuses invalid, stale, cross-operation and revoked replays without changing head or comments", async () => {
     const { auth, service, owner, editor, viewer, db } = await setup();
     const projectId = randomUUID();

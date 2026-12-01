@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { ProjectDocumentError } from "@vera/project-documents";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 import { CollaborationClient } from "../src/client.js";
 import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
+import { encodeMessage } from "../src/protocol.js";
 import { sameJson, type JsonObject } from "../src/tree.js";
 import { editRow, harness, link, rowText, server, settle } from "./helpers.js";
 
@@ -27,6 +28,89 @@ function content(document: unknown): JsonObject {
 const documentOf = (item: CollaborationClient) => (item.read() as unknown as { document: ScriptDocumentV2 }).document;
 
 describe("live collaboration", () => {
+  it("#871 releases only the disconnected write lease after the database recovers", async () => {
+    const h = await harness();
+    const transport = { send: () => undefined, close: () => undefined };
+    try {
+      const disconnected = await h.hub.connect(h.projectId, h.editor, transport);
+      const live = await h.hub.connect(h.projectId, h.editor, transport);
+      const disconnectedId = disconnected.writeSessionId;
+      const liveId = live.writeSessionId;
+      expect(disconnectedId).toBeDefined();
+      expect(liveId).toBeDefined();
+      expect(liveId).not.toBe(disconnectedId);
+      const leaseIds = async () => (await h.db.query<{ id: string }>(
+        "SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId],
+      )).rows.map(({ id }) => id);
+      expect(await leaseIds()).toEqual(expect.arrayContaining([disconnectedId, liveId]));
+      const pool = vi.spyOn(h.pool, "connect").mockRejectedValue(new Error("database unavailable"));
+      const release = vi.spyOn(h.collaboration, "closeWriteSession");
+      try {
+        disconnected.disconnected();
+        disconnected.disconnected();
+        await expect(release.mock.results[0]!.value).rejects.toThrow();
+        expect(await leaseIds()).toContain(disconnectedId);
+      } finally { pool.mockRestore(); }
+      await vi.waitFor(async () => {
+        expect(await leaseIds()).toEqual([liveId]);
+        expect(h.hub["pendingLeaseReleases"].size).toBe(0);
+        expect(h.hub["closingWork"].size).toBe(0);
+      }, { timeout: 4_000 });
+      expect(live.open).toBe(true);
+      await expect(h.auth.authorizeRequest(h.projectId, h.editor, "edit_document", liveId)).resolves.toBeDefined();
+      expect(release.mock.calls.every(([, id]) => id === disconnectedId)).toBe(true);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#871 retries pending releases during shutdown without waiting for backoff", async () => {
+    const h = await harness();
+    const connection = await h.hub.connect(h.projectId, h.owner, { send: () => undefined, close: () => undefined });
+    const id = connection.writeSessionId;
+    expect(id).toBeDefined();
+    const release = vi.spyOn(h.collaboration, "closeWriteSession");
+    const pool = vi.spyOn(h.pool, "connect").mockRejectedValue(new Error("database unavailable"));
+    try {
+      connection.disconnected();
+      await expect(release.mock.results[0]!.value).rejects.toThrow();
+    } finally { pool.mockRestore(); }
+    await h.hub.close();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenLastCalledWith(h.projectId, id);
+    expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE id=$1", [id])).rows).toEqual([]);
+    expect(h.hub["pendingLeaseReleases"].size).toBe(0);
+    expect(h.hub["closingWork"].size).toBe(0);
+  });
+
+  it("#871 drops exhausted retry tracking after the bounded retry window", async () => {
+    const h = await harness();
+    const transport = { send: () => undefined, close: () => undefined };
+    const connection = await h.hub.connect(h.projectId, h.owner, transport);
+    const live = await h.hub.connect(h.projectId, h.editor, transport);
+    const id = connection.writeSessionId!;
+    const release = vi.spyOn(h.collaboration, "closeWriteSession").mockRejectedValue(new Error("database unavailable"));
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      connection.disconnected();
+      await vi.advanceTimersByTimeAsync(249);
+      expect(release).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(release).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(15_500);
+      expect(release).toHaveBeenCalledTimes(7);
+      expect(h.hub["pendingLeaseReleases"].size).toBe(0);
+      expect(h.hub["closingWork"].size).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(release).toHaveBeenCalledTimes(7);
+      expect(release.mock.calls.every(([, leaseId]) => leaseId === id)).toBe(true);
+      expect(live.open).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      release.mockRestore();
+      await h.hub.close();
+      await h.auth.closeWriteSession(id);
+    }
+  });
+
   it("merges two people typing in the same paragraph at once and saves the result", async () => {
     const h = await harness(["hello world"]);
     const [row] = h.rowIds as [string];
@@ -84,6 +168,45 @@ describe("live collaboration", () => {
       expect(observed[0]).toBe(false);
       expect(observed.at(-1)).toBe(true);
     } finally { unsubscribe(); await h.hub.close(); }
+  });
+
+  it("bounds a busy connection's receive queue while another editor keeps saving", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const owner = client();
+    const editor = client();
+    try {
+      const ownerLink = await link(h.hub, h.projectId, h.owner, owner);
+      const editorLink = await link(h.hub, h.projectId, h.editor, editor);
+      await settle(ownerLink, editorLink);
+      const state = await h.collaboration.encodeState(h.projectId);
+      let release!: () => void;
+      const pending = new Promise<Uint8Array>((resolve) => { release = () => { resolve(state); }; });
+      const encode = vi.spyOn(h.collaboration, "encodeState").mockReturnValueOnce(pending);
+      const request = encodeMessage({ type: "stateVector", stateVector: Uint8Array.of(0) });
+      try {
+        editorLink.connection.receive(request);
+        for (let i = 0; i < 64; i += 1) editorLink.connection.receive(request);
+        expect(editorLink.connection.open).toBe(true);
+        editorLink.connection.receive(request);
+        await Promise.resolve();
+        expect(editorLink.closedWith).toBe(1013);
+        expect(editor.state).toBe("offline");
+        expect(owner.roster.map(({ actorId }) => actorId)).toEqual([h.owner.principalId]);
+
+        editRow(owner, row, (value) => value + " from the active editor");
+        await settle(ownerLink);
+        expect(owner.state).toBe("synced");
+        const saved = await h.documents.getDocument(h.projectId, h.viewer);
+        expect((saved.document.activeDraft.blocks[1] as NarrationBlockV2).text)
+          .toBe("hello world from the active editor");
+        expect(encode).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+        await editorLink.connection.settled();
+        encode.mockRestore();
+      }
+    } finally { await h.hub.close(); }
   });
 
   it("merges edits made while disconnected, including deletions, when the client returns", async () => {
@@ -494,6 +617,11 @@ describe("live collaboration", () => {
     await settle(la);
     expect(a.roster.map((entry) => entry.actorId)).toEqual([h.owner.principalId]);
     expect(a.awareness.getStates().has(v.doc.clientID)).toBe(false);
+
+    const rejoined = await link(h.hub, h.projectId, h.viewer, v);
+    await settle(la, rejoined);
+    expect(a.awareness.getStates().get(v.doc.clientID)).toEqual({ selectedRowId: row });
+    expect(v.awareness.getStates().get(a.doc.clientID)).toEqual({ selectedRowId: row, cursor: 5 });
     expect(await h.documents.getDocument(h.projectId, h.owner)).toEqual(before);
     expect(a.status?.liveSequence).toBe(sequence);
   });

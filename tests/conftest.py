@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
-from datetime import UTC, datetime, tzinfo
+from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,22 +15,14 @@ if str(REPOSITORY_ROOT) not in sys.path:
 
 
 @pytest.fixture
-def fish_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
-    """Use an explicit clock for offline tests of the time-limited Fish offer."""
+def fish_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Run mocked Fish requests within the promotion unless a test sets the cutoff."""
     from vera_timeline_agent.narration import fish
 
-    def set_time(instant: datetime) -> None:
-        class FrozenDateTime(datetime):
-            @classmethod
-            def now(cls, tz: tzinfo | None = None) -> datetime:
-                if tz is None:
-                    return instant.astimezone().replace(tzinfo=None)
-                return instant.astimezone(tz)
-
-        monkeypatch.setattr(fish, "datetime", FrozenDateTime)
-
-    set_time(datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
-    return set_time
+    clock = Mock(spec=datetime)
+    clock.now.return_value = fish.FREE_UNTIL - timedelta(seconds=1)
+    monkeypatch.setattr(fish, "datetime", clock)
+    return clock
 
 
 @pytest.fixture(autouse=True)

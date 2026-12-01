@@ -34,7 +34,8 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "set_visual_only_audio_match"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -191,11 +192,11 @@ function closeLiveAuthoring() {
   liveReadReady = false;
 }
 
-function adoptCommandDocument(basis, next, separateUndo = false, draftEdit) {
+function adoptCommandDocument(basis, next, label, { draftEdit, continueUndo, groupTyping } = {}) {
   if (accountPanel.accountMode()) {
     applyingLiveChange = true;
     try {
-      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, separateUndo, draftEdit)) {
+      if (basis !== scriptDocument || !liveAuthoring?.change(basis, next, { label, draftEdit, continueUndo, groupTyping })) {
         throw new Error("The script changed while that edit was being prepared. Try again on the current script.");
       }
       scriptDocument = liveAuthoring.read().document;
@@ -221,7 +222,7 @@ export function acknowledgedSavedHead() {
 function liveHeadReady() {
   if (!accountPanel.accountMode()) return true;
   const live = liveAuthoring?.read();
-  return Boolean(live?.state === "synced" && !live.hasUnsyncedChanges &&
+  return Boolean(live?.acknowledged &&
     live.status?.materialization === "current" && liveSavedHead?.liveSequence === live.status.liveSequence &&
     liveSavedHead.revision === live.status.documentRevision && liveSavedHead.digest === live.status.documentDigest);
 }
@@ -729,6 +730,9 @@ function renderEditor() {
   const musicFocus = active?.matches("[data-music-cue]") ? {
     cueId: active.dataset.musicCue, endpoint: active.dataset.musicEndpoint,
   } : null;
+  const audioFocus = active?.matches("[data-audio-cue]") ? {
+    cueId: active.dataset.audioCue, endpoint: active.dataset.audioEndpoint,
+  } : null;
   const reselectFocus = active?.matches("[data-reselect-open]") ? {
     rowId: active.closest("[data-row-id]")?.dataset.rowId,
     slotId: active.closest("[data-slot-id]")?.dataset.slotId,
@@ -774,6 +778,14 @@ function renderEditor() {
   narrationCleanup.push(mountWordlessControls(root));
   rowsCleanup = mountRowsEditor(root, model, {
     createBlankRow: createBlankNarrationRow,
+    allowMusic: !sortingTrial,
+    musicProjects: () => researchCatalogGet(),
+    musicChoices: researchMusicCatalogGet,
+    musicSettings: async (basis, cueId) => {
+      if (!await waitForDocumentSave() || scriptDocument !== basis) throw new Error("The script changed. Select the music cue again.");
+      const result = await applyBrowserCommand(basis, { kind: "get_music_cue_settings", cueId, expectedRevision: basis.rowEditRevision ?? 0 });
+      return result.settings;
+    },
     command: (command, label) => queueCommand(command, label, { structural: true }),
     stashRow: async (rowId) => {
       const ok = await stashActions.stashRow(rowId);
@@ -857,6 +869,8 @@ function renderEditor() {
   }
   if (musicFocus) [...root.querySelectorAll("[data-music-cue]")].find(button =>
     button.dataset.musicCue === musicFocus.cueId && button.dataset.musicEndpoint === musicFocus.endpoint)?.focus();
+  if (audioFocus) [...root.querySelectorAll("[data-audio-cue]")].find(button =>
+    button.dataset.audioCue === audioFocus.cueId && button.dataset.audioEndpoint === audioFocus.endpoint)?.focus();
   if (reselectFocus) focusReselectOpener(reselectFocus);
   if (transitionFocus) {
     const divider = [...root.querySelectorAll("[data-row-gap]")]
@@ -1362,7 +1376,7 @@ async function applyBrowserCommand(document, command, splitProof, expectedSequen
     body: JSON.stringify({ document, command, ...(splitProof ? { splitProof } : {}),
       ...(expectedSequenceVersion === undefined ? {} : { expectedSequenceVersion }),
       ...(revisionedRowCommandKinds.has(command.kind) ? { expectedRowEditRevision: document.rowEditRevision ?? 0 } : {}) }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(["create_row_audio_span", "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(command.kind) ? 135_000 : 12_000),
   });
   const result = await response.json();
   if (!response.ok || !result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
@@ -1410,6 +1424,17 @@ export async function researchCatalogGet(researchProjectId, clipId) {
   const catalog = await response.json();
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the footage list.");
   return catalog;
+}
+
+async function researchMusicCatalogGet(researchProjectId, offset = 0) {
+  const timelineId = activeProjectId;
+  if (!uuid.test(timelineId ?? "") || !uuid.test(researchProjectId ?? "") ||
+      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Choose a current Research project.");
+  const response = await researchStillRequest(
+    `/authoring/research/${timelineId}/projects/${researchProjectId}/music?offset=${offset}`);
+  const choices = await response.json();
+  if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload Music choices.");
+  return choices;
 }
 
 /** The browser sees only quotes exposed by the current authorized Research project. */
@@ -2788,7 +2813,7 @@ export async function acceptSortingTrial(outcome = "all") {
       if (!result.changed) { sortingTrial = null; return true; }
       if (liveAuthoring) {
         const previousProjection = visualProjection;
-        adoptCommandDocument(trial.baseline, result.document, true);
+        adoptCommandDocument(trial.baseline, result.document, "Sort rows");
         sortingTrial = null;
         invalidateProjection(false);
         updateUndo();
@@ -3097,9 +3122,10 @@ export function queueExtrasOperation(resolve, label) {
   return startExtrasWrite(resolve, label, false);
 }
 
-function startExtrasWrite(resolve, label, isUndo, sortingBasis) {
+function startExtrasWrite(resolve, label, isUndo, sortingBasis, history) {
   if (!prompterReady() || prompterDialog.open) {
-    setSaveStatus("Finish saving the script before using Stash.");
+    setSaveStatus(history ? `Finish saving the script before using ${history.direction === "undo" ? "Undo" : "Redo"}.` :
+      "Finish saving the script before using Stash.");
     return Promise.resolve(false);
   }
   extrasFailure = undefined;
@@ -3113,9 +3139,11 @@ function startExtrasWrite(resolve, label, isUndo, sortingBasis) {
   }
   const body = Object.freeze({ expectedRevision: documentRevision, clientMutationId: crypto.randomUUID(),
     ...(isUndo ? { document: operation } : { operation }),
+    ...(liveAuthoring && !history && { recordHistory: true }),
     ...(liveSavedHead && { liveHead: { digest: liveSavedHead.digest, liveSequence: liveSavedHead.liveSequence } }) });
   pendingExtras = { projectId: activeProjectId, prior, body, digest: documentDigest,
-    label, isUndo, sortingBasis, receipt: null, uncertain: false };
+    label, isUndo, sortingBasis, history, live: liveAuthoring, restoreRevision: liveAuthoring?.read().status?.restoreRevision,
+    receipt: null, uncertain: false };
   clearPreparedPrompter("Save your script before exporting.");
   lockExtrasEditor(true);
   setSaveStatus();
@@ -3134,9 +3162,14 @@ function retryExtrasWrite() {
     const path = `/${projectId}/document`;
     const sameBasis = () => activeProjectId === projectId && scriptDocument === prior &&
       documentRevision === body.expectedRevision && documentDigest === digest &&
-      !documentSaving && !documentDirty && !pendingDocument;
-    if (!sameBasis() && !(pending.uncertain && liveAuthoring?.projectId === projectId)) {
+      !documentSaving && !documentDirty && !pendingDocument && (!pending.live || liveHeadReady());
+    const sameBinding = pending.live && pending.live === liveAuthoring;
+    if (!sameBasis() && !(pending.uncertain && sameBinding)) {
       pendingExtras = undefined;
+      if (pending.live) {
+        extrasFailure = { message: staleExtrasMessage(pending) };
+        return false;
+      }
       extrasFailure = { message: "The open script changed. Reload the saved script.", action: "conflict" };
       conflicted = true;
       return false;
@@ -3149,8 +3182,14 @@ function retryExtrasWrite() {
       }
       pending.receipt = receipt;
     }
-    if (liveAuthoring) {
+    if (pending.live) {
       pendingExtras = undefined;
+      if (pending.live !== liveAuthoring || !canEditAccount()) return false;
+      if (pending.restoreRevision === pending.live.read().status?.restoreRevision) {
+        if (pending.history) pending.live.completeExtrasHistory(pending.history.direction, pending.history.action);
+        else pending.live.recordExtras(label, body.clientMutationId, body.operation);
+      }
+      typingGroup = null;
       return true;
     }
     const saved = await api(path);
@@ -3200,13 +3239,16 @@ function retryExtrasWrite() {
     // previously committed mutation. Other errors cannot settle a lost receipt.
     const savedHeadRefused = liveAuthoring?.projectId === pending.projectId && pending.body.liveHead &&
       error instanceof ApiError && error.status === 409 && error.body?.error === "version_conflict" &&
-      ["conflict", "pending", "unstorable"].includes(error.body?.liveHead);
+      (["conflict", "pending", "unstorable"].includes(error.body?.liveHead) ||
+        error.body?.operationCode === "EXTRAS_HISTORY_INCOMPATIBLE");
     if (!pending.receipt && (!pending.uncertain || savedHeadRefused) && error instanceof ApiError &&
         [400, 401, 403, 404, 409].includes(error.status)) {
       pendingExtras = undefined;
-      if (error.status === 409) {
+      if (pending.history && error.body?.operationCode === "EXTRAS_HISTORY_INCOMPATIBLE") {
+        extrasFailure = { message: `${pending.label} could not be applied. The affected rows or Stash placement changed.` };
+      } else if (error.status === 409) {
         if (liveAuthoring) {
-          extrasFailure = { message: "The script changed before that Stash edit. Try again after the current script is saved." };
+          extrasFailure = { message: staleExtrasMessage(pending) };
         } else {
           conflicted = true;
           undoStack.length = 0;
@@ -3226,11 +3268,16 @@ function retryExtrasWrite() {
     extrasRunning = false;
     commandsPending -= 1;
     lockExtrasEditor(Boolean(pendingExtras));
-    if (!pendingExtras && !extrasFailure && !pending.isUndo) stashPanel.open();
+    if (!pendingExtras && !extrasFailure && !pending.isUndo && !pending.history && canEditAccount()) stashPanel.open();
     setSaveStatus();
     if (renderRequested) scheduleRender();
   });
   return commandQueue;
+}
+
+function staleExtrasMessage({ history, label }) {
+  return history ? `${label} could not be applied to the current saved head. Try again after the script is saved.` :
+    "The script changed before that Stash edit. Try again after the current script is saved.";
 }
 
 const staleNarrationEdit = "The script changed while you were typing.";
@@ -3256,6 +3303,7 @@ function queueCommand(command, label, options = {}) {
   const generation = accountGeneration;
   const inputAt = performance.now();
   commandsPending += 1;
+  if (liveAuthoring) updateUndo();
   clearPreparedPrompter("Save your script before exporting.");
   setSaveStatus();
   let commandError;
@@ -3354,7 +3402,7 @@ function queueCommand(command, label, options = {}) {
       typingGroup = null;
       if (!liveAuthoring) undoStack.push({ document: basis.document, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(basis.document, result.document, true);
+      adoptCommandDocument(basis.document, result.document, label);
       lastSplit = null;
       updateUndo();
       // saveDocument uses the same expectedRevision, never a refreshed head.
@@ -3380,7 +3428,7 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, true);
+      adoptCommandDocument(prior, result.document, label);
       researchPanel?.update();
       researchStillPanel?.update();
       stashPanel?.update();
@@ -3403,7 +3451,7 @@ function queueCommand(command, label, options = {}) {
         throw new Error("The quote box edit did not change the script.");
       }
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, true);
+      adoptCommandDocument(prior, result.document, label);
       const undoEntry = { document: prior, label };
       if (!liveAuthoring) undoStack.push(undoEntry);
       researchPanel?.update();
@@ -3430,7 +3478,7 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, true);
+      adoptCommandDocument(prior, result.document, label);
       lastSplit = null;
       ++projectionGeneration;
       clearTimeout(projectionTimer);
@@ -3460,7 +3508,7 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, true);
+      adoptCommandDocument(prior, result.document, label);
       invalidateProjection(false);
       lastSplit = null;
       structuralFocus = result.focusAfter;
@@ -3477,6 +3525,10 @@ function queueCommand(command, label, options = {}) {
       scriptDocument.activeDraft.blocks.findIndex((item) => item.id === resolved.rowId) - 1
     ] : null;
     const prior = scriptDocument;
+    if (["set_music_cue_source_trim", "set_music_cue_fade_out"].includes(resolved.kind) &&
+        (!await waitForDocumentSave() || scriptDocument !== prior)) {
+      throw new Error("Save the current script before adjusting this music cue.");
+    }
     const result = options.selectedStashDrop
       ? await applySelectedStashTransfer(prior, resolved, options.selectedStashDrop, applyBrowserCommand, () => {
         if (scriptDocument !== prior || activeProjectId !== options.selectedStashDrop.projectId ||
@@ -3517,14 +3569,17 @@ function queueCommand(command, label, options = {}) {
     const merge = !!(editKind && last && last.kind === editKind && adjacent &&
       last.rowId === resolved.rowId && last.session === options.typingSession &&
       last.boundary === options.typingBoundary && inputAt >= last.at && inputAt - last.at <= 1000);
-    if (!liveAuthoring && !merge) if (!liveAuthoring) undoStack.push({ document: scriptDocument, label });
+    if (!liveAuthoring && !merge) undoStack.push({ document: scriptDocument, label });
     typingGroup = editKind ? {
       kind: editKind, rowId: resolved.rowId, startOffset: resolved.startOffset,
       endOffset: resolved.startOffset + resolved.insertedText.length,
       session: options.typingSession, boundary: options.typingBoundary, at: inputAt,
     } : null;
     const previousProjection = visualProjection;
-    adoptCommandDocument(prior, result.document, !plainTyping || liveText?.composition, exactTextEdit);
+    adoptCommandDocument(prior, result.document, label, {
+      draftEdit: exactTextEdit, continueUndo: merge && !liveText?.composition,
+      groupTyping: editKind && !liveText?.composition,
+    });
     // Apply and adopt live text without yielding between them. This also
     // gives the mounted editor a fresh basis before its next input event.
     if (liveText) liveText.accepted(acceptedRow, acceptedCaret);
@@ -3564,6 +3619,7 @@ function queueCommand(command, label, options = {}) {
     return false;
   }).finally(() => {
     commandsPending -= 1;
+    if (liveAuthoring) updateUndo();
     setSaveStatus(commandError);
     if (editRefused && commandsPending === 0) element("discard-edit").disabled = false;
     if (renderRequested) scheduleRender();
@@ -3576,20 +3632,16 @@ function queueCommand(command, label, options = {}) {
 
 function updateUndo() {
   const button = element("undo");
-  if (liveAuthoring) {
-    button.disabled = !liveAuthoring.read().canUndo || !canEditAccount();
-    button.textContent = "↶ Undo";
-    button.setAttribute("aria-label", "Undo");
-    button.title = "Undo your last edit";
-    element("undo-history").replaceChildren();
-    return;
-  }
-  button.disabled = Boolean(pendingExtras) || undoStack.length === 0;
-  button.textContent = undoStack.length ? `↶ Undo ${undoStack[undoStack.length - 1].label}` : "↶ Undo";
-  button.setAttribute("aria-label", undoStack.length ? `Undo ${undoStack[undoStack.length - 1].label}` : "Undo");
-  button.title = undoStack.length ? button.textContent : "Nothing to undo in this session";
+  const actions = liveAuthoring?.history("undo") ?? undoStack;
+  const action = actions.at(-1);
+  const label = action ? `Undo ${action.label}` : "Undo";
+  button.disabled = Boolean(pendingExtras) || !action ||
+    Boolean(liveAuthoring && (!canEditAccount() || commandsPending || editRefused || conflicted));
+  button.textContent = `↶ ${label}`;
+  button.setAttribute("aria-label", label);
+  button.title = action ? button.textContent : "Nothing to undo in this session";
   const history = element("undo-history");
-  history.replaceChildren(...undoStack.slice(-10).reverse().map(({ label }) => {
+  history.replaceChildren(...actions.slice(-10).reverse().map(({ label }) => {
     const item = document.createElement("li");
     item.textContent = label;
     return item;
@@ -3601,10 +3653,32 @@ function updateUndo() {
   }
 }
 
+function runLiveHistory(direction) {
+  if (!liveAuthoring || !canEditAccount() || pendingExtras || sortingTrial ||
+      prompterDialog.open || composingRows.size || editRefused || conflicted) return;
+  const action = liveAuthoring.history(direction).at(-1);
+  if (!action) return;
+  const label = `${direction === "undo" ? "Undo" : "Redo"} ${action.label}`;
+  if (commandsPending) {
+    setSaveStatus(`Finish the current edit before using ${label}.`);
+    return;
+  }
+  if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
+  if (action.extras) {
+    void startExtrasWrite(() => ({ kind: "extras_history", direction, ...action.extras }),
+      label, false, undefined, { direction, action });
+    return;
+  }
+  typingGroup = null;
+  if (!liveAuthoring[direction]()) {
+    setSaveStatus(`${label} could not be applied because the affected edit changed.`);
+  }
+}
+
 function undo() {
   if (!canEditAccount()) return;
   if (pendingExtras || sortingTrial || prompterDialog.open || composingRows.size) return;
-  if (liveAuthoring) { liveAuthoring.undo(); return; }
+  if (liveAuthoring) { runLiveHistory("undo"); return; }
   const entry = undoStack.at(-1);
   if (entry?.durable) {
     if (entry.durable.revision !== documentRevision || entry.durable.digest !== documentDigest) {
@@ -3694,7 +3768,7 @@ document.addEventListener("keydown", (event) => {
   if (liveAuthoring && canEditAccount() && !composingRows.size && !event.isComposing &&
       (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "z") {
     event.preventDefault();
-    liveAuthoring.redo();
+    runLiveHistory("redo");
     return;
   }
   if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {

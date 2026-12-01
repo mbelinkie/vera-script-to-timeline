@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import timedelta
 from email.message import Message
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
@@ -18,6 +18,7 @@ from vera_timeline_agent.narration.configuration import (
     voice_profile,
 )
 from vera_timeline_agent.narration.fish import (
+    FREE_UNTIL,
     SAMPLE_RATE,
     FishError,
     FishProvider,
@@ -42,21 +43,6 @@ def config() -> ServiceConfig:
 
 def request(text: str = "Hello, world!") -> SynthesisRequest:
     return config().request_for({"id": "row", "version": 1, "text": text})
-
-
-@pytest.mark.parametrize(
-    "instant", [datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC)]
-)
-def test_expired_free_promotion_refuses_before_transport(
-    fish_clock: Callable[[datetime], None], instant: datetime
-) -> None:
-    fish_clock(instant)
-
-    def transport(payload: bytes, model: str) -> list[bytes]:
-        raise AssertionError("expired offer must not reach transport")
-
-    with pytest.raises(FishError, match="free promotion must be reverified"):
-        FishProvider(transport=transport).synthesize(request())
 
 
 def snapshot(
@@ -338,6 +324,20 @@ def test_authentication_and_pricing_fail_before_transport() -> None:
         provider.synthesize(
             replace(request(), pricing_policy_version="aws-polly-neural-2026-08-25")
         )
+
+
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(days=1)])
+def test_free_promotion_cutoff_refuses_before_transport(
+    fish_clock: Mock, offset: timedelta
+) -> None:
+    fish_clock.now.return_value = FREE_UNTIL + offset
+    transport = Mock()
+    provider = FishProvider(transport=transport)
+
+    with pytest.raises(FishError, match="free promotion must be reverified"):
+        provider.synthesize(request())
+
+    transport.assert_not_called()
 
 
 @pytest.mark.parametrize("status", [400, 401, 402, 403, 422, 429, 503])

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { NarratedVisualPayloadV2, ResearchStillSnapshotV2 } from "../src/generated/contracts-v2.js";
+import { createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import { applyVisualSequenceEditV2 } from "../src/authoring-v2-edits.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import { retypeVisualPayloadV2 } from "../src/authoring-v2-visual-type.js";
@@ -101,18 +102,58 @@ describe("Research still browser insertion: one atomic selected-words edit", () 
     expect(payload).toMatchObject({
       payloadId: researchId(920001),
       pictureKind: "image",
-      displayName: still.title,
       source: { kind: "media_reference", mediaReferenceId: researchId(920003) },
       sourceUsage: null,
       audioPolicy: "mute",
       researchStill: still,
     });
+    expect(payload).not.toHaveProperty("displayName");
     expect(payload.researchStill).toEqual(savedStill);
     expect(JSON.stringify(payload)).not.toContain('"display"');
     expect(JSON.stringify(payload)).not.toContain('"thumbnail"');
     expect(validateScriptDocumentV2(result.document).valid).toBe(true);
     expect(doc).toEqual(before);
     expect(still).toEqual(savedStill);
+  });
+
+  it("clears an untouched name without Undo and preserves explicit and existing aliases", () => {
+    const { doc, row } = fixture();
+    const still = stillSnapshot();
+    const placed = insertResearchStillBrowserV2(doc, still, request(row, still));
+    expect(placed.ok).toBe(true);
+    const payload = insertedPayload(placed.document);
+    const session = createRowEditSessionV2(placed.document);
+    const rename = { kind: "rename_visual_placement" as const, rowId: row.id, payloadId: payload.payloadId };
+
+    const untouched = session.apply({ ...rename, name: "  " });
+    expect.soft(payload).not.toHaveProperty("displayName");
+    expect.soft(untouched.ok).toBe(false);
+    expect.soft(untouched.diagnostics[0]?.code).toBe("ROW_EDIT_NO_CHANGE");
+    expect.soft(session.document).toEqual(placed.document);
+    expect.soft(session.undoDepth).toBe(0);
+
+    expect(session.apply({ ...rename, name: " Close view " }).ok).toBe(true);
+    expect(insertedPayload(session.document).displayName).toBe("Close view");
+    expect(session.apply({ ...rename, name: " " }).ok).toBe(true);
+    expect(insertedPayload(session.document)).not.toHaveProperty("displayName");
+    expect(insertedPayload(session.document).researchStill).toEqual(still);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document)))
+      .toEqual({ ok: true, document: session.document });
+    expect(session.undo().ok).toBe(true);
+    expect(insertedPayload(session.document).displayName).toBe("Close view");
+
+    const legacy = structuredClone(placed.document);
+    insertedPayload(legacy).displayName = still.title;
+    const legacyRow = legacy.activeDraft.blocks[0];
+    if (legacyRow?.type !== "narration") throw new Error("Expected narration");
+    const intent: ResearchStillBrowserInsertV2 = request(legacyRow, still, 1);
+    intent.placement = { kind: "unattached", rowId: legacyRow.id, expectedRowVersion: legacyRow.version,
+      expectedSequenceVersion: legacyRow.primaryVisualSequence!.version };
+    const additional = insertResearchStillBrowserV2(legacy, still, intent);
+    expect(additional.ok).toBe(true);
+    expect(insertedPayload(additional.document).displayName).toBe(still.title);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(additional.document)))
+      .toEqual({ ok: true, document: additional.document });
   });
 
   it("toggles one occurrence without changing its kept source or another use", () => {
@@ -167,6 +208,7 @@ describe("Research still browser insertion: one atomic selected-words edit", () 
       version: row.primaryVisualSequence!.version + 1 });
     expect(updated.unattachedVisuals).toHaveLength(1);
     expect(updated.unattachedVisuals?.[0]?.payload).toMatchObject({ kind: "visual", pictureKind: "image", researchStill: still });
+    expect(updated.unattachedVisuals?.[0]?.payload).not.toHaveProperty("displayName");
     expect(result.document.rowEditRevision).toBe(1);
     expect(validateScriptDocumentV2(result.document).valid).toBe(true);
     expect(insertResearchStillBrowserV2(result.document, still, intent).ok).toBe(false);
