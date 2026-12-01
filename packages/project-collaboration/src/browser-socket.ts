@@ -1,4 +1,5 @@
 import type { ClientTransport, CollaborationClient } from "./client.js";
+import { MESSAGE } from "./protocol.js";
 
 export const BROWSER_COLLABORATION_PATH = /^\/authoring\/projects\/([a-f0-9-]{36})\/collaboration$/u;
 export const BROWSER_COLLABORATION_PROTOCOL = "vera-collaboration-v1";
@@ -6,6 +7,11 @@ export const BROWSER_TICKET_PREFIX = "vera-ticket.";
 export const CLOSE_ACCOUNT_SESSION_ENDED = 4401;
 export const CLOSE_ACCESS_REMOVED = 4403;
 export const CLOSE_MEMBERSHIP_CHANGED = 4409;
+// Reserved transport frame, outside the collaboration message types (0–6).
+export const BROWSER_HEARTBEAT = 7;
+export const HEARTBEAT_INTERVAL_MS = 10_000;
+const CONNECTION_TIMEOUT_MS = 3 * HEARTBEAT_INTERVAL_MS;
+export const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 
 export interface BrowserAccess {
   projectId: string;
@@ -43,6 +49,7 @@ export async function connectBrowserCollaboration(
     client.canEdit = false;
   };
   try {
+    const ticketTimeout = AbortSignal.timeout(CONNECTION_TIMEOUT_MS);
     const response = await fetch(`${path}-ticket`, {
       method: "POST",
       headers: {
@@ -51,7 +58,7 @@ export async function connectBrowserCollaboration(
       body: JSON.stringify({ actorId: access.actorId, membershipVersion: access.membershipVersion }),
       credentials: "same-origin",
       redirect: "error",
-      ...(signal && { signal }),
+      signal: signal ? AbortSignal.any([signal, ticketTimeout]) : ticketTimeout,
     });
     if (!response.ok) {
       if ([401, 403, 409].includes(response.status)) endBinding();
@@ -70,24 +77,29 @@ export async function connectBrowserCollaboration(
     const socket = new WebSocket(url, [BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX + ticket]);
     socket.binaryType = "arraybuffer";
     const close = () => { socket.close(); };
-    const transport: ClientTransport = { send: (bytes) => { socket.send(new Uint8Array(bytes)); }, close };
-    signal?.addEventListener("abort", close, { once: true });
+    const transport: ClientTransport = {
+      send: (bytes) => {
+        if (socket.bufferedAmount + bytes.byteLength > MAX_BUFFERED_BYTES) {
+          close();
+          return;
+        }
+        socket.send(new Uint8Array(bytes));
+      },
+      close,
+    };
 
     let settle!: (result: { code: number; reason: string }) => void;
     const closed = new Promise<{ code: number; reason: string }>((resolve) => { settle = resolve; });
     return await new Promise<BrowserConnection>((resolve, reject) => {
       let attached = false;
-      socket.addEventListener("open", () => {
-        if (signal?.aborted || socket.protocol !== BROWSER_COLLABORATION_PROTOCOL) { close(); return; }
-        attached = true;
-        client.attach(transport);
-        resolve({ close, closed });
-      });
-      socket.addEventListener("message", ({ data }) => {
-        if (attached && data instanceof ArrayBuffer) client.receive(new Uint8Array(data));
-      });
-      socket.addEventListener("close", ({ code, reason }) => {
-        signal?.removeEventListener("abort", close);
+      let finished = false;
+      let receivedHead = false;
+      let timeout: ReturnType<typeof setTimeout>;
+      const finish = (code: number, reason: string) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", abort);
         binding.active = false;
         if (code === CLOSE_ACCOUNT_SESSION_ENDED || code === CLOSE_ACCESS_REMOVED || code === CLOSE_MEMBERSHIP_CHANGED) {
           endBinding();
@@ -96,6 +108,30 @@ export async function connectBrowserCollaboration(
         settle({ code, reason });
         if (!attached) reject(signal?.aborted
           ? new DOMException("Aborted", "AbortError") : new Error("collaboration_connection_failed"));
+      };
+      const abort = () => { finish(1000, "aborted"); close(); };
+      const expectTraffic = () => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => { finish(1006, "connection_timeout"); close(); }, CONNECTION_TIMEOUT_MS);
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      expectTraffic();
+      socket.addEventListener("open", () => {
+        if (finished || signal?.aborted || socket.protocol !== BROWSER_COLLABORATION_PROTOCOL) { close(); return; }
+        attached = true;
+        client.attach(transport);
+        resolve({ close, closed });
+      });
+      socket.addEventListener("message", ({ data }) => {
+        if (finished || !attached || !(data instanceof ArrayBuffer)) return;
+        const frame = new Uint8Array(data);
+        // An alive socket still needs to deliver the first document update.
+        receivedHead ||= frame[0] === MESSAGE.update;
+        if (receivedHead) expectTraffic();
+        if (frame.length !== 1 || frame[0] !== BROWSER_HEARTBEAT) client.receive(frame);
+      });
+      socket.addEventListener("close", ({ code, reason }) => {
+        finish(code, reason);
       }, { once: true });
     });
   } catch (error) {
