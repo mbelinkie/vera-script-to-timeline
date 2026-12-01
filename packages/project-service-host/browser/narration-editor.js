@@ -1016,12 +1016,20 @@ function mountReselectEditor(surface, editor, row, projectedRow, state, cancel, 
     // Use model word offsets, not character or pixel guesses.
     if (event.shiftKey && event.altKey && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
       event.preventDefault(); event.stopPropagation();
-      const base = bracket.startTokenIndex;
-      const currentEnd = pending?.startIndex === base ? pending.endIndexExclusive : base;
-      const nextEnd = Math.max(base, Math.min(words.length, currentEnd + (event.key === "ArrowRight" ? 1 : -1)));
-      const start = tokens.get(words[base].tokenId).startOffset;
-      const end = nextEnd > base ? tokens.get(words[nextEnd - 1].tokenId).endOffset : start;
-      setSelection(editor, start, end);
+      const anchor = bracket.startTokenIndex;
+      // The normalized proposal retains the focus on either side of the
+      // opening anchor, including after a projection remount.
+      const focus = pending?.startIndex === anchor ? pending.endIndexExclusive
+        : pending?.endIndexExclusive === anchor ? pending.startIndex : anchor;
+      const nextFocus = Math.max(0, Math.min(words.length, focus + (event.key === "ArrowRight" ? 1 : -1)));
+      const anchorOffset = tokens.get(words[anchor].tokenId).startOffset;
+      if (nextFocus < anchor) {
+        const start = tokens.get(words[nextFocus].tokenId).startOffset;
+        setSelection(editor, start, anchorOffset, true);
+      } else {
+        const end = nextFocus > anchor ? tokens.get(words[nextFocus - 1].tokenId).endOffset : anchorOffset;
+        setSelection(editor, anchorOffset, end);
+      }
       updateSelection();
       return true;
     }
@@ -1063,8 +1071,9 @@ function mountReselectEditor(surface, editor, row, projectedRow, state, cancel, 
     const start = tokens.get(words[bracket.startTokenIndex].tokenId).startOffset;
     if (pending) {
       const first = tokens.get(words[pending.startIndex].tokenId).startOffset;
-      const last = tokens.get(words[pending.endIndexExclusive - 1].tokenId).endOffset;
-      setSelection(editor, first, last);
+      const backward = pending.endIndexExclusive === bracket.startTokenIndex;
+      const last = backward ? start : tokens.get(words[pending.endIndexExclusive - 1].tokenId).endOffset;
+      setSelection(editor, first, last, backward);
     } else setSelection(editor, start, start);
     highlight();
   });

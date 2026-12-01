@@ -6746,6 +6746,76 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("Reselects earlier spoken words by keyboard, reverses across the anchor, and preserves text and Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Earlier keyboard Reselect");
+    const seeded = foldedLetterRangeFixture(projectId);
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
+    const card = row.locator(`.visual-card[data-slot-id="${seeded.secondSlotId}"]`);
+    const button = card.locator("[data-reselect-open='button']");
+    const editor = row.locator("[data-narration-editor]");
+    const panel = row.locator("[data-reselect-panel]");
+    const set = row.locator("[data-reselect-set]");
+    const handle = (edge: string) =>
+      row.locator(`[data-range-slot="${seeded.secondSlotId}"][data-range-edge="${edge}"]`);
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("18");
+    const original = await narrationRowFromApi(page, projectId, seeded.rowId);
+    if (!original?.primaryVisualSequence) throw new Error("missing original sequence");
+    const originalText = await editor.textContent();
+    const open = async () => {
+      await card.focus();
+      await button.click();
+      await expect.poll(async () => await panel.isVisible()).toBe(true);
+    };
+    const step = async (direction: "Left" | "Right", expected: number[]) => {
+      await editor.press(`Alt+Shift+Arrow${direction}`);
+      await expect.poll(async () => await row.locator("[data-reselect-highlight]").evaluateAll((nodes) =>
+        [...new Set(nodes.map((node) => Number(node.getAttribute("data-reselect-highlight"))))])).toEqual(expected);
+      expect(await editor.textContent()).toBe(originalText);
+      expect(await set.isVisible()).toBe(false);
+    };
+    await open();
+    await step("Left", [17]);
+    await step("Left", [16, 17]);
+    await step("Right", [17]);
+    await step("Right", []);
+    await step("Right", [18]);
+    await step("Left", []);
+    await step("Left", [17]);
+    await step("Left", [16, 17]);
+    await step("Left", [15, 16, 17]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    expect(await narrationRowFromApi(page, projectId, seeded.rowId)).toEqual(original);
+    await editor.press("Enter");
+    await expect.poll(async () => await set.isVisible() && await set.isEnabled()).toBe(true);
+    expect(await panel.textContent()).toContain("3 words selected");
+    expect(await narrationRowFromApi(page, projectId, seeded.rowId)).toEqual(original);
+    await set.press("Enter");
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("15");
+    await expect.poll(async () => await handle("end").getAttribute("data-word-index")).toBe("18");
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))
+      ?.primaryVisualSequence?.version).toBe(original.primaryVisualSequence.version + 1);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(original.text);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set visual range"]);
+    await page.getByRole("button", { name: "Undo Set visual range" }).click();
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))
+      ?.primaryVisualSequence).toEqual(original.primaryVisualSequence);
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("18");
+    await open();
+    await step("Left", [17]);
+    await editor.press("Escape");
+    await expect.poll(async () => await panel.count()).toBe(0);
+    await expect.poll(async () => await button.evaluate((node) => node === node.ownerDocument.activeElement)).toBe(true);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence).toEqual(original.primaryVisualSequence);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(original.text);
+    await page.close();
+  }, 90_000);
+
   it("Paper Lanterns pointer Reselect reviews words, saves changed brackets, and menu Escape restores focus", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
