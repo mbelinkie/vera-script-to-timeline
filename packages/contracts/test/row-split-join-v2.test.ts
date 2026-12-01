@@ -543,12 +543,16 @@ describe("#579 what still points at a split or joined row", () => {
     const point = (index: number, affinity: "before" | "after") => ({ kind: "word" as const,
       anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value,
         affinity, anchorVersion: row.version } });
-    cue.timing = { sourceInFrame: 2, timelineIn: point(2, "before"), timelineOut: point(3, "after") };
+    if (role === "dialogue") cue.settings = { gainDb: -6, narrationOverlapAcknowledged: true };
+    cue.timing = { sourceInFrame: 2, ...(role === "dialogue" ? { sourceOutFrame: 42 } : {}),
+      timelineIn: point(2, "before"), timelineOut: point(3, "after") };
     const initial = documentOf([row], { rowAudioSpans: [cue] });
+    expectSound(initial);
     const split = apply(initial, { kind: "split_row", rowId: row.id, newRowId: NEW_ROW,
       at: { beforeTokenId: row.tokens[2]!.id } });
-    expect(split.rowAudioSpans?.[0]).toMatchObject({ id: cue.id, source: cue.source, startRowId: NEW_ROW, endRowId: NEW_ROW,
-      timing: { sourceInFrame: 2, timelineIn: { anchor: { blockId: NEW_ROW, tokenId: row.tokens[2]!.id } },
+    expect(split.rowAudioSpans?.[0]).toMatchObject({ id: cue.id, source: cue.source, settings: cue.settings, startRowId: NEW_ROW, endRowId: NEW_ROW,
+      timing: { sourceInFrame: 2, ...(role === "dialogue" ? { sourceOutFrame: 42 } : {}),
+        timelineIn: { anchor: { blockId: NEW_ROW, tokenId: row.tokens[2]!.id } },
         timelineOut: { anchor: { blockId: NEW_ROW, tokenId: row.tokens[3]!.id } } } });
     const joined = apply(split, { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null });
     expect(joined.rowAudioSpans).toEqual([cue]);
