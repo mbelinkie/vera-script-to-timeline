@@ -123,7 +123,7 @@ it("retains attributed history, approved pinned checkpoint and restored head acr
     const pages: DocumentHistoryPage[] = [];
     let cursor: number | null = null;
     for (let revision = newest; revision >= 0; revision -= 2) {
-      const page = await request<DocumentHistoryPage>(id + "/history?limit=2" +
+      const page: DocumentHistoryPage = await request<DocumentHistoryPage>(id + "/history?limit=2" +
         (cursor === null ? "" : "&beforeRevision=" + cursor));
       expect(page.projectId).toBe(project.projectId);
       expect(page.revisions.map((entry) => entry.revision)).toEqual(
