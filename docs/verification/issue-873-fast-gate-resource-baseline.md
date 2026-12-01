@@ -17,7 +17,8 @@ Current Linux agent observation, **not** an isolated measurement of a suite:
 OS total memory 8,324,251,648 bytes (7.75 GiB). Node constrainedMemory returned
 an effectively unlimited sentinel. The visible cgroup has no finite quota or
 memory cap; the VM and affinity still limit capacity. These readings do not
-prove an upstream host has no quota. Re-record them in the managed checkout.
+prove an upstream host has no quota. The managed comparison below
+corroborates the affinity and cgroup values.
 The existing formula min(3, floor(CPU/4), floor(GiB/4)), clamped to ≥1,
 therefore yields one workspace; macOS behavior remains untouched.
 
@@ -96,13 +97,11 @@ shared lifetime high-water mark, not a workspace peak.
 
 ## Bounded fresh profiling and comparison
 
-Phase 1 uses Conductor's detached verification intent rather than taking
-the lock from the build chat. Queue three short, unmodified workspace
+Phase 1 used Conductor's detached verification intent rather than taking
+the lock from the build chat. It ran three short, unmodified workspace
 commands, separately, with fresh Python processes on candidate and
-merge-base main in the managed Linux checkout. Compare the retained
-output on the exact recorded SHAs; if the merge base differs from the
-pin above, do not describe it as the pinned baseline. No second aggregate
-gate and no concurrent lock owner. Python Linux getrusage reports CPU
+merge-base main in the managed Linux checkout. The merge base matched
+the pin above. No second aggregate gate and no concurrent lock owner. Python Linux getrusage reports CPU
 seconds for waited-for descendants and maxrss in KiB (largest waited-for
 process, **not sum or concurrent process-tree peak**). Short-lived or
 orphaned descendants, shared pages, concurrent RSS and unobserved worker
@@ -115,12 +114,55 @@ uv run --frozen python -c 'import os,resource as r,subprocess as s,sys,time as t
 
 The intent splits the Python source into two arguments via exec to stay
 within the command argument limit; repeat for spotlight-matte and tooling-smoke.
-These measurements are pending detached execution, not passed results.
-Phase 2 should retain the exact receipt and measured numbers in this
-document, or mark unavailable/failed evidence explicitly. Use the unchanged
-normal managed gate to capture all current-pin wall times; no extra aggregate
-run just for timing. A later controlled scheduling comparison must use the
-same tracked workloads, lock, dependencies, runner, resource envelope and
+
+### Measured detached results (2026-11-30)
+
+Candidate `c410c073ea3df6d65c6f17b88040b8aa1bf6c819`; baseline
+`850a16238855eb05097eac2a7264a8fcbd1e6cdc`. All six commands exited 0.
+Both sides reported affinity 6, `cpu.max = max 100000`, `memory.max = max`,
+and effective cpuset 0–5. Managed user `ubuntu`, Node 24.19.0, npm 11.17.0;
+locked dependencies in separate disposable Linux-local checkouts. The
+candidate ran first, followed by baseline setup and baseline runs. Each
+entry below is one sample; no load normalization or randomized order.
+
+| Workspace | Side | Wall s | Child CPU s | Largest waited child RSS (KiB) | Exit |
+|---|---|---:|---:|---:|---:|
+| spotlight-evidence | candidate | 16.619 | 18.576 | 156252 | 0 |
+| spotlight-evidence | main | 3.723 | 4.689 | 152596 | 0 |
+| spotlight-matte | candidate | 10.721 | 10.165 | 136396 | 0 |
+| spotlight-matte | main | 2.678 | 3.381 | 133884 | 0 |
+| tooling-smoke | candidate | 5.909 | 6.056 | 121348 | 0 |
+| tooling-smoke | main | 2.422 | 2.892 | 120712 | 0 |
+
+Exact evidence retained in `.pipeline/873/`:
+
+- `phase-verify-ded34ba7-9d87-4e98-b9c8-09b7f238c899.receipt.json`
+  and matching `.log`: terminal exit 0, lock acquired, clean retained and
+  disposable checkouts. Setup 54 s, preflight 45 s, focused 9 s,
+  comparisons 136 s (including baseline preparation).
+- `focused-checks-ded34ba7-9d87-4e98-b9c8-09b7f238c899.receipt.json`
+  and `focused-checks-ded34ba7-9d87-4e98-b9c8-09b7f238c899-e217a4f551bd4ce5aa00d38bf20aeeee.log`:
+  exact argv, candidate and baseline exits and timings, profiling output,
+  and scheduler/timer tests (13 passed, zero failed). The receipt's
+  command elapsed time includes wrapper overhead; the table uses the
+  Python measurements inside each command.
+- `phase-preflight-ded34ba7-9d87-4e98-b9c8-09b7f238c899.receipt.json`:
+  exit 0, no affected-workspace checks selected for the docs-only diff.
+
+The measured candidate and baseline differ only by documentation. Despite
+that, candidate wall time is about 2.4–4.5 times baseline. Do not infer a
+code regression or resource ceiling from these uncontrolled load/order
+variations. Individual-process RSS is consistently small, but aggregate
+process-tree peak and actual worker counts remain unavailable. All other
+workspaces and phases retain historical timings only; their CPU and RSS
+are explicitly unavailable. No overlap has been tested or justified.
+
+The final phase delegates the unchanged `npm run validate:fast` and exact-SHA
+preflight/scheduler checks to Conductor; its terminal receipt and log are
+needed for the current candidate's complete wall-time record. No full gate
+pass is claimed here, and no extra aggregate run is requested just for timing.
+A later controlled scheduling comparison must use the same tracked
+workloads, lock, dependencies, runner, resource envelope and
 recorded SHA(s), noting cold/warm order and load.
 
 ## Conservative budget for #874 / #875
@@ -129,9 +171,9 @@ recorded SHA(s), noting cold/warm order and load.
   per workspace, including any unknown/new workspace; with six CPUs and
   7.75 GiB this admits one. Keep project-service-host exclusive regardless
   of budget. Do not lower weights merely because maxWorkers=1.
-- The three short candidates consistently complete in under 3.4 s in
-  A/B. They are the only candidates to investigate for a light class;
-  lower weight is not yet justified. A proposed experimental light
+- The three candidates completed in under 3.4 s in A/B, but the fresh
+  candidate samples took 5.9–16.6 s. They are the only candidates to
+  investigate for a light class; lower weight is not yet justified. A proposed experimental light
   reservation of 2 CPU / 2 GiB (leaving 4/4 for a default suite) is a
   ceiling to test, not a measured requirement. Verify simultaneous
   process-tree RSS/CPU and contention before allowing this class to overlap;
