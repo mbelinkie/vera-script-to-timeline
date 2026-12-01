@@ -2303,8 +2303,11 @@ export function applyRowEditV2(
       if (first!.frameBinding) row.frameBinding = first!.frameBinding; else delete row.frameBinding;
       row.additionalVisuals = rest as NonNullable<VisualOnlyBlockV2["additionalVisuals"]>;
     } else if (command.kind === "set_visual_only_hold") {
-      const milliseconds = command.holdSeconds * 1000;
-      if (!Number.isFinite(milliseconds) || milliseconds <= 0 || !Number.isSafeInteger(milliseconds)) {
+      // Convert the canonical decimal, not its binary floating-point product.
+      // A numeric command must represent an exact, positive millisecond hold.
+      const matched = /^(\d+)(?:\.(\d{1,3}))?$/u.exec(String(command.holdSeconds));
+      const milliseconds = matched ? Number(matched[1] + (matched[2] ?? "").padEnd(3, "0")) : NaN;
+      if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds / 1000 !== command.holdSeconds) {
         return refused(document, "VISUAL_HOLD_INVALID", "Hold must be a positive number of seconds, precise to one millisecond (for example 4.0 or 2.5).");
       }
       const target = visuals.find((item) => item.payload.payloadId === command.payloadId);
