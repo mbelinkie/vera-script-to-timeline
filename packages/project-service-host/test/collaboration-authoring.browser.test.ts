@@ -14,6 +14,26 @@ const status = (page: Page, text: string) => expect.poll(() => sync(page).innerT
 const peer = (page: Page, actor: string, activity: string) => expect.poll(() => presence(page).getAttribute("aria-label"),
   { timeout: 15_000 }).toContain(`${actor} ${activity}`);
 
+// Use an actual insertion at a collapsed selection, as in the live authoring
+// suite. Locator.fill replaces the entire contenteditable selection, which
+// makes concurrent prepend/append operations competing whole-row replacements.
+async function insertAt(page: Page, offset: number, text: string) {
+  await narration(page).evaluate((root, edit) => {
+    (root as HTMLElement).focus();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let remaining = edit.offset;
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      if (remaining <= node.length) {
+        document.getSelection()!.setBaseAndExtent(node, remaining, node, remaining);
+        if (!document.execCommand("insertText", false, edit.text)) throw new Error("Chromium refused fixture insertion");
+        return;
+      }
+      remaining -= node.length;
+    }
+    throw new Error("Fixture insertion is outside the narration row");
+  }, { offset, text });
+}
+
 async function actorPage(browser: Browser, h: Fixture, who: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin,
@@ -90,7 +110,7 @@ it("#782 mounts verified presence, retries a server-refused edit, and recovers a
       .mockRejectedValueOnce(new Error("Synthetic temporary storage failure"));
     const edit = original + " Retry from editor.";
     try {
-      await first.fill(edit);
+      await insertAt(editor.page, original.length, " Retry from editor.");
       await status(editor.page, "Sync failed");
       expect(refuse).toHaveBeenCalledTimes(1);
       expect(await first.innerText()).toBe(edit);
@@ -118,10 +138,12 @@ it("#782 mounts verified presence, retries a server-refused edit, and recovers a
     await editor.page.evaluate(() => window.dispatchEvent(new Event("test-panel-disconnect")));
     await status(editor.page, "Offline");
     await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
-    await first.fill(edit + " Offline text.");
+    await insertAt(editor.page, edit.length, " Offline text.");
     await status(editor.page, "Offline · changes kept here");
-    await narration(owner.page).fill("Peer text. " + edit);
+    expect(await first.innerText()).toBe(edit + " Offline text.");
+    await insertAt(owner.page, 0, "Peer text. ");
     await saved(owner.page);
+    expect(await narration(owner.page).innerText()).toBe("Peer text. " + edit);
     await editor.context.setOffline(false);
     await status(editor.page, "Synced");
     await saved(editor.page);
