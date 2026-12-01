@@ -5,7 +5,7 @@ import type { SyncState } from "@vera/project-collaboration/client";
 
 type Snapshot = {
   state: SyncState; hasUnsyncedChanges: boolean; role: string; hold: boolean;
-  recoverableFailure: boolean; actorId: string;
+  recoverableFailure: boolean; connectionRefused: boolean; actorId: string;
   roster: { actorId: string; canEdit: boolean; awarenessClientIds: number[] }[];
   presence: { actorId: string; selectedRowId?: string; selectedCardId?: string; cursor?: number; recentEdit?: boolean }[];
 };
@@ -32,7 +32,7 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
         <script type="module">
         import { mountCollaborationPanel } from "/panel.js";
         window.snapshot = {state:"synced",hasUnsyncedChanges:false,role:"editor",hold:false,
-          recoverableFailure:false,actorId:"me",roster:[
+          recoverableFailure:false,connectionRefused:false,actorId:"me",roster:[
             {actorId:"me",canEdit:true,awarenessClientIds:[1]},
             {actorId:"jonah",canEdit:true,awarenessClientIds:[2]}
           ],presence:[{actorId:"jonah",selectedRowId:"r1",cursor:5,name:"Fake name"},
@@ -77,6 +77,10 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
     await update({ role: "editor", hold: true });
     expect(await retry.count()).toBe(0);
     await update({ hold: false });
+    expect(await retry.isVisible()).toBe(true);
+    await update({ connectionRefused: true });
+    expect(await retry.count()).toBe(0);
+    await update({ connectionRefused: false });
     expect(await retry.isVisible()).toBe(true);
     await retry.click();
     await retry.evaluate(el => (el as HTMLButtonElement).click());
