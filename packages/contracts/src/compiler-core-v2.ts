@@ -1361,7 +1361,9 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
                 (uncertainty && uncertainty.n > 0n && compare(safeEnd, incoming) === 0)) {
               diagnostics.push(speechCutTimingWarning(slot.id));
             } else {
-              start = Math.max(start - 3, priorEnd, earliestCut);
+              const candidate = Math.max(start - 3, priorEnd, earliestCut);
+              if (candidate === start) diagnostics.push(speechCutTimingWarning(slot.id));
+              start = candidate;
             }
           } else if (index > 0) {
             const pairs = quietPairs.filter((pair) => pair.afterTokenId === anchorId);
