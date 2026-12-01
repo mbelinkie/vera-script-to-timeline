@@ -68,10 +68,12 @@ export class CollaborationClient {
       }
       this.localSeq += 1;
       this.failure = undefined;
-      this.batch.push(update);
-      if (!this.batching) {
-        this.batching = true;
-        queueMicrotask(() => { this.batching = false; this.sendBatch(); });
+      if (this.transport) {
+        this.batch.push(update);
+        if (!this.batching) {
+          this.batching = true;
+          queueMicrotask(() => { this.batching = false; this.sendBatch(); });
+        }
       }
       this.notify();
     });
@@ -129,9 +131,8 @@ export class CollaborationClient {
     this.handshaken = false;
     this.awaitingRemoteStatus = false;
     this.failure = undefined;
-    if (this.awareness.getLocalState() !== null) {
-      this.send({ type: "awareness", update: awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) });
-    }
+    const presence = this.awareness.getLocalState();
+    if (presence !== null) this.awareness.setLocalState(presence);
     this.notify();
   }
 
@@ -140,8 +141,10 @@ export class CollaborationClient {
     if (!this.transport) return;
     this.transport = undefined;
     this.handshaken = false;
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID);
+    this.batch = [];
+    const others = [...this.awareness.meta.keys()].filter((id) => id !== this.doc.clientID);
     awarenessProtocol.removeAwarenessStates(this.awareness, others, REMOTE);
+    for (const id of others) this.awareness.meta.delete(id);
     this.roster = [];
     this.notify();
   }
