@@ -173,6 +173,30 @@ it("#782 mounts verified presence, retries a server-refused edit, and recovers a
     await expect.poll(() => editor.sockets.size).toBe(1);
     expect(editor.peak()).toBeLessThanOrEqual(2); // A closing socket may overlap its successor.
     expect(owner.opened()).toBe(1);
+
+    // Two tabs of the same verified actor must not appear as two people.
+    // Switch the active tab and observe real awareness from both connections.
+    const secondTab = await editor.context.newPage();
+    secondTab.on("pageerror", error => editor.errors.push(error.message));
+    await secondTab.goto(`${h.origin}/?project=${h.projectId}`);
+    await status(secondTab, "Synced");
+    await saved(secondTab);
+    await secondTab.bringToFront();
+    await secondTab.locator("#script-rows .visual-card[data-slot-id]").first().focus();
+    await peer(owner.page, editorId, "selected");
+    const editorMentions = async () => (await presence(owner.page).getAttribute("aria-label") ?? "")
+      .split(editorId).length - 1;
+    expect(await editorMentions()).toBe(1);
+    await editor.page.bringToFront();
+    await first.focus();
+    await editor.page.keyboard.press("End");
+    await peer(owner.page, editorId, "is editing");
+    expect(await editorMentions()).toBe(1);
+    await secondTab.close();
+    await peer(owner.page, editorId, "is editing");
+    expect(await editorMentions()).toBe(1);
+    await expect.poll(() => editor.sockets.size).toBe(1);
+    expect(owner.opened()).toBe(1);
     expect([...owner.errors, ...editor.errors]).toEqual([]);
     await editor.context.close();
     await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
