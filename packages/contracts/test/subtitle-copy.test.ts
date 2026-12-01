@@ -88,13 +88,13 @@ describe("source-pinned English subtitle copy", () => {
     });
     const baseline = structuredClone(pin);
     const initial = derive(pin);
-    const saved: SubtitleCopyTrackV1 = JSON.parse(JSON.stringify(initial));
+    const saved: unknown = JSON.parse(JSON.stringify(initial));
     assertValidSubtitleCopyV1(saved);
     expect(saved.source).toEqual(baseline);
     expect(saved.segments[0]?.englishText).toBe(baseline.englishText);
     const englishText = "First\r\nSecond\nThird\tline";
     const revised = reviseSubtitleCopyV1(saved, pin, 1, englishText, reviewerId);
-    const roundTrip: SubtitleCopyTrackV1 = JSON.parse(JSON.stringify(revised));
+    const roundTrip: unknown = JSON.parse(JSON.stringify(revised));
     assertValidSubtitleCopyV1(roundTrip);
     expect(roundTrip.source).toEqual(baseline);
     expect(roundTrip.segments[0]).toEqual({ ...initial.segments[0], englishText, version: 2 });
