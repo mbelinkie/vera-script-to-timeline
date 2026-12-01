@@ -7756,9 +7756,13 @@ describe("browser authoring over the local project service", () => {
         });
         const add = async () => {
           const head = await read();
-          const trigger = page.locator(`[data-row-id="${row.id}"] [data-row-action-trigger]`);
-          await trigger.click();
-          await page.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
+          const scriptRow = page.locator(`[data-row-id="${row.id}"].script-row`);
+          const trigger = scriptRow.locator("[data-row-action-trigger]");
+          // The row trigger only accepts pointer events while its row is hovered
+          // or focused. Use the same accessible keyboard path as #764.
+          await trigger.focus();
+          await trigger.press("Enter");
+          await scriptRow.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
           await page.getByRole("dialog", { name: /Add audio bed at the start of/u })
             .getByRole("button", { name: /Harbor score/u }).click();
           await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
