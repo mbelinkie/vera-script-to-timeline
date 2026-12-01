@@ -46,6 +46,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
   ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
   ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
+  ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
   ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
