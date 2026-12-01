@@ -203,7 +203,8 @@ describe("contribution annotations from the trusted projection", () => {
       expect((await state(page)).at(-1)).toEqual(["stash", "moved"]);
       await page.evaluate(() => {
         const script = document.querySelector<HTMLElement>("#script")!;
-        script.style.height = "75px";
+        script.style.height = Math.ceil(document.querySelector("#added")!.getBoundingClientRect().bottom -
+          script.getBoundingClientRect().top) + "px";
         script.scrollTop = 0;
         (window as unknown as { fixture: Fixture }).fixture.api.refresh();
       });

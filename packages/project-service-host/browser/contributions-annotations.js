@@ -107,7 +107,7 @@ export function mountContributionAnnotations({
   root.append(panel);
 
   let entries = [], selected = null, frame = 0, disposed = false, highlight = null;
-  const enabled = () => active && !sorting && projection.coverage !== "unavailable";
+  const enabled = () => !disposed && active && !sorting && projection.coverage !== "unavailable";
   const clearMarks = () => {
     if (highlight && win.CSS?.highlights?.get(highlightName) === highlight) {
       win.CSS.highlights.delete(highlightName);
