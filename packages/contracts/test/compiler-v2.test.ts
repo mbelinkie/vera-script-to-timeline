@@ -793,7 +793,8 @@ describe("#100 verified A5 music compilation", () => {
         expectedRevision: 1, fadeOutMs }, deps);
       expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
       expect(fade.document.rowAudioSpans![0]).toEqual({ ...span, timing: { ...timing, sourceInFrame: 24 }, settings: { gainDb: -12, fadeOutMs } });
-      const { manifest, report } = compile(JSON.parse(JSON.stringify(fade.document)), deps);
+      const saved = JSON.parse(JSON.stringify(fade.document)) as ScriptDocumentV2;
+      const { manifest, report } = compile(saved, deps);
       expect(report.status).toBe("ready");
       expect(manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
         sourceRange: { startFrame: 24, endFrame: 102 }, recordRange: { startFrame: 48, endFrame: 126 },
@@ -849,7 +850,9 @@ describe("#100 verified A5 music compilation", () => {
       music: { fadeOutFrames: 72 },
     });
     const invalid = editMusicCueSettingsV2(doc, 0, { ...command, sourceInFrame: 24 }, deps);
-    expect(invalid).toMatchObject({ ok: false, diagnostics: [{ message: expect.stringContaining("longer than the cue") }] });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.diagnostics).toHaveLength(1);
+    expect(invalid.diagnostics[0]?.message).toContain("longer than the cue");
     expect(invalid.document).toBe(doc);
   });
 
@@ -871,8 +874,10 @@ describe("#100 verified A5 music compilation", () => {
     const accepted = editMusicCueSettingsV2(short.doc, 0, fade, short.deps);
     expect(accepted.ok).toBe(true);
     expect(accepted.document.rowAudioSpans![0]!.timing).toBeUndefined();
-    expect(editMusicCueSettingsV2(short.doc, 0, { ...fade, fadeOutMs: 1001 }, short.deps)).toMatchObject({ ok: false,
-      diagnostics: [{ message: expect.stringContaining("longer than the cue") }] });
+    const invalid = editMusicCueSettingsV2(short.doc, 0, { ...fade, fadeOutMs: 1001 }, short.deps);
+    expect(invalid.ok).toBe(false);
+    expect(invalid.diagnostics).toHaveLength(1);
+    expect(invalid.diagnostics[0]?.message).toContain("longer than the cue");
   });
 
   it("#765 moves exactly one saved word pin and keeps the other pin, source and settings", () => {
