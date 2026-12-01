@@ -2624,6 +2624,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(() => preview.locator("[data-footage-preview-range]").textContent()).toBe("Saved range: 0.500–4.500 s");
       await preview.getByRole("button", { name: "Play saved range" }).click();
       await expect.poll(() => iframe.count()).toBe(1);
+      // The iframe can exist before Chromium dispatches its navigation request.
+      await expect.poll(() => externalRequests.length).toBe(1);
       const url = new URL(externalRequests[0]!.url);
       expect(url.pathname).toBe("/embed/p0W_cxbbTQA");
       expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -2714,6 +2716,7 @@ describe("browser authoring over the local project service", () => {
         (window as unknown as { oldFrame?: HTMLIFrameElement }).oldFrame?.dispatchEvent(new Event("error"));
       });
       await expect.poll(() => iframe.count()).toBe(1);
+      await expect.poll(() => externalRequests.length).toBe(3);
       expect(new URL(externalRequests[2]!.url).pathname).toBe("/embed/M7lc1UVf-VE");
       await expect.poll(() => status.textContent()).toBe("Playing saved range…");
       await playerDocument.evaluate(() => {
@@ -7789,6 +7792,200 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 120_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#766 music settings commit once per gesture, refuse invalid edits and survive reload at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Music settings project");
+        const { document, dependencies } = JSON.parse(readFileSync(VISUAL_ONLY_FIXTURE, "utf8")) as {
+          document: ScriptDocumentV2; dependencies: CompilerDependenciesV2;
+        };
+        const row = document.activeDraft.blocks[0];
+        if (row?.type !== "visual_only") throw new Error("Missing visual-only fixture");
+        row.visualOnlyTiming.durationOverrideMs = 4000;
+        await saveDocumentFixture(page, projectId, document);
+        const path = `/authoring/projects/${projectId}/document`;
+        const read = async () => {
+          const response = await appRequest(page, path);
+          expect(response.status).toBe(200);
+          return response.body as SavedDocument;
+        };
+        const before = await read();
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "music-settings-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        dependencies.document = { ...dependencies.document, projectId, documentId: before.document.id };
+        await writeFile(join(preparedInputs, "script.json"), JSON.stringify(before.document));
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify(dependencies));
+        await writeFile(join(preparedInputs, "media-paths.json"), "{}");
+        const wav = Buffer.alloc(44 + 8 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        musicFixture = { selection: { researchProjectId: loggedClip.projectId, sourceId: researchId(711089),
+          itemId: researchId(711090), itemVersion: 3, sourceVersion: 2, title: "Harbor score",
+          startMs: 1000, endMs: 7000, playbackHash: "sha256:" + createHash("sha256").update(wav).digest("hex") },
+          wav, stale: false };
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(`${origin}/?project=${projectId}`);
+        let puts = 0;
+        page.on("request", (request) => {
+          if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
+        });
+        const add = async () => {
+          const head = await read();
+          const scriptRow = page.locator(`[data-row-id="${row.id}"].script-row`);
+          const trigger = scriptRow.locator("[data-row-action-trigger]");
+          // The row trigger only accepts pointer events while its row is hovered
+          // or focused. Use the same accessible keyboard path as #764.
+          await trigger.focus();
+          await trigger.press("Enter");
+          await scriptRow.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
+          await page.getByRole("dialog", { name: /Add audio bed at the start of/u })
+            .getByRole("button", { name: /Harbor score/u }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
+          const cue = (await read()).document.rowAudioSpans?.[0];
+          if (!cue) throw new Error("Missing created cue");
+          await page.locator(`[data-music-cue-id="${cue.id}"]`).getByRole("button", { name: "Edit music cue" }).click();
+          return cue;
+        };
+        const panel = page.getByRole("group", { name: "Music cue M1 settings" });
+        const trim = panel.getByRole("spinbutton", { name: "Source trim (frames)" });
+        const fade = panel.getByRole("spinbutton", { name: "Fade out (ms)" });
+        const trimSlider = panel.getByRole("slider", { name: "Source trim slider (frames)" });
+        const fadeSlider = panel.getByRole("slider", { name: "Fade out slider (ms)" });
+        const waitValue = async (control: Locator, expected: number) => {
+          await expect.poll(() => control.inputValue(), { timeout: 20_000 }).toBe(String(expected));
+          await expect.poll(() => control.isEnabled()).toBe(true);
+        };
+        const waitSave = async (revision: number) => {
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(revision);
+          await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+          return read();
+        };
+        const set = async (control: Locator, value: number) => {
+          await control.fill(String(value));
+          await control.press("Enter");
+        };
+        const undo = async (label: string) => {
+          const head = await read();
+          await page.getByRole("button", { name: `Undo ${label}`, exact: true }).click();
+          return waitSave(head.revision + 1);
+        };
+        const cue = await add();
+        await waitValue(trim, 0);
+        await waitValue(fade, 240); // six default frames at the fixture's exact 25 fps
+        expect(await panel.textContent()).toContain("Default fade (6 frames)");
+        await trimSlider.scrollIntoViewIfNeeded();
+        const box = await trimSlider.boundingBox();
+        if (!box) throw new Error("Trim slider is not visible");
+        const middle = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width * 0.08, middle);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width * 0.15, middle, { steps: 5 });
+        await page.mouse.move(box.x + box.width * 0.24, middle, { steps: 5 });
+        const selectedTrim = Number(await trim.inputValue());
+        expect(selectedTrim).toBeGreaterThan(0);
+        expect(selectedTrim).toBeLessThanOrEqual(50);
+        expect(puts).toBe(1);
+        await page.mouse.up();
+        const trimmed = await waitSave(before.revision + 2);
+        expect(puts).toBe(2);
+        expect(trimmed.document.rowAudioSpans?.[0]?.timing).toEqual({
+          sourceInFrame: selectedTrim, timelineIn: { kind: "row_edge", blockId: row.id, edge: "start" },
+          timelineOut: { kind: "row_edge", blockId: row.id, edge: "end" },
+        });
+        await waitValue(trim, selectedTrim);
+        await fadeSlider.focus();
+        await page.keyboard.down("ArrowRight");
+        await page.keyboard.down("ArrowRight");
+        await page.keyboard.down("ArrowRight");
+        expect(puts).toBe(2);
+        const selectedFade = Number(await fade.inputValue());
+        expect(selectedFade).toBeGreaterThan(240);
+        await page.keyboard.up("ArrowRight");
+        const keyboardFade = await waitSave(before.revision + 3);
+        expect(keyboardFade.document.rowAudioSpans?.[0]?.settings.fadeOutMs).toBe(selectedFade);
+        expect(puts).toBe(3);
+        expect((await undo("Change fade of M1")).document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+        await waitValue(fade, 240);
+        await fadeSlider.focus();
+        await page.keyboard.down("ArrowRight");
+        await page.keyboard.press("Escape");
+        await page.keyboard.up("ArrowRight");
+        expect(await fade.inputValue()).toBe("240");
+        expect((await read()).revision).toBe(before.revision + 4);
+        await set(fade, 500);
+        const half = await waitSave(before.revision + 5);
+        expect(half.document.rowAudioSpans?.[0]?.settings.fadeOutMs).toBe(500);
+        expect((await undo("Change fade of M1")).document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+        await waitValue(fade, 240);
+        await set(fade, 3000);
+        const accepted = await waitSave(before.revision + 7);
+        expect(accepted.document.rowAudioSpans?.[0]?.settings.fadeOutMs).toBe(3000);
+        expect(accepted.document.rowAudioSpans?.[0]?.timing).toEqual(trimmed.document.rowAudioSpans?.[0]?.timing);
+        expect(accepted.document.activeDraft).toEqual(before.document.activeDraft);
+        await waitValue(fade, 3000);
+        await set(fade, 4001);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("longer than the cue");
+        await waitValue(fade, 3000);
+        await set(trim, 150);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("outside the source");
+        await waitValue(trim, selectedTrim);
+        expect(await read()).toEqual(accepted);
+        expect(puts).toBe(7);
+        expect((await undo("Change fade of M1")).document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+        await waitValue(fade, 240);
+        expect((await undo("Change source trim of M1")).document.rowAudioSpans).toEqual([cue]);
+        await waitValue(trim, 0);
+        expect((await undo("Add audio bed")).document.rowAudioSpans ?? []).toEqual([]);
+        expect(await page.locator("#undo").isDisabled()).toBe(true);
+        const recreated = await add();
+        await waitValue(trim, 0);
+        await set(trim, 25);
+        await waitSave(before.revision + 12);
+        await waitValue(trim, 25);
+        await set(fade, 3000);
+        const retained = await waitSave(before.revision + 13);
+        await page.reload();
+        await page.locator(`[data-music-cue-id="${recreated.id}"]`).getByRole("button", { name: "Edit music cue" }).click();
+        await waitValue(trim, 25);
+        await waitValue(fade, 3000);
+        expect(await read()).toEqual(retained);
+        expect(puts).toBe(13);
+        const revision = retained.document.rowEditRevision ?? 0;
+        const command = { kind: "set_music_cue_fade_out", cueId: recreated.id, expectedRevision: revision, fadeOutMs: 500 };
+        const injected = await appRequest(page, "/authoring/command", "POST", {
+          document: retained.document, expectedRowEditRevision: revision,
+          command: { ...command, sourceFrames: 999999 },
+        });
+        expect(injected.status).toBe(400);
+        const stale = await appRequest(page, "/authoring/command", "POST", {
+          document: retained.document, expectedRowEditRevision: revision, command: { ...command, expectedRevision: revision + 1 },
+        });
+        expect(stale.status).toBe(409);
+        // Corrupt only the generated test artifact. A cached panel projection must
+        // never authorize a later edit when the exact pinned WAV has changed.
+        await writeFile(join(mediaRoot, "Research Music", projectId, `${recreated.source.artifactId}.wav`), "changed");
+        await set(fade, 500);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("Current verified source and timeline timing are required");
+        await waitValue(fade, 3000);
+        expect(await read()).toEqual(retained);
+        expect(puts).toBe(13);
+      } finally {
+        musicFixture = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 180_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

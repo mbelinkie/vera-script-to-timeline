@@ -34,7 +34,8 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -780,6 +781,11 @@ function renderEditor() {
     allowMusic: !sortingTrial,
     musicProjects: () => researchCatalogGet(),
     musicChoices: researchMusicCatalogGet,
+    musicSettings: async (basis, cueId) => {
+      if (!await waitForDocumentSave() || scriptDocument !== basis) throw new Error("The script changed. Select the music cue again.");
+      const result = await applyBrowserCommand(basis, { kind: "get_music_cue_settings", cueId, expectedRevision: basis.rowEditRevision ?? 0 });
+      return result.settings;
+    },
     command: (command, label) => queueCommand(command, label, { structural: true }),
     stashRow: async (rowId) => {
       const ok = await stashActions.stashRow(rowId);
@@ -1370,7 +1376,7 @@ async function applyBrowserCommand(document, command, splitProof, expectedSequen
     body: JSON.stringify({ document, command, ...(splitProof ? { splitProof } : {}),
       ...(expectedSequenceVersion === undefined ? {} : { expectedSequenceVersion }),
       ...(revisionedRowCommandKinds.has(command.kind) ? { expectedRowEditRevision: document.rowEditRevision ?? 0 } : {}) }),
-    signal: AbortSignal.timeout(command.kind === "create_row_audio_span" ? 135_000 : 12_000),
+    signal: AbortSignal.timeout(["create_row_audio_span", "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(command.kind) ? 135_000 : 12_000),
   });
   const result = await response.json();
   if (!response.ok || !result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
@@ -3519,6 +3525,10 @@ function queueCommand(command, label, options = {}) {
       scriptDocument.activeDraft.blocks.findIndex((item) => item.id === resolved.rowId) - 1
     ] : null;
     const prior = scriptDocument;
+    if (["set_music_cue_source_trim", "set_music_cue_fade_out"].includes(resolved.kind) &&
+        (!await waitForDocumentSave() || scriptDocument !== prior)) {
+      throw new Error("Save the current script before adjusting this music cue.");
+    }
     const result = options.selectedStashDrop
       ? await applySelectedStashTransfer(prior, resolved, options.selectedStashDrop, applyBrowserCommand, () => {
         if (scriptDocument !== prior || activeProjectId !== options.selectedStashDrop.projectId ||

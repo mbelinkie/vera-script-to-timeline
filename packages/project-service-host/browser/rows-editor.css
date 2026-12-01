@@ -599,3 +599,34 @@
 .row-music-picker::backdrop {
   background: rgb(28 33 39 / 40%);
 }
+
+.row-music-settings {
+  flex: 1 0 100%;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.row-music-setting {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.row-music-setting input[type="range"] {
+  flex: 1 1 8rem;
+  min-width: 0;
+  max-width: 16rem;
+}
+
+.row-music-setting input[type="number"] {
+  width: 5.5rem;
+}
+
+.row-music-setting small {
+  flex-basis: 100%;
+}
+
+.row-music-settings [role="status"]:empty {
+  display: none;
+}
