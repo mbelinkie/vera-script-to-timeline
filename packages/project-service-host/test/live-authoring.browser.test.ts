@@ -703,31 +703,46 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
     const editor = await editorPage(browser, h, "editor");
     const original = await firstNarration(editor).innerText();
     const expected = original + " Buffered during ticket refusal.";
-    const arrivals: number[] = [];
+    let arrivals = 0;
     let unavailable = true;
     await editor.route("**/authoring/projects/*/collaboration-ticket", async (route) => {
-      arrivals.push(Date.now());
+      arrivals++;
       if (unavailable) await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
       else await route.continue();
     });
+    // Measure actual ticket starts on the browser's monotonic clock, not
+    // delivery of intercepted requests to the Node/Playwright process.
     // Fix only this fixture's jitter sample so request spacing is reproducible.
     await editor.evaluate(() => {
       Math.random = () => 0.5;
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (typeof input === "string" && input.endsWith("/collaboration-ticket")) {
+          performance.mark("test-reconnect-ticket-start");
+        }
+        return nativeFetch(input, init);
+      };
       window.dispatchEvent(new Event("test-network-disconnect"));
     });
+    const ticketStarts = () => editor.evaluate(() => performance
+      .getEntriesByName("test-reconnect-ticket-start", "mark").map((entry) => entry.startTime));
     const status = editor.locator("#save-status");
     await expect.poll(() => status.innerText()).toBe("sync failed");
     expect(await editor.locator("#retry-save").isVisible()).toBe(true);
     await firstNarration(editor).fill(expected);
     await firstNarration(editor).blur();
-    await expect.poll(() => arrivals.length, { timeout: 10_000 }).toBe(3);
-    expect(arrivals[1]! - arrivals[0]!).toBeGreaterThanOrEqual(900);
-    expect(arrivals[2]! - arrivals[1]!).toBeGreaterThanOrEqual(1900);
+    await expect.poll(() => arrivals, { timeout: 10_000 }).toBe(3);
+    const refusedStarts = await ticketStarts();
+    expect(refusedStarts).toHaveLength(3);
+    expect(refusedStarts[1]! - refusedStarts[0]!).toBeGreaterThanOrEqual(900);
+    expect(refusedStarts[2]! - refusedStarts[1]!).toBeGreaterThanOrEqual(1900);
     expect(await firstNarration(editor).innerText()).toBe(expected);
     unavailable = false;
     await expect.poll(() => status.innerText(), { timeout: 15_000 }).toBe("Saved");
-    expect(arrivals).toHaveLength(4);
-    expect(arrivals[3]! - arrivals[2]!).toBeGreaterThanOrEqual(3900);
+    expect(arrivals).toBe(4);
+    const recoveredStarts = await ticketStarts();
+    expect(recoveredStarts).toHaveLength(4);
+    expect(recoveredStarts[3]! - recoveredStarts[2]!).toBeGreaterThanOrEqual(3900);
     await expect.poll(() => firstNarration(owner).innerText()).toBe(expected);
     await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
       .document.activeDraft.blocks[0], { timeout: 15_000 }).toMatchObject({ text: expected });
