@@ -106,7 +106,11 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     const accessStarted = new Promise<void>(resolve => { accessArrived = resolve; });
     let delayAccess = true;
     await editor.route(accessPath, async route => {
-      if (delayAccess) { accessArrived(); await accessHeld; }
+      if (delayAccess) {
+        delayAccess = false;
+        accessArrived();
+        await accessHeld;
+      }
       await route.continue();
     });
     try {
@@ -114,11 +118,11 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
       await visible(editor, "#account-notice");
       await accessStarted;
       expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
-      delayAccess = false;
       await editor.getByRole("button", { name: "Discard unsaved edits" }).click();
     } finally {
       releaseAccess();
-      await editor.unroute(accessPath);
+      // Drain in-flight handlers before the page can reload or close.
+      await editor.unrouteAll({ behavior: "wait" });
     }
     await editor.locator("#account-notice").waitFor({ state: "hidden" });
     await visible(editor, '[data-narration-editor]');
