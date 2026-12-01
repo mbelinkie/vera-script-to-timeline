@@ -92,7 +92,6 @@ export function insertResearchStillBrowserV2(
       source: { kind: "media_reference", mediaReferenceId },
       sourceUsage: null,
       audioPolicy: "mute",
-      displayName: snapshot.title,
       researchStill: structuredClone(snapshot),
     };
     const edited = structuredClone(row);

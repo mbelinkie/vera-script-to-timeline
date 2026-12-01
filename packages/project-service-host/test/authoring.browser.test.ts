@@ -2929,6 +2929,7 @@ describe("browser authoring over the local project service", () => {
     const placedSlot = placed.primaryVisualSequence.slots.find((slot) => slot.kind === "content" &&
       slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId);
     if (placedSlot?.kind !== "content") throw new Error("missing placed still slot");
+    expect(placedSlot.payload).not.toHaveProperty("displayName");
     expect(placedSlot.boundaryBefore).toEqual({ kind: "row_start" });
     const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const range = projectPrimarySequenceV2((saved.body as SavedDocument).document).rows
