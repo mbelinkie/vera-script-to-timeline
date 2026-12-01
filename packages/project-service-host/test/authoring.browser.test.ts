@@ -6335,6 +6335,88 @@ describe("browser authoring over the local project service", () => {
   }, 90_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#802 edits and undoes an exact saved Effects occurrence at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Saved effect ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one echo echo four", "five six seven eight"]);
+        const row = seeded.document.activeDraft.blocks.find(item => item.id === seeded.rowIds[0]);
+        if (row?.type !== "narration") throw new Error("missing fixture row");
+        const point = (i: number) => ({ kind: "word" as const, anchor: { blockId: row.id,
+          tokenId: row.tokens[i]!.id, quotedWord: row.tokens[i]!.value, affinity: "before" as const, anchorVersion: row.version } });
+        const cueId = randomUUID();
+        const selection = audioFixtures.find(item => item.status === "candidate" && item.selection.role === "sound_effect")!.selection;
+        const researchSelection = { researchProjectId: selection.researchProjectId, sourceId: selection.sourceId,
+          sourceVersion: 2, itemId: selection.itemId, itemVersion: selection.itemVersion, title: selection.title,
+          startMs: selection.startMs, endMs: selection.endMs, playbackHash: "sha256:" + "1".repeat(64) };
+        const original = { id: cueId, role: "effects" as const, startRowId: row.id, endRowId: row.id,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, researchSelection,
+            contentHash: `sha256:${createHash("sha256").update("generated effect").digest("hex")}` },
+          settings: { gainDb: -12 }, timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(1) } };
+        const neighbour = { ...original, id: randomUUID(), timing: { ...original.timing, timelineIn: point(3) } };
+        seeded.document.rowAudioSpans = [original, neighbour];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const spans = async () => (await load()).document.rowAudioSpans;
+        const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
+        const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
+        await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[1]!.id);
+        const baseline = await load();
+        const rejectedCommand = { document: baseline.document, expectedRowEditRevision: baseline.document.rowEditRevision ?? 0,
+          command: { kind: "edit_saved_row_audio", cueId, expectedRevision: baseline.document.rowEditRevision ?? 0,
+            edit: { kind: "gain", gainDb: -24 } } };
+        audioStale = true;
+        try {
+          const unavailable = await appRequest(page, "/authoring/command", "POST", rejectedCommand);
+          expect(unavailable.status).toBe(409);
+          expect(unavailable.body).toMatchObject({ error: "research_audio_unavailable" });
+          expect(await load()).toEqual(baseline);
+        } finally { audioStale = false; }
+        researchVisible = false;
+        try {
+          const denied = await appRequest(page, "/authoring/command", "POST", rejectedCommand);
+          expect(denied.status).toBe(403);
+          expect(denied.body).toMatchObject({ error: "research_project_forbidden" });
+          expect(await load()).toEqual(baseline);
+        } finally { researchVisible = true; }
+        expect(await page.locator("#undo").isEnabled()).toBe(false);
+        await marker.focus();
+        await marker.press("ArrowRight");
+        await marker.press("Escape");
+        expect(await load()).toEqual(baseline);
+        await marker.press("ArrowRight");
+        await marker.press("Enter");
+        const moved = { ...original, timing: { ...original.timing, timelineIn: point(2) } };
+        await expect.poll(spans).toEqual([moved, neighbour]);
+        const gain = panel.getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Cancel" }).click();
+        expect(await gain.getByRole("spinbutton").inputValue()).toBe("-12");
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        const gained = { ...moved, settings: { gainDb: -24 } };
+        await expect.poll(spans).toEqual([gained, neighbour]);
+        const trim = panel.getByRole("form", { name: "Sound effect trim" });
+        await trim.getByRole("spinbutton").nth(0).fill("4");
+        await trim.getByRole("spinbutton").nth(1).fill("17");
+        await trim.getByRole("button", { name: "Save Sound effect trim" }).click();
+        const trimmed = { ...gained, timing: { ...gained.timing, sourceInFrame: 4, sourceOutFrame: 17 } };
+        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        expect((await load()).revision).toBe(baseline.revision + 3);
+        await panel.getByRole("button", { name: "Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([neighbour]);
+        await page.getByRole("button", { name: "Undo Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await page.reload();
+        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[2]!.id);
+      } finally { await page.close(); }
+    }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#765 repositions saved music brackets on exact words and row edges at $width × $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();

@@ -238,9 +238,12 @@ def _music_package_case(
     return case, event_id, source_id
 
 
-@pytest.mark.parametrize("mutation", [None, "track", "geometry", "source", "fade"])
+@pytest.mark.parametrize("gain", [-12, -24])
+@pytest.mark.parametrize(
+    "mutation", [None, "track", "geometry", "source", "fade", "gain"]
+)
 def test_effects_signed_word_point_and_native_refusal(
-    tmp_path: Path, mutation: str | None
+    tmp_path: Path, mutation: str | None, gain: int
 ) -> None:
     case, event_id, source_id = _music_package_case(
         tmp_path, scenario="root-child-overlay-return", pin_mode="word"
@@ -251,6 +254,7 @@ def test_effects_signed_word_point_and_native_refusal(
     report = json.loads(case.report_path.read_text())
     span = document["rowAudioSpans"][0]
     span["role"] = "effects"
+    span["settings"]["gainDb"] = gain
     del span["timing"]["timelineOut"]
     span["timing"]["sourceOutFrame"] = 16
     for item in (dependencies, manifest):
@@ -273,7 +277,7 @@ def test_effects_signed_word_point_and_native_refusal(
         }
     )
     event["music"].update(
-        {"fadeInFrames": 1, "fadeOutFrames": 1, "requestedEndFrame": 30}
+        {"gainDb": gain, "fadeInFrames": 1, "fadeOutFrames": 1, "requestedEndFrame": 30}
     )
     row = next(item for item in report["eventResults"] if item["eventId"] == event_id)
     row.update(
@@ -292,6 +296,8 @@ def test_effects_signed_word_point_and_native_refusal(
         event["provenance"]["deliveredSourceHash"] = "sha256:" + "b" * 64
     elif mutation == "fade":
         event["music"]["fadeInFrames"] = 0
+    elif mutation == "gain":
+        event["music"]["gainDb"] = gain + 1
     _refresh_document_closure(document, dependencies, manifest, report)
     for path, value in (
         (case.document_path, document),
@@ -308,6 +314,7 @@ def test_effects_signed_word_point_and_native_refusal(
                 "geometry": "three signed timing pins",
                 "source": "verified PCM identity",
                 "fade": "fade",
+                "gain": "gain",
             }[mutation],
         ):
             case.build()

@@ -268,3 +268,8 @@
 .music-bracket:hover, .music-bracket:focus-visible { z-index: 1; }
 .music-bracket:hover .music-bracket-label, .music-bracket:focus-visible .music-bracket-label { display: block; }
 .music-bracket-review { padding: 0.4rem 1.35rem; color: #725627; font-size: 0.85rem; }
+
+.row-audio-controls { padding: .5rem 1.35rem; display: grid; gap: .5rem; }
+.row-audio-control { border: 1px solid currentColor; border-radius: .3rem; padding: .5rem; display: grid; gap: .4rem; }
+.row-audio-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.row-audio-form input { width: 6rem; }

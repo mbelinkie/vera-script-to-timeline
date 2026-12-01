@@ -344,7 +344,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       span.timing.timelineIn.anchor.blockId !== span.startRowId || span.timing.sourceInFrame === undefined ||
       span.timing.sourceOutFrame === undefined || span.timing.timelineOut !== undefined ||
       matchedVisuals.has(span.id) || Object.keys(span.settings).some((key) => key !== "gainDb") ||
-      (span.settings.gainDb !== undefined && span.settings.gainDb !== -12))) {
+      (span.settings.gainDb !== undefined && (!Number.isFinite(span.settings.gainDb) || span.settings.gainDb < -60 || span.settings.gainDb > 0)))) {
       blockPlacement("Choose a current spoken word and a fixed Effects source window.");
       continue;
     }
@@ -365,7 +365,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
         span.timing.timelineOut.anchor.blockId !== span.endRowId || span.timing.sourceInFrame === undefined ||
         span.timing.sourceOutFrame !== undefined || matchedVisuals.has(span.id) ||
         Object.keys(settings).some((key) => key !== "gainDb" && key !== "exactEnd") ||
-        (settings.gainDb !== undefined && settings.gainDb !== -18) ||
+        (settings.gainDb !== undefined && (!Number.isFinite(settings.gainDb) || settings.gainDb < -60 || settings.gainDb > 0)) ||
         (settings.exactEnd !== undefined && settings.exactEnd !== true))) {
       blockPlacement("Choose ordered measured Ambience word boundaries and the approved treatment."); continue;
     }
@@ -2619,6 +2619,21 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   } catch (error) {
     return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** A frozen, matching source binding supplies the authoring source-frame ceiling. */
+export function resolveSavedRowAudioSourceFramesV2(
+  document: ScriptDocumentV2, input: unknown, cueId: string,
+): number | undefined {
+  if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
+      input.document.documentId !== document.id) return undefined;
+  const span = document.rowAudioSpans?.find(item => item.id === cueId);
+  const matches = input.musicBindings?.filter(item => item.spanId === cueId) ?? [];
+  const binding = matches[0];
+  if (!span || matches.length !== 1 || binding?.status !== "ready" || !sameJson(binding.source, span.source)) return undefined;
+  try {
+    return availableMusicFrames(binding.durationSamples, binding.sampleRate, input.timeline.frameRate);
+  } catch { return undefined; }
 }
 
 /** Uses the compiler's exact word, return and row-end boundaries without preparing media. */

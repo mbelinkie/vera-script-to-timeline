@@ -34,7 +34,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "set_visual_only_audio_match"]);
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match"]);
 let project;
 let projectVisualHoldMs;
 let activeProjectId;
@@ -729,6 +729,9 @@ function renderEditor() {
   const musicFocus = active?.matches("[data-music-cue]") ? {
     cueId: active.dataset.musicCue, endpoint: active.dataset.musicEndpoint,
   } : null;
+  const audioFocus = active?.matches("[data-audio-cue]") ? {
+    cueId: active.dataset.audioCue, endpoint: active.dataset.audioEndpoint,
+  } : null;
   const reselectFocus = active?.matches("[data-reselect-open]") ? {
     rowId: active.closest("[data-row-id]")?.dataset.rowId,
     slotId: active.closest("[data-slot-id]")?.dataset.slotId,
@@ -860,6 +863,8 @@ function renderEditor() {
   }
   if (musicFocus) [...root.querySelectorAll("[data-music-cue]")].find(button =>
     button.dataset.musicCue === musicFocus.cueId && button.dataset.musicEndpoint === musicFocus.endpoint)?.focus();
+  if (audioFocus) [...root.querySelectorAll("[data-audio-cue]")].find(button =>
+    button.dataset.audioCue === audioFocus.cueId && button.dataset.audioEndpoint === audioFocus.endpoint)?.focus();
   if (reselectFocus) focusReselectOpener(reselectFocus);
   if (transitionFocus) {
     const divider = [...root.querySelectorAll("[data-row-gap]")]

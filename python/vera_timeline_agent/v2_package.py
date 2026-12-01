@@ -1773,7 +1773,6 @@ def _validate_music_event(
             or not isinstance(timing, dict)
             or set(timing) != {"sourceInFrame", "timelineIn", "timelineOut"}
             or any(key not in {"gainDb", "exactEnd"} for key in settings)
-            or settings.get("gainDb", -18) != -18
             or ("exactEnd" in settings and settings["exactEnd"] is not True)
         ):
             raise _error("Ambience requires the signed word span and fixed treatment")
@@ -1868,10 +1867,8 @@ def _validate_music_event(
             raise _error(f"music event {event_id} duration differs from signed span")
     settings = span.get("settings", {})
     cue_frames = record_end - record_start
-    if expected_role == "effects" and (
-        any(key != "gainDb" for key in settings) or settings.get("gainDb", -12) != -12
-    ):
-        raise _error("Effects treatment must use the provisional fixed gain and fades")
+    if expected_role == "effects" and any(key != "gainDb" for key in settings):
+        raise _error("Effects treatment must use only approved gain and fixed fades")
     if expected_role == "dialogue" and (
         any(key not in {"gainDb", "narrationOverlapAcknowledged"} for key in settings)
         or settings.get("narrationOverlapAcknowledged") is not True
