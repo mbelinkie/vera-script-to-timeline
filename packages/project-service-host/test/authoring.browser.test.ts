@@ -1554,6 +1554,7 @@ describe("browser authoring over the local project service", () => {
       const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
       const status = page.locator("[data-stash-status]");
       const savedNotes = page.locator(".stash-entry-text");
+      const documentPath = `/authoring/projects/${projectId}/document`;
       async function delayAdd(text: string, beforeRelease: () => Promise<void>): Promise<void> {
         let release!: () => void;
         let intercepted = false;
@@ -1563,19 +1564,22 @@ describe("browser authoring over the local project service", () => {
           await hold;
           await route.continue();
         }, { times: 1 });
+        let save: ReturnType<Page["waitForResponse"]>;
         try {
           await input.fill(text);
           await add.click();
           await expect.poll(() => intercepted).toBe(true);
           await beforeRelease();
+          // Wait for persistence before reading the saved document.
+          save = page.waitForResponse((response) =>
+            response.url() === origin + documentPath && response.request().method() === "PUT", { timeout: 12_000 });
         } finally { release(); }
-        await expect.poll(async () => {
-          const response = await appRequest(page, `/authoring/projects/${projectId}/document`);
-          expect(response.status).toBe(200);
-          const saved = response.body as SavedDocument;
-          return (saved.document.stash ?? []).flatMap((bundle) => bundle.rows)
-            .filter((row) => row.type === "narration").map((row) => row.text);
-        }).toContain(text);
+        expect((await save).status()).toBe(200);
+        const response = await appRequest(page, documentPath);
+        expect(response.status).toBe(200);
+        const saved = response.body as SavedDocument;
+        expect((saved.document.stash ?? []).flatMap((bundle) => bundle.rows)
+          .filter((row) => row.type === "narration").map((row) => row.text)).toContain(text);
       }
 
       await toggle.click();

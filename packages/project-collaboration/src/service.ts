@@ -161,6 +161,7 @@ export class ProjectCollaborationService {
   private readonly waiting = new Set<string>();
   private readonly delay: number;
   private readonly maxUpdateBytes: number;
+  private closing = false;
 
   constructor(
     private readonly pool: SqlPool,
@@ -243,7 +244,7 @@ export class ProjectCollaborationService {
   }
 
   private schedule(projectId: string): void {
-    if (this.timers.has(projectId)) return;
+    if (this.closing || this.timers.has(projectId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
       // A failed write-back is tried again; the project stays marked as waiting.
@@ -556,6 +557,10 @@ export class ProjectCollaborationService {
     await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "edit_document", writeSessionId);
   }
 
+  async closeWriteSession(projectId: string, writeSessionId: string): Promise<void> {
+    await this.serial(projectId, () => this.auth.closeWriteSession(writeSessionId));
+  }
+
   /**
    * Accept one person's change. Permission and the write session are checked
    * in the same transaction that stores it, so a viewer or a removed member is
@@ -630,7 +635,13 @@ export class ProjectCollaborationService {
         if (changed) await this.save(db, projectId, room);
         return { room, changed };
       });
-      return result ? this.finish(projectId, result.room, updates, result.changed) : null;
+      if (!result) return null;
+      const status = this.finish(projectId, result.room, updates, result.changed);
+      if (!this.listeners.has(projectId)) {
+        this.rooms.delete(projectId);
+        result.room.doc.destroy();
+      }
+      return status;
     }));
   }
 
@@ -730,9 +741,13 @@ export class ProjectCollaborationService {
 
   /** Stop timers. Pending write-backs are flushed first. */
   async close(): Promise<void> {
+    this.closing = true;
     const pending = [...this.timers.keys()];
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
+    await Promise.allSettled([...this.chains.values()]);
+    for (const room of this.rooms.values()) room.doc.destroy();
+    this.rooms.clear();
   }
 }
