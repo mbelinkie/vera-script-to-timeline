@@ -3989,6 +3989,32 @@ describe("#799 measured Speech placement", () => {
     expect(built.manifest.events.filter((event) => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
   });
 
+  it("#802 trims both Speech source bounds and retains acknowledgement, safety fades and Undo", () => {
+    const { doc, source, command, bind, compile } = speechFixture();
+    const session = createRowEditSessionV2(doc);
+    const placed = session.apply(command, 0, source);
+    expect(placed.ok).toBe(true);
+    bind(command.cueId);
+    const edit = { kind: "edit_saved_row_audio" as const, cueId: command.cueId, expectedRevision: session.revision };
+    const invalid = session.apply({ ...edit, edit: { kind: "trim", sourceInFrame: 90, sourceOutFrame: 90 } });
+    expect(invalid.ok).toBe(false);
+    expect(session.document).toEqual(placed.document);
+    const trimmed = session.apply({ ...edit, edit: { kind: "trim", sourceInFrame: 18, sourceOutFrame: 70 } });
+    expect(trimmed.ok).toBe(true);
+    expect(trimmed.document.rowAudioSpans![0]).toMatchObject({ source, settings: { narrationOverlapAcknowledged: true },
+      timing: { sourceInFrame: 18, sourceOutFrame: 70, timelineIn: command.point, timelineOut: command.endPoint } });
+    const gained = session.apply({ ...edit, expectedRevision: session.revision, edit: { kind: "gain", gainDb: -15 } });
+    expect(gained.ok).toBe(true);
+    const built = compile(gained.document);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.find(event => event.kind === "row_audio")).toMatchObject({
+      trackRole: "dialogue", recordRange: { startFrame: 48, endFrame: 100 }, sourceRange: { startFrame: 18, endFrame: 70 },
+      music: { gainDb: -15, fadeInFrames: 2, fadeOutFrames: 2, requestedEndFrame: 126 },
+    });
+    expect(session.undo().document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+    expect(session.undo().document.rowAudioSpans).toEqual(placed.document.rowAudioSpans);
+  });
+
   it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
     const { doc, source, command, bind, compile } = speechFixture();
     const short = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 42 }, undefined, source);
@@ -4063,6 +4089,27 @@ describe("#798 trusted Ambience word spans", () => {
       recordRange: { startFrame: 0, endFrame: 108 }, sourceRange: { startFrame: 5, endFrame: 113 },
       music: { gainDb: -18, fadeInFrames: 6, fadeOutFrames: 6, requestedEndFrame: 108 } });
     expect(result.manifest.events.filter((item) => item.trackRole !== "ambience")).toEqual(baseline.manifest.events);
+  });
+  it("#802 compiles an edited Ambience source offset and gain without changing its source or other tracks", () => {
+    const { doc, command, add, compile } = fixture();
+    const placed = add(doc);
+    const original = compile(placed);
+    const cueId = command().cueId;
+    const gain = applyRowEditV2(placed, 1, { kind: "edit_saved_row_audio", cueId, expectedRevision: 1,
+      edit: { kind: "gain", gainDb: -24 } });
+    expect(gain.ok).toBe(true);
+    const trim = applyRowEditV2(gain.document, 2, { kind: "edit_saved_row_audio", cueId, expectedRevision: 2,
+      edit: { kind: "trim", sourceInFrame: 2 } });
+    expect(trim.ok).toBe(true);
+    expect(trim.document.rowAudioSpans!.at(-1)!.source).toEqual(placed.rowAudioSpans!.at(-1)!.source);
+    const result = compile(trim.document);
+    expect(result.report.status).toBe("ready");
+    expect(result.manifest.events.find(item => item.trackRole === "ambience")).toMatchObject({
+      recordRange: { startFrame: 0, endFrame: 108 }, sourceRange: { startFrame: 2, endFrame: 110 },
+      music: { gainDb: -24, fadeInFrames: 6, fadeOutFrames: 6 },
+    });
+    expect(result.manifest.events.filter(item => item.trackRole !== "ambience"))
+      .toEqual(original.manifest.events.filter(item => item.trackRole !== "ambience"));
   });
   it("trims to the real available frames, but refuses an unmet exact end pin", () => {
     const { doc, command, add, compile } = fixture();
