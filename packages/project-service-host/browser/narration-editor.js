@@ -843,7 +843,9 @@ export function mountMusicBrackets(root, model, command) {
         if (event.button !== 0) return;
         event.preventDefault(); event.stopPropagation();
         reset(handle);
-        button.focus();
+        // The pointer and word boxes use viewport coordinates. Focusing a
+        // handle must not scroll the document out from under the drag.
+        button.focus({ preventScroll: true });
         handle.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
         button.setPointerCapture(event.pointerId);
       });

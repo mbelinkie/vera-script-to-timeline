@@ -1200,6 +1200,35 @@ def test_issue88_named_cut_has_real_known_short_extent_and_matching_warning() ->
         validate_signed_transitions(doc, dependencies, signed, report)
 
 
+def test_issue847_overlong_named_cut_keeps_clamped_span_and_exact_apply() -> None:
+    doc, dependencies, signed, report = _issue88_signed_case()
+    golden = json.loads(
+        (
+            Path(__file__).parent
+            / "data/authoring_v2/issue_88/two-row-overlong-cut.golden.json"
+        ).read_text()
+    )
+    doc["rowTransitions"][0]["settings"] = {"durationFrames": 200}
+    signed["transitions"] = golden["transitions"]
+    report["diagnostics"] = golden["shortHandleWarnings"]
+    dependencies["occurrenceResolutions"][0]["logicalSourceBounds"]["endFrame"] = 122
+    dependencies["occurrenceResolutions"][1]["occurrenceSourceInFrame"] = 2
+    plan = signed["transitions"][0]
+    assert validate_signed_transitions(doc, dependencies, signed, report) == (plan,)
+
+    for key, invalid in (
+        ("startFrame", 1),
+        ("startFrame", -4),
+        ("endFrame", 195),
+        ("requestedDurationFrames", 196),
+        ("disposition", "apply"),
+    ):
+        mutated = copy.deepcopy(signed)
+        mutated["transitions"][0][key] = invalid
+        with pytest.raises(TransitionRefusal, match="duration or boundary span"):
+            validate_signed_transitions(doc, dependencies, mutated, report)
+
+
 def _issue336_case(
     case: Any, motion: dict[str, Any], *, project_default: dict[str, Any] | None = None
 ) -> None:
