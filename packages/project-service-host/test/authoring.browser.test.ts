@@ -2624,6 +2624,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(() => preview.locator("[data-footage-preview-range]").textContent()).toBe("Saved range: 0.500–4.500 s");
       await preview.getByRole("button", { name: "Play saved range" }).click();
       await expect.poll(() => iframe.count()).toBe(1);
+      // The iframe can exist before Chromium dispatches its navigation request.
+      await expect.poll(() => externalRequests.length).toBe(1);
       const url = new URL(externalRequests[0]!.url);
       expect(url.pathname).toBe("/embed/p0W_cxbbTQA");
       expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -2714,6 +2716,7 @@ describe("browser authoring over the local project service", () => {
         (window as unknown as { oldFrame?: HTMLIFrameElement }).oldFrame?.dispatchEvent(new Event("error"));
       });
       await expect.poll(() => iframe.count()).toBe(1);
+      await expect.poll(() => externalRequests.length).toBe(3);
       expect(new URL(externalRequests[2]!.url).pathname).toBe("/embed/M7lc1UVf-VE");
       await expect.poll(() => status.textContent()).toBe("Playing saved range…");
       await playerDocument.evaluate(() => {
