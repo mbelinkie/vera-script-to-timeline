@@ -77,6 +77,58 @@ describe("source-pinned English subtitle copy", () => {
     assertValidSubtitleCopyV1(revised);
   });
 
+  it.each(["\n", "\r\n"])("preserves frozen multiline source and copy with %j line endings", (newline) => {
+    const candidate = researchCandidate();
+    const pin = snapshotResearchCandidateV2({
+      ...candidate,
+      video: { ...candidate.video, sourceLanguage: "es" },
+      selection: { ...candidate.selection, text: `Hola${newline}Mundo` },
+      originalText: `Hola${newline}Mundo`,
+      englishText: `Hello${newline}world`,
+    });
+    const baseline = structuredClone(pin);
+    const initial = derive(pin);
+    const saved: unknown = JSON.parse(JSON.stringify(initial));
+    assertValidSubtitleCopyV1(saved);
+    expect(saved.source).toEqual(baseline);
+    expect(saved.segments[0]?.englishText).toBe(baseline.englishText);
+    const englishText = "First\r\nSecond\nThird\tline";
+    const revised = reviseSubtitleCopyV1(saved, pin, 1, englishText, reviewerId);
+    const roundTrip: unknown = JSON.parse(JSON.stringify(revised));
+    assertValidSubtitleCopyV1(roundTrip);
+    expect(roundTrip.source).toEqual(baseline);
+    expect(roundTrip.segments[0]).toEqual({ ...initial.segments[0], englishText, version: 2 });
+    expect(roundTrip.version).toBe(2);
+    expect(roundTrip.reviewState).toBe("reviewed");
+    expect(roundTrip.reviewerId).toBe(reviewerId);
+    expect(saved).toEqual(initial);
+    expect(pin).toEqual(baseline);
+  });
+
+  it.each(["\n", "\r\n"])("accepts multiline edits with %j on an LF-compatible pin", (newline) => {
+    const pin = source();
+    const initial = derive(pin);
+    const englishText = `First${newline}Second`;
+    const revised = reviseSubtitleCopyV1(initial, pin, 1, englishText, reviewerId);
+    assertValidSubtitleCopyV1(revised);
+    expect(revised.segments[0]?.englishText).toBe(englishText);
+    expect(revised.source).toEqual(pin);
+  });
+
+  it("continues refusing lone CR and unrelated controls in source and editable copy", () => {
+    const pin = source();
+    const initial = derive(pin);
+    for (const text of ["\rfirst", "last\r", "a\rb", "a\r\r\nb", "a\u0000b", "a\u000bb", "a\u001bb", "a\u007fb"]) {
+      expect(() => derive({ ...pin, englishText: text })).toThrow(RangeError);
+      expect(() => derive({ ...pin, loggedSelection: { ...pin.loggedSelection, text } })).toThrow(RangeError);
+      expect(() => reviseSubtitleCopyV1(initial, pin, 1, text, reviewerId)).toThrow(RangeError);
+      const revised = reviseSubtitleCopyV1(initial, pin, 1, "Reviewed", reviewerId);
+      revised.segments[0]!.englishText = text;
+      expect(() => assertValidSubtitleCopyV1(revised)).toThrow(RangeError);
+    }
+    expect(initial).toEqual(derive(pin));
+  });
+
   it("keeps two uses of the same Research clip independently editable", () => {
     const pin = source();
     const first = derive(pin);

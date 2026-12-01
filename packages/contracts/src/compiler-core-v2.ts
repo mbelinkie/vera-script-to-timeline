@@ -441,7 +441,11 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     }
     if (!geometry) {
       if (ambience) { blockPlacement("Ambience cannot supply a complete frame after the source trim. Choose a longer source or reduce the trim."); continue; }
-      warn("MUSIC_SOURCE_SHORTER", `Music file ${binding.displayFilename} cannot supply one complete timeline frame; the cue was omitted.`);
+      // Only the validated row-span planner can return null here; its endpoints
+      // still describe the entire uncovered interval.
+      const start = bounds.find((row) => row.id === span.startRowId)!.startFrame;
+      const end = bounds.find((row) => row.id === span.endRowId)!.endFrame;
+      warn("MUSIC_SOURCE_SHORTER", `Music file ${binding.displayFilename} cannot supply one complete timeline frame; the cue was omitted at timeline frame ${start}; ${end - start} frames are uncovered.`, start);
       continue;
     }
     let fadeOutFrames = geometry.fadeOutFrames;
@@ -1361,7 +1365,9 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
                 (uncertainty && uncertainty.n > 0n && compare(safeEnd, incoming) === 0)) {
               diagnostics.push(speechCutTimingWarning(slot.id));
             } else {
-              start = Math.max(start - 3, priorEnd, earliestCut);
+              const candidate = Math.max(start - 3, priorEnd, earliestCut);
+              if (candidate === start) diagnostics.push(speechCutTimingWarning(slot.id));
+              start = candidate;
             }
           } else if (index > 0) {
             const pairs = quietPairs.filter((pair) => pair.afterTokenId === anchorId);
