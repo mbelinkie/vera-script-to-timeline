@@ -7,21 +7,71 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const socketSignal = AbortSignal.any([signal, lifetime.signal]);
   const subscribers = new Set();
   let reconnect;
+  let retryWindow = 1000;
+  let connectionRefused = false;
   let connecting = false;
   let held = false;
   let closed = false;
+  let actionOrder = 0;
+  let restoreRevision;
+  let replaying = false;
+  const extrasUndo = [];
+  const extrasRedo = [];
+  const manager = client.undoManager;
+  const actionKey = Symbol("authoring action");
 
-  const notify = () => { for (const listener of subscribers) listener(); };
+  const notify = () => {
+    if (replaying) return;
+    if (client.status?.restoreRevision !== restoreRevision) {
+      restoreRevision = client.status?.restoreRevision;
+      extrasUndo.length = extrasRedo.length = 0;
+    }
+    for (const listener of subscribers) listener();
+  };
+  const history = (direction) => {
+    const undo = direction === "undo";
+    const live = (undo ? manager.undoStack : manager.redoStack)
+      .slice(-10).map((item) => item.meta.get(actionKey));
+    const extras = undo ? extrasUndo : extrasRedo;
+    return [...live, ...extras.slice(-10)].sort((a, b) => undo ? a.order - b.order : b.order - a.order);
+  };
   const unsubscribe = client.onChange(notify);
+  // Map awareness client IDs through the verified server roster, never through
+  // self-reported actor IDs, display names or claims of accepted edits.
+  function presence() {
+    const states = client.awareness.getStates();
+    const activities = new Map();
+    const rank = item => item?.cursor !== undefined ? 3 : item?.selectedCardId ? 2 : item ? 1 : 0;
+    for (const member of client.roster) {
+      for (const id of member.awarenessClientIds) {
+        const state = states.get(id);
+        if (!state || typeof state.selectedRowId !== "string") continue;
+        const activity = { actorId: member.actorId, selectedRowId: state.selectedRowId };
+        if (typeof state.selectedCardId === "string") activity.selectedCardId = state.selectedCardId;
+        if (member.canEdit && Number.isSafeInteger(state.cursor) && state.cursor >= 0) activity.cursor = state.cursor;
+        // Prefer an editing cursor over a card or row when an actor has several tabs.
+        if (rank(activity) >= rank(activities.get(member.actorId))) activities.set(member.actorId, activity);
+      }
+    }
+    return [...activities.values()];
+  }
   const read = () => ({
-    document: client.read().document, state: client.state, status: client.status,
+    document: client.read().document,
+    state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
-    role: access.role, held, failure: client.failure,
-    canUndo: client.undoManager.canUndo(), canRedo: client.undoManager.canRedo(),
+    role: access.role, held, hold: held, failure: client.failure,
+    actorId: access.actorId, presence: presence(),
+    connectionRefused: connectionRefused && client.state === "offline",
+    recoverableFailure: client.failure === "service_unavailable",
+    acknowledged: client.hasAcknowledgedDocument,
+    canUndo: manager.canUndo() || extrasUndo.length > 0,
+    canRedo: manager.canRedo() || extrasRedo.length > 0,
   });
   const retryLater = () => {
-    if (!reconnect && !socketSignal.aborted && !held) {
-      reconnect = setTimeout(() => { reconnect = undefined; void connect(); }, 1000);
+    if (reconnect === undefined && !socketSignal.aborted && !held) {
+      const delay = Math.random() * retryWindow;
+      retryWindow = Math.min(retryWindow * 2, 30_000);
+      reconnect = setTimeout(() => { reconnect = undefined; void connect(); }, delay);
     }
   };
   const endAccess = (denied) => {
@@ -35,6 +85,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     connecting = true;
     try {
       const connection = await module.connectBrowserCollaboration(client, access, socketSignal);
+      retryWindow = 1000;
+      connectionRefused = false;
       void connection.closed.then(({ code }) => {
         if (code === module.CLOSE_ACCESS_REMOVED || code === module.CLOSE_ACCOUNT_SESSION_ENDED) endAccess(true);
         else if (code === module.CLOSE_MEMBERSHIP_CHANGED) endAccess(false);
@@ -43,7 +95,20 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     } catch (error) {
       if (error.status === 401) endAccess(true);
       else if ([403, 409].includes(error.status) || error.message === "collaboration_access_changed") endAccess(false);
-      else retryLater();
+      else {
+        // A browser WebSocket upgrade failure does not expose its HTTP status.
+        // Only a typed ticket refusal identifies the limit; an opaque failed
+        // upgrade still means synchronization failed, not that access ended.
+        if (!socketSignal.aborted && !held) {
+          const refused = error.status === 503 && error.message === "collaboration_unavailable" ||
+            error.message === "collaboration_connection_failed";
+          if (connectionRefused !== refused) {
+            connectionRefused = refused;
+            notify();
+          }
+        }
+        retryLater();
+      }
     } finally {
       connecting = false;
     }
@@ -59,11 +124,36 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     subscribers.clear();
     client.destroy();
   };
+  function replayLive(direction) {
+    if (!editable()) return false;
+    const action = history(direction).at(-1);
+    if (!action || action.extras) return false;
+    const undo = direction === "undo";
+    const stack = undo ? manager.undoStack : manager.redoStack;
+    const opposite = undo ? manager.redoStack : manager.undoStack;
+    // Yjs skips inapplicable stack items. Limit it to this action so it
+    // cannot silently cross an intervening server-committed Extras action.
+    const older = stack.splice(0, stack.length - 1);
+    replaying = true;
+    try {
+      manager.stopCapturing();
+      if (!manager[direction]()) return false;
+      opposite.at(-1).meta.set(actionKey, action);
+      return true;
+    } finally {
+      const remaining = stack.pop();
+      for (const item of older) stack.push(item);
+      if (remaining) stack.push(remaining);
+      replaying = false;
+      notify();
+    }
+  }
   signal.addEventListener("abort", close, { once: true });
   void connect();
   return {
     projectId: access.projectId, generation, read,
     editRow: module.applyRowEditV2,
+    watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
       const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&
@@ -74,26 +164,59 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       const capture = await module.captureLiveCommentAnchor(client.doc, status, anchor);
       return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
     },
-    change(basis, next, separateUndo = false) {
+    change(basis, next, { label, draftEdit, continueUndo, groupTyping }) {
       if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
-      if (separateUndo) client.undoManager.stopCapturing();
-      client.change((root) => {
-        const changed = { ...next };
-        for (const field of ["liveHeadSequence", "liveStateVector", "liveContentHash"]) {
-          if (field in root.document) changed[field] = root.document[field];
+      if (!continueUndo) manager.stopCapturing();
+      const previous = manager.undoStack.at(-1);
+      replaying = true;
+      try {
+        client.change((root) => {
+          const changed = { ...next };
+          for (const field of ["liveHeadSequence", "liveStateVector", "liveContentHash"]) {
+            if (field in root.document) changed[field] = root.document[field];
+          }
+          root.document = changed;
+        }, draftEdit);
+        const item = manager.undoStack.at(-1);
+        if (item && item !== previous) {
+          item.meta.set(actionKey, { label, order: ++actionOrder });
+          extrasRedo.length = 0;
         }
-        root.document = changed;
-      });
-      if (separateUndo) client.undoManager.stopCapturing();
+        if (!groupTyping) manager.stopCapturing();
+      } finally {
+        replaying = false;
+        notify();
+      }
       return true;
+    },
+    history,
+    recordExtras(label, originalMutationId, originalOperation) {
+      manager.stopCapturing();
+      manager.clear(false, true);
+      extrasRedo.length = 0;
+      extrasUndo.push({ label, order: ++actionOrder, extras: { originalMutationId, originalOperation } });
+      notify();
+    },
+    completeExtrasHistory(direction, action) {
+      const [from, to] = direction === "undo" ? [extrasUndo, extrasRedo] : [extrasRedo, extrasUndo];
+      if (from.at(-1) === action) {
+        to.push(from.pop());
+        notify();
+      }
     },
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
     },
-    retry() { if (editable()) { client.retry(); void connect(); } },
-    undo() { if (editable()) client.undo(); },
-    redo() { if (editable()) client.redo(); },
+    retry() {
+      if (!editable()) return;
+      client.retry();
+      clearTimeout(reconnect);
+      reconnect = undefined;
+      void connect();
+    },
+    undo() { return replayLive("undo"); },
+    redo() { return replayLive("redo"); },
     setPresence(state) { if (!socketSignal.aborted && !held) client.setPresence(state); },
     close,
   };

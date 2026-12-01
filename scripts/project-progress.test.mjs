@@ -5,6 +5,7 @@ import {
   buildProgressModel,
   buildSharedRoadmap,
   fetchNativeDependencies,
+  loadProgressModel,
   parseProjectItems,
   requiredGraphqlReadBudget,
   resolveProjectRepositoryPath,
@@ -119,6 +120,7 @@ test("budgets live Project reads from preflight item counts and the configured p
   const projects = [{ projectNumber: 1 }, { projectNumber: 2 }];
   assert.equal(requiredGraphqlReadBudget(projects, { 1: 115, 2: 197 }), 2_003);
   assert.equal(requiredGraphqlReadBudget(projects, { 1: 500, 2: 500 }), 5_003);
+  assert.equal(requiredGraphqlReadBudget(projects, { 1: 115, 2: 506 }), 4_003);
   assert.throws(
     () => requiredGraphqlReadBudget(projects, { 1: 115 }),
     /did not return a valid item count for project #2/,
@@ -367,4 +369,27 @@ test("closed unqueued dependencies do not block, while open unqueued dependencie
   const contradictory = buildSharedRoadmap(model).queue[0].dependencies[0];
   assert.equal(contradictory.isOpen, true);
   assert.equal(contradictory.invalid, true);
+});
+
+
+test("loads a complete Project with more than 500 cards through the CLI", async () => {
+  const items = Array.from({ length: 506 }, (_, index) => {
+    const card = clone(projectData.items[1]);
+    card.content.number = index + 1;
+    card.content.url = `https://github.com/example/roadmap/issues/${index + 1}`;
+    return card;
+  });
+  const projectConfig = { owner: "example", projectNumber: 2, projectTitle: "Fixture" };
+  const read = async (command, args) => {
+    assert.equal(command, "gh");
+    assert.deepEqual(args.slice(0, 5), ["project", "item-list", "2", "--owner", "example"]);
+    const limit = Number(args[args.indexOf("--limit") + 1]);
+    return { stdout: JSON.stringify({ totalCount: items.length, items: items.slice(0, limit) }) };
+  };
+  const result = await loadProgressModel("/fixture", { projectConfig, codeStats: {}, execFile: read });
+  assert.equal(result.workItems.length, 506);
+  await assert.rejects(loadProgressModel("/fixture", {
+    projectConfig, codeStats: {},
+    execFile: async () => ({ stdout: JSON.stringify({ totalCount: 506, items: items.slice(0, 500) }) }),
+  }), /received 500 of 506 items/);
 });

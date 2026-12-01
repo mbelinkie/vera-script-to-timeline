@@ -463,6 +463,14 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
       span.startRowId = span.endRowId = span.timing.timelineIn.anchor.blockId;
       continue;
     }
+    if ((span.role === "ambience" || span.role === "dialogue") &&
+        span.timing?.timelineIn?.kind === "word" && span.timing.timelineOut?.kind === "word") {
+      retargetAnchors(span.timing.timelineIn.anchor, move);
+      retargetAnchors(span.timing.timelineOut.anchor, move);
+      span.startRowId = span.timing.timelineIn.anchor.blockId;
+      span.endRowId = span.timing.timelineOut.anchor.blockId;
+      continue;
+    }
     const start = follow(edges.leading, span.startRowId);
     const end = follow(edges.trailing, span.endRowId);
     const previousEnd = span.review ? follow(edges.trailing, span.review.previousEndRowId) : undefined;

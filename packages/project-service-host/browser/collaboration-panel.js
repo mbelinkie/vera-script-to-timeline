@@ -9,7 +9,7 @@ const syncLabels = {
 
 /**
  * binding.read() returns { state: SyncState, hasUnsyncedChanges, role, hold,
- * recoverableFailure, actorId, roster: RosterEntry[], presence: Activity[] }.
+ * recoverableFailure, connectionRefused, actorId, roster: RosterEntry[], presence: Activity[] }.
  * The binding projects ephemeral awareness into Activity records keyed by
  * verified roster actorId: { actorId, selectedRowId?, selectedCardId?, cursor?,
  * recentEdit? }. recentEdit is supplied only for an observed accepted edit.
@@ -105,7 +105,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
     sync.textContent = status;
     sync.dataset.state = state;
     // Failed storage is not necessarily retryable (e.g. a revoked edit lease).
-    canRetry = state === "sync failed" && snapshot.recoverableFailure === true &&
+    canRetry = state === "sync failed" && !snapshot.connectionRefused && snapshot.recoverableFailure === true &&
       hasUnsyncedChanges && !hold && (role === "editor" || role === "producer");
     if (!canRetry) retryPending = false;
     retry.hidden = !canRetry;
@@ -120,7 +120,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
       reveal.textContent = message;
       presence.setAttribute("aria-label", message);
       lastPresence = message;
-      dismissed = false;
+      // Presence updates change the content, not the current reveal interaction.
     }
     presence.hidden = !message;
     const announcement = [status, message].filter(Boolean).join(". ");

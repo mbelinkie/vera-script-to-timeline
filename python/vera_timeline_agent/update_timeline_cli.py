@@ -293,28 +293,39 @@ def update_once(
             )
 
         manager, timeline, observation, before = read()
-        comparison = compare_three_way_rows(
-            baseline.manifest,
-            saved,
-            baseline_document,
-            current.manifest,
-            current_document,
-            observation,
-        )
         takes = {row["id"]: row["takes"] for row in before["items"]}
-        plans = planning.plan_rows(
-            baseline_manifest=baseline.manifest,
-            baseline_view=baseline.view,
-            baseline_document=baseline_document,
-            current_manifest=current.manifest,
-            current_view=current.view,
-            current_document=current_document,
-            saved_map=saved,
-            comparison=comparison,
-            observation=observation,
-            takes=takes,
-            can_retime=can_retime,
-        )
+
+        def make_plan(
+            *,
+            retime_rows: frozenset[str] = frozenset(),
+            retime_editor_moves: Mapping[str, int] | None = None,
+        ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            comparison = compare_three_way_rows(
+                baseline.manifest,
+                saved,
+                baseline_document,
+                current.manifest,
+                current_document,
+                observation,
+                retime_rows=retime_rows,
+                retime_editor_moves=retime_editor_moves,
+            )
+            plans = planning.plan_rows(
+                baseline_manifest=baseline.manifest,
+                baseline_view=baseline.view,
+                baseline_document=baseline_document,
+                current_manifest=current.manifest,
+                current_view=current.view,
+                current_document=current_document,
+                saved_map=saved,
+                comparison=comparison,
+                observation=observation,
+                takes=takes,
+                can_retime=can_retime,
+            )
+            return comparison, plans
+
+        comparison, plans = make_plan()
         grouped = any(
             plan["group"] == planning.ROUTE_RETIME and plan["refusal"] is None
             for plan in plans
@@ -322,6 +333,7 @@ def update_once(
         if grouped:
             # Show a problem with the live timeline in the plan, not after he
             # has agreed to it. This reads Resolve and changes nothing.
+            editor_moves, _ = planning.editor_moves(observation, comparison)
             try:
                 all_ops, all_transitions = _batch(
                     [edit for plan in plans for edit in plan["edits"]], timeline
@@ -329,7 +341,7 @@ def update_once(
                 retime.precheck(
                     timeline,
                     all_ops,
-                    planning.editor_moves(observation, comparison)[0],
+                    editor_moves,
                     all_transitions,
                     current.view.get("markers", []),
                     baseline.view.get("markers", []),
@@ -344,6 +356,16 @@ def update_once(
                             f"possible: {error}."
                         )
                         plan["edits"] = []
+            else:
+                if editor_moves:
+                    comparison, plans = make_plan(
+                        retime_rows=frozenset(
+                            plan["rowId"]
+                            for plan in plans
+                            if plan["group"] == planning.ROUTE_RETIME
+                        ),
+                        retime_editor_moves=editor_moves,
+                    )
         # A length change brings the whole timeline to the script, markers too.
         gaps = (
             []

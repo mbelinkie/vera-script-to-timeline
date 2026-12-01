@@ -3,9 +3,11 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import replace
+from datetime import timedelta
 from email.message import Message
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
@@ -16,6 +18,7 @@ from vera_timeline_agent.narration.configuration import (
     voice_profile,
 )
 from vera_timeline_agent.narration.fish import (
+    FREE_UNTIL,
     SAMPLE_RATE,
     FishError,
     FishProvider,
@@ -25,6 +28,8 @@ from vera_timeline_agent.narration.models import SynthesisRequest, SynthesisSett
 from vera_timeline_agent.narration.normalize import Normalizer
 from vera_timeline_agent.narration.provider import SpeechProviderError
 from vera_timeline_agent.narration.service import NarrationService, ServiceConfig
+
+pytestmark = pytest.mark.usefixtures("fish_clock")
 
 
 def config() -> ServiceConfig:
@@ -319,6 +324,20 @@ def test_authentication_and_pricing_fail_before_transport() -> None:
         provider.synthesize(
             replace(request(), pricing_policy_version="aws-polly-neural-2026-08-25")
         )
+
+
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(days=1)])
+def test_free_promotion_cutoff_refuses_before_transport(
+    fish_clock: Mock, offset: timedelta
+) -> None:
+    fish_clock.now.return_value = FREE_UNTIL + offset
+    transport = Mock()
+    provider = FishProvider(transport=transport)
+
+    with pytest.raises(FishError, match="free promotion must be reverified"):
+        provider.synthesize(request())
+
+    transport.assert_not_called()
 
 
 @pytest.mark.parametrize("status", [400, 401, 402, 403, 422, 429, 503])

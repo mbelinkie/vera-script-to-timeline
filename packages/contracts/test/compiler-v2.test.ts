@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -566,6 +566,85 @@ describe("#100 verified A5 music compilation", () => {
     return result;
   };
 
+  it("creates one bounded cue from an eligible source on a visuals-only row and preserves its identity on undo/redo", () => {
+    const { doc, deps } = threeRowMusicFixture();
+    const source = doc.rowAudioSpans![0]!.source;
+    delete doc.rowAudioSpans;
+    const row = doc.activeDraft.blocks[1]!;
+    const command = { kind: "create_row_audio_span", cueId: id(242), rowId: row.id, expectedRowVersion: row.version, source } as const;
+    const session = createRowEditSessionV2(doc, undefined, [source]);
+    const added = session.apply(command);
+    expect(added.ok).toBe(true);
+    const span = { id: command.cueId, startRowId: row.id, endRowId: row.id, source, settings: { gainDb: -12 } };
+    expect(added.document.rowAudioSpans).toEqual([span]);
+    expect(added.document.activeDraft).toEqual(doc.activeDraft);
+    expect(session.undoDepth).toBe(1);
+    expect(session.apply(command).ok).toBe(false);
+    expect(session.apply({ ...command, cueId: id(243) }).ok).toBe(false);
+    expect(session.undoDepth).toBe(1);
+    expect(session.undo().document.rowAudioSpans).toBeUndefined();
+    expect(session.redo().document.rowAudioSpans).toEqual([span]);
+    const saved = JSON.parse(JSON.stringify(session.document)) as ScriptDocumentV2;
+    expect(validateScriptDocumentV2(saved).valid).toBe(true);
+    deps.musicBindings![0]!.spanId = span.id;
+    const first = compile(saved, deps);
+    expect(first.report.status).toBe("ready");
+    const cue = first.manifest.events.find((event) => event.kind === "music")!;
+    expect(cue).toMatchObject({
+      recordRange: { startFrame: 96, endFrame: 192 }, sourceRange: { startFrame: 0, endFrame: 96 },
+      music: { spanId: span.id, audioHash: source.contentHash },
+    });
+    expect(compile(saved, deps).manifest.events.find((event) => event.kind === "music")!.eventId).toBe(cue.eventId);
+    expect(session.apply({ kind: "delete_row_audio_span", cueId: span.id }).document.rowAudioSpans).toBeUndefined();
+    expect(session.undo().document.rowAudioSpans).toEqual([span]);
+    expect(session.document.activeDraft).toEqual(doc.activeDraft);
+  });
+
+  it("creates a narration cue with the same bounded legacy intent, including a short source without looping", () => {
+    const { doc, deps, row, span } = wordMusicFixture();
+    const source = span.source;
+    delete doc.rowAudioSpans;
+    const command = { kind: "create_row_audio_span", cueId: id(244), rowId: row.id, expectedRowVersion: row.version, source } as const;
+    const added = applyRowEditV2(doc, 0, command, undefined, undefined, [source]);
+    expect(added.ok).toBe(true);
+    expect(added.document.activeDraft).toEqual(doc.activeDraft);
+    expect(added.document.rowAudioSpans).toEqual([{ id: command.cueId, startRowId: row.id, endRowId: row.id, source, settings: { gainDb: -12 } }]);
+    deps.musicBindings![0] = { spanId: command.cueId, source, status: "ready", displayFilename: "short.wav", sampleRate: 48000, channels: 1, durationSamples: 48000 };
+    const { manifest, report } = compile(added.document, deps);
+    expect(manifest.events.find((event) => event.kind === "music")).toMatchObject({
+      recordRange: { startFrame: 0, endFrame: 24 }, sourceRange: { startFrame: 0, endFrame: 24 },
+    });
+    expect(report.diagnostics.map((item) => item.code)).toContain("MUSIC_SOURCE_SHORTER");
+  });
+
+  it("refuses unavailable or changed sources, stale rows, occupied identities and invalid create payloads without changing history", () => {
+    const { doc } = threeRowMusicFixture();
+    const original = structuredClone(doc);
+    const source = doc.rowAudioSpans![0]!.source;
+    delete doc.rowAudioSpans;
+    const row = doc.activeDraft.blocks[1]!;
+    const command = { kind: "create_row_audio_span", cueId: id(245), rowId: row.id, expectedRowVersion: row.version, source } as const;
+    expect(applyRowEditV2(doc, 0, command)).toMatchObject({ ok: false, document: doc, diagnostics: [{ code: "MUSIC_CUE_SOURCE_UNAVAILABLE" }] });
+    const session = createRowEditSessionV2(doc, undefined, [source]);
+    for (const invalid of [
+      { ...command, source: { ...source, artifactVersion: source.artifactVersion + 1 } },
+      { ...command, source: { ...source, contentHash: digest("changed") } },
+      { ...command, rowId: id(246) },
+      { ...command, expectedRowVersion: row.version + 1 },
+      { ...command, cueId: row.id },
+      { ...command, cueId: source.artifactId },
+      { ...command, source: { ...source, contentHash: "invalid" } },
+      { ...command, timing: { sourceInFrame: -1 } },
+    ]) {
+      expect(session.apply(invalid).ok).toBe(false);
+      expect(session.document).toEqual(doc);
+      expect(session.undoDepth).toBe(0);
+    }
+    expect(session.apply(command, 1).ok).toBe(false);
+    expect(applyRowEditV2(original, 0, command, undefined, undefined, [source]).ok).toBe(false);
+    expect(original.rowAudioSpans).toHaveLength(1);
+  });
+
   it("places a 12-frame fade on the cue between exact fifth and third words", () => {
     const { doc, deps, span, timing } = wordMusicFixture();
     span.timing = timing;
@@ -699,6 +778,109 @@ describe("#100 verified A5 music compilation", () => {
     expect(invalidPin.ok).toBe(false);
     expect(invalidPin.diagnostics).toMatchObject([{ code: "MUSIC_CUE_ANCHOR_INVALID", jsonPath: "/rowAudioSpans/0/timing/timelineIn" }]);
     expect(invalidPin.document).toBe(doc);
+  });
+
+  it("#766 adjusts source trim and fade separately while retaining the exact word pins", () => {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    span.timing = timing;
+    span.settings.fadeOutFrames = 6;
+    const trim = editMusicCueSettingsV2(doc, 0, { kind: "set_music_cue_source_trim", cueId: span.id,
+      expectedRevision: 0, sourceInFrame: 24 }, deps);
+    expect(trim).toMatchObject({ ok: true, undoLabel: "Change source trim" });
+    expect(trim.document).toEqual({ ...doc, rowEditRevision: 1, rowAudioSpans: [{ ...span, timing: { ...timing, sourceInFrame: 24 } }] });
+    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 72]] as const) {
+      const fade = editMusicCueSettingsV2(trim.document, 1, { kind: "set_music_cue_fade_out", cueId: span.id,
+        expectedRevision: 1, fadeOutMs }, deps);
+      expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
+      expect(fade.document.rowAudioSpans![0]).toEqual({ ...span, timing: { ...timing, sourceInFrame: 24 }, settings: { gainDb: -12, fadeOutMs } });
+      const saved = JSON.parse(JSON.stringify(fade.document)) as ScriptDocumentV2;
+      expect(projectMusicCueSettingsV2(saved, span.id, deps)).toMatchObject({
+        sourceInFrame: 24, trimDerived: false, fadeOutMs,
+      });
+      const { manifest, report } = compile(saved, deps);
+      expect(report.status).toBe("ready");
+      expect(manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
+        sourceRange: { startFrame: 24, endFrame: 102 }, recordRange: { startFrame: 48, endFrame: 126 },
+        music: { fadeOutFrames },
+      });
+    }
+    expect(doc.rowAudioSpans![0]).toEqual(span);
+  });
+
+  it("#766 refuses invalid, stale, unverified or derived settings without changing the document", () => {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    span.timing = timing;
+    const original = structuredClone(doc);
+    const trim = { kind: "set_music_cue_source_trim", cueId: span.id, expectedRevision: 0, sourceInFrame: 24 } as const;
+    const fade = { kind: "set_music_cue_fade_out", cueId: span.id, expectedRevision: 0, fadeOutMs: 500 } as const;
+    for (const command of [{ ...trim, sourceInFrame: -1 }, { ...trim, sourceInFrame: 1.5 },
+      { ...trim, sourceInFrame: 384 }, { ...trim, sourceInFrame: 12 }, { ...trim, expectedRevision: 1 },
+      { ...fade, fadeOutMs: 3251 }, { ...fade, fadeOutMs: -1 }, { ...fade, fadeOutMs: 0.5 },
+      { ...fade, timing }, { ...fade, cueId: id(241) }]) {
+      const result = editMusicCueSettingsV2(doc, 0, command, deps);
+      expect(result.ok, JSON.stringify(command)).toBe(false);
+      expect(result.document).toBe(doc);
+    }
+    const overlong = editMusicCueSettingsV2(doc, 0, { ...fade, fadeOutMs: 3251 }, deps);
+    expect(overlong.diagnostics[0]?.message).toContain("longer than the cue");
+    const outside = editMusicCueSettingsV2(doc, 0, { ...trim, sourceInFrame: 384 }, deps);
+    expect(outside.diagnostics[0]?.message).toContain("outside the source");
+    expect(editMusicCueSettingsV2(doc, 0, fade, undefined).ok).toBe(false);
+    const stale = structuredClone(deps);
+    stale.narrationTimingMaps[0]!.blockRevision++;
+    expect(editMusicCueSettingsV2(doc, 0, fade, stale).ok).toBe(false);
+    const wrongSource = structuredClone(deps);
+    wrongSource.musicBindings![0]!.source.contentHash = digest("different source");
+    expect(editMusicCueSettingsV2(doc, 0, fade, wrongSource).ok).toBe(false);
+    expect(editMusicCueSettingsV2(doc, 0, null as unknown as typeof fade, deps).ok).toBe(false);
+    expect(doc).toEqual(original);
+    span.timing = { sourceOutFrame: 192, timelineIn: timing.timelineIn, timelineOut: timing.timelineOut };
+    expect(editMusicCueSettingsV2(doc, 0, trim, deps)).toMatchObject({ ok: false,
+      diagnostics: [{ code: "MUSIC_CUE_DERIVED_ENDPOINT" }] });
+    expect(editMusicCueSettingsV2(doc, 0, fade, deps).document.rowAudioSpans![0]!.timing).toEqual(span.timing);
+  });
+
+  it("#766 keeps a fixed source end and timeline end, and refuses trim that invalidates the saved fade", () => {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    span.timing = { sourceInFrame: 12, sourceOutFrame: 90, timelineOut: timing.timelineOut };
+    span.settings.fadeOutMs = 3000;
+    const command = { kind: "set_music_cue_source_trim", cueId: span.id, expectedRevision: 0, sourceInFrame: 18 } as const;
+    const valid = editMusicCueSettingsV2(doc, 0, command, deps);
+    expect(valid.ok).toBe(true);
+    expect(valid.document.rowAudioSpans![0]!.timing).toEqual({ ...span.timing, sourceInFrame: 18 });
+    expect(compile(valid.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
+      sourceRange: { startFrame: 18, endFrame: 90 }, recordRange: { startFrame: 54, endFrame: 126 },
+      music: { fadeOutFrames: 72 },
+    });
+    const invalid = editMusicCueSettingsV2(doc, 0, { ...command, sourceInFrame: 24 }, deps);
+    expect(invalid.ok).toBe(false);
+    expect(invalid.diagnostics).toHaveLength(1);
+    expect(invalid.diagnostics[0]?.message).toContain("longer than the cue");
+    expect(invalid.document).toBe(doc);
+  });
+
+  it("#766 preserves legacy row pins and validates fades against the delivered short cue", () => {
+    const { doc, deps } = threeRowMusicFixture();
+    const span = doc.rowAudioSpans![0]!;
+    const trim = editMusicCueSettingsV2(doc, 0, { kind: "set_music_cue_source_trim", cueId: span.id,
+      expectedRevision: 0, sourceInFrame: 24 }, deps);
+    expect(trim.ok).toBe(true);
+    expect(trim.document.rowAudioSpans![0]!.timing).toEqual({ sourceInFrame: 24,
+      timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
+      timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } });
+    expect(compile(trim.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
+      sourceRange: { startFrame: 24, endFrame: 312 }, recordRange: { startFrame: 0, endFrame: 288 },
+    });
+    const short = threeRowMusicFixture(48000);
+    const fade = { kind: "set_music_cue_fade_out", cueId: short.doc.rowAudioSpans![0]!.id,
+      expectedRevision: 0, fadeOutMs: 500 } as const;
+    const accepted = editMusicCueSettingsV2(short.doc, 0, fade, short.deps);
+    expect(accepted.ok).toBe(true);
+    expect(accepted.document.rowAudioSpans![0]!.timing).toBeUndefined();
+    const invalid = editMusicCueSettingsV2(short.doc, 0, { ...fade, fadeOutMs: 1001 }, short.deps);
+    expect(invalid.ok).toBe(false);
+    expect(invalid.diagnostics).toHaveLength(1);
+    expect(invalid.diagnostics[0]?.message).toContain("longer than the cue");
   });
 
   it("#765 moves exactly one saved word pin and keeps the other pin, source and settings", () => {
@@ -851,6 +1033,47 @@ describe("#100 verified A5 music compilation", () => {
     const tooShort = compile(doc, deps);
     expect(tooShort.manifest.events.some((item) => item.kind === "music")).toBe(false);
     expect(tooShort.report.diagnostics.map((item) => item.code)).toContain("MUSIC_SOURCE_SHORTER");
+  });
+
+  it.each([1999, 383999, 384000, 384001])("reports the uncovered offset music span for %i samples (#867)", (samples) => {
+    const { doc, deps } = threeRowMusicFixture(samples);
+    const span = doc.rowAudioSpans![0]!;
+    span.startRowId = doc.activeDraft.blocks[1]!.id;
+    const { manifest, report } = compile(doc, deps);
+    expect(report.status).toBe("ready");
+    const cue = manifest.events.find((event) => event.kind === "music");
+    const warnings = report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER");
+    const markers = manifest.events.filter((event) => event.kind === "script_marker");
+    if (samples === 1999) {
+      expect(cue).toBeUndefined();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain("timeline frame 96");
+      expect(warnings[0]!.message).toContain("192 frames are uncovered");
+      expect(markers).toHaveLength(1);
+      expect(markers[0]).toMatchObject({
+        recordRange: { startFrame: 96, endFrame: 97 },
+        marker: { text: warnings[0]!.message },
+      });
+    } else {
+      const frames = samples === 383999 ? 191 : 192;
+      expect(cue).toMatchObject({
+        recordRange: { startFrame: 96, endFrame: 96 + frames },
+        sourceRange: { startFrame: 0, endFrame: frames },
+        music: { requestedEndFrame: 288 },
+      });
+      if (frames === 191) {
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]!.message).toContain("timeline frame 287; 1 frames are uncovered");
+        expect(markers).toHaveLength(1);
+        expect(markers[0]).toMatchObject({
+          recordRange: { startFrame: 287, endFrame: 288 },
+          marker: { text: warnings[0]!.message },
+        });
+      } else {
+        expect(warnings).toHaveLength(0);
+        expect(markers).toHaveLength(0);
+      }
+    }
   });
 
   it("omits reversed, cross-section, and unsupported-settings spans rather than guessing", () => {
@@ -1436,6 +1659,20 @@ describe("#88 frozen row-to-row transition compilation", () => {
     expect(plain.report.diagnostics.some((item) => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")).toBe(false);
   });
 
+  it("keeps the named overlong cut at the first boundary without changing event ranges", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    const ordinary = compileTimelineV2(doc, deps);
+    doc.rowTransitions![0]!.settings = { durationFrames: 200 };
+    const overlong = compileTimelineV2(doc, deps);
+    expect(ordinary.ok && overlong.ok, JSON.stringify(overlong)).toBe(true);
+    if (!ordinary.ok || !overlong.ok) return;
+    expect(overlong.report.status).toBe("ready");
+    expect(overlong.manifest.events).toEqual(ordinary.manifest.events);
+    expect(overlong.manifest.transitions).toMatchObject([{ id: id(200), disposition: "cut_insufficient_handles",
+      boundaryFrame: 96, startFrame: 0, endFrame: 196, requestedDurationFrames: 200, alignment: "center" }]);
+    readTransitionGolden("two-row-overlong-cut", overlong);
+  });
+
   it("refuses ambiguous effect identity and unknown boundary geometry, warns for missing music", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     doc.rowTransitions![0]!.effect = "Fusion Cross Dissolve";
@@ -1850,6 +2087,8 @@ describe("pure v2 compiler", () => {
   for (const scenario of [
     { name: "long pause", previousEnd: { numerator: 3, denominator: 2 }, cutFrame: 45 },
     { name: "short pause", previousEnd: { numerator: 47, denominator: 24 }, cutFrame: 47 },
+    { name: "sub-frame pause", previousEnd: { numerator: 199, denominator: 100 }, cutFrame: 48 },
+    { name: "connected speech", previousEnd: { numerator: 2, denominator: 1 }, cutFrame: 48 },
     { name: "missing previous audible end", previousEnd: undefined, cutFrame: 48 },
   ] as const) {
     it(`places a sequential visual cut correctly for a ${scenario.name}`, () => {
@@ -1865,11 +2104,12 @@ describe("pure v2 compiler", () => {
       expect(incoming?.recordRange.startFrame).toBe(scenario.cutFrame);
       expect(presenter?.recordRange).toEqual({ startFrame: 72, endFrame: 96 });
 
-      const wordTimingWarning = compiled.report.diagnostics.find((item) => item.code === "WORD_TIMING_REQUIRED");
-      if (scenario.previousEnd === undefined) {
-        expect(wordTimingWarning).toMatchObject({ severity: "warning" });
+      const wordTimingWarnings = compiled.report.diagnostics.filter((item) => item.code === "WORD_TIMING_REQUIRED");
+      if (scenario.cutFrame === 48) {
+        expect(wordTimingWarnings).toHaveLength(1);
+        expect(wordTimingWarnings[0]).toMatchObject({ severity: "warning", entity: { id: incomingSlotId } });
       } else {
-        expect(wordTimingWarning).toBeUndefined();
+        expect(wordTimingWarnings).toHaveLength(0);
       }
     });
   }
@@ -3800,6 +4040,32 @@ describe("#799 measured Speech placement", () => {
       /Dialogue cue .* overlaps Dialogue cue .* on track dialogue-a8/.test(item.message))).toBe(true);
   });
 
+  it("#802 trims both Speech source bounds and retains acknowledgement, safety fades and Undo", () => {
+    const { doc, source, command, bind, compile } = speechFixture();
+    const session = createRowEditSessionV2(doc);
+    const placed = session.apply(command, 0, source);
+    expect(placed.ok).toBe(true);
+    bind(command.cueId);
+    const edit = { kind: "edit_saved_row_audio" as const, cueId: command.cueId, expectedRevision: session.revision };
+    const invalid = session.apply({ ...edit, edit: { kind: "trim", sourceInFrame: 90, sourceOutFrame: 90 } });
+    expect(invalid.ok).toBe(false);
+    expect(session.document).toEqual(placed.document);
+    const trimmed = session.apply({ ...edit, edit: { kind: "trim", sourceInFrame: 18, sourceOutFrame: 70 } });
+    expect(trimmed.ok).toBe(true);
+    expect(trimmed.document.rowAudioSpans![0]).toMatchObject({ source, settings: { narrationOverlapAcknowledged: true },
+      timing: { sourceInFrame: 18, sourceOutFrame: 70, timelineIn: command.point, timelineOut: command.endPoint } });
+    const gained = session.apply({ ...edit, expectedRevision: session.revision, edit: { kind: "gain", gainDb: -15 } });
+    expect(gained.ok).toBe(true);
+    const built = compile(gained.document);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.find(event => event.kind === "row_audio")).toMatchObject({
+      trackRole: "dialogue", recordRange: { startFrame: 48, endFrame: 100 }, sourceRange: { startFrame: 18, endFrame: 70 },
+      music: { gainDb: -15, fadeInFrames: 2, fadeOutFrames: 2, requestedEndFrame: 126 },
+    });
+    expect(session.undo().document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+    expect(session.undo().document.rowAudioSpans).toEqual(placed.document.rowAudioSpans);
+  });
+
   it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
     const { doc, source, command, bind, compile } = speechFixture();
     const short = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 42 }, undefined, source);
@@ -3874,6 +4140,27 @@ describe("#798 trusted Ambience word spans", () => {
       recordRange: { startFrame: 0, endFrame: 108 }, sourceRange: { startFrame: 5, endFrame: 113 },
       music: { gainDb: -18, fadeInFrames: 6, fadeOutFrames: 6, requestedEndFrame: 108 } });
     expect(result.manifest.events.filter((item) => item.trackRole !== "ambience")).toEqual(baseline.manifest.events);
+  });
+  it("#802 compiles an edited Ambience source offset and gain without changing its source or other tracks", () => {
+    const { doc, command, add, compile } = fixture();
+    const placed = add(doc);
+    const original = compile(placed);
+    const cueId = command().cueId;
+    const gain = applyRowEditV2(placed, 1, { kind: "edit_saved_row_audio", cueId, expectedRevision: 1,
+      edit: { kind: "gain", gainDb: -24 } });
+    expect(gain.ok).toBe(true);
+    const trim = applyRowEditV2(gain.document, 2, { kind: "edit_saved_row_audio", cueId, expectedRevision: 2,
+      edit: { kind: "trim", sourceInFrame: 2 } });
+    expect(trim.ok).toBe(true);
+    expect(trim.document.rowAudioSpans!.at(-1)!.source).toEqual(placed.rowAudioSpans!.at(-1)!.source);
+    const result = compile(trim.document);
+    expect(result.report.status).toBe("ready");
+    expect(result.manifest.events.find(item => item.trackRole === "ambience")).toMatchObject({
+      recordRange: { startFrame: 0, endFrame: 108 }, sourceRange: { startFrame: 2, endFrame: 110 },
+      music: { gainDb: -24, fadeInFrames: 6, fadeOutFrames: 6 },
+    });
+    expect(result.manifest.events.filter(item => item.trackRole !== "ambience"))
+      .toEqual(original.manifest.events.filter(item => item.trackRole !== "ambience"));
   });
   it("trims to the real available frames, but refuses an unmet exact end pin", () => {
     const { doc, command, add, compile } = fixture();

@@ -5,7 +5,7 @@ import type { SyncState } from "@vera/project-collaboration/client";
 
 type Snapshot = {
   state: SyncState; hasUnsyncedChanges: boolean; role: string; hold: boolean;
-  recoverableFailure: boolean; actorId: string;
+  recoverableFailure: boolean; connectionRefused: boolean; actorId: string;
   roster: { actorId: string; canEdit: boolean; awarenessClientIds: number[] }[];
   presence: { actorId: string; selectedRowId?: string; selectedCardId?: string; cursor?: number; recentEdit?: boolean }[];
 };
@@ -32,7 +32,7 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
         <script type="module">
         import { mountCollaborationPanel } from "/panel.js";
         window.snapshot = {state:"synced",hasUnsyncedChanges:false,role:"editor",hold:false,
-          recoverableFailure:false,actorId:"me",roster:[
+          recoverableFailure:false,connectionRefused:false,actorId:"me",roster:[
             {actorId:"me",canEdit:true,awarenessClientIds:[1]},
             {actorId:"jonah",canEdit:true,awarenessClientIds:[2]}
           ],presence:[{actorId:"jonah",selectedRowId:"r1",cursor:5,name:"Fake name"},
@@ -78,6 +78,10 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
     expect(await retry.count()).toBe(0);
     await update({ hold: false });
     expect(await retry.isVisible()).toBe(true);
+    await update({ connectionRefused: true });
+    expect(await retry.count()).toBe(0);
+    await update({ connectionRefused: false });
+    expect(await retry.isVisible()).toBe(true);
     await retry.click();
     await retry.evaluate(el => (el as HTMLButtonElement).click());
     expect(await page.evaluate(() => (window as unknown as Harness).calls)).toBe(1);
@@ -101,19 +105,37 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
     expect(await tooltip.isVisible()).toBe(false);
     const count = await page.evaluate(() => (window as unknown as Harness).announcements);
     await update({});
+    expect(await page.evaluate(() => (window as unknown as Harness).announcements)).toBe(count);
+    await update({ presence: [{ actorId: "jonah", selectedRowId: "r1", recentEdit: true }] });
+    expect(await presence.evaluate(el => el === document.activeElement)).toBe(true);
+    expect(await presence.getAttribute("tabindex")).toBe("0");
+    expect(await tooltip.isVisible()).toBe(false);
+    expect(await presence.getAttribute("aria-label")).toBe("Jonah edited row 1 · just now");
+    const live = page.getByRole("status");
+    expect(await live.getAttribute("aria-live")).toBe("polite");
+    expect(await live.textContent()).toBe("Sync failed. Jonah edited row 1 · just now");
+    expect(await page.evaluate(() => (window as unknown as Harness).announcements)).toBe(count + 1);
     await presence.blur();
     await presence.focus();
-    expect(await page.evaluate(() => (window as unknown as Harness).announcements)).toBe(count);
+    expect(await tooltip.isVisible()).toBe(true);
+    expect(await tooltip.textContent()).toBe("Jonah edited row 1 · just now");
+    expect(await page.evaluate(() => (window as unknown as Harness).announcements)).toBe(count + 1);
     await presence.blur();
     await page.locator("#before").hover();
     await presence.hover();
     expect(await tooltip.isVisible()).toBe(true);
     await tooltip.hover();
     expect(await tooltip.isVisible()).toBe(true);
+    await presence.hover();
     await page.keyboard.press("Escape");
     expect(await tooltip.isVisible()).toBe(false);
-    await update({ presence: [{ actorId: "jonah", selectedRowId: "r1", recentEdit: true }] });
-    expect(await presence.getAttribute("aria-label")).toBe("Jonah edited row 1 · just now");
+    await update({ presence: [{ actorId: "jonah", selectedRowId: "r1", cursor: 5 }] });
+    expect(await presence.getAttribute("aria-label")).toBe("Jonah is editing row 1");
+    expect(await tooltip.isVisible()).toBe(false);
+    await page.locator("#before").hover();
+    await presence.hover();
+    expect(await tooltip.isVisible()).toBe(true);
+    expect(await tooltip.textContent()).toBe("Jonah is editing row 1");
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForFunction(() => !document.querySelector(".collaboration-panel__presence")?.hasAttribute("tabindex"));
     expect(await tooltip.isVisible()).toBe(false);

@@ -19,7 +19,7 @@ export function mountContributionsPanel({
   root.append(panel);
   let choice = null, range = "rev", actorId = null, showRemoved = true;
   let from = "", to = "", timeframeOpen = false, index = 0;
-  let frozen = null, reviewed = null, busy = false, message = "";
+  let frozen = null, reviewed = null, busy = false, reviewMessage = "", filterError = "";
   let disposed = false, filterVersion = 0, awaitingProjection = false;
 
   const open = () => !sorting && (choice ?? (autoOpen && projection.pendingCount > 0));
@@ -42,9 +42,10 @@ export function mountContributionsPanel({
     range, actorId, showRemoved, ...dates(), boundaryToken: frozen,
     active: open() && !!actorId && dates().valid,
   });
-  const authors = () => awaitingProjection || !dates().valid ? [] :
+  const hasRangeProjection = () => !awaitingProjection && !filterError && dates().valid;
+  const authors = () => !hasRangeProjection() ? [] :
     projection.contributors.filter(person => range !== "rev" || person.actorId !== projection.selfActorId);
-  const references = () => !open() || !actorId || awaitingProjection || !dates().valid ? [] :
+  const references = () => !open() || !actorId || !hasRangeProjection() ? [] :
     projection.visibleReferences.filter(ref => ref.actorId === actorId && (showRemoved || !ref.removed));
   const canReview = () => open() && (role === "editor" || role === "producer") &&
     range === "rev" && projection.pendingCount > 0 && !!frozen && frozen !== reviewed &&
@@ -69,6 +70,7 @@ export function mountContributionsPanel({
   function acceptProjection(next) {
     projection = next;
     awaitingProjection = false;
+    filterError = "";
     capture();
     if (actorId && !authors().some(person => person.actorId === actorId)) {
       actorId = null; index = 0;
@@ -80,6 +82,12 @@ export function mountContributionsPanel({
     acceptProjection(next);
     if (previousActor && !actorId) publish();
     else render();
+  }
+  function failFilter(version) {
+    if (disposed || version !== filterVersion) return;
+    awaitingProjection = false;
+    filterError = "Couldn’t load contributions. Try changing the filter again.";
+    render();
   }
   // A caller can return a projection (including asynchronously), or publish
   // one via update(). Old asynchronous filter results cannot win a newer query.
@@ -97,36 +105,33 @@ export function mountContributionsPanel({
         Promise.resolve(result).then(next => {
           if (disposed || version !== filterVersion || !next) return;
           applyFilterResult(next);
-        }, () => {
-          if (disposed || version !== filterVersion) return;
-          message = "Couldn’t load contributions. Try changing the filter again."; render();
-        });
-      } else if (result) {
+        }, () => failFilter(version));
+      } else if (result && !disposed && version === filterVersion) {
         applyFilterResult(result);
       }
     } catch {
-      message = "Couldn’t load contributions. Try changing the filter again."; render();
+      failFilter(version);
     }
   }
   function toggle() {
     if (sorting) return;
     choice = !open();
     if (choice) { frozen = null; capture(); }
-    timeframeOpen = false; message = "";
+    timeframeOpen = false; reviewMessage = "";
     publish();
     focus("toggle");
   }
   function close() {
-    choice = false; timeframeOpen = false; message = "";
+    choice = false; timeframeOpen = false; reviewMessage = "";
     publish(); focus("toggle");
   }
   function selectRange(next) {
     range = next; actorId = null; index = 0; showRemoved = defaultRemoved(next);
-    message = ""; publish(true);
+    publish(true);
   }
   function selectAuthor(id) {
     actorId = actorId === id ? null : id;
-    index = 0; message = ""; publish();
+    index = 0; publish();
   }
   function navigate(delta) {
     const list = references();
@@ -137,7 +142,7 @@ export function mountContributionsPanel({
   async function markReviewed() {
     if (!canReview() || busy) return;
     const token = frozen;
-    busy = true; message = ""; render();
+    busy = true; reviewMessage = ""; render();
     try {
       const next = await acknowledge(token);
       if (disposed) return;
@@ -148,10 +153,10 @@ export function mountContributionsPanel({
       ++filterVersion;
       if (next) acceptProjection(next);
       else capture();
-      message = "Marked reviewed. Anything later stays pending.";
+      reviewMessage = "Marked reviewed. Anything later stays pending.";
     } catch {
       if (disposed) return;
-      message = "Couldn’t save your review. Nothing was marked reviewed. Try again.";
+      reviewMessage = "Couldn’t save your review. Nothing was marked reviewed. Try again.";
     } finally {
       if (!disposed) { busy = false; publish(); }
     }
@@ -193,16 +198,16 @@ export function mountContributionsPanel({
         chip.append(node("span", String(person.count), "contributions-panel__badge"));
         top.append(chip);
       }
-      if (!authors().length && !awaitingProjection && dates().valid && projection.coverage === "complete") {
+      if (!authors().length && hasRangeProjection() && projection.coverage === "complete") {
         top.append(node("span", "Nothing in this range"));
       }
       const label = ranges.find(([key]) => key === range)[1];
       const rangeCount = range === "rev" ? pending : projection.rangeCount;
       const timeframe = button(label + " ▾", "timeframe", () => {
         timeframeOpen = !timeframeOpen; render(); focus("timeframe");
-      }, "Timeframe: " + label + (rangeCount && !awaitingProjection ? ", " + rangeCount + " changes" : ""));
+      }, "Timeframe: " + label + (rangeCount && hasRangeProjection() ? ", " + rangeCount + " changes" : ""));
       timeframe.setAttribute("aria-expanded", String(timeframeOpen));
-      if (rangeCount && !awaitingProjection) {
+      if (rangeCount && hasRangeProjection()) {
         const green = choice === null && range === "rev" && pending > 0;
         timeframe.append(node("span", String(rangeCount), "contributions-panel__badge" +
           (green ? " contributions-panel__badge--green" : "")));
@@ -271,7 +276,12 @@ export function mountContributionsPanel({
       }
       children.push(bar);
     }
-    const status = node("p", message, "contributions-panel__status");
+    if (filterError && expanded && !awaitingProjection) {
+      const loadStatus = node("p", filterError, "contributions-panel__status");
+      loadStatus.setAttribute("role", "status");
+      children.push(loadStatus);
+    }
+    const status = node("p", reviewMessage, "contributions-panel__status");
     status.setAttribute("role", "status");
     children.push(status);
     panel.replaceChildren(...children);

@@ -238,9 +238,12 @@ def _music_package_case(
     return case, event_id, source_id
 
 
-@pytest.mark.parametrize("mutation", [None, "track", "geometry", "source", "fade"])
+@pytest.mark.parametrize("gain", [-12, -24])
+@pytest.mark.parametrize(
+    "mutation", [None, "track", "geometry", "source", "fade", "gain"]
+)
 def test_effects_signed_word_point_and_native_refusal(
-    tmp_path: Path, mutation: str | None
+    tmp_path: Path, mutation: str | None, gain: int
 ) -> None:
     case, event_id, source_id = _music_package_case(
         tmp_path, scenario="root-child-overlay-return", pin_mode="word"
@@ -251,6 +254,7 @@ def test_effects_signed_word_point_and_native_refusal(
     report = json.loads(case.report_path.read_text())
     span = document["rowAudioSpans"][0]
     span["role"] = "effects"
+    span["settings"]["gainDb"] = gain
     del span["timing"]["timelineOut"]
     span["timing"]["sourceOutFrame"] = 16
     for item in (dependencies, manifest):
@@ -273,7 +277,7 @@ def test_effects_signed_word_point_and_native_refusal(
         }
     )
     event["music"].update(
-        {"fadeInFrames": 1, "fadeOutFrames": 1, "requestedEndFrame": 30}
+        {"gainDb": gain, "fadeInFrames": 1, "fadeOutFrames": 1, "requestedEndFrame": 30}
     )
     row = next(item for item in report["eventResults"] if item["eventId"] == event_id)
     row.update(
@@ -292,6 +296,8 @@ def test_effects_signed_word_point_and_native_refusal(
         event["provenance"]["deliveredSourceHash"] = "sha256:" + "b" * 64
     elif mutation == "fade":
         event["music"]["fadeInFrames"] = 0
+    elif mutation == "gain":
+        event["music"]["gainDb"] = gain + 1
     _refresh_document_closure(document, dependencies, manifest, report)
     for path, value in (
         (case.document_path, document),
@@ -308,6 +314,7 @@ def test_effects_signed_word_point_and_native_refusal(
                 "geometry": "three signed timing pins",
                 "source": "verified PCM identity",
                 "fade": "fade",
+                "gain": "gain",
             }[mutation],
         ):
             case.build()
@@ -1191,6 +1198,35 @@ def test_issue88_named_cut_has_real_known_short_extent_and_matching_warning() ->
     report["diagnostics"] = []
     with pytest.raises(TransitionRefusal, match="warning"):
         validate_signed_transitions(doc, dependencies, signed, report)
+
+
+def test_issue847_overlong_named_cut_keeps_clamped_span_and_exact_apply() -> None:
+    doc, dependencies, signed, report = _issue88_signed_case()
+    golden = json.loads(
+        (
+            Path(__file__).parent
+            / "data/authoring_v2/issue_88/two-row-overlong-cut.golden.json"
+        ).read_text()
+    )
+    doc["rowTransitions"][0]["settings"] = {"durationFrames": 200}
+    signed["transitions"] = golden["transitions"]
+    report["diagnostics"] = golden["shortHandleWarnings"]
+    dependencies["occurrenceResolutions"][0]["logicalSourceBounds"]["endFrame"] = 122
+    dependencies["occurrenceResolutions"][1]["occurrenceSourceInFrame"] = 2
+    plan = signed["transitions"][0]
+    assert validate_signed_transitions(doc, dependencies, signed, report) == (plan,)
+
+    for key, invalid in (
+        ("startFrame", 1),
+        ("startFrame", -4),
+        ("endFrame", 195),
+        ("requestedDurationFrames", 196),
+        ("disposition", "apply"),
+    ):
+        mutated = copy.deepcopy(signed)
+        mutated["transitions"][0][key] = invalid
+        with pytest.raises(TransitionRefusal, match="duration or boundary span"):
+            validate_signed_transitions(doc, dependencies, mutated, report)
 
 
 def _issue336_case(

@@ -18,7 +18,8 @@ export const BOARD_STATUSES = Object.freeze([
 ]);
 
 const STATUS_ORDER = new Map(BOARD_STATUSES.map((status, index) => [status, index]));
-const ITEM_READ_LIMIT = 500;
+// The CLI paginates up to this bounded ceiling; retain totalCount validation.
+const ITEM_READ_LIMIT = 2_000;
 const PROJECT_ITEMS_PER_PAGE = 100;
 const GRAPHQL_POINTS_PER_PAGE = 500;
 const RATE_LIMIT_QUERY_POINTS = 1;
@@ -516,10 +517,10 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
   let projectDocument = options.projectData;
   if (!projectDocument) {
     try {
-      const { stdout } = await execFileAsync("gh", [
+      const { stdout } = await (options.execFile ?? execFileAsync)("gh", [
         "project", "item-list", String(projectConfig.projectNumber),
-      "--owner", projectConfig.owner, "--limit", String(ITEM_READ_LIMIT), "--format", "json",
-      ], { cwd: repositoryRoot, maxBuffer: 10 * 1024 * 1024 });
+        "--owner", projectConfig.owner, "--limit", String(ITEM_READ_LIMIT), "--format", "json",
+      ], { cwd: repositoryRoot, maxBuffer: 32 * 1024 * 1024 });
       projectDocument = JSON.parse(stdout);
     } catch (error) {
       throw new Error(

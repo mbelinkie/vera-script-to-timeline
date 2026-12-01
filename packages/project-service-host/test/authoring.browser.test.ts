@@ -15,7 +15,7 @@ import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
 import { boundPrimaryFixture, researchCandidate, researchId, researchNestedNote, researchNote, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
-import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ResearchMusicSelectionV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import {
@@ -616,6 +616,7 @@ describe("browser authoring over the local project service", () => {
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
   let researchClips = [loggedClip];
   let researchMedia: ResearchMediaConfig | undefined;
+  let musicFixture: { selection: ResearchMusicSelectionV2; wav: Buffer<ArrayBuffer>; stale: boolean } | undefined;
   let transcriptWorkspace: unknown;
   let directory: string;
   let databaseDirectory: string;
@@ -643,6 +644,30 @@ describe("browser authoring over the local project service", () => {
             return Promise.reject(new ResearchReadError(403, "The Research clip is no longer accessible."));
           }
           return Promise.resolve(structuredClone(clip));
+        },
+        musicSelections: (projectId, offset) => {
+          const fixture = musicFixture;
+          if (!fixture || projectId !== fixture.selection.researchProjectId) return Promise.resolve({ music: [], nextOffset: null });
+          if (offset === 0) return Promise.resolve({ music: [], nextOffset: 1 });
+          const { researchProjectId, sourceId, itemVersion, startMs, endMs } = fixture.selection;
+          const base = { researchProjectId, sourceId, itemVersion, startMs, endMs };
+          return Promise.resolve({ music: [
+            { status: "candidate" as const, selection: structuredClone(fixture.selection) },
+            { status: "relink_required" as const, selection: { ...base, itemId: researchId(711091), title: "File preview" } },
+          ], nextOffset: null });
+        },
+        musicSelection: (projectId, itemId) => {
+          const fixture = musicFixture;
+          if (!fixture || projectId !== fixture.selection.researchProjectId || itemId !== fixture.selection.itemId) {
+            return Promise.reject(new ResearchReadError(404, "Music unavailable."));
+          }
+          const selection = structuredClone(fixture.selection);
+          if (fixture.stale) selection.itemVersion++;
+          return Promise.resolve({ status: "candidate" as const, selection, mimeType: "audio/wav", playbackHash: selection.playbackHash });
+        },
+        musicPlayback: () => {
+          if (!musicFixture) return Promise.reject(new ResearchReadError(404, "Music unavailable."));
+          return Promise.resolve(musicFixture.wav);
         },
         audioSelections: (projectId, offset) => {
           if (!audioEnabled || projectId !== loggedClip.projectId) return Promise.resolve({ audio: [], nextOffset: null });
@@ -1539,6 +1564,181 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#846 clears only a successfully submitted Stash note across panel dismissal", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Delayed Stash note");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor();
+      const toggle = page.getByRole("button", { name: "Stash", exact: true });
+      const close = page.getByRole("button", { name: "Close Stash", exact: true });
+      const input = page.locator("#stash-note");
+      const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
+      const status = page.locator("[data-stash-status]");
+      const savedNotes = page.locator(".stash-entry-text");
+      const documentPath = `/authoring/projects/${projectId}/document`;
+      async function delayAdd(text: string, beforeRelease: () => Promise<void>): Promise<void> {
+        let release!: () => void;
+        let intercepted = false;
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        await page.route("**/authoring/command", async (route) => {
+          intercepted = true;
+          await hold;
+          await route.continue();
+        }, { times: 1 });
+        let save: ReturnType<Page["waitForResponse"]>;
+        try {
+          await input.fill(text);
+          await add.click();
+          await expect.poll(() => intercepted).toBe(true);
+          await beforeRelease();
+          // Wait for persistence before reading the saved document.
+          save = page.waitForResponse((response) =>
+            response.url() === origin + documentPath && response.request().method() === "PUT", { timeout: 12_000 });
+        } finally { release(); }
+        expect((await save).status()).toBe(200);
+        const response = await appRequest(page, documentPath);
+        expect(response.status).toBe(200);
+        const saved = response.body as SavedDocument;
+        expect((saved.document.stash ?? []).flatMap((bundle) => bundle.rows)
+          .filter((row) => row.type === "narration").map((row) => row.text)).toContain(text);
+      }
+
+      await toggle.click();
+      await delayAdd("Submitted while closing", async () => { await close.click(); });
+      await toggle.click();
+      await expect.poll(() => savedNotes.allTextContents()).toContain("Submitted while closing");
+      await expect.poll(() => input.inputValue()).toBe("");
+      expect(await status.textContent()).toBe("");
+
+      await delayAdd("Submitted before reopening", async () => {
+        await close.click();
+        await toggle.click();
+        await input.fill("New unsent text");
+      });
+      await expect.poll(() => savedNotes.allTextContents()).toContain("Submitted before reopening");
+      expect(await input.inputValue()).toBe("New unsent text");
+      expect(await status.textContent()).toBe("");
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("#846 Stash draft completion respects failure, reset, project ownership and transient UI", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const markup = readFileSync(new URL("../browser/index.html", import.meta.url), "utf8")
+      .match(/<aside id="stash-panel"[\s\S]*?<\/aside>/u)?.[0];
+    if (!markup) throw new Error("Missing Stash panel markup");
+    try {
+      await page.route("**/stash-note-draft-fixture", (route) => route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><button id="open-stash">Stash</button><div id="script"></div>${markup}
+          <script type="module">
+            import { mountStashPanel } from "/stash-panel.js";
+            let model = { projectId: "first-project", id: "first-document", activeDraft: { blocks: [] } };
+            let settle;
+            const panel = mountStashPanel({
+              root: document.getElementById("stash-panel"),
+              script: document.getElementById("script"),
+              getDocument: () => model, onOpen: () => {},
+              actions: {
+                view: () => [{ id: null, title: "Unsectioned", entries: [] }],
+                addNote: () => new Promise(resolve => { settle = resolve; }),
+              },
+            });
+            window.__stashNoteDraftFixture = {
+              async resolve(ok) {
+                if (!settle) throw new Error("No pending add");
+                const resolve = settle;
+                settle = undefined;
+                resolve(ok);
+                await Promise.resolve();
+              },
+              reset(projectId, documentId) {
+                panel.close(false, true);
+                model = { ...model, projectId, id: documentId };
+                panel.open();
+              },
+              changeOwner(projectId, documentId) {
+                model = { ...model, projectId, id: documentId };
+              },
+            };
+            panel.open();
+          </script>`,
+      }));
+      await page.goto(`${origin}/stash-note-draft-fixture`);
+      const input = page.locator("#stash-note");
+      const toggle = page.locator("#open-stash");
+      const close = page.getByRole("button", { name: "Close Stash", exact: true });
+      const add = page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true });
+      const status = page.locator("[data-stash-status]");
+      const submit = async (text: string) => { await input.fill(text); await add.click(); };
+      const resolve = (ok: boolean) => page.evaluate((value) => {
+        const fixture = (window as unknown as { __stashNoteDraftFixture: { resolve(ok: boolean): Promise<void> } }).__stashNoteDraftFixture;
+        return fixture.resolve(value);
+      }, ok);
+      const changeProject = (reset: boolean, projectId: string, documentId: string) =>
+        page.evaluate(({ reset, projectId, documentId }) => {
+          const fixture = (window as unknown as { __stashNoteDraftFixture: {
+            reset(projectId: string, documentId: string): void;
+            changeOwner(projectId: string, documentId: string): void;
+          } }).__stashNoteDraftFixture;
+          if (reset) fixture.reset(projectId, documentId);
+          else fixture.changeOwner(projectId, documentId);
+        }, { reset, projectId, documentId });
+
+      await submit("Same draft");
+      await close.click();
+      await toggle.click();
+      await input.focus();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("");
+      expect(await input.evaluate((element) => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(await status.textContent()).toBe("");
+
+      await submit("Retry me");
+      await close.click();
+      await resolve(false);
+      await toggle.click();
+      expect(await input.inputValue()).toBe("Retry me");
+      expect(await status.textContent()).toBe("");
+      await add.click();
+      await resolve(false);
+      expect(await input.inputValue()).toBe("Retry me");
+      expect(await status.textContent()).toContain("Note was not saved");
+
+      await submit("Identical text");
+      await changeProject(true, "second-project", "second-document");
+      await input.fill("Identical text");
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+      expect(await status.textContent()).toBe("");
+
+      // Even reopening/resetting the very same document invalidates the draft.
+      await add.click();
+      await changeProject(true, "second-project", "second-document");
+      await input.fill("Identical text");
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+
+      // A project identity may change before the panel receives its reset.
+      await add.click();
+      await close.click();
+      await changeProject(false, "third-project", "third-document");
+      await toggle.click();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("Identical text");
+      expect(await status.textContent()).toBe("");
+
+      await add.click();
+      await resolve(true);
+      expect(await input.inputValue()).toBe("");
+      expect(await status.textContent()).toBe("Note added.");
+    } finally { await page.close(); }
+  }, 60_000);
+
   it("#674 opens saved Stash, adds a sectioned note, stashes words, reloads, drops at an interior gap and undoes", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -2372,6 +2572,7 @@ describe("browser authoring over the local project service", () => {
   it("loads a sandboxed public YouTube preview only on Play, honors saved bounds, replays and tears down on switch/close", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
+    await page.clock.install();
     const playable = { ...loggedClip, id: researchId(711001),
       video: { ...loggedClip.video, title: "Public playback test", youtubeVideoId: "p0W_cxbbTQA" } };
     const other = { ...playable, id: researchId(711002),
@@ -2402,7 +2603,8 @@ describe("browser authoring over the local project service", () => {
           if (item.event === 'command' && ready) {
             window.commands.push({ func: item.func, args: item.args });
             if (item.func === 'loadVideoById') {
-              window.emitState(window.holdNextPlay ? 0 : 1);
+              window.emitState(window.bufferNextPlay ? 3 : window.holdNextPlay ? 0 : 1);
+              window.bufferNextPlay = false;
               window.holdNextPlay = false;
             }
           }
@@ -2422,6 +2624,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(() => preview.locator("[data-footage-preview-range]").textContent()).toBe("Saved range: 0.500–4.500 s");
       await preview.getByRole("button", { name: "Play saved range" }).click();
       await expect.poll(() => iframe.count()).toBe(1);
+      // The iframe can exist before Chromium dispatches its navigation request.
+      await expect.poll(() => externalRequests.length).toBe(1);
       const url = new URL(externalRequests[0]!.url);
       expect(url.pathname).toBe("/embed/p0W_cxbbTQA");
       expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -2453,6 +2657,11 @@ describe("browser authoring over the local project service", () => {
       await emitState(1);
       await preview.getByRole("button", { name: "Pause", exact: true }).click();
       await expect.poll(async () => (await commands()).some((entry) => entry.func === "pauseVideo")).toBe(true);
+      await preview.getByRole("button", { name: "Resume", exact: true }).click();
+      await expect.poll(async () => (await commands()).some((entry) => entry.func === "playVideo")).toBe(true);
+      // The resumed range can finish without a new playing notification.
+      await emitState(0);
+      await expect.poll(() => status.textContent()).toBe("Saved range finished.");
       await playerDocument.evaluate(() => {
         (window as unknown as { holdNextPlay: boolean }).holdNextPlay = true;
       });
@@ -2470,8 +2679,28 @@ describe("browser authoring over the local project service", () => {
         (window as unknown as { emitAutoplayBlocked: () => void }).emitAutoplayBlocked());
       await expect.poll(() => status.textContent()).toBe("Press Play inside the YouTube player.");
       await expect.poll(commands).toContainEqual({ ...loadRange, func: "cueVideoById" });
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toBe("Press Play inside the YouTube player.");
       await emitState(1);
       await expect.poll(() => status.textContent()).toBe("Playing saved range…");
+
+      // A ready player that never starts must become retryable, even when
+      // buffering notifications continue. A retry uses a fresh iframe.
+      await playerDocument.evaluate(() => {
+        (window as unknown as { bufferNextPlay: boolean }).bufferNextPlay = true;
+      });
+      await preview.getByRole("button", { name: "Replay from start" }).click();
+      await expect.poll(rangeLoads).toEqual([loadRange, loadRange, loadRange, loadRange]);
+      await emitState(3);
+      await expect.poll(() => status.textContent()).toBe("Starting saved range…");
+      await page.clock.fastForward(15_001);
+      await expect.poll(() => status.textContent()).toContain("YouTube playback did not start");
+      await expect.poll(() => iframe.count()).toBe(0);
+      await preview.getByRole("button", { name: "Try playback again" }).click();
+      await expect.poll(rangeLoads).toEqual([loadRange]);
+      await expect.poll(() => status.textContent()).toBe("Playing saved range…");
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toBe("Playing saved range…");
 
       await page.evaluate(() => {
         (window as unknown as { oldFrame: HTMLIFrameElement | undefined }).oldFrame =
@@ -2487,13 +2716,26 @@ describe("browser authoring over the local project service", () => {
         (window as unknown as { oldFrame?: HTMLIFrameElement }).oldFrame?.dispatchEvent(new Event("error"));
       });
       await expect.poll(() => iframe.count()).toBe(1);
-      expect(new URL(externalRequests[1]!.url).pathname).toBe("/embed/M7lc1UVf-VE");
+      await expect.poll(() => externalRequests.length).toBe(3);
+      expect(new URL(externalRequests[2]!.url).pathname).toBe("/embed/M7lc1UVf-VE");
+      await expect.poll(() => status.textContent()).toBe("Playing saved range…");
+      await playerDocument.evaluate(() => {
+        (window as unknown as { bufferNextPlay: boolean }).bufferNextPlay = true;
+      });
+      await preview.getByRole("button", { name: "Replay from start" }).click();
+      await expect.poll(() => status.textContent()).toBe("Starting saved range…");
+      await preview.getByRole("button", { name: "Pause", exact: true }).click();
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toBe("Paused.");
+      await preview.getByRole("button", { name: "Resume", exact: true }).click();
       await preview.getByRole("button", { name: "Close preview" }).click();
       await expect.poll(() => iframe.count()).toBe(0);
       await page.getByRole("button", { name: "Preview footage: Frozen research source" }).click();
       await expect.poll(() => preview.getByRole("button", { name: "Play saved range" }).isDisabled()).toBe(true);
       await expect.poll(() => preview.locator("[data-footage-player-status]").textContent()).toContain("Playback unavailable");
-      expect(externalRequests).toHaveLength(2);
+      await page.clock.fastForward(15_001);
+      expect(await status.textContent()).toContain("Playback unavailable");
+      expect(externalRequests).toHaveLength(3);
       await page.getByRole("button", { name: "Choose footage: Frozen research source" }).click();
       await expect.poll(() => page.getByRole("button", { name: "Place in script" }).isEnabled()).toBe(true);
       await page.getByRole("button", { name: "Close Library" }).click();
@@ -2754,6 +2996,7 @@ describe("browser authoring over the local project service", () => {
     const placedSlot = placed.primaryVisualSequence.slots.find((slot) => slot.kind === "content" &&
       slot.payload.kind === "visual" && slot.payload.researchStill?.itemId === loggedStill.itemId);
     if (placedSlot?.kind !== "content") throw new Error("missing placed still slot");
+    expect(placedSlot.payload).not.toHaveProperty("displayName");
     expect(placedSlot.boundaryBefore).toEqual({ kind: "row_start" });
     const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const range = projectPrimarySequenceV2((saved.body as SavedDocument).document).rows
@@ -6095,6 +6338,88 @@ describe("browser authoring over the local project service", () => {
   }, 90_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#802 edits and undoes an exact saved Effects occurrence at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Saved effect ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one echo echo four", "five six seven eight"]);
+        const row = seeded.document.activeDraft.blocks.find(item => item.id === seeded.rowIds[0]);
+        if (row?.type !== "narration") throw new Error("missing fixture row");
+        const point = (i: number) => ({ kind: "word" as const, anchor: { blockId: row.id,
+          tokenId: row.tokens[i]!.id, quotedWord: row.tokens[i]!.value, affinity: "before" as const, anchorVersion: row.version } });
+        const cueId = randomUUID();
+        const selection = audioFixtures.find(item => item.status === "candidate" && item.selection.role === "sound_effect")!.selection;
+        const researchSelection = { researchProjectId: selection.researchProjectId, sourceId: selection.sourceId,
+          sourceVersion: 2, itemId: selection.itemId, itemVersion: selection.itemVersion, title: selection.title,
+          startMs: selection.startMs, endMs: selection.endMs, playbackHash: "sha256:" + "1".repeat(64) };
+        const original = { id: cueId, role: "effects" as const, startRowId: row.id, endRowId: row.id,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, researchSelection,
+            contentHash: `sha256:${createHash("sha256").update("generated effect").digest("hex")}` },
+          settings: { gainDb: -12 }, timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(1) } };
+        const neighbour = { ...original, id: randomUUID(), timing: { ...original.timing, timelineIn: point(3) } };
+        seeded.document.rowAudioSpans = [original, neighbour];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        await page.goto(`${origin}/?project=${projectId}`);
+        const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const spans = async () => (await load()).document.rowAudioSpans;
+        const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
+        const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
+        await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[1]!.id);
+        const baseline = await load();
+        const rejectedCommand = { document: baseline.document, expectedRowEditRevision: baseline.document.rowEditRevision ?? 0,
+          command: { kind: "edit_saved_row_audio", cueId, expectedRevision: baseline.document.rowEditRevision ?? 0,
+            edit: { kind: "gain", gainDb: -24 } } };
+        audioStale = true;
+        try {
+          const unavailable = await appRequest(page, "/authoring/command", "POST", rejectedCommand);
+          expect(unavailable.status).toBe(409);
+          expect(unavailable.body).toMatchObject({ error: "research_audio_unavailable" });
+          expect(await load()).toEqual(baseline);
+        } finally { audioStale = false; }
+        researchVisible = false;
+        try {
+          const denied = await appRequest(page, "/authoring/command", "POST", rejectedCommand);
+          expect(denied.status).toBe(403);
+          expect(denied.body).toMatchObject({ error: "research_project_forbidden" });
+          expect(await load()).toEqual(baseline);
+        } finally { researchVisible = true; }
+        expect(await page.locator("#undo").isEnabled()).toBe(false);
+        await marker.focus();
+        await marker.press("ArrowRight");
+        await marker.press("Escape");
+        expect(await load()).toEqual(baseline);
+        await marker.press("ArrowRight");
+        await marker.press("Enter");
+        const moved = { ...original, timing: { ...original.timing, timelineIn: point(2) } };
+        await expect.poll(spans).toEqual([moved, neighbour]);
+        const gain = panel.getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Cancel" }).click();
+        expect(await gain.getByRole("spinbutton").inputValue()).toBe("-12");
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        const gained = { ...moved, settings: { gainDb: -24 } };
+        await expect.poll(spans).toEqual([gained, neighbour]);
+        const trim = panel.getByRole("form", { name: "Sound effect trim" });
+        await trim.getByRole("spinbutton").nth(0).fill("4");
+        await trim.getByRole("spinbutton").nth(1).fill("17");
+        await trim.getByRole("button", { name: "Save Sound effect trim" }).click();
+        const trimmed = { ...gained, timing: { ...gained.timing, sourceInFrame: 4, sourceOutFrame: 17 } };
+        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        expect((await load()).revision).toBe(baseline.revision + 3);
+        await panel.getByRole("button", { name: "Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([neighbour]);
+        await page.getByRole("button", { name: "Undo Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await page.reload();
+        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[2]!.id);
+      } finally { await page.close(); }
+    }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#765 repositions saved music brackets on exact words and row edges at $width × $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();
@@ -6150,7 +6475,13 @@ describe("browser authoring over the local project service", () => {
         expect(await page.locator("#undo").isDisabled()).toBe(true);
 
         // A real pointer move between two identical words chooses the exact token.
-        await start.scrollIntoViewIfNeeded();
+        // At persisted 150% zoom, keyboard focus can leave the bracket behind
+        // the sticky toolbar. Intersection with the viewport alone does not
+        // establish that a real pointer can reach it. Center it in the visible
+        // script and let Playwright verify pointer actionability before taking
+        // both coordinates (scrolling after either would invalidate them).
+        await start.evaluate(node => node.scrollIntoView({ block: "center", inline: "nearest" }));
+        await start.hover();
         const target = await editor.evaluate((node, offset) => {
           const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
           let remaining = offset, text = walker.nextNode();
@@ -6165,9 +6496,14 @@ describe("browser authoring over the local project service", () => {
         }, first.tokens[2]!.startOffset);
         const bounds = await start.boundingBox();
         if (!bounds) throw new Error("missing music bracket");
+        expect(await start.evaluate(node => {
+          const rect = node.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest(".music-bracket") === node;
+        })).toBe(true);
         await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
         await page.mouse.down();
         await page.mouse.move(target.x, target.y, { steps: 10 });
+        expect(await start.getAttribute("data-music-token")).toBe(first.tokens[2]!.id);
         await page.mouse.up();
         await expect.poll(cue).toEqual({ ...original, timing: { ...original.timing, timelineIn: pin(first, 2, "before") } });
         expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Adjust music bracket"]);
@@ -6572,6 +6908,76 @@ describe("browser authoring over the local project service", () => {
     expect(await row.locator(".narration-editor__actions").isVisible()).toBe(false);
     expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
     await editor.press("Escape");
+    await page.close();
+  }, 90_000);
+
+  it("Reselects earlier spoken words by keyboard, reverses across the anchor, and preserves text and Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const projectId = await createProject(page, origin, "Earlier keyboard Reselect");
+    const seeded = foldedLetterRangeFixture(projectId);
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
+    const card = row.locator(`.visual-card[data-slot-id="${seeded.secondSlotId}"]`);
+    const button = card.locator("[data-reselect-open='button']");
+    const editor = row.locator("[data-narration-editor]");
+    const panel = row.locator("[data-reselect-panel]");
+    const set = row.locator("[data-reselect-set]");
+    const handle = (edge: string) =>
+      row.locator(`[data-range-slot="${seeded.secondSlotId}"][data-range-edge="${edge}"]`);
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("18");
+    const original = await narrationRowFromApi(page, projectId, seeded.rowId);
+    if (!original?.primaryVisualSequence) throw new Error("missing original sequence");
+    const originalText = await editor.textContent();
+    const open = async () => {
+      await card.focus();
+      await button.click();
+      await expect.poll(async () => await panel.isVisible()).toBe(true);
+    };
+    const step = async (direction: "Left" | "Right", expected: number[]) => {
+      await editor.press(`Alt+Shift+Arrow${direction}`);
+      await expect.poll(async () => await row.locator("[data-reselect-highlight]").evaluateAll((nodes) =>
+        [...new Set(nodes.map((node) => Number(node.getAttribute("data-reselect-highlight"))))])).toEqual(expected);
+      expect(await editor.textContent()).toBe(originalText);
+      expect(await set.isVisible()).toBe(false);
+    };
+    await open();
+    await step("Left", [17]);
+    await step("Left", [16, 17]);
+    await step("Right", [17]);
+    await step("Right", []);
+    await step("Right", [18]);
+    await step("Left", []);
+    await step("Left", [17]);
+    await step("Left", [16, 17]);
+    await step("Left", [15, 16, 17]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    expect(await narrationRowFromApi(page, projectId, seeded.rowId)).toEqual(original);
+    await editor.press("Enter");
+    await expect.poll(async () => await set.isVisible() && await set.isEnabled()).toBe(true);
+    expect(await panel.textContent()).toContain("3 words selected");
+    expect(await narrationRowFromApi(page, projectId, seeded.rowId)).toEqual(original);
+    await set.press("Enter");
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("15");
+    await expect.poll(async () => await handle("end").getAttribute("data-word-index")).toBe("18");
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))
+      ?.primaryVisualSequence?.version).toBe(original.primaryVisualSequence.version + 1);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(original.text);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set visual range"]);
+    await page.getByRole("button", { name: "Undo Set visual range" }).click();
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))
+      ?.primaryVisualSequence).toEqual(original.primaryVisualSequence);
+    await expect.poll(async () => await handle("start").getAttribute("data-word-index")).toBe("18");
+    await open();
+    await step("Left", [17]);
+    await editor.press("Escape");
+    await expect.poll(async () => await panel.count()).toBe(0);
+    await expect.poll(async () => await button.evaluate((node) => node === node.ownerDocument.activeElement)).toBe(true);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence).toEqual(original.primaryVisualSequence);
+    expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(original.text);
     await page.close();
   }, 90_000);
 
@@ -7260,6 +7666,326 @@ describe("browser authoring over the local project service", () => {
     expect(saved?.tokens.map((token) => token.value)).toEqual(["say", "😃", "now"]);
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#764 creates, cancels, reloads, removes and undoes Research Music at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Saved music cue project");
+        const seeded = multiNarrationDocumentFixture(projectId, ["First music row", "Second music row"]);
+        const visualOnly = seeded.document.activeDraft.blocks.find((block) => block.type === "visual_only")!;
+        const unrelated = { id: randomUUID(), startRowId: seeded.rowIds[0]!, endRowId: seeded.rowIds[0]!,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+            contentHash: `sha256:${"a".repeat(64)}` }, settings: { gainDb: -12 } };
+        seeded.document.rowAudioSpans = [unrelated];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        const selection = { researchProjectId: loggedClip.projectId, sourceId: researchId(711089),
+          itemId: researchId(711090), itemVersion: 3, sourceVersion: 2, title: "Harbor score",
+          startMs: 1000, endMs: 4000, playbackHash: "sha256:" + createHash("sha256").update(wav).digest("hex") };
+        musicFixture = { selection, wav, stale: false };
+        researchMedia = { projectId, mediaRoot: await realpath(directory),
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python"), cwd: REPOSITORY_ROOT };
+        await restartHostAndDatabase();
+        const path = `/authoring/projects/${projectId}/document`;
+        const read = async () => {
+          const response = await appRequest(page, path);
+          expect(response.status).toBe(200);
+          return response.body as SavedDocument;
+        };
+        const before = await read();
+        await page.goto(`${origin}/?project=${projectId}`);
+        let puts = 0;
+        page.on("request", (request) => {
+          if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
+        });
+        const open = async (id: string) => {
+          const row = page.locator(`[data-row-id="${id}"].script-row`);
+          const trigger = row.locator("[data-row-action-trigger]");
+          await trigger.focus();
+          await trigger.press("Enter");
+          await row.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
+          const dialog = page.getByRole("dialog", { name: /Add audio bed at the start of/u });
+          await dialog.waitFor();
+          await dialog.getByRole("button", { name: /Harbor score/u }).waitFor();
+          expect(await dialog.textContent()).toContain("File preview · 1–4 s · Relink original required");
+          return { dialog, trigger };
+        };
+        for (const [id, escape] of [[seeded.rowIds[1]!, false], [visualOnly.id, true]] as const) {
+          const { dialog, trigger } = await open(id);
+          const cancel = dialog.getByRole("button", { name: "Cancel" });
+          expect(await cancel.evaluate((node) => node === document.activeElement)).toBe(true);
+          if (escape) await cancel.press("Escape");
+          else await cancel.click();
+          await dialog.waitFor({ state: "detached" });
+          expect(await trigger.evaluate((node) => node === document.activeElement)).toBe(true);
+        }
+        expect(await read()).toEqual(before);
+        expect(puts).toBe(0);
+        expect(await page.locator("#undo").isDisabled()).toBe(true);
+        const stale = await appRequest(page, "/authoring/command", "POST", {
+          document: before.document, expectedRowEditRevision: before.document.rowEditRevision ?? 0,
+          command: { kind: "create_row_audio_span", cueId: randomUUID(), rowId: visualOnly.id,
+            expectedRowVersion: visualOnly.version + 1, selection },
+        });
+        expect(stale.status).toBe(409);
+        expect(await read()).toEqual(before);
+        const face = (id: string) => page.locator(`[data-music-cue-id="${id}"]`);
+        for (const rowId of [seeded.rowIds[1]!, visualOnly.id]) {
+          const head = await read();
+          const { dialog } = await open(rowId);
+          await dialog.getByRole("button", { name: /Harbor score/u }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
+          const created = await read();
+          const spans = created.document.rowAudioSpans!;
+          expect(spans).toHaveLength(2);
+          expect(spans[0]).toEqual(unrelated);
+          const added = spans[1]!;
+          expect(added).toMatchObject({ startRowId: rowId, endRowId: rowId, settings: { gainDb: -12 },
+            source: { researchSelection: selection } });
+          expect(created.document.activeDraft).toEqual(before.document.activeDraft);
+          await face(added.id).waitFor();
+          expect(await face(added.id).textContent()).toContain("Harbor score");
+          await page.getByRole("button", { name: "Undo Add audio bed", exact: true }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 2);
+          expect((await read()).document.rowAudioSpans).toEqual([unrelated]);
+          const again = await open(rowId);
+          await again.dialog.getByRole("button", { name: /Harbor score/u }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 3);
+          const retained = (await read()).document.rowAudioSpans![1]!;
+          await page.reload();
+          await face(retained.id).waitFor();
+          expect((await read()).document.rowAudioSpans![1]).toEqual(retained);
+          await face(retained.id).getByRole("button", { name: "Remove audio bed" }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 4);
+          expect((await read()).document.rowAudioSpans).toEqual([unrelated]);
+          await page.getByRole("button", { name: "Undo Remove audio bed", exact: true }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 5);
+          expect((await read()).document.rowAudioSpans).toEqual([unrelated, retained]);
+          await face(retained.id).getByRole("button", { name: "Remove audio bed" }).click();
+          await expect.poll(async () => (await read()).revision).toBe(head.revision + 6);
+          await page.reload();
+          await face(unrelated.id).waitFor();
+          expect(await face(retained.id).count()).toBe(0);
+        }
+        expect(puts).toBe(12);
+        const final = await read();
+        expect(final.document.rowAudioSpans).toEqual([unrelated]);
+        expect(final.document.activeDraft).toEqual(before.document.activeDraft);
+        const { dialog } = await open(visualOnly.id);
+        musicFixture.stale = true;
+        await dialog.getByRole("button", { name: /Harbor score/u }).click();
+        await expect.poll(() => page.locator("body").textContent()).toContain("The saved Music selection changed");
+        expect(await read()).toEqual(final);
+        expect(puts).toBe(12);
+      } finally {
+        musicFixture = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 120_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#766 music settings commit once per gesture, refuse invalid edits and survive reload at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Music settings project");
+        const { document, dependencies } = JSON.parse(readFileSync(VISUAL_ONLY_FIXTURE, "utf8")) as {
+          document: ScriptDocumentV2; dependencies: CompilerDependenciesV2;
+        };
+        const row = document.activeDraft.blocks[0];
+        if (row?.type !== "visual_only") throw new Error("Missing visual-only fixture");
+        row.visualOnlyTiming.durationOverrideMs = 4000;
+        await saveDocumentFixture(page, projectId, document);
+        const path = `/authoring/projects/${projectId}/document`;
+        const read = async () => {
+          const response = await appRequest(page, path);
+          expect(response.status).toBe(200);
+          return response.body as SavedDocument;
+        };
+        const before = await read();
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "music-settings-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        dependencies.document = { ...dependencies.document, projectId, documentId: before.document.id };
+        await writeFile(join(preparedInputs, "script.json"), JSON.stringify(before.document));
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify(dependencies));
+        await writeFile(join(preparedInputs, "media-paths.json"), "{}");
+        const wav = Buffer.alloc(44 + 8 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        musicFixture = { selection: { researchProjectId: loggedClip.projectId, sourceId: researchId(711089),
+          itemId: researchId(711090), itemVersion: 3, sourceVersion: 2, title: "Harbor score",
+          startMs: 1000, endMs: 7000, playbackHash: "sha256:" + createHash("sha256").update(wav).digest("hex") },
+          wav, stale: false };
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(`${origin}/?project=${projectId}`);
+        let puts = 0;
+        page.on("request", (request) => {
+          if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
+        });
+        const add = async () => {
+          const head = await read();
+          const scriptRow = page.locator(`[data-row-id="${row.id}"].script-row`);
+          const trigger = scriptRow.locator("[data-row-action-trigger]");
+          // The row trigger only accepts pointer events while its row is hovered
+          // or focused. Use the same accessible keyboard path as #764.
+          await trigger.focus();
+          await trigger.press("Enter");
+          await scriptRow.getByRole("menuitem", { name: "Add audio bed starting in this row" }).click();
+          await page.getByRole("dialog", { name: /Add audio bed at the start of/u })
+            .getByRole("button", { name: /Harbor score/u }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
+          const cue = (await read()).document.rowAudioSpans?.[0];
+          if (!cue) throw new Error("Missing created cue");
+          await page.locator(`[data-music-cue-id="${cue.id}"]`).getByRole("button", { name: "Edit music cue" }).click();
+          return cue;
+        };
+        const panel = page.getByRole("group", { name: "Music cue M1 settings" });
+        const trim = panel.getByRole("spinbutton", { name: "Source trim (frames)" });
+        const fade = panel.getByRole("spinbutton", { name: "Fade out (ms)" });
+        const trimSlider = panel.getByRole("slider", { name: "Source trim slider (frames)" });
+        const fadeSlider = panel.getByRole("slider", { name: "Fade out slider (ms)" });
+        const waitValue = async (control: Locator, expected: number) => {
+          await expect.poll(() => control.inputValue(), { timeout: 20_000 }).toBe(String(expected));
+          await expect.poll(() => control.isEnabled()).toBe(true);
+        };
+        const waitSave = async (revision: number) => {
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(revision);
+          await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+          return read();
+        };
+        const set = async (control: Locator, value: number) => {
+          await control.fill(String(value));
+          await control.press("Enter");
+        };
+        const undo = async (label: string) => {
+          const head = await read();
+          await page.getByRole("button", { name: `Undo ${label}`, exact: true }).click();
+          return waitSave(head.revision + 1);
+        };
+        const cue = await add();
+        await waitValue(trim, 0);
+        await waitValue(fade, 240); // six default frames at the fixture's exact 25 fps
+        expect(await panel.textContent()).toContain("Default fade (6 frames)");
+        await trimSlider.scrollIntoViewIfNeeded();
+        const box = await trimSlider.boundingBox();
+        if (!box) throw new Error("Trim slider is not visible");
+        const middle = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width * 0.08, middle);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width * 0.15, middle, { steps: 5 });
+        await page.mouse.move(box.x + box.width * 0.24, middle, { steps: 5 });
+        const selectedTrim = Number(await trim.inputValue());
+        expect(selectedTrim).toBeGreaterThan(0);
+        expect(selectedTrim).toBeLessThanOrEqual(50);
+        expect(puts).toBe(1);
+        await page.mouse.up();
+        const trimmed = await waitSave(before.revision + 2);
+        expect(puts).toBe(2);
+        expect(trimmed.document.rowAudioSpans?.[0]?.timing).toEqual({
+          sourceInFrame: selectedTrim, timelineIn: { kind: "row_edge", blockId: row.id, edge: "start" },
+          timelineOut: { kind: "row_edge", blockId: row.id, edge: "end" },
+        });
+        await waitValue(trim, selectedTrim);
+        await fadeSlider.focus();
+        await page.keyboard.down("ArrowRight");
+        await page.keyboard.down("ArrowRight");
+        await page.keyboard.down("ArrowRight");
+        expect(puts).toBe(2);
+        const selectedFade = Number(await fade.inputValue());
+        expect(selectedFade).toBeGreaterThan(240);
+        await page.keyboard.up("ArrowRight");
+        const keyboardFade = await waitSave(before.revision + 3);
+        expect(keyboardFade.document.rowAudioSpans?.[0]?.settings.fadeOutMs).toBe(selectedFade);
+        expect(puts).toBe(3);
+        expect((await undo("Change fade of M1")).document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+        await waitValue(fade, 240);
+        await fadeSlider.focus();
+        await page.keyboard.down("ArrowRight");
+        await page.keyboard.press("Escape");
+        await page.keyboard.up("ArrowRight");
+        expect(await fade.inputValue()).toBe("240");
+        expect((await read()).revision).toBe(before.revision + 4);
+        await set(fade, 500);
+        const half = await waitSave(before.revision + 5);
+        expect(half.document.rowAudioSpans?.[0]?.settings.fadeOutMs).toBe(500);
+        expect((await undo("Change fade of M1")).document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+        await waitValue(fade, 240);
+        await set(fade, 3000);
+        const accepted = await waitSave(before.revision + 7);
+        expect(accepted.document.rowAudioSpans?.[0]?.settings.fadeOutMs).toBe(3000);
+        expect(accepted.document.rowAudioSpans?.[0]?.timing).toEqual(trimmed.document.rowAudioSpans?.[0]?.timing);
+        expect(accepted.document.activeDraft).toEqual(before.document.activeDraft);
+        await waitValue(fade, 3000);
+        await set(fade, 4001);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("longer than the cue");
+        await waitValue(fade, 3000);
+        await set(trim, 150);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("outside the source");
+        await waitValue(trim, selectedTrim);
+        expect(await read()).toEqual(accepted);
+        expect(puts).toBe(7);
+        expect((await undo("Change fade of M1")).document.rowAudioSpans).toEqual(trimmed.document.rowAudioSpans);
+        await waitValue(fade, 240);
+        expect((await undo("Change source trim of M1")).document.rowAudioSpans).toEqual([cue]);
+        await waitValue(trim, 0);
+        expect((await undo("Add audio bed")).document.rowAudioSpans ?? []).toEqual([]);
+        expect(await page.locator("#undo").isDisabled()).toBe(true);
+        const recreated = await add();
+        await waitValue(trim, 0);
+        await set(trim, 25);
+        await waitSave(before.revision + 12);
+        await waitValue(trim, 25);
+        await set(fade, 3000);
+        const retained = await waitSave(before.revision + 13);
+        await page.reload();
+        await page.locator(`[data-music-cue-id="${recreated.id}"]`).getByRole("button", { name: "Edit music cue" }).click();
+        await waitValue(trim, 25);
+        await waitValue(fade, 3000);
+        expect(await read()).toEqual(retained);
+        expect(puts).toBe(13);
+        const revision = retained.document.rowEditRevision ?? 0;
+        const command = { kind: "set_music_cue_fade_out", cueId: recreated.id, expectedRevision: revision, fadeOutMs: 500 };
+        const injected = await appRequest(page, "/authoring/command", "POST", {
+          document: retained.document, expectedRowEditRevision: revision,
+          command: { ...command, sourceFrames: 999999 },
+        });
+        expect(injected.status).toBe(400);
+        const stale = await appRequest(page, "/authoring/command", "POST", {
+          document: retained.document, expectedRowEditRevision: revision, command: { ...command, expectedRevision: revision + 1 },
+        });
+        expect(stale.status).toBe(409);
+        // Corrupt only the generated test artifact. A cached panel projection must
+        // never authorize a later edit when the exact pinned WAV has changed.
+        await writeFile(join(mediaRoot, "Research Music", projectId, `${recreated.source.artifactId}.wav`), "changed");
+        await set(fade, 500);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("Current verified source and timeline timing are required");
+        await waitValue(fade, 3000);
+        expect(await read()).toEqual(retained);
+        expect(puts).toBe(13);
+      } finally {
+        musicFixture = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 180_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

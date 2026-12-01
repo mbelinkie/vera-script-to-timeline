@@ -15,6 +15,7 @@ from typing import Any
 from .build_jobs import BuildJobError
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaPreparationError, MediaTools
+from .music_input import resolve_music_bindings
 from .prep_media_research import ResearchCutAuthorizationError
 from .research_cut_binding import (
     bind_research_cut,
@@ -23,7 +24,7 @@ from .research_cut_binding import (
     research_clip_folder,
     verified_transcript_clock,
 )
-from .research_music import prepare_clip_audio, prepare_selection
+from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
 
 def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> None:
@@ -155,6 +156,48 @@ def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> No
             shutil.copyfileobj(stream, sys.stdout.buffer)
 
 
+def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]:
+    """Reconcile only current saved cues against verified prepared timing and WAVs."""
+    directory = Path(request["preparedInputs"])
+    document = request["document"]
+    basis = json.loads((directory / "script.json").read_text())
+    deps = json.loads((directory / "compiler-dependencies.json").read_text())
+    paths = json.loads((directory / "media-paths.json").read_text())
+    if (
+        basis["id"] != document["id"]
+        or basis["projectId"] != document["projectId"]
+        or basis["activeDraft"]["blocks"] != document["activeDraft"]["blocks"]
+        or deps["document"]["documentId"] != document["id"]
+        or deps["document"]["projectId"] != document["projectId"]
+        or deps["authoringDefaults"]["visualOnlyStillDurationMs"] != request["holdMs"]
+    ):
+        raise BuildJobError("Prepared timing no longer matches the saved script")
+    active = {
+        row["id"]
+        for row in document["activeDraft"]["blocks"]
+        if row["type"] == "narration" and row["state"] == "active"
+    }
+    for timing in deps["narrationTimingMaps"] + deps.get(
+        "narrationBoundaryEvidence", []
+    ):
+        if timing["blockId"] not in active:
+            continue
+        audio = Path(paths[f"source:{timing['narrationAssetId']}"])
+        if (
+            not audio.is_absolute()
+            or "sha256:" + hash_file(audio) != timing["audioHash"]
+        ):
+            raise BuildJobError("Prepared narration audio changed")
+    current_ids = {span["id"] for span in document.get("rowAudioSpans", [])}
+    deps["musicBindings"] = [
+        binding
+        for binding in deps.get("musicBindings", [])
+        if binding["spanId"] in current_ids
+    ]
+    locate_research_music(document, root, paths)
+    return resolve_music_bindings(document, deps, paths).dependencies
+
+
 def main() -> int:
     try:
         stream = sys.stdin.buffer
@@ -177,6 +220,8 @@ def main() -> int:
                     )
                 )
             )
+        elif request["action"] == "music_settings_inputs":
+            print(json.dumps(music_settings_inputs(root, request)))
         else:
             resolve(root, Path(sys.argv[2]) if len(sys.argv) == 3 else None, request)
     except ResearchCutAuthorizationError:

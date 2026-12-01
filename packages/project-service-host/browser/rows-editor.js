@@ -364,6 +364,13 @@ function makeRowActions(state, rowElement) {
     stash.setAttribute("role", "menuitem");
     menu.append(stash);
   }
+  if (state.allowMusic && (row?.type === "narration" || row?.type === "visual_only")) {
+    const addMusic = button(state.root.ownerDocument, "", "Add audio bed starting in this row");
+    addMusic.dataset.rowMusicPicker = rowId;
+    addMusic.setAttribute("role", "menuitem");
+    addMusic.setAttribute("aria-haspopup", "dialog");
+    menu.append(addMusic);
+  }
   const deleteButton = button(state.root.ownerDocument, "", "Delete row");
   deleteButton.dataset.rowDelete = rowId;
   deleteButton.dataset.rowAction = "delete";
@@ -413,6 +420,291 @@ function makeRowActions(state, rowElement) {
 
   actions.append(menu);
   rowElement.append(actions);
+  for (const cue of state.allowMusic ? state.scriptDocument.rowAudioSpans ?? [] : []) {
+    if (cue.startRowId !== rowId || (cue.role ?? "music") !== "music") continue;
+    const face = state.root.ownerDocument.createElement("div");
+    face.className = "row-music-cue";
+    face.dataset.rowsEditorGenerated = "true";
+    face.dataset.musicCueId = cue.id;
+    const label = state.root.ownerDocument.createElement("span");
+    const name = cue.source.researchSelection?.title ?? "Saved music cue";
+    label.textContent = cue.review?.alert ? `${name} · ${cue.review.alert}` : name;
+    const edit = button(state.root.ownerDocument, "", "Edit music cue");
+    edit.setAttribute("aria-expanded", String(state.musicCueId === cue.id));
+    edit.addEventListener("click", () => {
+      state.musicCueId = state.musicCueId === cue.id ? null : cue.id;
+      for (const other of state.root.querySelectorAll("[data-music-settings-panel]")) other.remove();
+      for (const other of state.root.querySelectorAll("[data-edit-music-cue]")) {
+        other.setAttribute("aria-expanded", String(other === edit && state.musicCueId === cue.id));
+      }
+      if (state.musicCueId === cue.id) {
+        state.musicSettingsCache = null;
+        renderMusicSettings(state, face, cue);
+      }
+    });
+    edit.dataset.editMusicCue = cue.id;
+    const remove = button(state.root.ownerDocument, "", "Remove audio bed");
+    remove.dataset.removeMusicCue = cue.id;
+    face.append(label, edit, remove);
+    if (state.musicCueId === cue.id) renderMusicSettings(state, face, cue);
+    rowElement.append(face);
+  }
+}
+
+function renderMusicSettings(state, face, cue) {
+  const doc = face.ownerDocument;
+  const panel = doc.createElement("div");
+  panel.className = "row-music-settings";
+  panel.dataset.musicSettingsPanel = cue.id;
+  panel.setAttribute("role", "group");
+  const ordinal = (state.scriptDocument.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music")
+    .findIndex((span) => span.id === cue.id) + 1;
+  panel.setAttribute("aria-label", `Music cue M${ordinal} settings`);
+  const savedValues = doc.createElement("p");
+  const trim = cue.timing ? cue.timing.sourceInFrame : 0;
+  savedValues.textContent = `Saved source trim: ${trim === undefined ? "derived from pins" : `${trim} frames`}; fade out: ${cue.settings.fadeOutMs === undefined ? "default" : `${cue.settings.fadeOutMs} ms`}.`;
+  const status = doc.createElement("p");
+  status.setAttribute("role", "status");
+  status.textContent = "Checking verified music timing…";
+  panel.append(savedValues, status);
+  face.append(panel);
+  const basis = state.scriptDocument;
+  if (state.musicSettingsCache?.basis !== basis || state.musicSettingsCache?.cueId !== cue.id) {
+    state.musicSettingsCache = { basis, cueId: cue.id, promise: Promise.resolve().then(() => {
+      if (typeof state.musicSettings !== "function") throw new Error("Current verified music timing is unavailable.");
+      return state.musicSettings(basis, cue.id);
+    }) };
+  }
+  void state.musicSettingsCache.promise.then((settings) => {
+    if (!panel.isConnected || state.musicCueId !== cue.id || state.scriptDocument !== basis) return;
+    status.textContent = "";
+    savedValues.remove();
+    const controls = [];
+    const setBusy = (busy) => {
+      for (const { input, slider, disabled } of controls) input.disabled = slider.disabled = busy || disabled;
+    };
+    function field(name, unit, initial, max, kind, property, disabled = false, defaultText = "") {
+      const wrapper = doc.createElement("div");
+      wrapper.className = "row-music-setting";
+      const label = doc.createElement("span");
+      label.textContent = name;
+      const slider = doc.createElement("input");
+      slider.type = "range";
+      slider.min = "0";
+      slider.max = String(Math.max(initial, max, 0));
+      slider.step = "1";
+      slider.value = String(initial);
+      slider.setAttribute("aria-label", `${name} slider (${unit})`);
+      const input = doc.createElement("input");
+      input.type = "number";
+      input.step = "1";
+      input.value = String(initial);
+      input.setAttribute("aria-label", `${name} (${unit})`);
+      const units = doc.createElement("span");
+      units.textContent = unit;
+      const detail = doc.createElement("small");
+      detail.textContent = disabled ? "Derived from the other three pins; change the pin selection first." : defaultText;
+      wrapper.append(label, slider, input, units, detail);
+      panel.insertBefore(wrapper, status);
+      controls.push({ input, slider, disabled });
+      input.disabled = slider.disabled = disabled;
+      let keyboard = false;
+      let cancelled = false;
+      let submitting = false;
+      const reset = () => {
+        slider.value = input.value = String(initial);
+        detail.textContent = disabled ? "Derived from the other three pins; change the pin selection first." : defaultText;
+      };
+      const commit = async (value, origin) => {
+        if (cancelled || submitting || disabled || state.busy || !panel.isConnected) return;
+        if (value === initial) { reset(); return; }
+        if (!Number.isSafeInteger(value)) {
+          status.textContent = `Enter a whole number of ${unit}.`;
+          reset();
+          return;
+        }
+        submitting = true;
+        setBusy(true);
+        const accepted = await emit(state, { kind, cueId: cue.id, expectedRevision: basis.rowEditRevision ?? 0,
+          [property]: value }, `Change ${name === "Source trim" ? "source trim" : "fade"} of M${ordinal}`);
+        submitting = false;
+        if (panel.isConnected && !accepted) {
+          setBusy(false);
+          reset();
+          status.textContent = "Adjustment not saved. See the save status for how to correct it.";
+        }
+        if (accepted && state.musicCueId === cue.id) {
+          state.musicFocus = { cueId: cue.id, label: origin.getAttribute("aria-label") };
+        }
+      };
+      const adjustmentKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+      slider.addEventListener("pointerdown", () => { cancelled = false; });
+      slider.addEventListener("pointercancel", () => { cancelled = true; reset(); });
+      slider.addEventListener("input", () => {
+        if (!cancelled) { input.value = slider.value; detail.textContent = ""; }
+      });
+      slider.addEventListener("change", () => {
+        if (cancelled) reset();
+        else if (!keyboard) void commit(slider.valueAsNumber, slider);
+      });
+      slider.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") { event.stopPropagation(); cancelled = true; reset(); }
+        else if (adjustmentKeys.has(event.key)) {
+          if (!keyboard) cancelled = false;
+          keyboard = true;
+          if (cancelled) event.preventDefault();
+        }
+      });
+      slider.addEventListener("keyup", (event) => {
+        if (adjustmentKeys.has(event.key)) {
+          keyboard = false;
+          void commit(slider.valueAsNumber, slider);
+        }
+      });
+      slider.addEventListener("blur", () => {
+        if (keyboard) { keyboard = false; void commit(slider.valueAsNumber, slider); }
+      });
+      input.addEventListener("input", () => {
+        if (!keyboard) cancelled = false;
+        if (!cancelled) detail.textContent = "";
+      });
+      input.addEventListener("change", () => {
+        if (cancelled) reset();
+        else if (!keyboard) void commit(input.valueAsNumber, input);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") { event.stopPropagation(); cancelled = true; reset(); }
+        else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          if (!keyboard) cancelled = false;
+          keyboard = true;
+          if (cancelled) event.preventDefault();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          void commit(input.valueAsNumber, input);
+        }
+      });
+      input.addEventListener("keyup", (event) => {
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          keyboard = false;
+          void commit(input.valueAsNumber, input);
+        }
+      });
+      input.addEventListener("blur", () => {
+        if (keyboard) { keyboard = false; void commit(input.valueAsNumber, input); }
+      });
+    }
+    field("Source trim", "frames", settings.sourceInFrame, settings.sourceFrames - 1,
+      "set_music_cue_source_trim", "sourceInFrame", settings.trimDerived);
+    field("Fade out", "ms", settings.fadeOutMs ?? settings.defaultFadeMs, settings.sourceDurationMs,
+      "set_music_cue_fade_out", "fadeOutMs", false,
+      settings.fadeOutMs === null ? `Default fade (${settings.defaultFadeFrames} frames)` : "");
+    if (state.musicFocus?.cueId === cue.id) {
+      const focus = [...panel.querySelectorAll("input")].find((node) => node.getAttribute("aria-label") === state.musicFocus.label);
+      state.musicFocus = null;
+      focus?.focus();
+    }
+  }).catch((error) => {
+    if (panel.isConnected) status.textContent = error.message || "Current verified music timing is unavailable.";
+  });
+}
+
+function openMusicPicker(state, rowId) {
+  const row = rowIndex(blocksOf(state.scriptDocument)).get(rowId)?.row;
+  if (!row || !["narration", "visual_only"].includes(row.type) || state.busy) return;
+  closeMenus(state.root);
+  // Restore the actual opener rather than the now-hidden menu item when
+  // the native modal closes.
+  focusRowMenu(state.root, rowId);
+  const doc = state.root.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "row-music-picker";
+  dialog.dataset.rowsEditorGenerated = "true";
+  dialog.setAttribute("aria-label", `Add audio bed at the start of “${rowLabel(row)}”`);
+  const heading = doc.createElement("h2");
+  heading.textContent = "Add audio bed";
+  const location = doc.createElement("p");
+  location.textContent = `Starting at the beginning of “${rowLabel(row)}”`;
+  const choices = doc.createElement("div");
+  const status = doc.createElement("p");
+  status.setAttribute("role", "status");
+  status.textContent = "Loading Research Music…";
+  const projectSelect = doc.createElement("select");
+  projectSelect.setAttribute("aria-label", "Research project");
+  projectSelect.hidden = true;
+  let loadGeneration = 0;
+  const current = () => dialog.isConnected && dialog.open;
+  const closePicker = () => {
+    dialog.close();
+    dialog.remove();
+    focusRowMenu(state.root, rowId);
+  };
+  const load = async (projectId) => {
+    const generation = ++loadGeneration;
+    choices.replaceChildren();
+    status.textContent = "Loading Research Music…";
+    try {
+      let offset = 0;
+      do {
+        const result = await state.musicChoices(projectId, offset);
+        if (!current() || generation !== loadGeneration) return;
+        for (const entry of result.music) {
+          const selection = entry.selection;
+          const item = doc.createElement("div");
+          const caption = `${selection.title} · ${selection.startMs / 1000}–${selection.endMs / 1000} s`;
+          if (entry.status === "candidate") {
+            const choose = button(doc, "", caption);
+            choose.addEventListener("click", async () => {
+              if (!current() || state.busy) return;
+              const intent = { kind: "create_row_audio_span", cueId: randomId(state),
+                rowId, expectedRowVersion: row.version, selection };
+              closePicker();
+              await emit(state, intent, "Add audio bed");
+              focusRowMenu(state.root, rowId);
+            });
+            item.append(choose);
+          } else {
+            item.textContent = `${caption} · ${entry.status === "relink_required" ? "Relink original required" : "Unavailable"}`;
+          }
+          choices.append(item);
+        }
+        offset = result.nextOffset;
+      } while (offset !== null);
+      status.textContent = choices.childElementCount ? "Choose an existing Music selection." : "No Music sources in this Research project.";
+    } catch {
+      if (!current() || generation !== loadGeneration) return;
+      choices.replaceChildren();
+      status.textContent = "Music sources are unavailable in this project editor.";
+    }
+  };
+  projectSelect.addEventListener("change", () => void load(projectSelect.value));
+  const cancel = button(doc, "", "Cancel");
+  cancel.addEventListener("click", closePicker);
+  dialog.addEventListener("keydown", (event) => event.stopPropagation());
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closePicker();
+  });
+  dialog.append(heading, location, projectSelect, status, choices, cancel);
+  state.root.append(dialog);
+  dialog.showModal();
+  cancel.focus();
+  void (async () => {
+    try {
+      const result = await state.musicProjects();
+      if (!current()) return;
+      for (const project of result.projects) {
+        const option = doc.createElement("option");
+        option.value = project.id;
+        option.textContent = project.name;
+        projectSelect.append(option);
+      }
+      projectSelect.hidden = !result.projects.length;
+      if (result.projects.length) await load(projectSelect.value);
+      else status.textContent = "Music sources are unavailable in this project editor.";
+    } catch {
+      if (current()) status.textContent = "Music sources are unavailable in this project editor.";
+    }
+  })();
 }
 
 function updateRowActions(state, selected) {
@@ -534,6 +826,11 @@ function decorateGaps(state) {
 }
 
 function decorate(state) {
+  if (state.musicCueId && !(state.scriptDocument.rowAudioSpans ?? []).some((cue) => cue.id === state.musicCueId)) {
+    state.musicCueId = null;
+    state.musicSettingsCache = null;
+    state.musicFocus = null;
+  }
   removeGenerated(state.root);
   for (const row of rowsInRoot(state.root)) makeRowActions(state, row);
   decorateGaps(state);
@@ -662,6 +959,22 @@ function moveRangeFocus(state, direction) {
 function handleClick(state, event) {
   const target = eventElement(event);
   if (!target) return;
+
+  const musicPicker = target.closest("[data-row-music-picker]");
+  if (musicPicker) {
+    openMusicPicker(state, musicPicker.dataset.rowMusicPicker);
+    return;
+  }
+  const removeMusic = target.closest("[data-remove-music-cue]");
+  if (removeMusic) {
+    const cueId = removeMusic.dataset.removeMusicCue;
+    const rowId = rowIdFromEvent(event);
+    if (!state.busy && cueId && rowId) {
+      void emit(state, { kind: "delete_row_audio_span", cueId }, "Remove audio bed")
+        .then(() => focusRowMenu(state.root, rowId));
+    }
+    return;
+  }
 
   const transition = target.closest("[data-row-transition]");
   if (transition) {
@@ -949,6 +1262,10 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
       scriptDocument,
       command: options.command,
       stashRow: options.stashRow,
+      allowMusic: options.allowMusic,
+      musicProjects: options.musicProjects,
+      musicChoices: options.musicChoices,
+      musicSettings: options.musicSettings,
       stashGroup: options.stashGroup,
       onRowDrag: options.onRowDrag,
       createBlankRow: options.createBlankRow,
