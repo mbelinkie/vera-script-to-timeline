@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import io
 import json
 import wave
 from pathlib import Path
@@ -31,13 +33,17 @@ from vera_timeline_agent.music_input import resolve_music_bindings
 from vera_timeline_agent.research_music import (
     locate_research_music,
     prepare_clip_audio,
+    prepare_selection,
 )
 from vera_timeline_agent.v2_package import _compiler_hash
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    "mixed", [False, True], ids=["logged-dialogue", "mixed-five-uses"]
+)
 def test_logged_clip_audio_preparation_and_signed_dialogue_package(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mixed: bool
 ) -> None:
     case = make_package_case(
         tmp_path, scenario="root-child-overlay-return", recompile_ready=True
@@ -134,6 +140,74 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     ] += 1
     with pytest.raises(BuildJobError, match="provenance"):
         locate_research_music(altered, media, {})
+    expected = {cue_id: ("dialogue-a8", 0, 48, 0, 48, source)}
+    if mixed:
+        # Two adjacent Dialogue uses on A8, with independent Music, Effects and
+        # Ambience on their own lanes. Reuse the exact kept WAV preparation
+        # and locator; the role belongs to the occurrence, not the artifact.
+        document["rowAudioSpans"][0]["timing"].update(
+            sourceOutFrame=24, timelineOut=anchor(0, "after")
+        )
+        expected[cue_id] = ("dialogue-a8", 0, 24, 0, 24, source)
+        raw = Path(paths[locator]).read_bytes()
+        for index, (role, start, end, duration, gain) in enumerate(
+            [
+                ("music", 0, 48, 2000, -12),
+                ("ambience", 0, 48, 2000, -18),
+                ("effects", 24, 48, 1000, -12),
+                ("dialogue", 24, 48, 1000, -6),
+            ],
+            start=1,
+        ):
+            occurrence_id = f"20000000-0000-4000-8000-{30 + index:012d}"
+            pin = {
+                "researchProjectId": snapshot["researchProjectId"],
+                "sourceId": f"20000000-0000-4000-8000-{40 + index:012d}",
+                "itemId": f"20000000-0000-4000-8000-{50 + index:012d}",
+                "itemVersion": 1,
+                "sourceVersion": 1,
+                "title": f"Generated {role}",
+                "startMs": 0,
+                "endMs": duration,
+                "playbackHash": "sha256:" + hashlib.sha256(raw).hexdigest(),
+            }
+            kept = prepare_selection(
+                media,
+                {
+                    "projectId": document["projectId"],
+                    "selection": pin,
+                    "mimeType": "audio/wav",
+                },
+                io.BytesIO(raw),
+            )
+            assert kept["durationSamples"] == duration * 48
+            timing = {
+                "sourceInFrame": 0,
+                "timelineIn": anchor(start // 24, "before"),
+            }
+            if role != "effects":
+                timing["timelineOut"] = anchor(end // 24 - 1, "after")
+            if role != "ambience":
+                timing["sourceOutFrame"] = end - start
+            settings = {"gainDb": gain}
+            if role == "dialogue":
+                settings["narrationOverlapAcknowledged"] = True
+            span = {
+                "id": occurrence_id,
+                "startRowId": row["id"],
+                "endRowId": row["id"],
+                "source": kept["source"],
+                "timing": timing,
+                "settings": settings,
+            }
+            if role != "music":
+                span["role"] = role
+            document["rowAudioSpans"].append(span)
+            lane = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}[role]
+            expected[occurrence_id] = (
+                f"{role}-a{lane}", start, end, 0, end - start, kept["source"]
+            )
+        assert locate_research_music(document, media, paths)
     document.pop("liveContentHash")
     document["liveContentHash"] = _compiler_hash(document)
     dependencies["document"]["contentHash"] = document["liveContentHash"]
@@ -151,26 +225,37 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     )
     package, _, _ = package_compiled(compiled, timings=StageTimings())
     audio = [
-        event for event in package.manifest["events"] if event["kind"] == "row_audio"
+        event for event in package.manifest["events"]
+        if event["kind"] in {"row_audio", "music"}
     ]
-    assert len(audio) == 1
-    assert audio[0]["trackId"] == "dialogue-a8"
-    assert (
-        audio[0]["sourceRange"]
-        == audio[0]["recordRange"]
-        == {
-            "startFrame": 0,
-            "endFrame": 48,
+    assert len(audio) == len(expected)
+    for occurrence_id, geometry in expected.items():
+        lane, start, end, source_start, source_end, pin = geometry
+        binding = next(
+            binding for binding in frozen.dependencies["musicBindings"]
+            if binding["spanId"] == occurrence_id
+        )
+        manifest_source = next(
+            item for item in package.manifest["sources"]
+            if (item.get("musicAudio") or {}).get("spanId") == occurrence_id
+        )
+        assert manifest_source["musicAudio"] == binding
+        event = next(
+            event for event in audio
+            if event["provenance"]["sourceId"] == manifest_source["id"]
+        )
+        assert event["trackId"] == lane
+        assert event["recordRange"] == {"startFrame": start, "endFrame": end}
+        assert event["sourceRange"] == {
+            "startFrame": source_start,
+            "endFrame": source_end,
         }
-    )
+        assert manifest_source["musicAudio"]["source"] == pin
+    unchanged_fields = ("eventId", "kind", "trackId", "recordRange", "sourceRange")
     assert [
-        event["eventId"]
+        {key: event[key] for key in unchanged_fields}
         for event in package.manifest["events"]
-        if event["kind"] != "row_audio"
-    ] == [event["eventId"] for event in baseline["events"]]
-    manifest_source = next(
-        item
-        for item in package.manifest["sources"]
-        if item["id"] == audio[0]["provenance"]["sourceId"]
-    )
-    assert manifest_source["musicAudio"]["source"] == source
+        if event["kind"] not in {"row_audio", "music"}
+    ] == [
+        {key: event[key] for key in unchanged_fields} for event in baseline["events"]
+    ]

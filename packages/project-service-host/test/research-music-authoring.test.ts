@@ -9,7 +9,7 @@ import type { PlaceRowAudioV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { createAuthoringHandler, placePreparedRowAudioV2 } from "../src/authoring.js";
-import { resolveResearchMusicSource } from "../src/research-music-authoring.js";
+import { resolveResearchAudioSource, resolveResearchMusicSource } from "../src/research-music-authoring.js";
 
 const timelineId = "10000000-0000-4000-8000-000000000001";
 const researchId = "20000000-0000-4000-8000-000000000001";
@@ -46,11 +46,11 @@ function setup() {
   const playbackHash = "sha256:" + createHash("sha256").update(wav).digest("hex");
   const item = {
     id: itemId, projectId: researchId, sourceId, version: 3, kind: "audio",
-    content: { title: "Harbor score", role: "music", startMs: 1000, endMs: 4000 },
+    content: { title: "Harbor score", role: "music" as string | undefined, startMs: 1000, endMs: 4000 },
   };
   const source = { id: sourceId, projectId: researchId, kind: "audio", version: 2, bibliography: {}, details: {} };
   const manifest = { durationMs: 5000, playbackDurationMs: 5000,
-    mimeType: "audio/wav", playbackSha256: playbackHash.slice(7), origin: { kind: "url" } };
+    mimeType: "audio/wav", peaks: Array<number>(256).fill(0), playbackSha256: playbackHash.slice(7), origin: { kind: "url" } };
   const state = { visible: true, corrupt: false, denyEdit: false, denyView: false,
     changeDuringPlayback: false, absent: false, manifestDown: false };
   function respond(url: URL): Response {
@@ -193,4 +193,32 @@ describe("prepared Speech command", () => {
     expect(placePreparedRowAudioV2(accepted.document, revision + 1, { ...command, acknowledgeNarrationOverlap: true }, source).ok).toBe(false);
     expect(placePreparedRowAudioV2(document, revision, { ...command, acknowledgeNarrationOverlap: true, source } as PlaceRowAudioV2, source).ok).toBe(false);
   });
+});
+
+describe("#804 authorized kept Audio", () => {
+  it("pins named and per-use roles, refuses stale source/role and verifies exact bytes", async () => {
+    const { config, item, research, selection, source, state } = setup();
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "vera-audio-")));
+    config.mediaRoot = scratch;
+    try {
+      item.content.role = "speech";
+      const resolve = () => resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "dialogue", 2);
+      await expect(resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "effects", 2)).rejects.toMatchObject({ status: 409 });
+      source.version++;
+      await expect(resolve()).rejects.toMatchObject({ status: 409 });
+      source.version--;
+      const prepared = await resolve();
+      expect(prepared.durationSamples).toBe(144000);
+      expect(prepared.source.researchSelection).toEqual(selection);
+      item.content.role = undefined;
+      await expect(resolve()).rejects.toMatchObject({ status: 409 });
+      const unassigned = await resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "effects", null);
+      expect(unassigned.source).toEqual(prepared.source);
+      expect(item.content.role).toBeUndefined();
+      state.changeDuringPlayback = true;
+      await expect(resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "ambience", null)).rejects.toMatchObject({ status: 409 });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

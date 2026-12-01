@@ -1246,7 +1246,10 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const stashButton = element(document, "button", "narration-editor__action", "Stash words");
   stashButton.type = "button";
   stashButton.hidden = true;
-  actions.append(visualButton, attachButton, stageButton, spokenButton, actionDivider, ...rowButtons, stashButton, visualMenu);
+  const audioButton = element(document, "button", "narration-editor__action", "Place audio…");
+  audioButton.type = "button";
+  audioButton.hidden = true;
+  actions.append(visualButton, audioButton, attachButton, stageButton, spokenButton, actionDivider, ...rowButtons, stashButton, visualMenu);
   const surface = element(document, "div", "narration-editor__surface");
   surface.append(editor);
   root.replaceChildren(surface, actions, hint);
@@ -1300,6 +1303,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     if (!visual) closeVisualMenu();
     actions.hidden = !visual && !action && rowActions.length === 0;
     visualButton.hidden = !visual || Boolean(attaching);
+    audioButton.hidden = !visual || Boolean(attaching) || typeof chooseFootage !== "function";
     stashButton.hidden = !visual || Boolean(attaching) || typeof stashWords !== "function";
     attachButton.hidden = !visual || !attaching;
     stageButton.hidden = !action || action.kind !== "make_stage_direction";
@@ -1994,6 +1998,15 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     if (editingBlocked || composing || !selectedSpokenWords(localRow, savedSelection)) return;
     stashWords?.(localRow.id, { ...savedSelection }, localRow.text);
   };
+  const onPlaceAudio = () => {
+    const selection = savedSelection && { ...savedSelection };
+    if (!selectedSpokenWords(localRow, selection)) return;
+    closeVisualMenu();
+    actions.hidden = true;
+    chooseFootage?.({ rowId: localRow.id, text: localRow.text, selection, kind: "audio", from: editor });
+  };
+  audioButton.addEventListener("mousedown", preserveActionSelection);
+  audioButton.addEventListener("click", onPlaceAudio);
   stashButton.addEventListener("mousedown", preserveActionSelection);
   stashButton.addEventListener("click", onStashWords);
   stageButton.addEventListener("mousedown", preserveActionSelection);
@@ -2055,6 +2068,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     editor.removeEventListener("blur", onBlur);
     editor.removeEventListener("paste", onPaste);
     document.removeEventListener("selectionchange", onSelectionChange);
+    audioButton.removeEventListener("mousedown", preserveActionSelection);
+    audioButton.removeEventListener("click", onPlaceAudio);
     stashButton.removeEventListener("mousedown", preserveActionSelection);
     stashButton.removeEventListener("click", onStashWords);
     stageButton.removeEventListener("mousedown", preserveActionSelection);

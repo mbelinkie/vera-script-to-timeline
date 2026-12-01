@@ -509,6 +509,23 @@ export function createResearchClient(options: {
       return verifiedAudioChoice(selection);
     },
 
+    // Host-only preparation read. The occurrence role is chosen separately;
+    // the immutable WAV identity retains the shipped Music pin projection.
+    async audioPreparationSelection(projectId: string, itemId: string, expectedVersion: number) {
+      const selection = readAudioSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
+      if (!selection || selection.itemVersion !== expectedVersion) {
+        throw new ResearchReadError(409, "The saved Audio selection changed.");
+      }
+      const asset = await audioAsset(selection, true);
+      if (asset.status !== "candidate") {
+        throw new ResearchReadError(422, "The saved Audio selection has no verified kept original.");
+      }
+      const { researchProjectId, sourceId, itemVersion, title, startMs, endMs, sourceVersion, playbackHash } = asset.selection;
+      return { role: selection.role, mimeType: asset.mimeType, selection: {
+        researchProjectId, sourceId, itemId: selection.itemId, itemVersion, title, startMs, endMs, sourceVersion, playbackHash,
+      } };
+    },
+
     async audioSelections(projectId: string, offset: number): Promise<{ audio: ResearchAudioChoice[]; nextOffset: number | null }> {
       if (!UUID.test(projectId) || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_LIBRARY_OFFSET) {
         throw new Error("Invalid Research Audio page.");

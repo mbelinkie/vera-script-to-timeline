@@ -64,3 +64,56 @@ export async function resolveResearchMusicSource(
   await readCurrent();
   return prepared;
 }
+
+/** Resolve a kept Audio selection for a per-occurrence role, without trusting
+ * browser paths, source hashes or role eligibility. Music's existing resolver
+ * and artifact identity remain unchanged. */
+export async function resolveResearchAudioSource(
+  research: AuthoringResearchAccess,
+  config: ResearchMediaConfig,
+  projectId: string,
+  researchProjectId: string,
+  itemId: string,
+  itemVersion: number,
+  role: "effects" | "ambience" | "dialogue" | "music",
+  sourceVersion: number | null,
+): Promise<PreparedResearchMusic> {
+  const { catalog } = research;
+  if (config.projectId !== projectId || !catalog.audioPreparationSelection || !catalog.musicPlayback) {
+    throw new ResearchReadError(503, "Research Audio preparation is unavailable.");
+  }
+  const read = catalog.audioPreparationSelection;
+  const playback = catalog.musicPlayback;
+  const namedRole = { effects: "sound_effect", ambience: "ambience", dialogue: "speech", music: "music" } as const;
+  const readCurrent = async () => {
+    await research.authorizeTimelineProject(projectId, "edit_document");
+    if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId)) {
+      throw new ResearchReadError(403, "Research project access was refused.");
+    }
+    const current = await read(researchProjectId, itemId, itemVersion);
+    if (sourceVersion === null ? current.role !== undefined :
+      current.role !== namedRole[role] || current.selection.sourceVersion !== sourceVersion) {
+      throw new ResearchReadError(409, "The saved Audio role changed. Choose the item again.");
+    }
+    return current;
+  };
+  const current = await readCurrent();
+  const { selection, mimeType } = current;
+  const bytes = await playback(researchProjectId, selection.sourceId, mimeType, selection.playbackHash);
+  let prepared: PreparedResearchMusic;
+  try {
+    prepared = JSON.parse((await runResearchMediaWorker(config, {
+      action: "prepare_music", projectId, selection, mimeType,
+    }, bytes)).toString()) as PreparedResearchMusic;
+  } catch {
+    throw new ResearchReadError(422, "The kept audio could not supply the exact saved WAV.");
+  }
+  if (!isDeepStrictEqual(current, await readCurrent())) {
+    throw new ResearchReadError(409, "The saved Audio selection changed during preparation.");
+  }
+  if (!isDeepStrictEqual(prepared.source.researchSelection, selection) ||
+      prepared.durationSamples !== (selection.endMs - selection.startMs) * 48) {
+    throw new ResearchReadError(422, "The prepared audio did not match the saved selection.");
+  }
+  return prepared;
+}
