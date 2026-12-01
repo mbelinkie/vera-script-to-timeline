@@ -12,6 +12,7 @@ import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, d
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
+import { sortingConflict } from "./sorting-rebase.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -302,6 +303,11 @@ function observeLiveAuthoring(binding) {
   }
   updateUndo();
   setSaveStatus();
+  // A collaborator's saved change moves the head under an open Sorting trial.
+  if (sortingTrial) {
+    updateSortingControls();
+    scheduleSortingRebase();
+  }
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
@@ -2717,6 +2723,7 @@ export function beginSortingTrial() {
     projectId: activeProjectId, revision: documentRevision, digest: documentDigest,
     baseline: scriptDocument, document: scriptDocument, projection: visualProjection,
     operations: [], history: [], movedRowIds: [], expanded: new Set(), busy: false, pending: 0, queue: Promise.resolve(),
+    rebasing: false, conflict: null, attemptedKey: null,
   };
   typingGroup = null;
   clearPreparedPrompter();
@@ -2730,17 +2737,105 @@ function sortingBaselineCurrent(trial) {
     !documentSaving && !documentDirty && !pendingDocument && !commandsPending;
 }
 
-async function sortingRequest(trial, operations, action, outcome) {
+// The host replays the operations on the saved head that `basis` names.
+async function sortingRequest(trial, operations, action, outcome, basis = trial) {
   try {
     const result = await api(`/${trial.projectId}/sorting-trial`, "POST", {
-      expectedRevision: trial.revision, expectedDigest: trial.digest, operations, action,
+      expectedRevision: basis.revision, expectedDigest: basis.digest, operations, action,
       ...(outcome ? { outcome } : {}),
     });
-    if (!result.ok) throw new Error(result.diagnostics?.[0]?.message || "Sorting could not be applied.");
+    if (!result.ok) {
+      throw Object.assign(new Error(result.diagnostics?.[0]?.message || "Sorting could not be applied."), { refused: true });
+    }
     return result;
   } catch (error) {
-    throw new Error(error.body?.diagnostics?.[0]?.message || error.message || "Sorting could not be applied.");
+    throw Object.assign(new Error(error.body?.diagnostics?.[0]?.message || error.message || "Sorting could not be applied."),
+      { status: error.status, refused: error.refused });
   }
+}
+
+// Account mode only: the trial's operations follow the live saved head. An
+// unrelated collaborator change is merged in; a conflicting one is reported
+// and the trial is kept until it is discarded or the conflict goes away.
+const sortingHeadKey = () => `${documentRevision}:${documentDigest}`;
+
+function sortingHeadMoved(trial) {
+  return Boolean(liveAuthoring) && sortingTrial === trial && activeProjectId === trial.projectId &&
+    (scriptDocument !== trial.baseline || documentRevision !== trial.revision || documentDigest !== trial.digest);
+}
+
+function sortingStaleMessage(trial) {
+  if (trial.conflict) return trial.conflict.message;
+  return sortingHeadMoved(trial) ? "A collaborator's change is being merged into this trial. Try again in a moment." :
+    "The saved script changed. Discard this trial and reload before sorting again.";
+}
+
+function reportSortingConflict(trial, message) {
+  trial.conflict = { message: `Conflict: ${message} Your trial is kept as you left it. Discard it to return to the current script, or wait in case your collaborator undoes their change.` };
+  sortingStatus("Your trial conflicts with a collaborator's change. Nothing was discarded.");
+  updateSortingControls();
+}
+
+function conflictRows(trial, rowIds) {
+  const rows = [...(trial.baseline.activeDraft?.blocks ?? []), ...(trial.baseline.stash ?? []).flatMap((bundle) => bundle.rows ?? [])];
+  const names = rowIds.slice(0, 3).map((id) => `“${rowLabel(rows.find((row) => row.id === id) ?? {})}”`);
+  return rowIds.length > 3 ? `${names.join(", ")} and ${rowIds.length - 3} more` : names.join(", ");
+}
+
+async function rebaseSortingTrial(trial) {
+  if (!sortingHeadMoved(trial) || !liveHeadReady()) return;
+  const head = { baseline: scriptDocument, revision: documentRevision, digest: documentDigest };
+  trial.attemptedKey = sortingHeadKey();
+  const sameHead = () => sortingTrial === trial && Boolean(liveAuthoring) && scriptDocument === head.baseline &&
+    documentRevision === head.revision && documentDigest === head.digest;
+  const clash = sortingConflict(trial.baseline, head.baseline, trial.operations);
+  if (clash) {
+    reportSortingConflict(trial, `a collaborator changed ${conflictRows(trial, clash.rowIds)}, which your trial also moves or edits.`);
+    return;
+  }
+  let result;
+  try {
+    result = await sortingRequest(trial, trial.operations, "preview", undefined, head);
+  } catch (error) {
+    if (!sameHead()) return;
+    if (error.refused) {
+      reportSortingConflict(trial, `a collaborator's change means this trial can no longer be applied (${error.message.replace(/\.$/u, "")}).`);
+      return;
+    }
+    // The host's head is not the one this page last saw. The next live status retries.
+    if (error.status === 409) return;
+    throw error;
+  }
+  const projection = result.projection ?? await fetchProjection(result.document).catch(() => null);
+  if (!sameHead()) return;
+  const active = document.activeElement;
+  const focusRowId = active?.closest?.("[data-sorting-row-id]")?.dataset.sortingRowId;
+  Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
+    document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
+  sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
+  if (trial.preview) renderEditor();
+  else renderSorting(focusRowId, active?.dataset?.sortingMove);
+}
+
+function scheduleSortingRebase() {
+  const trial = sortingTrial;
+  if (!trial || trial.rebasing || trial.busy || !sortingHeadMoved(trial) || !liveHeadReady() ||
+      trial.attemptedKey === sortingHeadKey()) return;
+  trial.rebasing = true;
+  trial.pending++;
+  if (!trial.conflict) sortingStatus("Merging a collaborator's change into this trial…");
+  updateSortingControls();
+  trial.queue = trial.queue.then(() => rebaseSortingTrial(trial)).catch((error) => {
+    if (sortingTrial === trial) sortingStatus(`A collaborator's change could not be merged yet. ${error.message}`);
+  }).finally(() => {
+    trial.rebasing = false;
+    trial.pending--;
+    if (sortingTrial !== trial) return;
+    updateSortingControls();
+    stashPanel?.update();
+    // The head may have moved again while this one was being merged.
+    scheduleSortingRebase();
+  });
 }
 
 async function updateSortingDocument(trial, operations, result) {
@@ -2840,6 +2935,7 @@ function queueSortingCommand(command, label, options) {
       updateSortingControls();
       stashPanel?.update();
       if (renderRequested) scheduleRender();
+      scheduleSortingRebase();
     }
   });
   return trial.queue;
@@ -2913,6 +3009,11 @@ export async function acceptSortingTrial(outcome = "all") {
     void refreshProjection(scriptDocument, true, previousProjection);
     return true;
   } catch (error) {
+    if (!trial.acceptance && liveAuthoring && error.status === 409 && sortingTrial === trial) {
+      // A collaborator saved first. Merge it into the trial rather than losing it.
+      trial.attemptedKey = null;
+      throw new Error("A collaborator saved a change. It is being merged into this trial; accept again once that finishes.");
+    }
     if (!trial.acceptance) throw error;
     if (!trial.acceptance.receipt && error.status >= 400 && error.status < 500) {
       trial.acceptance = null;
@@ -2920,7 +3021,10 @@ export async function acceptSortingTrial(outcome = "all") {
       throw new Error("Saving was refused. Your Sorting changes are still pending.");
     }
     throw new Error("The save could not be confirmed. Retry acceptance to check the same save.");
-  } finally { trial.busy = false; }
+  } finally {
+    trial.busy = false;
+    if (sortingTrial === trial) scheduleSortingRebase();
+  }
 }
 
 // Sorting and preview share the script renderer with the saved Draft.
@@ -2943,6 +3047,7 @@ function setSortingMode(active) {
   if (!active) {
     showSortingChoices(false);
     element("sorting-accept").textContent = "Accept";
+    element("sorting-conflict").hidden = true;
   }
 }
 
@@ -2983,16 +3088,20 @@ function sortingButton(label, text) {
 
 function updateSortingControls() {
   if (!sortingTrial) return;
-  const { busy, pending, preview, operations } = sortingTrial;
+  const { busy, pending, preview, operations, conflict } = sortingTrial;
   const waiting = busy || pending > 0 || composingRows.size > 0;
+  // Until a collaborator's change is merged (or reported as a conflict), nothing may be saved.
+  const holding = Boolean(conflict) || sortingHeadMoved(sortingTrial);
+  element("sorting-conflict").hidden = !conflict;
+  element("sorting-conflict").textContent = conflict?.message ?? "";
   element("script-rows").inert = Boolean(busy || sortingTrial.acceptance);
   element("open-sorting").disabled = waiting || editRefused;
-  element("sorting-accept").disabled = waiting || editRefused || !operations.length;
+  element("sorting-accept").disabled = waiting || editRefused || !operations.length || holding;
   element("sorting-accept").textContent = sortingTrial.acceptance ? "Retry acceptance" : "Accept";
-  element("sorting-outcomes").disabled = waiting || editRefused || !operations.length || !!sortingTrial.acceptance;
+  element("sorting-outcomes").disabled = waiting || editRefused || !operations.length || !!sortingTrial.acceptance || holding;
   if (element("sorting-outcomes").disabled) showSortingChoices(false);
   element("sorting-discard").disabled = waiting || !!sortingTrial.acceptance;
-  element("sorting-undo").disabled = waiting || editRefused || preview || !operations.length || !!sortingTrial.acceptance;
+  element("sorting-undo").disabled = waiting || editRefused || preview || !operations.length || !!sortingTrial.acceptance || holding;
 }
 
 function decorateSortingRows(root, model) {
@@ -3087,7 +3196,11 @@ async function runSortingAction(action, rowId, direction) {
   updateSortingControls();
   sortingStatus("Checking trial…");
   try {
-    if (!await pending) sortingStatus("The saved script changed. Discard this trial and reload before sorting again.");
+    if (!await pending) {
+      sortingStatus(sortingStaleMessage(trial));
+      // Let a click retry a merge that is waiting on the host.
+      if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+    }
     else if (!sortingTrial) { finishSorting(true); return; }
     else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
   } catch (error) { sortingStatus(error.message); }
