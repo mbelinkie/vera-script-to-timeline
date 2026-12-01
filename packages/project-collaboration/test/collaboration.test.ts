@@ -57,7 +57,7 @@ describe("live collaboration", () => {
         expect(h.hub["closingWork"].size).toBe(0);
       }, { timeout: 4_000 });
       expect(live.open).toBe(true);
-      await expect(h.auth.authorizeRequest(h.projectId, h.editor, "edit_document", liveId!)).resolves.toBeDefined();
+      await expect(h.auth.authorizeRequest(h.projectId, h.editor, "edit_document", liveId)).resolves.toBeDefined();
       expect(release.mock.calls.every(([, id]) => id === disconnectedId)).toBe(true);
     } finally { await h.hub.close(); }
   });
