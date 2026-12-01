@@ -28,6 +28,7 @@ import {
 } from "./model.js";
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
 import { compareDocuments, type SemanticChange } from "./semantic-diff.js";
+import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
@@ -302,6 +303,7 @@ export interface ExtrasOperationInput {
   /** Validated as an exact Extras command inside the authorized transaction. */
   operation: unknown;
   writeSessionId?: string;
+  recordHistory?: unknown;
 }
 export interface PutIdeasInput {
   expectedIdeasRevision: number;
@@ -1843,16 +1845,31 @@ export class ProjectDocumentService {
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       // Recheck permissions and the write-session lease BEFORE honoring a replay.
-      let command: ReturnType<typeof parseExtrasOperationCommand>;
+      let command: ReturnType<typeof parseExtrasOperationCommand> = null;
+      let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
       try {
-        command = parseExtrasOperationCommand(input.operation);
+        const raw = requireObject(input.operation);
+        if (raw.kind === "extras_history" && Object.keys(raw).length === 4 &&
+            (raw.direction === "undo" || raw.direction === "redo")) {
+          history = { direction: raw.direction, originalMutationId: requireUuid(raw.originalMutationId) };
+          command = parseExtrasOperationCommand(raw.originalOperation);
+        } else {
+          command = parseExtrasOperationCommand(input.operation);
+        }
       } catch {
         command = null;
       }
-      if (!command) throw new ProjectDocumentError("invalid_request", 400,
+      if (!command || (input.recordHistory !== undefined && input.recordHistory !== true) ||
+          ((history || input.recordHistory) && (!guard || !sessionId)) || (history && input.recordHistory)) {
+        throw new ProjectDocumentError("invalid_request", 400,
         { operationCode: "EXTRAS_COMMAND_INVALID" });
-      const requestDigest = fingerprint({ kind: "extras_operation", projectId,
-        expectedRevision: expected, operation: command });
+      }
+      const operationDigest = (expectedRevision: number, writeSession?: string) =>
+        fingerprint({ kind: "extras_operation", projectId, expectedRevision, operation: command,
+          ...(writeSession && { writeSession }) });
+      const requestDigest = history ?
+        fingerprint({ kind: "extras_history", ...history, sessionId, expected, operation: command }) :
+        operationDigest(expected, input.recordHistory === true ? sessionId : undefined);
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
         "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
@@ -1887,14 +1904,44 @@ export class ProjectDocumentService {
       if (int(current.revision) !== expected) {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
-      const result = applyExtrasStorageOperation(previousDocument, command, randomUUID);
-      if (!result.ok) {
-        const operationCode = result.diagnostics[0]?.code ?? "EXTRAS_OPERATION_INVALID";
-        const stale = operationCode === "ROW_REVISION_STALE";
-        throw new ProjectDocumentError(stale ? "version_conflict" : "invalid_request", stale ? 409 : 400,
-          { operationCode });
+      let next: ReturnType<typeof checkedDocument>;
+      if (history) {
+        const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+        const original = await db.query<MutationRow>(
+          "SELECT r.request_digest,r.revision::text,r.content_digest FROM stt_document_revisions r " +
+            "WHERE r.project_id=$1 AND r.actor_id=$2 AND r.client_mutation_id=$3 AND r.revision<=$4 " +
+            "AND NOT EXISTS (SELECT 1 FROM stt_document_restores x WHERE x.project_id=r.project_id " +
+            "AND x.new_revision>r.revision AND x.new_revision<=$4)",
+          [projectId, actor, history.originalMutationId, expected],
+        );
+        const source = original.rows[0];
+        const revision = source && int(source.revision);
+        if (!source || !revision || source.request_digest !== operationDigest(revision - 1, sessionId)) {
+          throw incompatible();
+        }
+        const before = await this.selectRevision(db, projectId, revision - 1);
+        const after = await this.selectRevision(db, projectId, revision);
+        if (after.digest !== source.content_digest) throw unavailable();
+        const undo = history.direction === "undo";
+        const reversed = applyExtrasHistory(undo ? after.document : before.document,
+          undo ? before.document : after.document, previousDocument);
+        if (!reversed) throw incompatible();
+        try {
+          next = checkedDocument(reversed, projectId, current.document_id);
+        } catch (error) {
+          if (error instanceof ProjectDocumentInputError) throw incompatible();
+          throw error;
+        }
+      } else {
+        const result = applyExtrasStorageOperation(previousDocument, command, randomUUID);
+        if (!result.ok) {
+          const operationCode = result.diagnostics[0]?.code ?? "EXTRAS_OPERATION_INVALID";
+          const stale = operationCode === "ROW_REVISION_STALE";
+          throw new ProjectDocumentError(stale ? "version_conflict" : "invalid_request", stale ? 409 : 400,
+            { operationCode });
+        }
+        next = checkedDocument(result.document, projectId, current.document_id);
       }
-      const next = checkedDocument(result.document, projectId, current.document_id);
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }

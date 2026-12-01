@@ -3,13 +3,26 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
+
+
+@pytest.fixture
+def fish_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Run mocked Fish requests within the promotion unless a test sets the cutoff."""
+    from vera_timeline_agent.narration import fish
+
+    clock = Mock(spec=datetime)
+    clock.now.return_value = fish.FREE_UNTIL - timedelta(seconds=1)
+    monkeypatch.setattr(fish, "datetime", clock)
+    return clock
 
 
 @pytest.fixture(autouse=True)

@@ -6,7 +6,8 @@ import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityP
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
 import {
-  BROWSER_COLLABORATION_PATH, BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CLOSE_ACCOUNT_SESSION_ENDED,
+  BROWSER_COLLABORATION_PATH, BROWSER_COLLABORATION_PROTOCOL, BROWSER_HEARTBEAT, BROWSER_TICKET_PREFIX,
+  CLOSE_ACCOUNT_SESSION_ENDED, HEARTBEAT_INTERVAL_MS, MAX_BUFFERED_BYTES,
 } from "./browser-socket.js";
 import type { CollaborationClient } from "./client.js";
 import type { CollaborationHub } from "./hub.js";
@@ -57,37 +58,70 @@ function bridge(
   let deliver = (data: Uint8Array): void => {
     earlyBytes += data.byteLength;
     if (earlyBytes > MAX_MESSAGE_BYTES || early.length >= 64) {
+      cleanup();
       webSocket.close(1009, "setup_limit");
       return;
     }
     early.push(data);
   };
   let closed = false;
-  let disconnected = (): void => { closed = true; };
+  let disconnected: (() => void) | undefined;
+  let awaitingPong = false;
+  let largestBufferedFrame = 0;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    early.length = 0;
+    browser?.signedOut.removeEventListener("abort", signedOut);
+    browser?.release();
+    disconnected?.();
+  };
+  const terminate = () => { cleanup(); webSocket.terminate(); };
+  const send = (data: Uint8Array) => {
+    if (webSocket.readyState !== WebSocket.OPEN) return;
+    // An initial snapshot can be large. Bound the backlog beyond one frame.
+    if (!webSocket.bufferedAmount) largestBufferedFrame = 0;
+    largestBufferedFrame = Math.max(largestBufferedFrame, data.byteLength);
+    if (webSocket.bufferedAmount + data.byteLength > largestBufferedFrame + MAX_BUFFERED_BYTES) {
+      terminate();
+      return;
+    }
+    webSocket.send(data);
+  };
+  const heartbeat = setInterval(() => {
+    if (webSocket.readyState !== WebSocket.OPEN || awaitingPong) { terminate(); return; }
+    awaitingPong = true;
+    webSocket.ping();
+  }, HEARTBEAT_INTERVAL_MS);
+  heartbeat.unref();
   const signedOut = () => {
-    disconnected();
+    cleanup();
     webSocket.close(CLOSE_ACCOUNT_SESSION_ENDED, "account_session_ended");
   };
+  webSocket.on("pong", () => {
+    awaitingPong = false;
+    if (browser && disconnected) send(Uint8Array.of(BROWSER_HEARTBEAT));
+  });
   webSocket.on("message", (data, binary) => {
     if (!browser || binary) deliver(bytes(data));
     else webSocket.close(1003, "binary_required");
   });
-  webSocket.on("close", () => {
-    browser?.signedOut.removeEventListener("abort", signedOut);
-    disconnected();
-  });
-  webSocket.on("error", () => { webSocket.terminate(); });
+  webSocket.on("close", cleanup);
+  webSocket.on("error", terminate);
   browser?.signedOut.addEventListener("abort", signedOut, { once: true });
   if (browser?.signedOut.aborted) { signedOut(); return; }
   void hub.connect(projectId, principal, {
-    send: (data) => { if (webSocket.readyState === WebSocket.OPEN) webSocket.send(data); },
-    close: (code, reason) => { webSocket.close(code, reason); },
-  }, browser?.assertCurrent).then((connection) => {
+    send,
+    close: (code, reason) => { cleanup(); webSocket.close(code, reason); },
+  }, browser?.assertCurrent, () => !closed && webSocket.readyState === WebSocket.OPEN).then((connection) => {
     if (closed || webSocket.readyState !== WebSocket.OPEN) { connection.disconnected(); return; }
+    if (!connection.open) { cleanup(); webSocket.close(1001, "setup_ended"); return; }
     disconnected = () => { connection.disconnected(); };
     deliver = (data) => { connection.receive(data); };
     for (const data of early) connection.receive(data);
-  }).catch(() => { webSocket.close(1011, "unavailable"); });
+    early.length = 0;
+  }).catch(() => { cleanup(); webSocket.close(1011, "unavailable"); });
 }
 
 /** Keep the bearer upgrade separate from the cookie + one-use browser upgrade. */

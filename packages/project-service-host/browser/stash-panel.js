@@ -135,6 +135,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
   let savedChoice = null;
   let pending = false;
   let generation = 0;
+  let draftResetGeneration = 0;
   let editNoteRow = null;
   let noteLocation = null;
   let rowEditor = null;
@@ -178,7 +179,10 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     clearScriptDrag();
     cancelPlace();
     cancelSaved();
-    if (reset) { input.value = ""; section.value = ""; noteLocation = null; }
+    if (reset) {
+      draftResetGeneration += 1;
+      input.value = ""; section.value = ""; noteLocation = null;
+    }
     status.textContent = "";
     if (focus) toggle.focus();
   }
@@ -1143,16 +1147,20 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     pending = true;
     const text = input.value;
     const started = generation;
+    const startedReset = draftResetGeneration;
+    const { projectId, id: documentId } = getDocument() ?? {};
     const ok = await actions.addNote(text, noteLocation ?? { sectionId: section.value || null });
     pending = false;
-    if (generation !== started) return;
-    if (ok) {
-      if (input.value === text) {
-        input.value = "";
-        noteLocation = null;
-      }
-      update();
+    const current = getDocument();
+    // A dismissal hides transient feedback, not the submitted draft. A reset
+    // or a different document, however, owns a new draft even with equal text.
+    if (ok && draftResetGeneration === startedReset && current &&
+      current.projectId === projectId && current.id === documentId && input.value === text) {
+      input.value = "";
+      noteLocation = null;
     }
+    if (generation !== started) return;
+    if (ok) update();
     status.textContent = ok ? "Note added." : "Note was not saved. See script status.";
   });
   includeDescendants?.addEventListener("change", describeSavedPlacement);

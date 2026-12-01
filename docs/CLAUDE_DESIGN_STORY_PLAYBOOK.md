@@ -11,40 +11,20 @@ conflict before asking Claude to edit anything.
 
 ## Shipped product verification
 
-Follow the lifecycle and keep the single register in [#692](https://github.com/mbelinkie/vera-script-to-timeline/issues/692).
-This applies to Timeline and Research, including closed stories and non-visual
-contracts that carry adopted product requirements.
+Enroll Timeline and Research product designs in the [#692 register](https://github.com/mbelinkie/vera-script-to-timeline/issues/692)
+and apply `design:prod-pending` when filing or identifying a design. At handoff,
+link the accepted revision and implementation owner from the design issue.
 
-1. File a design story with `type:design` and `design:prod-pending`. For
-   mixed or legacy work that creates or materially revises a design, apply
-   pending explicitly and preserve the existing issue types, routing and
-   dependencies. Add the story to #692 with the correct alpha, later, or
-   shipped-surface entry.
-2. At Claude Design handoff, record the exact Producer-accepted revision and
-   retained requirements on the original story. Link its implementation owner
-   and reconcile the register. Keep pending through design acceptance and
-   closure. If verification has already been recorded and the design materially
-   changes, deliberately add pending again to invalidate it. A genuine reopen
-   also invalidates earlier verification. Keep closed stories closed solely for
-   shipping follow-through.
-3. Check the accepted requirements in the deployed browser first for browser
-   flows, or in the supported shipped desktop/native release for local flows.
-   Use both register viewports where applicable and exercise actual interactions,
-   persistence, roles and failure states. Record the deployed commit/build or
-   installed release and link the implementation and exact accepted artifact.
-4. Post a dated `PROD DESIGN VERIFICATION — PASS / PARTIAL / BLOCKED` evidence
-   comment on each original issue, even if closed. Include the shipped surface,
-   criteria and states checked, evidence links, exceptions, follow-up owners
-   and Producer judgment where required. Add `design:prod-verified` and remove
-   pending only after recording evidence for every retained requirement. Keep
-   the entire story pending while any retained requirement is deferred, unshipped
-   or unverified. Record any explicit exemption or retirement, including the
-   existing #692 exclusions, on the original issue, apply `design:prod-excluded`
-   for a fully exempt or cancelled story, and reconcile its labels and register entry.
-5. At design closure and release acceptance, audit open and closed stories across
-   both repositories against the register and link each original evidence
-   comment. Follow #692 for its alpha-only acceptance and carry later requirements
-   to named implementation or verification owners.
+Check the retained requirements in the deployed browser or the supported
+shipped desktop or native app. Post one short result comment per
+real-application check on its owning issue. Name the shipped version, what
+worked, and any gaps or follow-up owner. Link that comment from #692 when it
+covers a register entry. Remove the pending label when all retained
+requirements have been checked successfully or retired.
+
+For #692, use the viewports and scenarios in its acceptance criteria and
+bring the deployed browser pilot to the Producer for acceptance. Track later
+requirements with their owning issues.
 
 ## The operating model
 
