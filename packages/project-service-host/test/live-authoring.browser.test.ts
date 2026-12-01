@@ -242,10 +242,6 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     const earlier = peer + " Editor.";
     const later = earlier + " Later.";
     await expect.poll(() => firstNarration(editor).innerText()).toBe(earlier);
-    await type(editor, earlier.length, " Later.");
-    expect(await editor.locator("#undo-history li").allTextContents()).toEqual([
-      "Edit narration", "Stash row", "Edit narration",
-    ]);
 
     const verify = async (text: string, targetInDraft: boolean) => {
       const count = targetInDraft ? 2 : 1;
@@ -258,9 +254,22 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
       expect(document.activeDraft.blocks[0]).toMatchObject({ text });
       const stashed = document.stash?.flatMap((bundle) => bundle.rows.map(({ id }) => id));
       expect(stashed).toContain(peerId);
-      if (targetInDraft) expect(document.activeDraft.blocks[1]?.id).toBe(targetId);
-      else expect(stashed).toContain(targetId);
+      if (targetInDraft) {
+        expect(document.activeDraft.blocks[1]?.id).toBe(targetId);
+        expect(stashed).not.toContain(targetId);
+      } else expect(stashed).toContain(targetId);
     };
+
+    // Reproduce the wrong Undo target before checking any history labels.
+    await editor.locator("#undo").click();
+    await verify(earlier, true);
+    await editor.keyboard.press("Control+Shift+z");
+    await verify(earlier, false);
+    await type(editor, earlier.length, " Later.");
+    expect(await editor.locator("#undo-history li").allTextContents()).toEqual([
+      "Edit narration", "Stash row", "Edit narration",
+    ]);
+
     const undo = async (label: string) => {
       await expect.poll(() => editor.locator("#undo").getAttribute("aria-label")).toBe(label);
       await editor.locator("#undo").click();
