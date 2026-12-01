@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -778,6 +778,101 @@ describe("#100 verified A5 music compilation", () => {
     expect(invalidPin.ok).toBe(false);
     expect(invalidPin.diagnostics).toMatchObject([{ code: "MUSIC_CUE_ANCHOR_INVALID", jsonPath: "/rowAudioSpans/0/timing/timelineIn" }]);
     expect(invalidPin.document).toBe(doc);
+  });
+
+  it("#766 adjusts source trim and fade separately while retaining the exact word pins", () => {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    span.timing = timing;
+    span.settings.fadeOutFrames = 6;
+    const trim = editMusicCueSettingsV2(doc, 0, { kind: "set_music_cue_source_trim", cueId: span.id,
+      expectedRevision: 0, sourceInFrame: 24 }, deps);
+    expect(trim).toMatchObject({ ok: true, undoLabel: "Change source trim" });
+    expect(trim.document).toEqual({ ...doc, rowEditRevision: 1, rowAudioSpans: [{ ...span, timing: { ...timing, sourceInFrame: 24 } }] });
+    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 72]] as const) {
+      const fade = editMusicCueSettingsV2(trim.document, 1, { kind: "set_music_cue_fade_out", cueId: span.id,
+        expectedRevision: 1, fadeOutMs }, deps);
+      expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
+      expect(fade.document.rowAudioSpans![0]).toEqual({ ...span, timing: { ...timing, sourceInFrame: 24 }, settings: { gainDb: -12, fadeOutMs } });
+      const { manifest, report } = compile(JSON.parse(JSON.stringify(fade.document)), deps);
+      expect(report.status).toBe("ready");
+      expect(manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
+        sourceRange: { startFrame: 24, endFrame: 102 }, recordRange: { startFrame: 48, endFrame: 126 },
+        music: { fadeOutFrames },
+      });
+    }
+    expect(doc.rowAudioSpans![0]).toEqual(span);
+  });
+
+  it("#766 refuses invalid, stale, unverified or derived settings without changing the document", () => {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    span.timing = timing;
+    const original = structuredClone(doc);
+    const trim = { kind: "set_music_cue_source_trim", cueId: span.id, expectedRevision: 0, sourceInFrame: 24 } as const;
+    const fade = { kind: "set_music_cue_fade_out", cueId: span.id, expectedRevision: 0, fadeOutMs: 500 } as const;
+    for (const command of [{ ...trim, sourceInFrame: -1 }, { ...trim, sourceInFrame: 1.5 },
+      { ...trim, sourceInFrame: 384 }, { ...trim, sourceInFrame: 12 }, { ...trim, expectedRevision: 1 },
+      { ...fade, fadeOutMs: 3251 }, { ...fade, fadeOutMs: -1 }, { ...fade, fadeOutMs: 0.5 },
+      { ...fade, timing }, { ...fade, cueId: id(241) }]) {
+      const result = editMusicCueSettingsV2(doc, 0, command, deps);
+      expect(result.ok, JSON.stringify(command)).toBe(false);
+      expect(result.document).toBe(doc);
+    }
+    const overlong = editMusicCueSettingsV2(doc, 0, { ...fade, fadeOutMs: 3251 }, deps);
+    expect(overlong.diagnostics[0]?.message).toContain("longer than the cue");
+    const outside = editMusicCueSettingsV2(doc, 0, { ...trim, sourceInFrame: 384 }, deps);
+    expect(outside.diagnostics[0]?.message).toContain("outside the source");
+    expect(editMusicCueSettingsV2(doc, 0, fade, undefined).ok).toBe(false);
+    const stale = structuredClone(deps);
+    stale.narrationTimingMaps[0]!.blockRevision++;
+    expect(editMusicCueSettingsV2(doc, 0, fade, stale).ok).toBe(false);
+    const wrongSource = structuredClone(deps);
+    wrongSource.musicBindings![0]!.source.contentHash = digest("different source");
+    expect(editMusicCueSettingsV2(doc, 0, fade, wrongSource).ok).toBe(false);
+    expect(editMusicCueSettingsV2(doc, 0, null as unknown as typeof fade, deps).ok).toBe(false);
+    expect(doc).toEqual(original);
+    span.timing = { sourceOutFrame: 192, timelineIn: timing.timelineIn, timelineOut: timing.timelineOut };
+    expect(editMusicCueSettingsV2(doc, 0, trim, deps)).toMatchObject({ ok: false,
+      diagnostics: [{ code: "MUSIC_CUE_DERIVED_ENDPOINT" }] });
+    expect(editMusicCueSettingsV2(doc, 0, fade, deps).document.rowAudioSpans![0]!.timing).toEqual(span.timing);
+  });
+
+  it("#766 keeps a fixed source end and timeline end, and refuses trim that invalidates the saved fade", () => {
+    const { doc, deps, span, timing } = wordMusicFixture();
+    span.timing = { sourceInFrame: 12, sourceOutFrame: 90, timelineOut: timing.timelineOut };
+    span.settings.fadeOutMs = 3000;
+    const command = { kind: "set_music_cue_source_trim", cueId: span.id, expectedRevision: 0, sourceInFrame: 18 } as const;
+    const valid = editMusicCueSettingsV2(doc, 0, command, deps);
+    expect(valid.ok).toBe(true);
+    expect(valid.document.rowAudioSpans![0]!.timing).toEqual({ ...span.timing, sourceInFrame: 18 });
+    expect(compile(valid.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
+      sourceRange: { startFrame: 18, endFrame: 90 }, recordRange: { startFrame: 54, endFrame: 126 },
+      music: { fadeOutFrames: 72 },
+    });
+    const invalid = editMusicCueSettingsV2(doc, 0, { ...command, sourceInFrame: 24 }, deps);
+    expect(invalid).toMatchObject({ ok: false, diagnostics: [{ message: expect.stringContaining("longer than the cue") }] });
+    expect(invalid.document).toBe(doc);
+  });
+
+  it("#766 preserves legacy row pins and validates fades against the delivered short cue", () => {
+    const { doc, deps } = threeRowMusicFixture();
+    const span = doc.rowAudioSpans![0]!;
+    const trim = editMusicCueSettingsV2(doc, 0, { kind: "set_music_cue_source_trim", cueId: span.id,
+      expectedRevision: 0, sourceInFrame: 24 }, deps);
+    expect(trim.ok).toBe(true);
+    expect(trim.document.rowAudioSpans![0]!.timing).toEqual({ sourceInFrame: 24,
+      timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
+      timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } });
+    expect(compile(trim.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
+      sourceRange: { startFrame: 24, endFrame: 312 }, recordRange: { startFrame: 0, endFrame: 288 },
+    });
+    const short = threeRowMusicFixture(48000);
+    const fade = { kind: "set_music_cue_fade_out", cueId: short.doc.rowAudioSpans![0]!.id,
+      expectedRevision: 0, fadeOutMs: 500 } as const;
+    const accepted = editMusicCueSettingsV2(short.doc, 0, fade, short.deps);
+    expect(accepted.ok).toBe(true);
+    expect(accepted.document.rowAudioSpans![0]!.timing).toBeUndefined();
+    expect(editMusicCueSettingsV2(short.doc, 0, { ...fade, fadeOutMs: 1001 }, short.deps)).toMatchObject({ ok: false,
+      diagnostics: [{ message: expect.stringContaining("longer than the cue") }] });
   });
 
   it("#765 moves exactly one saved word pin and keeps the other pin, source and settings", () => {
