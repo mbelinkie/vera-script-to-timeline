@@ -18,6 +18,10 @@ export { CLOSE_ACCESS_REMOVED } from "./browser-socket.js";
 export const CLOSE_SERVER_STOPPING = 1001;
 const MAX_QUEUED_MESSAGES = 64;
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
+// Six retries over roughly sixteen seconds, then discard the local tracking.
+const LEASE_RELEASE_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
+
+interface PendingLeaseRelease { wake: (() => void) | undefined }
 
 export interface PresenceEntry { actorId: string; canEdit: boolean; states: unknown[] }
 
@@ -187,6 +191,7 @@ export class CollaborationHub {
   private readonly projects = new Map<string, ProjectPresence>();
   private readonly timer: ReturnType<typeof setInterval> | undefined;
   private readonly closingWork = new Set<Promise<unknown>>();
+  private readonly pendingLeaseReleases = new Map<string, PendingLeaseRelease>();
   private sweep: Promise<void> | undefined;
   private closing = false;
 
@@ -309,7 +314,34 @@ export class CollaborationHub {
   }
 
   private releaseWriteSession(projectId: string, id: string | undefined): void {
-    if (id !== undefined) this.trackClose(this.service.closeWriteSession(projectId, id));
+    if (id === undefined || this.pendingLeaseReleases.has(id)) return;
+    const pending: PendingLeaseRelease = { wake: undefined };
+    this.pendingLeaseReleases.set(id, pending);
+    this.trackClose(this.retryLeaseRelease(projectId, id, pending).finally(() => {
+      this.pendingLeaseReleases.delete(id);
+    }));
+  }
+
+  private async retryLeaseRelease(projectId: string, id: string, pending: PendingLeaseRelease): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      // If shutdown begins while a normal attempt is in flight, a failure
+      // still gets one final attempt before the service is closed.
+      const finalAttempt = this.closing;
+      try {
+        await this.service.closeWriteSession(projectId, id);
+        return;
+      } catch {
+        if (finalAttempt) return;
+        if (this.closing) continue;
+        const delay = LEASE_RELEASE_DELAYS_MS[attempt];
+        if (delay === undefined) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => { pending.wake = undefined; resolve(); }, delay);
+          timer.unref();
+          pending.wake = () => { clearTimeout(timer); pending.wake = undefined; resolve(); };
+        });
+      }
+    }
   }
 
   /** Who is connected right now, with whatever presence state they published. */
@@ -385,6 +417,7 @@ export class CollaborationHub {
   async close(): Promise<void> {
     this.closing = true;
     if (this.timer) clearInterval(this.timer);
+    for (const pending of this.pendingLeaseReleases.values()) pending.wake?.();
     for (const project of [...this.projects.values()]) {
       for (const connection of [...project.connections]) connection.close(CLOSE_SERVER_STOPPING, "server_stopping");
     }
