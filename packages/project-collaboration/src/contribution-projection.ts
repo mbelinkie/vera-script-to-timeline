@@ -138,9 +138,21 @@ interface TokenDiff {
  */
 function changedTokens(before: ContributionText | null, after: ContributionText | null): TokenDiff {
   if (before && after && before.value === after.value) {
-    // Identical text: every word is unchanged, even if the saved IDs differ.
-    const aligned = before.tokens.length === after.tokens.length;
-    return { pairs: aligned ? before.tokens.map((old, at) => ({ old, next: after.tokens[at]! })) : [], removed: [], added: [] };
+    // Identical text: every word is unchanged, even if the saved IDs differ. A
+    // retained ID (same word under the same ID) is reserved first; only the
+    // remaining words pair by position, so a reorder of duplicates keeps IDs.
+    const nextById = new Map(after.tokens.map(token => [token.id, token]));
+    const pairs: TokenDiff["pairs"] = [], takenOld = new Set<Token>(), takenNext = new Set<Token>();
+    for (const old of before.tokens) {
+      const match = nextById.get(old.id);
+      if (match && !takenNext.has(match) && tokenValue(before, old) === tokenValue(after, match)) {
+        pairs.push({ old, next: match }); takenOld.add(old); takenNext.add(match);
+      }
+    }
+    const restOld = before.tokens.filter(token => !takenOld.has(token));
+    const restNext = after.tokens.filter(token => !takenNext.has(token));
+    if (restOld.length === restNext.length) restOld.forEach((old, at) => pairs.push({ old, next: restNext[at]! }));
+    return { pairs, removed: [], added: [] };
   }
   const old = before?.tokens ?? [];
   const next = after?.tokens ?? [];
@@ -203,6 +215,10 @@ interface WorkPart {
    * whether the target has a location. No inference can overwrite such a part.
    */
   verified?: boolean;
+  /** Cached `operation(record)`. */
+  op: string;
+  /** Runs once every record is collected, so a word can resolve through a rekey carried by later saves. */
+  finalize?: () => void;
 }
 interface GapEnd { occ: Occurrence; tokenId: string }
 /**
@@ -214,13 +230,15 @@ interface Occurrence {
   id: string;
   tokenId: string;
   value: string;
+  /** The ID this occurrence carries in the newest version its stream saved (a verified rekey moves it). */
+  latestId: string;
 }
 interface Lineage {
-  /** The text the previous record in this stream left. A different `beforeText` breaks the chain. */
-  signature: string;
+  /** The text the previous record in this stream left. A different `beforeText` value breaks the chain. */
+  value: string;
   byToken: Map<string, Occurrence>;
+  byOffset: Map<number, Occurrence>;
 }
-const signature = (text: ContributionText) => JSON.stringify([text.value, text.tokens.map(token => token.id)]);
 /**
  * Walk one stream's records for a target in position order, carrying each
  * matched word's occurrence across versions. A removed word ends its
@@ -230,27 +248,45 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
   before: ContributionText | null, after: ContributionText | null, diff: TokenDiff) {
   const id = recordId(record), stream = record.sourceCursor.stream;
   const previous = lineages.get(key);
-  const chained = previous !== undefined && before !== null && previous.signature === signature(before);
+  // The same text is the same chain even when the saved IDs were regenerated:
+  // the IDs are only a representation, so words carry over by ID, then by place.
+  const chained = previous !== undefined && before !== null && previous.value === before.value;
   const beforeOccurrence = new Map<Token, Occurrence>();
+  const carried = new Set<Occurrence>();
+  if (chained) {
+    for (const token of before.tokens) {
+      const known = previous.byToken.get(token.id);
+      if (known?.value === tokenValue(before, token) && !carried.has(known)) { beforeOccurrence.set(token, known); carried.add(known); }
+    }
+    for (const token of before.tokens) {
+      const known = previous.byOffset.get(token.startOffset);
+      if (!beforeOccurrence.has(token) && known?.value === tokenValue(before, token) && !carried.has(known)) {
+        beforeOccurrence.set(token, known); carried.add(known);
+      }
+    }
+  }
   for (const token of before?.tokens ?? []) {
-    const value = tokenValue(before!, token);
-    const known = chained ? previous.byToken.get(token.id) : undefined;
-    beforeOccurrence.set(token, known?.value === value ? known : { id: "base:" + stream + ":" + id + ":" + token.id, tokenId: token.id, value });
+    if (!beforeOccurrence.has(token)) {
+      beforeOccurrence.set(token, { id: "base:" + stream + ":" + id + ":" + token.id, tokenId: token.id, value: tokenValue(before!, token), latestId: token.id });
+    }
   }
   const afterOccurrence = new Map<Token, Occurrence>();
   for (const pair of diff.pairs) afterOccurrence.set(pair.next, beforeOccurrence.get(pair.old)!);
   const started = new Map<Token, Occurrence>();
   for (const token of diff.added) {
-    started.set(token, { id: "occ:" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token) });
+    started.set(token, { id: "occ:" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token), latestId: token.id });
     afterOccurrence.set(token, started.get(token)!);
   }
   for (const token of after?.tokens ?? []) {
     if (!afterOccurrence.has(token)) {
-      afterOccurrence.set(token, { id: "base:" + stream + ":" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token) });
+      afterOccurrence.set(token, { id: "base:" + stream + ":" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token), latestId: token.id });
     }
   }
   if (after) {
-    lineages.set(key, { signature: signature(after), byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });
+    for (const [token, occ] of afterOccurrence) occ.latestId = token.id;
+    lineages.set(key, { value: after.value,
+      byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])),
+      byOffset: new Map([...afterOccurrence].map(([token, occ]) => [token.startOffset, occ])) });
   } else lineages.delete(key);
   return { ended: (token: Token) => beforeOccurrence.get(token)!, started, before: beforeOccurrence, after: afterOccurrence };
 }
@@ -296,7 +332,7 @@ function gapState(gap: Gap, current: CurrentContributionTarget | undefined, loca
   if (current?.state === "absent") return result("overwritten");
   const text = current?.text;
   if (current?.state !== "present" || !text) return result("unknown");
-  const now = new Map(text.tokens.map(token => [token.id, token]));
+  const now = tokensById(text);
   const bound = (end: GapEnd | null) => {
     if (!end) return "edge" as const;
     const actual = now.get(end.tokenId);
@@ -308,6 +344,13 @@ function gapState(gap: Gap, current: CurrentContributionTarget | undefined, loca
   if (left === "missing" || right === "missing") return result("unknown");
   const from = left === "edge" ? 0 : left.endOffset, to = right === "edge" ? text.value.length : right.startOffset;
   return to >= from && text.value.slice(from, to) === gap.value ? result(located, true) : result("overwritten");
+}
+
+const tokenIndexes = new WeakMap<ContributionText, Map<string, Token>>();
+function tokensById(text: ContributionText): Map<string, Token> {
+  let index = tokenIndexes.get(text);
+  if (!index) { index = new Map(text.tokens.map(token => [token.id, token])); tokenIndexes.set(text, index); }
+  return index;
 }
 
 function entityParts(record: ContributionRecord, current: CurrentContributionTarget | undefined,
@@ -322,7 +365,7 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const parts: WorkPart[] = [];
   function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false,
     occ?: Occurrence, gap?: WorkPart["gap"], verified = false) {
-    parts.push({ record, target, historical, verified, ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
+    parts.push({ record, target, historical, verified, op: operation(record), ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
       key: JSON.stringify(gap ? [target, "gap", gap.left?.occ.id ?? "^", gap.right?.occ.id ?? "$"] :
         occ ? [target, "occ", occ.id] : [target, part]),
       view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
@@ -374,19 +417,27 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
       { startOffset: token.startOffset, endOffset: token.endOffset }, true, trace.ended(token));
   }
   const currentText = current?.text;
-  const currentTokens = new Map(currentText?.tokens.map(token => [token.id, token]));
+  const currentTokens = currentText ? tokensById(currentText) : new Map<string, Token>();
   for (const token of added) {
-    const actual = currentTokens.get(token.id);
-    const matches = actual !== undefined && currentText != null && evidence.afterText !== null &&
-      tokenValue(currentText, actual) === tokenValue(evidence.afterText, token);
-    // A missing ID alone can mean a saved rekey, not a deletion. Only an
-    // explicit absent entity, differing retained token, or later consumption
-    // of this exact token proves replacement.
-    const wordState = matches ? state : state === "overwritten" || (actual !== undefined && present)
-      ? "overwritten" : "unknown";
-    add("word:" + token.id, wordState,
-      matches && location ? { startOffset: actual.startOffset, endOffset: actual.endOffset } : null,
-      false, trace.started.get(token), undefined, matches && present);
+    const occ = trace.started.get(token);
+    add("word:" + token.id, "unknown", null, false, occ);
+    const part = parts.at(-1)!;
+    // Resolved after every record is seen: a later save may have rekeyed this
+    // occurrence, and the word is still the same one while the current text
+    // holds its latest verified ID (or its original) with the same word.
+    part.finalize = () => {
+      const ids = [...new Set([occ?.latestId ?? token.id, token.id])];
+      const actual = ids.map(id => currentTokens.get(id)).find(candidate => candidate !== undefined && currentText != null &&
+        evidence.afterText !== null && tokenValue(currentText, candidate) === tokenValue(evidence.afterText, token));
+      const retained = ids.some(id => currentTokens.has(id));
+      // A missing ID alone can mean a saved rekey, not a deletion. Only an
+      // explicit absent entity, differing retained token, or later consumption
+      // of this exact token proves replacement.
+      part.view.state = actual !== undefined ? state : state === "overwritten" || (retained && present) ? "overwritten" : "unknown";
+      part.view.interval = actual !== undefined && location ? { startOffset: actual.startOffset, endOffset: actual.endOffset } : null;
+      part.view.location = actual !== undefined && state === "current" ? location : null;
+      part.verified = actual !== undefined && present;
+    };
   }
   // A non-text entity edit may carry no field evidence in a legacy record.
   if (!parts.length) add("entity", "unknown");
@@ -435,16 +486,28 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
       const target = targetKey("comment", record.semanticId);
       const actual = current.get(target);
       // Discussion actions are immutable events, not latest-writer fields.
-      parts = [{ record, target, key: recordId(record), historical: false, view: {
+      parts = [{ record, target, op: operation(record), key: recordId(record), historical: false, view: {
         semanticId: record.semanticId, collection: "comment", part: record.changeKind,
         state: actual?.state === "present" && actual.location ? "current" : actual?.state === "absent" ? "removed" : "unknown",
         location: actual?.state === "present" ? actual.location : null, interval: null,
       } }];
     } else continue;
     const unit = units.get(id) ?? { id, records: [], parts: [] };
-    unit.records.push(record); unit.parts.push(...parts); units.set(id, unit);
+    unit.records.push(record);
+    for (const part of parts) unit.parts.push(part);
+    units.set(id, unit);
   }
+  for (const unit of units.values()) for (const part of unit.parts) part.finalize?.();
   return [...units.values()];
+}
+
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const list = groups.get(key(item));
+    if (list) list.push(item); else groups.set(key(item), [item]);
+  }
+  return groups;
 }
 
 /** Only evidence-proven order (see `before`) makes a later writer; unordered claims stay unknown. */
@@ -482,34 +545,48 @@ function resolveLatest(units: Unit[]): void {
     // (a different stream) is proven later by the save's live basis. A shared
     // ID or word, wall-clock time and stream sort order prove nothing. A saved
     // insertion followed by a live removal is unordered, so it stays unknown.
+    // Parts are indexed by token ID once, so a large paste is not rescanned per word.
     const inserted = parts.filter(part => !part.historical && part.occ);
     const ended = parts.filter(part => part.historical && part.occ);
+    const insertedBy = groupBy(inserted, part => part.occ!.tokenId);
+    const endedBy = groupBy(ended, part => part.occ!.tokenId);
+    const endedOcc = new Set(ended.map(part => part.occ!));
     const overwrite = (part: WorkPart) => { part.view.state = "overwritten"; part.view.interval = null; part.view.location = null; };
     for (const part of inserted) {
       if (part.view.state === "overwritten") continue;
-      const others = inserted.filter(other => operation(other.record) !== operation(part.record) && other.occ!.tokenId === part.occ!.tokenId);
-      if (others.some(other => before(part.record, other.record)) ||
-          !part.verified && ended.some(removal => removal.occ!.tokenId === part.occ!.tokenId &&
-            removal.occ!.value === part.occ!.value && removal.record.sourceCursor.stream !== part.record.sourceCursor.stream &&
-            before(part.record, removal.record))) overwrite(part);
+      const tokenId = part.occ!.tokenId;
+      if ((insertedBy.get(tokenId) ?? []).some(other => other.op !== part.op && before(part.record, other.record)) ||
+          !part.verified && (endedBy.get(tokenId) ?? []).some(removal => removal.occ!.value === part.occ!.value &&
+            removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record))) overwrite(part);
     }
     // A gap is also overwritten once either bounding occurrence was removed or
     // replaced. A saved removal counts across streams only when proven later and
     // only while the current text does not verify the word is still there.
     for (const part of parts) {
       if (!part.gap || part.view.state === "overwritten") continue;
-      const gone = (end: GapEnd | null) => end !== null && ended.some(removal => removal.occ === end.occ ||
-        !part.verified && removal.occ!.tokenId === end.occ.tokenId && removal.occ!.value === end.occ.value &&
-        removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record));
+      const gone = (end: GapEnd | null) => end !== null && (endedOcc.has(end.occ) ||
+        !part.verified && (endedBy.get(end.tokenId) ?? []).some(removal => removal.occ!.value === end.occ.value &&
+          removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record)));
       if (gone(part.gap.left) || gone(part.gap.right)) overwrite(part);
+    }
+    // Two streams name the same gap by the same bounding IDs and words, though
+    // their occurrence IDs differ. A write to it that a save's live basis proves
+    // later supersedes the earlier write, whoever wrote it.
+    const gapWrites = groupBy(parts.filter(part => part.gap), part => JSON.stringify(
+      [part.gap!.left && [part.gap!.left.tokenId, part.gap!.left.occ.value], part.gap!.right && [part.gap!.right.tokenId, part.gap!.right.occ.value]]));
+    for (const writes of gapWrites.values()) {
+      for (const part of writes) {
+        if (part.view.state !== "overwritten" && writes.some(other => other.record.sourceCursor.stream !== part.record.sourceCursor.stream &&
+            before(part.record, other.record))) overwrite(part);
+      }
     }
     // Unordered claims on one ID are not settled by stream order or time.
     for (const part of inserted) {
       if (part.view.state !== "current" && part.view.state !== "unknown") continue;
-      const competing = inserted.filter(other => other !== part && other.view.state !== "overwritten" &&
-        other.record.actorId !== part.record.actorId && other.occ!.tokenId === part.occ!.tokenId &&
-        operation(other.record) !== operation(part.record) && !before(other.record, part.record) && !before(part.record, other.record));
-      if (competing.length) { part.view.state = "unknown"; part.view.interval = null; part.view.location = null; }
+      const competing = (insertedBy.get(part.occ!.tokenId) ?? []).some(other => other !== part && other.view.state !== "overwritten" &&
+        other.record.actorId !== part.record.actorId && other.op !== part.op &&
+        !before(other.record, part.record) && !before(part.record, other.record));
+      if (competing) { part.view.state = "unknown"; part.view.interval = null; part.view.location = null; }
     }
     // Unordered live and document claims on one key. If the current
     // view does not distinguish competing claims, report unknown, not an

@@ -677,3 +677,85 @@ describe("trusted contribution projection", () => {
       visibleReferences: [{ parts: [{ state: "unknown", location: null }] }] });
   });
 });
+
+describe("round 3: identity carried across representation-only changes", () => {
+  const saved = (position: number, liveBasis?: number) => ({
+    sourceCursor: { stream: "document" as const, position, ordinal: 0 }, ...liveBasis === undefined ? {} : { liveBasis },
+  });
+  const modify = (position: number, actor: string, beforeText: ContributionText, afterText: ContributionText,
+    options: Partial<ContributionRecord> = {}) =>
+    event(position, actor, "row", "modified", { fields: ["text"], beforeText, afterText }, options);
+  const states = (result: ReturnType<typeof project>, actor: string) => result.visibleReferences
+    .filter(ref => ref.actorId === actor).map(ref => ref.parts.map(part => [part.part, part.state]));
+
+  it("keeps same-stream attribution when an unrelated token is rekeyed between saves", () => {
+    const base = words(["a", "Hello"]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const rekeyed = words(["h", "Hello"], ["d", "wet"]);
+    const dry = words(["h", "Hello"], ["n", "dry"]);
+    const records = [
+      // Dana's live edit, a save that only rekeys Hello, then a live edit made from the rekeyed text.
+      modify(1, "Dana", base, wet),
+      modify(2, "Jonah", wet, rekeyed, saved(2, 1)),
+      modify(3, "Alex", rekeyed, dry),
+    ];
+    const result = project(records, [target("row", script(), { text: dry })]);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    expect(states(result, "Dana")).toEqual([]);
+  });
+
+  it("reserves retained IDs before pairing identical words, so a reorder cannot move Dana's word", () => {
+    const base = words(["g", "go"]);
+    const prepended = words(["n", "go"], ["g", "go"]);
+    const swapped = words(["g", "go"], ["n", "go"]);
+    const remaining = words(["n", "go"]);
+    const records = [
+      modify(1, "Dana", base, prepended),
+      event(2, "Jonah", "row", "reordered", { fields: ["order"], beforeText: prepended, afterText: swapped }),
+      modify(3, "Alex", swapped, remaining),
+    ];
+    const result = project(records, [target("row", script(), { text: remaining })]);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Dana");
+    expect(states(result, "Dana")).toEqual([[["word:n", "current"]]]);
+  });
+
+  it("finds a current word through the verified rekey its occurrence carried", () => {
+    const base = words(["a", "Hello"]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const regenerated = words(["a2", "Hello"], ["d2", "wet"], ["t", "today"]);
+    const records = [modify(1, "Dana", base, wet, saved(1)), modify(2, "Jonah", wet, regenerated, saved(2))];
+    const result = project(records, [target("row", script(), { text: regenerated })]);
+    expect(states(result, "Dana")).toEqual([[["word:d", "current"]]]);
+    const part = result.visibleReferences.find(ref => ref.actorId === "Dana")!.parts[0]!;
+    expect(part.interval).toEqual({ startOffset: 6, endOffset: 9 });
+  });
+
+  it("resolves gap writes across streams when the live basis proves succession", () => {
+    const plain = words(["a", "go"], ["b", "now"]);
+    const bracketed: ContributionText = { value: "go [now]", tokens: [
+      { id: "a", startOffset: 0, endOffset: 2 }, { id: "b", startOffset: 4, endOffset: 7 }] };
+    const records = [
+      modify(1, "Dana", plain, bracketed),
+      modify(2, "Jonah", bracketed, plain, saved(2, 1)),
+      modify(3, "Alex", plain, bracketed, saved(3, 1)),
+    ];
+    const result = project(records, [target("row", script(), { text: bracketed })]);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana", "Jonah"]);
+    expect(states(result, "Alex").flat().every(([, state]) => state === "current")).toBe(true);
+    expect(states(result, "Dana")).toEqual([]);
+    // Without a basis tying the save to Dana's live edit, the claims are unordered.
+    const unordered = project([records[0]!, modify(2, "Jonah", bracketed, plain, saved(2)), modify(3, "Alex", plain, bracketed, saved(3))],
+      [target("row", script(), { text: bracketed })]);
+    expect(unordered.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Dana");
+  });
+
+  it("projects a 2,000-word paste without scanning every insertion per word", () => {
+    const pasted = words(...Array.from({ length: 2000 }, (_, i): [string, string] => ["t" + i, "w" + i]));
+    const records = [modify(1, "Dana", words(), pasted)];
+    const started = performance.now();
+    const result = project(records, [target("row", script(), { text: pasted })]);
+    const elapsed = performance.now() - started;
+    expect(result.visibleReferences[0]?.parts).toHaveLength(2000);
+    expect(elapsed).toBeLessThan(1000);
+  });
+});
