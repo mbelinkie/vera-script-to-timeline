@@ -972,7 +972,9 @@ def _validate_view(
             pinned = frozen.get("source") if isinstance(frozen, Mapping) else None
             role = original.get("trackRole")
             admitted = (
-                {"music": 5} if event_kind == "music" else {"effects": 7, "dialogue": 8}
+                {"music": 5}
+                if event_kind == "music"
+                else {"ambience": 6, "effects": 7, "dialogue": 8}
             )
             if (
                 track_kind != "audio"
@@ -992,6 +994,8 @@ def _validate_view(
             ):
                 raise WorkflowV2Error(
                     "music must be bound exclusively to signed audio A5"
+                    if event_kind == "music"
+                    else "row audio must be bound exclusively to its signed role lane"
                 )
         elif event_kind == "source_audio":
             if "musicTreatment" in event:

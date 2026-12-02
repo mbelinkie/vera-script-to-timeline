@@ -357,6 +357,9 @@ def prepare_project(
         raise ValueError("Prep Media requires v2 compiler settings")
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
+    # Builds frozen here retain readable citation text in their report. Builds
+    # frozen earlier carry no marker and keep their original report rules.
+    dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),

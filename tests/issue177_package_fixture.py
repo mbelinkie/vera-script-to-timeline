@@ -186,6 +186,76 @@ def set_editor_note(case: PackageCase, text: str, *, version: int = 1) -> str:
     return origin
 
 
+CITATION_TEXT_MARKER = "report-citation-text/v1"
+
+
+def set_citations(case: PackageCase, *, current: bool = True) -> list[Json]:
+    """Add one placed and one Unplaced citation to the editor-note fixture.
+
+    ``current`` freezes the build with the report-citation-text marker and
+    retains the readable rows in the report. Otherwise the build is historical:
+    no marker and no text in the report. Hashes are closed in both cases, so only
+    the citation rules can tell a forged package from a real one.
+    """
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    note = next(
+        item
+        for item in document["activeDraft"]["supportingItems"]
+        if item["role"] == "editor_note"
+    )
+    placed: Json = {
+        "id": _stable_id("citation-placed"),
+        "version": 3,
+        "orderKey": "a2",
+        "role": "citation",
+        "content": "Research evidence",
+        "placement": copy.deepcopy(note["placement"]),
+    }
+    unplaced: Json = {
+        "id": _stable_id("citation-unplaced"),
+        "version": 2,
+        "orderKey": "a3",
+        "role": "citation",
+        "content": "Detached evidence \u2014 caf\u00e9",
+        "placement": {"kind": "unplaced", "reason": "Original text removed"},
+    }
+    document["activeDraft"]["supportingItems"].extend([placed, unplaced])
+    rows: list[Json] = []
+    for item in (placed, unplaced):
+        is_unplaced = item["placement"]["kind"] == "unplaced"
+        rows.append(
+            {
+                "itemId": item["id"],
+                "version": item["version"],
+                "role": "citation",
+                "disposition": "unplaced" if is_unplaced else "omitted",
+                "recordRange": None,
+                "reason": item["placement"]["reason"] if is_unplaced else None,
+            }
+        )
+    manifest["supportingItemResults"].extend(copy.deepcopy(rows))
+    report["itemResults"].extend(
+        {**row, "content": item["content"]} if current else row
+        for row, item in zip(rows, (placed, unplaced), strict=True)
+    )
+    report["summary"]["supportingItemCount"] = len(report["itemResults"])
+    if current:
+        for record in (dependencies, manifest, report):
+            record["compiler"]["reportCitationText"] = CITATION_TEXT_MARKER
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        _write_json(path, value)
+    return [placed, unplaced]
+
+
 def _report_event(event: Json) -> Json:
     return {
         "disposition": "placed",
