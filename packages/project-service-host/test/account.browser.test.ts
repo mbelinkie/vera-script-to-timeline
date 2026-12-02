@@ -66,10 +66,12 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
         // changes. Delay only the next render timer, not network or retry
         // timers; the real access-hold path must cancel it.
         await editor.evaluate(() => {
-          const schedule = window.setTimeout.bind(window);
-          const cancel = window.clearTimeout.bind(window);
+          // Use the DOM timer surface, not Node's global setTimeout overload.
+          const browserWindow: Window = window;
+          const schedule = browserWindow.setTimeout.bind(browserWindow);
+          const cancel = browserWindow.clearTimeout.bind(browserWindow);
           let pending: number | undefined;
-          window.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+          browserWindow.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
             if (pending === undefined && delay === 0 && new Error().stack?.includes("scheduleRender")) {
               pending = schedule(handler, 60_000, ...args);
               document.documentElement.dataset.testPendingRender = "scheduled";
@@ -77,11 +79,11 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
             }
             return schedule(handler, delay, ...args);
           };
-          window.clearTimeout = (id) => {
+          browserWindow.clearTimeout = (id) => {
             if (pending !== undefined && id === pending) {
               document.documentElement.dataset.testPendingRender = "cancelled";
-              window.setTimeout = schedule;
-              window.clearTimeout = cancel;
+              browserWindow.setTimeout = schedule;
+              browserWindow.clearTimeout = cancel;
             }
             cancel(id);
           };
