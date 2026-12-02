@@ -119,57 +119,67 @@ function entityLocation(evidence: EntityEvidence): ContributionLocation | null {
 function tokenValue(text: ContributionText, token: Token): string {
   return text.value.slice(token.startOffset, token.endOffset);
 }
-function sameToken(before: ContributionText, old: Token, after: ContributionText, next: Token): boolean {
-  return old.id === next.id && tokenValue(before, old) === tokenValue(after, next);
+
+interface TokenDiff {
+  /** Tokens present in both versions with the same word: unchanged, even when rekeyed or moved. */
+  pairs: { old: Token; next: Token }[];
+  removed: Token[];
+  added: Token[];
 }
 
-/** Do not turn a move or a bookkeeping-only token rekey into word edits. */
-function changedTokens(before: ContributionText | null, after: ContributionText | null) {
-  if (before && after && before.value === after.value) return { removed: [], added: [] };
+/**
+ * Diff rule D. (a) A token ID present in both versions is the same slot: an
+ * equal word is unchanged, a different word is an edit at that ID (the old word
+ * is removed, the new one added). Those IDs are reserved. (b) Only tokens
+ * whose IDs are absent from the other version may match by text alone, since a
+ * save can regenerate IDs. That matching is one-to-one, only inside the
+ * corresponding runs between two ordered anchors, and never when the anchors
+ * were reordered. Do not turn a move or a bookkeeping-only rekey into edits.
+ */
+function changedTokens(before: ContributionText | null, after: ContributionText | null): TokenDiff {
+  if (before && after && before.value === after.value) return { pairs: [], removed: [], added: [] };
   const old = before?.tokens ?? [];
   const next = after?.tokens ?? [];
-  if (!before || !after) return { removed: old, added: next };
+  if (!before || !after) return { pairs: [], removed: old, added: next };
   const nextById = new Map(next.map(token => [token.id, token]));
-  const unchangedOld = new Set<string>(), unchangedNext = new Set<string>();
+  const pairs: TokenDiff["pairs"] = [];
+  const unchangedOld = new Set<Token>(), unchangedNext = new Set<Token>();
+  const reservedOld = new Set<Token>(), reservedNext = new Set<Token>();
   for (const token of old) {
     const match = nextById.get(token.id);
-    if (match && sameToken(before, token, after, match)) {
-      unchangedOld.add(token.id); unchangedNext.add(match.id);
+    if (!match) continue;
+    reservedOld.add(token); reservedNext.add(match);
+    if (tokenValue(before, token) === tokenValue(after, match)) {
+      unchangedOld.add(token); unchangedNext.add(match); pairs.push({ old: token, next: match });
     }
   }
-  // Saved edits may regenerate tokens. Equal edge words are not evidence of
-  // an edit merely because the token IDs changed. Stable-ID matches are
-  // reserved above and act as anchors: edge matching is one-to-one and only
-  // inside the corresponding runs between two anchors, never across one. If
-  // the anchors were reordered the runs do not correspond, so nothing is
-  // matched by text alone.
-  const anchors = old.filter(token => unchangedOld.has(token.id));
-  const nextIndex = new Map(next.map((token, index) => [token.id, index]));
-  const anchorIndexes = anchors.map(token => nextIndex.get(token.id)!);
+  const anchors = old.filter(token => reservedOld.has(token));
+  const nextIndex = new Map(next.map((token, index) => [token, index]));
+  const anchorIndexes = anchors.map(token => nextIndex.get(nextById.get(token.id)!)!);
   if (anchorIndexes.every((index, at) => at === 0 || index > anchorIndexes[at - 1]!)) {
     const runs = (tokens: Token[], isAnchor: (token: Token) => boolean) => {
       const result: Token[][] = [[]];
       for (const token of tokens) { if (isAnchor(token)) result.push([]); else result.at(-1)!.push(token); }
       return result;
     };
-    const oldRuns = runs(old, token => unchangedOld.has(token.id));
-    const nextRuns = runs(next, token => unchangedNext.has(token.id));
+    const oldRuns = runs(old, token => reservedOld.has(token));
+    const nextRuns = runs(next, token => reservedNext.has(token));
     for (let run = 0; run < oldRuns.length; run++) {
       const freeOld = oldRuns[run]!, freeNext = nextRuns[run]!;
+      const match = (a: number, b: number) => {
+        unchangedOld.add(freeOld[a]!); unchangedNext.add(freeNext[b]!); pairs.push({ old: freeOld[a]!, next: freeNext[b]! });
+      };
       let left = 0;
       while (left < freeOld.length && left < freeNext.length &&
-          tokenValue(before, freeOld[left]!) === tokenValue(after, freeNext[left]!)) {
-        unchangedOld.add(freeOld[left]!.id); unchangedNext.add(freeNext[left]!.id); left++;
-      }
+          tokenValue(before, freeOld[left]!) === tokenValue(after, freeNext[left]!)) { match(left, left); left++; }
       let a = freeOld.length - 1, b = freeNext.length - 1;
-      while (a >= left && b >= left && tokenValue(before, freeOld[a]!) === tokenValue(after, freeNext[b]!)) {
-        unchangedOld.add(freeOld[a]!.id); unchangedNext.add(freeNext[b]!.id); a--; b--;
-      }
+      while (a >= left && b >= left && tokenValue(before, freeOld[a]!) === tokenValue(after, freeNext[b]!)) { match(a, b); a--; b--; }
     }
   }
   return {
-    removed: old.filter(token => !unchangedOld.has(token.id)),
-    added: next.filter(token => !unchangedNext.has(token.id)),
+    pairs,
+    removed: old.filter(token => !unchangedOld.has(token)),
+    added: next.filter(token => !unchangedNext.has(token)),
   };
 }
 

@@ -93,6 +93,37 @@ describe("trusted contribution projection", () => {
     expect(same.visibleReferences.flatMap(ref => ref.parts.map(part => part.part))).toEqual(["field:text"]);
   });
 
+  it("treats a retained ID with a different word as an edit and never pairs the original word with a fresh copy", () => {
+    // The original ID stays on the new word. The fresh trailing `stay` is a new word, not the old one.
+    const before = words(["s", "stay"]);
+    const after = words(["s", "stop"], ["n", "stay"]);
+    const result = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })],
+      [target("row", script(), { text: after })]);
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.interval]))).toEqual([[
+      ["word:s", "removed", { startOffset: 0, endOffset: 4 }],
+      ["word:s", "current", { startOffset: 0, endOffset: 4 }],
+      ["word:n", "current", { startOffset: 5, endOffset: 9 }],
+    ]]);
+  });
+
+  it("matches no words by text when the verified anchors are reordered", () => {
+    const before = words(["a", "alpha"], ["g", "go"], ["b", "beta"]);
+    const after = words(["b", "beta"], ["n", "go"], ["a", "alpha"]);
+    const result = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })],
+      [target("row", script(), { text: after })]);
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state]))).toEqual([[
+      ["word:g", "removed"], ["word:n", "current"],
+    ]]);
+  });
+
+  it("never lets one regenerated word consume both copies of a repeated word", () => {
+    const before = words(["a", "go"]);
+    const after = words(["x", "go"], ["y", "go"]);
+    const result = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })],
+      [target("row", script(), { text: after })]);
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state]))).toEqual([[["word:y", "current"]]]);
+  });
+
   it("keeps a located text-field part when a text edit leaves every word token unchanged", () => {
     const before = words(["a", "please"], ["b", "go"], ["c", "now"]);
     const after: ContributionText = { value: "please [go] now", tokens: [
