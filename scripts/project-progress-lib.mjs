@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -149,6 +150,19 @@ function issueLocation(url) {
   if (!match) return null;
   return { owner: match[1], repo: match[2], number: Number(match[3]),
     url: `https://github.com/${match[1]}/${match[2]}/issues/${match[3]}` };
+}
+
+// Canonical form of one Project copy's dependency declaration: the sorted
+// dependency identities, or a hash of the body when it cannot be parsed. Two copies
+// agree only when these strings are equal. Copies without a body say nothing.
+export function dependencyDeclarationKey(item) {
+  if (typeof item?.body !== "string") return null;
+  try {
+    return JSON.stringify(["valid", parseDependencies(item.body, `${item.owner}/${item.repo}`)
+      .map(({ repository, number }) => `${repository}#${number}`).sort()]);
+  } catch {
+    return JSON.stringify(["invalid", createHash("sha256").update(item.body).digest("hex")]);
+  }
 }
 
 function parseItem(item) {
@@ -324,12 +338,19 @@ export function buildSharedRoadmap(models, dependencySnapshot = {}) {
   const projects = Array.isArray(models) ? models : [models];
   const byUrl = new Map();
   const warnings = [];
+  // Every Project copy's canonical declaration, kept even though the copies merge into one row.
+  const declarations = new Map();
   for (const model of projects) {
     for (const item of model.workItems ?? []) {
       const location = issueLocation(item.url);
       if (!location || item.type === "historical") continue;
       const key = location.url.toLowerCase();
       const candidate = { ...item, ...location, projectTitle: model.projectTitle ?? "VERA", key };
+      const declaration = dependencyDeclarationKey(candidate);
+      if (declaration !== null) {
+        if (!declarations.has(key)) declarations.set(key, new Set());
+        declarations.get(key).add(declaration);
+      }
       const previous = byUrl.get(key);
       if (!previous) { byUrl.set(key, candidate); continue; }
       if (previous.status !== candidate.status || previous.title !== candidate.title) {
@@ -364,6 +385,14 @@ export function buildSharedRoadmap(models, dependencySnapshot = {}) {
     }
   }
 
+  for (const [key, set] of declarations) {
+    const item = byUrl.get(key);
+    item.dependencyDeclarations = [...set].sort();
+    if (set.size > 1) {
+      item.dependencyDeclarationConflict = true;
+      warnings.push(`Conflicting dependency declarations for ${item.owner}/${item.repo}#${item.number} across Projects.`);
+    }
+  }
   const all = [...byUrl.values()];
   const queue = all.filter((item) => item.queueOrder !== null)
     .sort((a, b) => a.queueOrder - b.queueOrder || a.key.localeCompare(b.key));
@@ -384,7 +413,9 @@ export function buildSharedRoadmap(models, dependencySnapshot = {}) {
     const entry = providedDependencies[item.key] ?? providedDependencies[item.url]
       ?? item.blockedBy;
     const hasFixture = Array.isArray(item.blockedBy);
-    const known = Array.isArray(entry) && (verified.has(item.key) || hasFixture);
+    // Copies on different Projects that disagree on the declaration cannot be certified by one read.
+    const known = Array.isArray(entry) && (verified.has(item.key) || hasFixture)
+      && !item.dependencyDeclarationConflict;
     if (!known) unavailable.add(item.key);
     item.dependenciesVerified = known;
     item.dependencies = (Array.isArray(entry) ? entry : []).map((dep) => {
@@ -442,10 +473,15 @@ export function buildSharedRoadmap(models, dependencySnapshot = {}) {
 // through GraphQL in bounded batches. Read-only; failures are surfaced instead
 // of being mistaken for an empty dependency graph.
 export async function fetchNativeDependencies(repositoryRoot, models, options = {}) {
-  const items = buildSharedRoadmap(models).queue;
   const dependencies = {};
   const verified = [];
   const errors = [];
+  const items = [];
+  for (const item of buildSharedRoadmap(models).queue) {
+    if (item.dependencyDeclarationConflict) {
+      errors.push(`Conflicting dependency declarations across Projects for ${item.owner}/${item.repo}#${item.number}.`);
+    } else items.push(item);
+  }
   const fetchGraphql = options.queryGraphql ?? (async (query) => {
     const { stdout } = await execFileAsync("gh", ["api", "graphql", "-f", `query=${query}`],
       { cwd: repositoryRoot, maxBuffer: 10 * 1024 * 1024 });
@@ -553,17 +589,24 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
         }
         const missingStates = [...byUrl.values()].filter(needsState);
         if (missingStates.length) {
-          const fields = missingStates.map((dependency, index) => {
-            const location = issueLocation(dependency.url);
-            if (!location) throw new Error("Invalid dependency identity");
-            return `d${index}: repository(owner:${JSON.stringify(location.owner)},name:${JSON.stringify(location.repo)}) { issue(number:${location.number}) { url state } }`;
-          });
-          const states = await fetchGraphql(`query VeraCanonicalDependencyStates { ${fields.join(" ")} }`);
-          if (states.errors?.length) throw new Error("Canonical dependency states unavailable");
-          for (const [index, dependency] of missingStates.entries()) {
-            const state = states.data?.[`d${index}`]?.issue;
-            if (state?.url !== dependency.url || !["OPEN", "CLOSED"].includes(state?.state)) throw new Error("Canonical dependency identity mismatch");
-            byUrl.set(dependency.url, state);
+          // A blocker that cannot be read (deleted, transferred, inaccessible) only
+          // leaves this row unverified; later rows in the batch are still verified.
+          try {
+            const fields = missingStates.map((dependency, index) => {
+              const location = issueLocation(dependency.url);
+              if (!location) throw new Error("Invalid dependency identity");
+              return `d${index}: repository(owner:${JSON.stringify(location.owner)},name:${JSON.stringify(location.repo)}) { issue(number:${location.number}) { url state } }`;
+            });
+            const states = await fetchGraphql(`query VeraCanonicalDependencyStates { ${fields.join(" ")} }`);
+            if (states.errors?.length) throw new Error("Canonical dependency states unavailable");
+            for (const [index, dependency] of missingStates.entries()) {
+              const state = states.data?.[`d${index}`]?.issue;
+              if (state?.url !== dependency.url || !["OPEN", "CLOSED"].includes(state?.state)) throw new Error("Canonical dependency identity mismatch");
+              byUrl.set(dependency.url, state);
+            }
+          } catch {
+            errors.push(`Dependency states unavailable for ${item.owner}/${item.repo}#${item.number}.`);
+            continue;
           }
         }
         dependencies[item.key] = [...byUrl.values()];
@@ -623,6 +666,20 @@ export function ghShapedItemsFromRest(restItems, owner) {
   return { items, totalCount: items.length };
 }
 
+// A REST card that claims to be an issue must carry that issue's own URL and number.
+// An empty URL, a pull request URL or another issue's number would silently drop or
+// misidentify the card, so it fails like any other bad REST response.
+export function assertRestIssueIdentities(document) {
+  for (const item of document?.items ?? []) {
+    const content = item?.content;
+    if (content?.type !== "Issue") continue;
+    const location = issueLocation(content.url);
+    if (!location || location.number !== content.number) {
+      throw new Error(`REST Project issue #${content.number} has an invalid issue URL`);
+    }
+  }
+}
+
 export async function fetchProjectItemsRest(projectConfig, repositoryRoot, execImpl = execFileAsync) {
   const base = `users/${projectConfig.owner}/projectsV2/${projectConfig.projectNumber}`;
   const gh = async (args) => JSON.parse((await execImpl("gh", ["api", ...args],
@@ -641,6 +698,7 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
   if (!projectDocument && (!options.execFile || options.restExec) && process.env.VERA_PROJECT_ITEMS_TRANSPORT !== "graphql") {
     try {
       const candidate = await fetchProjectItemsRest(projectConfig, repositoryRoot, options.restExec);
+      assertRestIssueIdentities(candidate);
       parsedProject = parseProjectItems(candidate);
       projectDocument = candidate;
     } catch {
