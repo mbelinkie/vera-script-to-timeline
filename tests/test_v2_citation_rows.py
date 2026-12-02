@@ -136,6 +136,11 @@ def test_unknown_marker_value_is_rejected() -> None:
         "disposition-in-both",
         "range-in-both",
         "extra-manifest-row",
+        "conflicting-version-other-role",
+        "conflicting-version-same-role",
+        "conflicting-version-manifest-only",
+        "conflicting-version-report-only",
+        "conflicting-version-manifest-first",
     ],
 )
 def test_mismatched_citation_evidence_is_rejected(damage: str) -> None:
@@ -179,6 +184,28 @@ def test_mismatched_citation_evidence_is_rejected(damage: str) -> None:
         manifest["supportingItemResults"].append(
             {**manifest["supportingItemResults"][0], "itemId": "ghost"}
         )
+    elif damage in {
+        "conflicting-version-other-role",
+        "conflicting-version-same-role",
+        "conflicting-version-manifest-only",
+        "conflicting-version-report-only",
+        "conflicting-version-manifest-first",
+    }:
+        role = "citation" if damage.endswith("same-role") else "reference"
+        twin = {**rows[0], "version": 9, "role": role}
+        del twin["content"]
+        bare = {k: v for k, v in twin.items() if k != "content"}
+        if damage not in {
+            "conflicting-version-manifest-only",
+            "conflicting-version-manifest-first",
+        }:
+            if role == "citation":
+                twin["content"] = "Research evidence"
+            rows.append(twin)
+        if damage == "conflicting-version-manifest-first":
+            manifest["supportingItemResults"].insert(0, bare)
+        elif damage != "conflicting-version-report-only":
+            manifest["supportingItemResults"].append(bare)
     elif damage == "text-on-note":
         rows.append(
             {

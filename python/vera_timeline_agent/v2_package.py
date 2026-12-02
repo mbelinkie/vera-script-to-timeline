@@ -785,6 +785,15 @@ def _validate_citation_rows(
         if item.get("role") == "citation"
     }
     seen: set[str] = set()
+    # Exactly one row per frozen citation id in each artifact, whatever role the
+    # row claims: a second row for the same id could contradict the first.
+    for artifact_rows in (report_rows, manifest_rows):
+        ids = [cast(str, row.get("itemId")) for row in artifact_rows]
+        for item_id in frozen:
+            if ids.count(item_id) != 1:
+                raise _error(
+                    f"citation row {item_id} must appear exactly once per artifact"
+                )
     manifest_by_id = {cast(str, row["itemId"]): row for row in manifest_rows}
     for row in citation_rows:
         item_id = cast(str, row["itemId"])
