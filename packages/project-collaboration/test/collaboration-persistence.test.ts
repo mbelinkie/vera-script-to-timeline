@@ -65,7 +65,10 @@ async function snapshot(db: PGlite, projectId: string) {
     "SELECT live_sequence::text,actor_id,origin,update_base64,created_at::text" +
       " FROM stt_live_updates WHERE project_id=$1 ORDER BY live_sequence", [projectId],
   )).rows;
-  const clients = (await db.query(
+  const clients = (await db.query<{
+    yjs_client_id: string; actor_id: string; origin: LiveHistoryEntry["origin"];
+    first_live_sequence: string;
+  }>(
     "SELECT yjs_client_id::text,actor_id,origin,first_live_sequence::text" +
       " FROM stt_live_clients WHERE project_id=$1 ORDER BY yjs_client_id", [projectId],
   )).rows;
@@ -161,12 +164,19 @@ async function acknowledgeEdits(
   })));
   for (const entry of pending.updates) expect(entry.update_base64).not.toBe("");
   expect(pending.clients).toHaveLength(3);
-  expect(pending.clients).toEqual(expect.arrayContaining([
-    expect.objectContaining({ actor_id: owner.principalId, origin: "seed", first_live_sequence: "1" }),
-    ...history.slice(1).map((entry) => expect.objectContaining({
+  const byFirstSequence = (
+    left: { first_live_sequence: string }, right: { first_live_sequence: string },
+  ) => left.first_live_sequence.localeCompare(right.first_live_sequence);
+  const expectedClientOwnership = [
+    { actor_id: owner.principalId, origin: "seed", first_live_sequence: "1" },
+    ...history.slice(1).map((entry) => ({
       actor_id: entry.actorId, origin: "client", first_live_sequence: String(entry.liveSequence),
     })),
-  ]));
+  ].sort(byFirstSequence);
+  const actualClientOwnership = pending.clients.map(({ actor_id, origin, first_live_sequence }) => ({
+    actor_id, origin, first_live_sequence,
+  })).sort(byFirstSequence);
+  expect(actualClientOwnership).toEqual(expectedClientOwnership);
 
   const authorship = await running.collaboration.authorship(projectId, owner, rowId);
   expect(authorship).toEqual([
@@ -182,7 +192,7 @@ async function preparePending(db: PGlite) {
   const a = new CollaborationClient({ undoCaptureMs: 0 });
   const b = new CollaborationClient({ undoCaptureMs: 0 });
   let evidence: Awaited<ReturnType<typeof acknowledgeEdits>>;
-  let flushAttempts: string[][] = [];
+  let flushAttempts: string[][];
   try {
     evidence = await acknowledgeEdits(db, running, a, b);
   } finally {
