@@ -442,7 +442,7 @@ class SupportingItemResultV2(TypedDict):
     disposition: Literal["placed", "unplaced", "omitted", "blocked"]
     recordRange: FrameRangeV2 | None
     reason: NonEmptyString | None
-    content: NotRequired[NonEmptyString]
+    content: NotRequired[str]
 
 
 class BoundaryTokenEvidenceV11(TypedDict):

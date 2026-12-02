@@ -667,6 +667,22 @@ describe("#923 authored marker frame conflicts", () => {
     expect(conflict.manifest.events.filter((event) => event.kind !== "script_marker")).toEqual(baseline.manifest.events.filter((event) => event.kind !== "script_marker"));
     expect(conflict.manifest.timeline).toEqual(baseline.manifest.timeline);
   });
+
+  it("keeps a citation longer than the generic report string limit exactly, as the saved script allows", () => {
+    const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    const [first, second] = doc.activeDraft.blocks;
+    const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
+    for (const length of [4096, 4097, 20000]) {
+      const content = `${"Long evidence. ".repeat(Math.ceil(length / 15))}`.slice(0, length);
+      doc.activeDraft.supportingItems = [{ id: id(9930), orderKey: "a1", version: 1, role: "citation", content, placement: point }];
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics.map((item) => item.code)));
+      expect(compiled.report.status).toBe("ready");
+      expect(compiled.report.itemResults).toEqual([
+        { itemId: id(9930), version: 1, role: "citation", disposition: "omitted", recordRange: null, reason: null, content },
+      ]);
+    }
+  });
 });
 
 describe("#100 verified A5 music compilation", () => {
