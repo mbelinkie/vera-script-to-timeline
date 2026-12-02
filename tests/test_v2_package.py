@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import wave
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -2419,6 +2420,204 @@ def test_authored_marker_title_and_note_round_trip(tmp_path: Path) -> None:
             assert origin == previous_origin
             assert event["eventId"] != previous_event
         previous_origin, previous_event = origin, event["eventId"]
+
+
+@pytest.fixture(scope="module")
+def signed_marker_packages(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, Path, str]:
+    """Build two distinct notes and serialize the historical writer's exact names."""
+    root = tmp_path_factory.mktemp("signed-marker-projections")
+    case = make_package_case(root, scenario="editor-note-marker")
+    set_editor_note(case, "\r\n  Café — 第一章 \r\nOpening detail")
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    first = document["activeDraft"]["supportingItems"][0]
+    second = copy.deepcopy(first)
+    second.update(
+        id=_stable_id("issue922-second-note"),
+        orderKey="a2",
+        content="\n  Second title \nSecond detail",
+    )
+    second["placement"]["anchor"]["kind"] = "audible_word_end"
+    second["placement"]["anchor"]["anchor"]["affinity"] = "after"
+    document["activeDraft"]["supportingItems"].append(second)
+    event = copy.deepcopy(
+        next(e for e in manifest["events"] if e["kind"] == "script_marker")
+    )
+    # The frozen audible end is 1/2 second at 24 fps, inside the programme.
+    event.update(
+        eventId=_stable_id(f"script-marker:{document['id']}:{second['id']}:1"),
+        marker={"supportingItemId": second["id"], "text": second["content"]},
+        recordRange={"startFrame": 12, "endFrame": 13},
+    )
+    _append_report_event(manifest, report, event)
+    report["eventResults"][-1]["message"] = second["content"]
+    result = copy.deepcopy(manifest["supportingItemResults"][0])
+    result.update(itemId=second["id"], recordRange=event["recordRange"])
+    manifest["supportingItemResults"].append(result)
+    report["itemResults"].append(copy.deepcopy(result))
+    report["summary"]["supportingItemCount"] = 2
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+
+    current = case.build()
+    legacy_case = replace(case, project_root=root / "legacy-package")
+    original_writer = v2_package._build_staging
+
+    def historical_writer(staging: Path, **kwargs: Any) -> dict[str, Any]:
+        # Reproduce the pre-#922 writer rule independently of the compatibility
+        # branch. The real serializer, receipt builder and verifier still run.
+        view = copy.deepcopy(kwargs["view"])
+        for marker in view["markers"]:
+            marker["name"] = marker["provenance"]["marker"]["text"]
+        kwargs["view"] = view
+        return original_writer(staging, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(v2_package, "_build_staging", historical_writer)
+        legacy = legacy_case.build()
+    assert legacy.build_id == current.build_id
+    return current.project_root, legacy.project_root, current.build_id
+
+
+@pytest.mark.slow
+def test_signed_authored_marker_whole_view_compatibility(
+    tmp_path: Path, signed_marker_packages: tuple[Path, Path, str]
+) -> None:
+    current, legacy, build_id = signed_marker_packages
+    current_view: dict[str, Any] | None = None
+    for root, historical in ((current, False), (legacy, True)):
+        build = root / BUILD_DIRECTORY / build_id
+        before = {
+            path.relative_to(root): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+        attestation = attest_package_v2(root, tmp_path / f"{historical}.json")
+        digest = sha256(attestation)
+        package = workflow_v2.load_verified_package_v2(attestation, digest)
+        assert verify_v2_package(root).marker_count == 2
+        assert package.view == json.loads((build / "delivery-view.json").read_text())
+        assert workflow_v2._verify_native_otio_plan(package) == build / OTIO_FILENAME
+        markers = package.view["markers"]
+        assert [marker["frame"] for marker in markers] == [0, 12]
+        assert [marker["note"] for marker in markers] == [
+            "\r\n  Café — 第一章 \r\nOpening detail",
+            "\n  Second title \nSecond detail",
+        ]
+        assert [marker["name"] for marker in markers] == (
+            [marker["note"] for marker in markers]
+            if historical
+            else ["Café — 第一章", "Second title"]
+        )
+        manifest_events = {
+            event["eventId"]: event for event in package.manifest["events"]
+        }
+        for marker in markers:
+            assert marker["provenance"] == manifest_events[marker["id"]]
+        timeline = otio.adapters.read_from_file(str(build / OTIO_FILENAME))
+        for actual, expected in zip(timeline.tracks.markers, markers, strict=True):
+            assert actual.name == expected["name"]
+            assert actual.metadata["vera"] == expected
+            assert actual.marked_range.start_time.to_frames() == expected["frame"]
+            assert actual.marked_range.duration.to_frames() == 0
+        if not historical:
+            current_view = copy.deepcopy(package.view)
+        else:
+            assert current_view is not None
+            expected_legacy = copy.deepcopy(current_view)
+            for marker in expected_legacy["markers"]:
+                marker["name"] = marker["note"]
+            assert package.view == expected_legacy
+        assert all((root / path).read_bytes() == raw for path, raw in before.items())
+        assert sha256(attestation) == digest
+        with pytest.raises(workflow_v2.WorkflowV2Error, match="digest mismatch"):
+            workflow_v2.load_verified_package_v2(attestation, "0" * 64)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("variant", "error"),
+    [
+        ("mixed-first", "delivery view differs from the exact v2 manifest projection"),
+        ("mixed-second", "delivery view differs from the exact v2 manifest projection"),
+        ("title", "delivery view differs from the exact v2 manifest projection"),
+        ("note", "delivery view differs from the exact v2 manifest projection"),
+        ("origin", "delivery view differs from the exact v2 manifest projection"),
+        ("otio-name", "OTIO marker differs from delivery view"),
+        ("otio-provenance", "OTIO marker differs from delivery view"),
+    ],
+)
+def test_signed_authored_marker_rejects_rehashed_variants(
+    tmp_path: Path,
+    signed_marker_packages: tuple[Path, Path, str],
+    variant: str,
+    error: str,
+) -> None:
+    current, legacy, build_id = signed_marker_packages
+    # Exercise both whole-view compatibility directions, and otherwise retain
+    # the historical name projection while changing one independently bound fact.
+    source = current if variant.startswith("mixed") else legacy
+    root = tmp_path / "package"
+    shutil.copytree(source, root)
+    attestation = attest_package_v2(root, tmp_path / "original.json")
+    digest = sha256(attestation)
+    build = root / BUILD_DIRECTORY / build_id
+    view_path = build / "delivery-view.json"
+    otio_path = build / OTIO_FILENAME
+    view = json.loads(view_path.read_text())
+    timeline = otio.adapters.read_from_file(str(otio_path))
+    marker = view["markers"][1 if variant == "mixed-second" else 0]
+    if variant.startswith("mixed"):
+        marker["name"] = marker["note"]
+    elif variant == "title":
+        marker["name"] = "Unrelated title"
+    elif variant == "note":
+        marker["note"] = "Truncated description"
+    elif variant == "origin":
+        marker["provenance"]["marker"]["supportingItemId"] = view["markers"][1][
+            "provenance"
+        ]["marker"]["supportingItemId"]
+
+    for actual, expected in zip(timeline.tracks.markers, view["markers"], strict=True):
+        actual.name = expected["name"]
+        actual.metadata["vera"] = expected
+    if variant == "otio-name":
+        timeline.tracks.markers[0].name = "Unrelated title"
+    elif variant == "otio-provenance":
+        timeline.tracks.markers[0].metadata["vera"]["provenance"]["marker"][
+            "supportingItemId"
+        ] = view["markers"][1]["provenance"]["marker"]["supportingItemId"]
+    view_path.write_bytes(canonical_json_bytes(view))
+    otio.adapters.write_to_file(timeline, str(otio_path), adapter_name="otio_json")
+    receipt_path = build / VERIFICATION_FILENAME
+    receipt = json.loads(receipt_path.read_text())
+    for path in (view_path, otio_path):
+        receipt["fileHashes"][path.relative_to(root).as_posix()] = "sha256:" + sha256(
+            path
+        )
+    receipt_path.write_bytes(canonical_json_bytes(receipt))
+
+    # The original attestation cannot be reused, even with a rehashed receipt.
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="inventory changed"):
+        workflow_v2.load_verified_package_v2(attestation, digest)
+    # Nor may a new attestation sign the semantically corrupted whole package.
+    with pytest.raises(V2PackageError, match=error):
+        verify_v2_package(root)
+    refused = tmp_path / "refused.json"
+    with pytest.raises(V2PackageError, match=error):
+        attest_package_v2(root, refused)
+    assert not refused.exists()
+    assert sha256(attestation) == digest
 
 
 def test_authored_marker_whitespace_only_refuses_new_package(tmp_path: Path) -> None:
