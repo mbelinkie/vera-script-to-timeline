@@ -203,9 +203,9 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             if role != "music":
                 span["role"] = role
             document["rowAudioSpans"].append(span)
-            lane = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}[role]
+            lane_number = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}[role]
             expected[occurrence_id] = (
-                f"{role}-a{lane}",
+                f"{role}-a{lane_number}",
                 start,
                 end,
                 0,
