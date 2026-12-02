@@ -114,7 +114,20 @@ function queueResearchStash(body, expected, label) {
   }, label, { structural: true, researchStash: true, expectedProjectId: expected.projectId });
 }
 
-function captureLibraryResearch(source, location, expected = editorDocument()) {
+async function captureLibraryResearch(source, location, expected = editorDocument()) {
+  if (source.kind === "audio") {
+    const role = source.role ? libraryAudioRole(source.role) : await chooseAudioRole();
+    if (!role) return false;
+    return queueResearchStash({ action: "capture_audio", researchProjectId: source.researchProjectId,
+      itemId: source.itemId, itemVersion: source.itemVersion, sourceVersion: source.sourceVersion,
+      role, location }, expected, "Add Research item to Stash");
+  }
+  if (source.kind === "clip_audio") {
+    if (!window.confirm("Confirm you have rights to acquire and use this logged cut as audio only.")) return false;
+    return queueResearchStash({ action: "capture_clip_audio", researchProjectId: source.researchProjectId,
+      clipId: source.itemId, clipVersion: source.itemVersion, authorizationConfirmed: true, location },
+    expected, "Add Research item to Stash");
+  }
   return queueResearchStash({ action: source.kind === "quote" ? "capture_quote" : "capture_still",
     researchProjectId: source.researchProjectId, itemId: source.itemId, itemVersion: source.itemVersion,
     location }, expected, "Add Research item to Stash");
@@ -134,6 +147,25 @@ function captureQuoteBox(request) {
 }
 
 function placeSavedResearch(item, placement, expected) {
+  if (item.kind === "audio") {
+    if (placement.pointOnly && ["ambience", "dialogue"].includes(item.role)) {
+      setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");
+      return Promise.resolve(false);
+    }
+    const clip = Boolean(item.source.researchClipAudio);
+    if (item.role === "dialogue" && !window.confirm(clip
+      ? "Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced."
+      : "Dialogue will play over the existing narration. Confirm overlap without changing narration or picture.")) return Promise.resolve(false);
+    const cueId = crypto.randomUUID();
+    stashNarrationTarget = null;
+    clearAudioTarget();
+    return queueResearchStash((latest) => {
+      const target = placement(latest);
+      if (target.kind !== "selected_words") throw new Error("Select current spoken words for audio.");
+      return { action: "place", itemId: item.id, placement: target, cueId,
+        acknowledgeNarrationOverlap: item.role === "dialogue", ...(clip ? { authorizationConfirmed: true } : {}) };
+    }, expected, "Place saved Research item");
+  }
   return queueResearchStash((latest) => {
     const target = placement(latest);
     if (item.kind === "still" && !["selected_words", "unattached"].includes(target.kind)) throw new Error("Choose current narration for the saved still.");
@@ -156,7 +188,7 @@ function openResearchStashPicker(kind, location, from) {
   } else {
     researchStillPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
-    void researchPanel.open({ from });
+    void researchPanel.open({ from, kind: kind === "audio" ? "audio" : "quotes" });
   }
 }
 
@@ -1805,6 +1837,7 @@ function clearAudioTarget() {
   selectedDropDrag?.reset();
   document.getSelection()?.removeAllRanges();
 }
+const libraryAudioRole = (role) => ({ sound_effect: "effects", ambience: "ambience", speech: "dialogue", music: "music" })[role];
 async function queueResearchAudioInsert(item, placement) {
   const projectId = activeProjectId;
   const target = selectedNarrationTarget() ?? lastQuoteTarget;
@@ -1814,7 +1847,7 @@ async function queueResearchAudioInsert(item, placement) {
     clearAudioTarget();
     return false;
   }
-  const role = item.role ? { sound_effect: "effects", ambience: "ambience", speech: "dialogue", music: "music" }[item.role] :
+  const role = item.role ? libraryAudioRole(item.role) :
     await chooseAudioRole();
   clearAudioTarget();
   if (!role || activeProjectId !== projectId) return false;
@@ -2437,6 +2470,21 @@ function mountResearchDragging(root) {
       selection: { start: token.startOffset, end: token.startOffset }, selected: false };
     return { target: rowNode, placement: audioPlacementFromTarget(snapshot) };
   };
+  const savedAudioDestination = (event, item) => {
+    const editor = event.target.closest?.("[data-narration-editor]");
+    const rowNode = editor?.closest(".script-row[data-row-kind='narration']");
+    if (!rowNode) return null;
+    // Saved-card dragstart stops bubbling inside Stash; its pointerdown
+    // captures the same selected narration before the card takes focus.
+    const selection = quoteSelection ?? stashNarrationTarget;
+    if (selection?.rowId === rowNode.dataset.rowId && selection.selected &&
+        pointInQuoteRects(selection.rects, event.clientX, event.clientY)) {
+      return { target: rowNode, mode: "attach", placement: audioPlacementFromTarget(selection) };
+    }
+    if (["ambience", "dialogue"].includes(item.role)) return null;
+    const point = audioPointDestination(event);
+    return point && { ...point, mode: "attach" };
+  };
   const stillDestination = (event) => {
     const rowNode = event.target.closest?.(".script-row[data-row-kind='narration']");
     if (!rowNode) return null;
@@ -2533,7 +2581,7 @@ function mountResearchDragging(root) {
     }
     if (draggingQuote(event)) {
       const saved = draggingSavedResearch(event) ? savedSource() : null;
-      const next = saved?.kind === "still" ? stillDestination(event) : quoteDestination(event);
+      const next = saved?.kind === "audio" ? savedAudioDestination(event, saved) : saved?.kind === "still" ? stillDestination(event) : quoteDestination(event);
       if (draggingSavedResearch(event)) {
         savedPreview = null;
         if (!saved || !next) { clear(); return; }
@@ -2626,7 +2674,7 @@ function mountResearchDragging(root) {
     }
     if (draggingQuote(event)) {
       const source = draggingSavedResearch(event) ? savedSource() : null;
-      const next = source?.kind === "still" ? stillDestination(event) : quoteDestination(event);
+      const next = source?.kind === "audio" ? savedAudioDestination(event, source) : source?.kind === "still" ? stillDestination(event) : quoteDestination(event);
       if (draggingSavedResearch(event)) {
         const expected = researchStashDrag?.model;
         clear();
@@ -4379,7 +4427,8 @@ stashPanel = mountStashPanel({
   captureResearch: captureLibraryResearch,
   placeResearch: (item, gap, model) => {
     const selection = selectedNarrationTarget() ?? stashNarrationTarget;
-    const placement = item.kind === "still" ? selection && !gap ? stillPlacementFromTarget(selection) : null :
+    const placement = item.kind === "audio" ? selection && !gap ? audioPlacementFromTarget(selection) : null :
+      item.kind === "still" ? selection && !gap ? stillPlacementFromTarget(selection) : null :
       gap ? quoteGapPlacement(gap) : selection ? quotePlacementFromSelection(selection) : null;
     if (!placement) {
       setSaveStatus("Choose current narration or spoken words first.");
@@ -4427,6 +4476,12 @@ researchPanel = mountResearchPanel({
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
+  stashAudio: (item) => addPickerResearch({ ...item, kind: "audio" }),
+  dragAudio: (event, item) => startResearchStashDrag(event, { ...item, kind: "audio" }, "footage-panel"),
+  stashClipAudio: (clip) => addPickerResearch({ kind: "clip_audio", researchProjectId: clip.projectId,
+    itemId: clip.id, itemVersion: clip.version }),
+  dragClipAudio: (event, clip) => startResearchStashDrag(event, { kind: "clip_audio", researchProjectId: clip.projectId,
+    itemId: clip.id, itemVersion: clip.version }, "footage-panel"),
   stashQuote: (quote) => addPickerResearch({ kind: "quote", researchProjectId: quote.researchProjectId,
     itemId: quote.itemId, itemVersion: quote.itemVersion }),
   dragQuote: (event, quote) => startResearchStashDrag(event, { kind: "quote",
