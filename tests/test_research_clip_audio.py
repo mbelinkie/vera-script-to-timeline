@@ -22,6 +22,7 @@ from test_prep_media_research import (
     _ServerState,
     _snapshot,
 )
+from vera_timeline_agent import workflow_v2
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.build_timeline_once import (
     BuildOptions,
@@ -266,3 +267,34 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         for event in package.manifest["events"]
         if event["kind"] not in {"row_audio", "music"}
     ] == [{key: event[key] for key in unchanged_fields} for event in baseline["events"]]
+
+    if mixed:
+        # The attested package above admits Ambience on A6. Exercise the
+        # signed-view role predicate directly so a topology or hash mismatch
+        # cannot mask an incorrectly admitted alternate audio lane.
+        ambience = next(
+            event for event in package.view["events"] if event["trackId"] == "ambience-a6"
+        )
+        audio_tracks = {
+            track["index"]: track["id"]
+            for track in package.view["tracks"]
+            if track["kind"] == "audio"
+        }
+        assert ambience["trackId"] == audio_tracks[6]
+        assert {5, 7, 8} <= audio_tracks.keys()
+        inventory = {item["path"]: item for item in package.attestation["packageFiles"]}
+        for lane_number, track_id in audio_tracks.items():
+            if lane_number == 6:
+                continue
+            changed = copy.deepcopy(package.view)
+            event = next(
+                event for event in changed["events"] if event["id"] == ambience["id"]
+            )
+            event["trackId"] = track_id
+            with pytest.raises(
+                workflow_v2.WorkflowV2Error,
+                match="row audio must be bound exclusively to its signed role lane",
+            ):
+                workflow_v2._validate_view(
+                    changed, package.manifest, package.root, inventory
+                )
