@@ -447,7 +447,7 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
   return [...units.values()];
 }
 
-/** Only accepted ordering within a stream proves a later writer. */
+/** Only evidence-proven order (see `before`) makes a later writer; unordered claims stay unknown. */
 function resolveLatest(units: Unit[]): void {
   const byTarget = new Map<string, WorkPart[]>();
   for (const unit of units) for (const part of unit.parts) {
@@ -511,7 +511,7 @@ function resolveLatest(units: Unit[]): void {
         operation(other.record) !== operation(part.record) && !before(other.record, part.record) && !before(part.record, other.record));
       if (competing.length) { part.view.state = "unknown"; part.view.interval = null; part.view.location = null; }
     }
-    // Live and document stream positions cannot be compared. If the current
+    // Unordered live and document claims on one key. If the current
     // view does not distinguish competing claims, report unknown, not an
     // invented last writer from wall-clock or stream sort order.
     const claims = new Map<string, WorkPart[]>();
