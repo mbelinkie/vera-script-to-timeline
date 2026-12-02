@@ -109,6 +109,32 @@ describe("trusted contribution projection", () => {
       .toEqual([["A", "location", "current"], ["A", "word:n", "current"], ["B", "location", "current"]]);
   });
 
+  it("pages removed and overwritten summaries with the references while global counts and the cutoff stay frozen", () => {
+    const big: ContributionCutoff = { liveSequence: 600, documentRevision: 0, commentRevision: 0 };
+    const records = Array.from({ length: 501 }, (_, index) =>
+      event(index + 1, "Jonah", "row" + index, "removed", { before: script(), after: null }));
+    const request = (options: Partial<ContributionProjectionRequest>) => project(records, [],
+      { pages: [page(records, { cutoff: big })], ...options });
+    const first = request({ limit: 1 });
+    expect(first.removedSummaries.map(summary => summary.referenceId)).toEqual([first.visibleReferences[0]!.referenceId]);
+    expect(first.overwrittenSummaries).toEqual([]);
+    expect(first).toMatchObject({ pendingCount: 501, rangeCount: 501, cutoff: big });
+    const next = request({ limit: 1, afterReferenceId: first.nextReferenceId! });
+    expect(next.removedSummaries).toHaveLength(1);
+    expect(next.removedSummaries[0]?.referenceId).not.toBe(first.removedSummaries[0]?.referenceId);
+    expect(next).toMatchObject({ pendingCount: 501, cutoff: big, boundaryToken: first.boundaryToken });
+    const seen = new Set<string>();
+    let cursor: string | undefined, pages = 0;
+    do {
+      const result = request(cursor === undefined ? { limit: 500 } : { limit: 500, afterReferenceId: cursor });
+      expect(result.removedSummaries.length).toBeLessThanOrEqual(500);
+      expect(result.removedSummaries).toHaveLength(result.visibleReferences.length);
+      for (const summary of result.removedSummaries) seen.add(summary.referenceId);
+      cursor = result.nextReferenceId ?? undefined; pages++;
+    } while (cursor !== undefined);
+    expect([seen.size, pages]).toEqual([501, 2]);
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);

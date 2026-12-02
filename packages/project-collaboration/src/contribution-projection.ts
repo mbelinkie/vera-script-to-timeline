@@ -380,13 +380,12 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   const summary = (unit: Unit, text: string): Summary => ({
     referenceId: unit.id, actorId: unit.records[0]!.actorId!, text, records: unit.records,
   });
-  const removedSummaries = request.showRemoved ? selected.filter(unit => unit.parts.some(part => part.view.state === "removed"))
-    .map(unit => summary(unit, "Removed contribution")) : [];
-  const overwrittenSummaries = pendingUnits.filter(unit => (!request.actorId || unit.records[0]!.actorId === request.actorId) &&
-    unit.parts.some(part => part.view.state === "overwritten"))
-    .map(unit => summary(unit, "A later change replaced an unreviewed contribution."));
+  const removedUnits = new Set(request.showRemoved
+    ? selected.filter(unit => unit.parts.some(part => part.view.state === "removed")) : []);
+  const overwrittenUnits = new Set(pendingUnits.filter(unit => (!request.actorId || unit.records[0]!.actorId === request.actorId) &&
+    unit.parts.some(part => part.view.state === "overwritten")));
 
-  const refs: ProjectedContributionReference[] = [];
+  const refs = new Map<Unit, ProjectedContributionReference>();
   for (const unit of selected) {
     const parts = unit.parts.map(part => part.view).filter(part =>
       part.state !== "overwritten" && (request.showRemoved || part.state !== "removed"));
@@ -398,12 +397,19 @@ export function projectContributions(request: ContributionProjectionRequest): Co
     const resolvedSurface = record.targetKind !== "comment"
       ? parts.find(part => part.semanticId === record.semanticId && part.state === "current")?.location?.surface
       : undefined;
-    refs.push({ ...record, targetKind: resolvedSurface ?? record.targetKind, referenceId: unit.id, parts, records: unit.records,
+    refs.set(unit, { ...record, targetKind: resolvedSurface ?? record.targetKind, referenceId: unit.id, parts, records: unit.records,
       removed: parts.every(part => part.state === "removed"), label: target?.label ?? record.changeKind });
   }
-  const offset = request.afterReferenceId === undefined ? 0 : refs.findIndex(ref => ref.referenceId === request.afterReferenceId) + 1;
+  // One continuation pages references and both summaries together, in stable
+  // unit order, so no list can exceed the limit or repeat on every page.
+  const members = units.filter(unit => refs.has(unit) || removedUnits.has(unit) || overwrittenUnits.has(unit));
+  const offset = request.afterReferenceId === undefined ? 0 : members.findIndex(unit => unit.id === request.afterReferenceId) + 1;
   if (request.afterReferenceId !== undefined && offset === 0) throw new Error("Unknown contribution continuation.");
-  const visibleReferences = refs.slice(offset, offset + limit);
+  const page = members.slice(offset, offset + limit);
+  const visibleReferences = page.flatMap(unit => refs.get(unit) ?? []);
+  const removedSummaries = page.filter(unit => removedUnits.has(unit)).map(unit => summary(unit, "Removed contribution"));
+  const overwrittenSummaries = page.filter(unit => overwrittenUnits.has(unit))
+    .map(unit => summary(unit, "A later change replaced an unreviewed contribution."));
   const uncertain = [...seen.values()].some(record => record.origin === "unknown" ||
     record.origin === "user" && record.actorId === null) ||
     units.some(unit => unit.parts.some(part => part.view.state === "unknown"));
@@ -411,5 +417,5 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   return { selfActorId: request.selfActorId, boundaryToken: first.boundaryToken, cutoff: first.cutoff,
     coverage, gaps: final.gaps, pendingCount: pendingUnits.length, rangeCount: rangeUnits.length,
     contributors, visibleReferences, removedSummaries, overwrittenSummaries,
-    nextReferenceId: offset + limit < refs.length ? visibleReferences.at(-1)!.referenceId : null };
+    nextReferenceId: offset + limit < members.length ? page.at(-1)!.id : null };
 }
