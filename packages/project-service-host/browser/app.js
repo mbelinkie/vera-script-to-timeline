@@ -4112,9 +4112,10 @@ function setSaveStatus(message = "Saved") {
         (project && projectTitle.value.trim() !== project.title)) message = "Unsaved changes";
     else if (liveAuthoring) {
       const live = liveAuthoring.read();
-      message = live.connectionRefused ? live.state :
-        live.status?.materialization === "unstorable" ? "Live changes cannot be saved yet" :
-        live.state === "synced" ? liveHeadReady() ? "Saved" : "Saving…" : live.state;
+      const materializationWarning = live.status?.materialization === "unstorable"
+        ? "Live changes cannot be saved yet" : "";
+      message = live.connectionRefused ? [live.state, materializationWarning].filter(Boolean).join(" · ") :
+        materializationWarning || (live.state === "synced" ? liveHeadReady() ? "Saved" : "Saving…" : live.state);
       // The panel owns failed-save retries; a refused connection still needs
       // the existing immediate reconnect action even with no unsaved edits.
       if (live.state === "offline" || live.connectionRefused) action = "retry";

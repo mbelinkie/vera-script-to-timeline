@@ -116,10 +116,13 @@ function optionalText(value) {
 
 // GitHub CLI JSON flattens custom Project fields onto each item. Accept either
 // the display name or the CLI camelCase spelling; absent fields are optional.
+function normalizeFieldName(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 function projectField(item, name) {
-  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const key = Object.keys(item).find((candidate) =>
-    candidate.toLowerCase().replace(/[^a-z0-9]/g, "") === normalized);
+  const normalized = normalizeFieldName(name);
+  const key = Object.keys(item).find((candidate) => normalizeFieldName(candidate) === normalized);
   return key === undefined ? null : item[key];
 }
 
@@ -486,9 +489,15 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
         if (!Array.isArray(nodes) || typeof issue.body !== "string") continue;
         for (const node of nodes) if (["OPEN", "CLOSED"].includes(node?.state)) stateCache.set(node.url, node);
         try {
-          for (const dependency of parseDependencies(issue.body, `${item.owner}/${item.repo}`)) {
-            wanted.add(`https://github.com/${dependency.repository}/issues/${dependency.number}`);
-          }
+          const canonicalUrls = parseDependencies(issue.body, `${item.owner}/${item.repo}`)
+            .map((dependency) => `https://github.com/${dependency.repository}/issues/${dependency.number}`);
+          const nativeByUrl = new Map(nodes.map((node) => [node.url, node]));
+          // Do not spend shared lookups on rows that cannot pass the per-issue bound.
+          // Count unresolved states before consulting the shared state cache.
+          const unresolved = new Set([...nativeByUrl.keys(), ...canonicalUrls].filter((url) =>
+            !["OPEN", "CLOSED"].includes(nativeByUrl.get(url)?.state)));
+          if (unresolved.size > 50) continue;
+          for (const url of canonicalUrls) wanted.add(url);
         } catch { /* reported per issue below */ }
       }
       const unknownStates = [...wanted].filter((url) => !stateCache.has(url));
@@ -513,19 +522,36 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
           errors.push(`Canonical Dependencies section needs verification for ${item.owner}/${item.repo}#${item.number}.`);
           continue;
         }
+        // A REST Project body and the later GraphQL read can straddle an edit.
+        // Never cache verified states under the wrong declaration signature.
+        // Older callers without a Project body still use the authoritative read.
+        if (typeof item.body === "string") {
+          const identities = (list) => JSON.stringify(list.map(({ repository, number }) => `${repository}#${number}`).sort());
+          let matches = false;
+          try {
+            matches = identities(parseDependencies(item.body, `${item.owner}/${item.repo}`)) === identities(canonical);
+          } catch { /* invalid Project declaration cannot certify this snapshot */ }
+          if (!matches) {
+            errors.push(`Canonical dependency declaration changed for ${item.owner}/${item.repo}#${item.number}.`);
+            continue;
+          }
+        }
         const byUrl = new Map(result.nodes.map((node) => [node.url, node]));
         for (const dependency of canonical) {
           const url = `https://github.com/${dependency.repository}/issues/${dependency.number}`;
           if (!byUrl.has(url)) byUrl.set(url, { url });
         }
-        for (const [url, node] of byUrl) {
-          if (!["OPEN", "CLOSED"].includes(node.state) && stateCache.has(url)) byUrl.set(url, stateCache.get(url));
-        }
-        const missingStates = [...byUrl.values()].filter((node) => !["OPEN", "CLOSED"].includes(node.state));
-        if (missingStates.length > 50) {
+        const needsState = (node) => !["OPEN", "CLOSED"].includes(node.state);
+        // The per-issue bound is independent of whether a shared read already
+        // populated these states.
+        if ([...byUrl.values()].filter(needsState).length > 50) {
           errors.push(`Canonical dependency list exceeds the bounded read for ${item.owner}/${item.repo}#${item.number}.`);
           continue;
         }
+        for (const [url, node] of byUrl) {
+          if (needsState(node) && stateCache.has(url)) byUrl.set(url, stateCache.get(url));
+        }
+        const missingStates = [...byUrl.values()].filter(needsState);
         if (missingStates.length) {
           const fields = missingStates.map((dependency, index) => {
             const location = issueLocation(dependency.url);
@@ -555,6 +581,11 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
 // shares the single-user GraphQL allowance with Zodex, Codex and every other agent.
 // The result has the same shape `gh project item-list --format json` returns.
 const REST_ITEM_FIELDS = ["Status", "Priority", "Size", "Workstream", "Acceptance", "Queue Order", "Program Milestone", "Milestone Order"];
+const restFieldNames = new Map(REST_ITEM_FIELDS.map((name) => [normalizeFieldName(name), name]));
+
+function canonicalRestField(name) {
+  return typeof name === "string" ? restFieldNames.get(normalizeFieldName(name)) : undefined;
+}
 
 function restFieldValue(field) {
   const value = field?.value;
@@ -570,9 +601,10 @@ export function ghShapedItemsFromRest(restItems, owner) {
     const issueLike = item.content_type === "Issue" || item.content_type === "PullRequest";
     const flattened = {};
     for (const field of item.fields ?? []) {
-      if (!REST_ITEM_FIELDS.includes(field.name)) continue;
+      const name = canonicalRestField(field.name);
+      if (!name) continue;
       // The CLI lower-cases the first letter of each field name ("queue Order").
-      flattened[field.name.charAt(0).toLowerCase() + field.name.slice(1)] = restFieldValue(field);
+      flattened[name.charAt(0).toLowerCase() + name.slice(1)] = restFieldValue(field);
     }
     const repoMatch = /\/repos\/([^/]+\/[^/]+)$/.exec(content.repository_url ?? "");
     return {
@@ -585,7 +617,7 @@ export function ghShapedItemsFromRest(restItems, owner) {
           type: item.content_type, number: content.number, title: content.title, body: content.body ?? "",
           url: content.html_url, repository: repoMatch ? repoMatch[1] : `${owner}`,
         }
-        : { type: item.content_type, id: content.id, title: content.title, body: content.body ?? "" },
+        : { type: item.content_type, id: content.node_id ?? content.id, title: content.title, body: content.body ?? "" },
     };
   });
   return { items, totalCount: items.length };
@@ -596,7 +628,7 @@ export async function fetchProjectItemsRest(projectConfig, repositoryRoot, execI
   const gh = async (args) => JSON.parse((await execImpl("gh", ["api", ...args],
     { cwd: repositoryRoot, maxBuffer: 64 * 1024 * 1024 })).stdout);
   const fields = (await gh([`${base}/fields?per_page=100`, "--paginate", "--slurp"])).flat();
-  const ids = REST_ITEM_FIELDS.map((name) => fields.find((field) => field.name === name)?.id).filter(Boolean);
+  const ids = REST_ITEM_FIELDS.map((name) => fields.find((field) => canonicalRestField(field.name) === name)?.id).filter(Boolean);
   const pages = await gh([`${base}/items?per_page=100&fields=${ids.join(",")}`, "--paginate", "--slurp"]);
   return ghShapedItemsFromRest(pages.flat(), projectConfig.owner);
 }
@@ -605,9 +637,12 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
   const projectConfig = options.projectConfig
     ?? JSON.parse(await readFile(path.join(repositoryRoot, ".github", "vera-roadmap.json"), "utf8"));
   let projectDocument = options.projectData;
+  let parsedProject;
   if (!projectDocument && (!options.execFile || options.restExec) && process.env.VERA_PROJECT_ITEMS_TRANSPORT !== "graphql") {
     try {
-      projectDocument = await fetchProjectItemsRest(projectConfig, repositoryRoot, options.restExec);
+      const candidate = await fetchProjectItemsRest(projectConfig, repositoryRoot, options.restExec);
+      parsedProject = parseProjectItems(candidate);
+      projectDocument = candidate;
     } catch {
       projectDocument = undefined; // fall back to the GraphQL CLI read below
     }
@@ -626,6 +661,7 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
       );
     }
   }
+  parsedProject ??= parseProjectItems(projectDocument);
   let codeStats = options.codeStats ?? null;
   let codeStatsError = null;
   if (!codeStats) {
@@ -638,7 +674,7 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
     }
   }
   return {
-    ...buildProgressModel(parseProjectItems(projectDocument)),
+    ...buildProgressModel(parsedProject),
     projectTitle: projectConfig.projectTitle,
     projectNumber: projectConfig.projectNumber,
     projectUrl: `https://github.com/users/${projectConfig.owner}/projects/${projectConfig.projectNumber}`,

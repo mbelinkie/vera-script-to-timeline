@@ -2292,6 +2292,26 @@ function compileSupportingItems(
     const reason = item.placement.kind === "unplaced" ? item.placement.reason : null;
     items.push({ itemId: item.id, version: item.version, role: item.role, disposition: item.placement.kind === "unplaced" ? "unplaced" : "omitted", recordRange: null, reason });
   }
+  // Retain the exact candidate markers in the blocked build evidence. Resolve
+  // cannot deliver two markers on one frame, and neither authored note wins.
+  const notesByFrame = new Map<number, BuildReportV2["itemResults"]>();
+  for (const item of items) {
+    if (item.role !== "editor_note" || item.disposition !== "placed" || !item.recordRange) continue;
+    const frame = item.recordRange.startFrame;
+    const group = notesByFrame.get(frame);
+    if (group) group.push(item);
+    else notesByFrame.set(frame, [item]);
+  }
+  for (const [frame, group] of notesByFrame) {
+    if (group.length < 2) continue;
+    const ids = group.map((item) => item.itemId).sort(compareText);
+    const reason = `Authored editor notes ${ids.join(", ")} conflict at exact frame ${frame}: only one timeline marker can be delivered per frame. Reattach or remove a conflicting note.`;
+    diagnostics.push(diagnostic("COLLAPSED_BOUNDARY", reason, entity("supporting_item", ids[0]!, "supportingItems"), undefined, ["manual_review"]));
+    for (const item of group) {
+      item.disposition = "blocked";
+      item.reason = reason;
+    }
+  }
   return { items, events, diagnostics };
 }
 
@@ -2669,6 +2689,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
         { kind: "details", message: plan.reason! }, ["none"], "warning"));
     }
     const supportingItemResults = supporting.items;
+    const blockedMarkerItemIds = new Set(supportingItemResults.filter((item) => item.role === "editor_note" && item.disposition === "blocked").map((item) => item.itemId));
     const firstNarration = resolved.timedRows.find((item): item is TimedRow => item.kind === "narration");
     const onlyVisualOnly = resolved.timedRows.length === 1 && resolved.timedRows[0]?.kind === "visual_only" ? resolved.timedRows[0] : null;
     const standaloneDescriptor = onlyVisualOnly?.block.additionalVisuals === undefined && onlyVisualOnly?.block.payload.pictureKind === "clip"
@@ -2703,7 +2724,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       boundaryEvidence: resolved.boundaryEvidence.sort((a, b) => a.resolvedRecordFrame - b.resolvedRecordFrame || compareText(a.entityId, b.entityId)),
     };
     const report = makeReport(resolved.diagnostics, manifest, dependencies, resolved.requirements, manifest.events.map((event) => {
-      const blocked = resolved.diagnostics.some((item) => (item.severity === "blocking" || item.severity === "error") && (item.entity.id === event.provenance.blockId || item.entity.id === event.eventId || item.entity.id === event.provenance.slotId));
+      const blocked = (event.kind === "script_marker" && event.marker && blockedMarkerItemIds.has(event.marker.supportingItemId)) || resolved.diagnostics.some((item) => (item.severity === "blocking" || item.severity === "error") && (item.entity.id === event.provenance.blockId || item.entity.id === event.eventId || item.entity.id === event.provenance.slotId));
       const temporaryPresenter = event.kind === "placeholder" && resolved.diagnostics.some((item) => item.code === "TEMPORARY_PRESENTER_STILL" && item.entity.id === event.provenance.slotId);
       const intentionalSlate = event.kind === "placeholder" && event.pictureTreatment?.kind === "slate" && event.pictureTreatment.purpose === "intentional";
       const disposition = blocked ? "blocked" as const : temporaryPresenter ? "manual_completion" as const : event.kind === "placeholder" && !intentionalSlate ? "placeholder" as const : "placed" as const;
