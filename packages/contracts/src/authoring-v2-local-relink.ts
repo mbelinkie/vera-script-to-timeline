@@ -155,7 +155,7 @@ export function isLocalFileRelinkOfV2(original: ScriptDocumentV2, relinked: Scri
   const before = rows(original);
   const after = rows(relinked);
   if (before.length !== after.length) return false;
-  const changed = after.filter((row, index) => before[index]?.id === row.id && before[index]!.version + 1 === row.version);
+  const changed = after.filter((row, index) => before[index]?.id === row.id && before[index].version + 1 === row.version);
   if (changed.length !== 1) return false;
   const restored = structuredClone(relinked);
   const row = rows(restored).find((item) => item.id === changed[0]!.id)!;
