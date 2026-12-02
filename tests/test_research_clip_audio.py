@@ -395,9 +395,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             for event in collision_view["events"]
             if event["id"] == dialogue_events[1]["eventId"]
         )
-        collision_delivery["recordRange"] = copy.deepcopy(
-            collision_event["recordRange"]
-        )
+        collision_delivery["recordRange"] = {"startFrame": 12, "durationFrames": 24}
         collision_delivery["v2Event"] = copy.deepcopy(collision_event)
         with pytest.raises(
             workflow_v2.WorkflowV2Error,
