@@ -21,6 +21,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const actionKey = Symbol("authoring action");
 
   const notify = () => {
+    if (client.hasCompletedHandshake) retryWindow = 1000;
     if (replaying) return;
     if (client.status?.restoreRevision !== restoreRevision) {
       restoreRevision = client.status?.restoreRevision;
@@ -85,7 +86,6 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     connecting = true;
     try {
       const connection = await module.connectBrowserCollaboration(client, access, socketSignal);
-      retryWindow = 1000;
       connectionRefused = false;
       void connection.closed.then(({ code }) => {
         if (code === module.CLOSE_ACCESS_REMOVED || code === module.CLOSE_ACCOUNT_SESSION_ENDED) endAccess(true);

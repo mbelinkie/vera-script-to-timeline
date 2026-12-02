@@ -1202,7 +1202,7 @@ it("#910 shows connection refusal after a valid ticket hits the real session con
   }
 }, 90_000);
 
-it("#870 uses full jitter, caps automatic reconnects, resets after open and retries immediately", async () => {
+it.each([false, true])("#957 grows and caps reconnect delay (upgrades open: %s), resets only after handshake, and retries immediately", async (opens) => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -1213,10 +1213,13 @@ it("#870 uses full jitter, caps automatic reconnects, resets after open and retr
       else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
         export class CollaborationClient {
           state = "offline";
+          hasCompletedHandshake = false;
           awareness = { getStates: () => new Map() };
           roster = [];
           undoManager = { canUndo: () => false, canRedo: () => false };
-          onChange() { return () => {}; }
+          listeners = new Set();
+          onChange(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+          notify() { for (const listener of this.listeners) listener(); }
           read() { return {}; }
           retry() {}
           destroy() {}
@@ -1224,10 +1227,24 @@ it("#870 uses full jitter, caps automatic reconnects, resets after open and retr
         export async function connectBrowserCollaboration(client) {
           window.attempts++;
           if (!window.allowOpen) throw Object.assign(new Error("collaboration_unavailable"), { status: 503 });
+          window.opens++;
           client.state = "syncing";
+          client.hasCompletedHandshake = false;
+          client.notify();
           const closed = new Promise(resolve => {
-            window.disconnect = () => { client.state = "offline"; resolve({ code: 1006 }); };
+            window.disconnect = () => {
+              client.state = "offline";
+              client.hasCompletedHandshake = false;
+              client.notify();
+              resolve({ code: 1011 });
+            };
           });
+          window.handshake = () => {
+            client.hasCompletedHandshake = true;
+            // Deliberately still syncing: a valid initial document update need
+            // not mean every buffered edit has been acknowledged.
+            client.notify();
+          };
           return { closed };
         }
       ` });
@@ -1240,7 +1257,10 @@ it("#870 uses full jitter, caps automatic reconnects, resets after open and retr
       const timers = new Map();
       const delays = [];
       const values = [0, 0.25, 0.999, 0.5, 0.5, 0.125, 0.9375, 0.5, 0.5];
-      Math.random = () => values.shift();
+      Math.random = () => {
+        if (!values.length) throw new Error("Unexpected jitter sample");
+        return values.shift();
+      };
       window.setTimeout = (fn, delay) => { delays.push(delay); timers.set(timerId, fn); return timerId++; };
       window.clearTimeout = id => timers.delete(id);
       const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -1252,14 +1272,24 @@ it("#870 uses full jitter, caps automatic reconnects, resets after open and retr
         await flush();
       };
       window.attempts = 0;
-      window.allowOpen = false;
+      window.opens = 0;
+      window.allowOpen = ${opens};
       const binding = await openLiveAuthoring({ role: "editor" }, 1, {
         signal: new AbortController().signal, onAccessEnded: () => { throw new Error("Unexpected access hold"); }
       });
       await flush();
-      const refused = binding.read().state;
-      for (let i = 0; i < 6; i++) await fire();
+      const firstState = binding.read().state;
+      for (let i = 0; i < 7; i++) {
+        if (i) await fire();
+        if (window.allowOpen) {
+          if (binding.read().state !== "syncing" || timers.size !== 0) throw new Error("Expected open, unready connection");
+          window.disconnect();
+          await flush();
+        }
+      }
       const beforeRetry = window.attempts;
+      const initialOpens = window.opens;
+      const failedDelays = delays.slice();
       window.allowOpen = true;
       binding.retry();
       await flush();
@@ -1268,13 +1298,27 @@ it("#870 uses full jitter, caps automatic reconnects, resets after open and retr
       const staleTimers = timers.size;
       window.disconnect();
       await flush();
+      const cappedAfterManualOpenFailure = delays.at(-1);
+      await fire();
+      window.handshake();
+      // Confirmed readiness must win even if it is followed immediately by close.
+      const stateAfterHandshake = binding.read().state;
+      window.disconnect();
+      await flush();
       const resetDelay = delays.at(-1);
+      const afterRecovery = window.attempts;
       binding.close();
-      return { delays: delays.slice(0, 7), refused, beforeRetry, afterRetry, afterOpen, staleTimers, resetDelay, remaining: timers.size };
+      return { failedDelays, firstState, beforeRetry, initialOpens, afterRetry,
+        afterOpen, staleTimers, cappedAfterManualOpenFailure, stateAfterHandshake,
+        resetDelay, afterRecovery, remaining: timers.size };
     })()`);
     expect(actual).toEqual({
-      delays: [0, 500, 3996, 4000, 8000, 3750, 28125], refused: "sync failed",
-      beforeRetry: 7, afterRetry: 8, afterOpen: "syncing", staleTimers: 0, resetDelay: 500, remaining: 0,
+      failedDelays: [0, 500, 3996, 4000, 8000, 3750, 28125],
+      firstState: opens ? "syncing" : "sync failed",
+      beforeRetry: 7, initialOpens: opens ? 7 : 0,
+      afterRetry: 8, afterOpen: "syncing", staleTimers: 0,
+      cappedAfterManualOpenFailure: 15000, stateAfterHandshake: "syncing",
+      resetDelay: 500, afterRecovery: 9, remaining: 0,
     });
   } finally { await browser.close(); }
 }, 30_000);
