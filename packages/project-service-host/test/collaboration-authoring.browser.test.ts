@@ -324,15 +324,23 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     try {
       outage.forEach(socket => socket.cork());
       await expect.poll(() => editorWires.size, { timeout: 27_000 }).toBe(0);
-      await Promise.all([status(editor.page, "Offline"), status(second.page, "Offline")]);
+      const offlineScreen = (page: Page) => page.evaluate(() => ({
+        sync: document.querySelector(".collaboration-panel__sync")?.textContent,
+        notice: document.querySelector<HTMLElement>("#account-notice")?.hidden ? null :
+          document.querySelector("#account-notice-title")?.textContent,
+        accessEnded: document.querySelector<HTMLElement>("#account-access-ended")?.hidden === false,
+      }));
+      await expect.poll(() => Promise.all([editor.page, second.page].map(offlineScreen)), { timeout: 15_000 }).toEqual([
+        { sync: "Offline", notice: null, accessEnded: false },
+        { sync: "Offline", notice: null, accessEnded: false },
+      ]);
       await expect.poll(() => [editor.tickets(), second.tickets()]).toEqual([2, 2]);
       expect(editor.sockets.size + second.sockets.size).toBe(0);
       await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
       await expect.poll(() => editor.page.evaluate(() => ({
         focused: document.hasFocus(),
         editable: Boolean(document.querySelector("[data-narration-editor]")),
-        accessNotice: document.querySelector<HTMLElement>("#account-notice")?.hidden === false,
-      }))).toEqual({ focused: true, editable: true, accessNotice: false });
+      }))).toEqual({ focused: true, editable: true });
       await insertAt(editor.page, edit.length, " Offline text.");
       await status(editor.page, "Offline · changes kept here");
       expect(await first.innerText()).toBe(edit + " Offline text.");
@@ -378,7 +386,10 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     await editor.page.locator("#script-title").focus();
     await peer(owner.page, editorId, "is present");
     await second.page.close();
-    await expect.poll(() => [editor.sockets.size, second.sockets.size, editorWires.size]).toEqual([1, 0, 1]);
+    // Closing a tab can detach Playwright before its websocket close event.
+    // The host socket set also proves cleanup after the browser target is gone.
+    await expect.poll(() => [editor.sockets.size, editorWires.size]).toEqual([1, 1]);
+    const socketsAfterTabClose = editorWires.size;
     await peer(owner.page, editorId, "is present");
 
     await editor.page.locator("#undo").click();
@@ -390,6 +401,8 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     expect(owner.opened()).toBe(1);
     expect([...owner.errors, ...editor.errors, ...second.errors]).toEqual([]);
     await editor.context.close();
+    await expect.poll(() => editorWires.size).toBe(0);
+    const socketsAfterContextClose = editorWires.size;
     await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
     await owner.context.close();
 
@@ -417,7 +430,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
       await writeFile(join(evidence, "service-outcome.json"), JSON.stringify({
         persisted: { revision: persisted.revision, digest: persisted.digest, narration: final },
         sameHeadAfterRestart: true, viewerRemovalStatus: response.status,
-        recovery,
+        recovery, socketsAfterTabClose, socketsAfterContextClose,
       }, null, 2) + "\n");
     }
   } finally {
