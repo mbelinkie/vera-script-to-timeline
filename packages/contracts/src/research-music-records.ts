@@ -11,7 +11,8 @@ export type AudioSelection = MusicSelection & { role?: ResearchAudioRole; speech
 export type VerifiedAudioSelection = AudioSelection & { sourceVersion: number; playbackHash: string };
 export type ResearchAudioChoice =
   | { status: "candidate"; selection: VerifiedAudioSelection & { role: ResearchAudioRole } }
-  | { status: "unassigned" | "relink_required" | "unavailable"; selection: AudioSelection };
+  | { status: "unassigned"; selection: AudioSelection & { sourceVersion: number; playbackHash?: string } }
+  | { status: "relink_required" | "unavailable"; selection: AudioSelection };
 
 export type ResearchMusicChoice =
   | { status: "candidate"; selection: ResearchMusicSelectionV2 }

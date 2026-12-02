@@ -210,13 +210,18 @@ describe("#804 authorized kept Audio", () => {
       const prepared = await resolve();
       expect(prepared.durationSamples).toBe(144000);
       expect(prepared.source.researchSelection).toEqual(selection);
-      item.content.role = undefined;
+      item.content.role = "sound_effect";
       await expect(resolve()).rejects.toMatchObject({ status: 409 });
-      const unassigned = await resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "effects", null);
+      item.content.role = undefined;
+      const placeUnassigned = () => resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "effects", 2);
+      source.version++;
+      await expect(placeUnassigned()).rejects.toMatchObject({ status: 409 });
+      source.version--;
+      const unassigned = await placeUnassigned();
       expect(unassigned.source).toEqual(prepared.source);
       expect(item.content.role).toBeUndefined();
       state.changeDuringPlayback = true;
-      await expect(resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "ambience", null)).rejects.toMatchObject({ status: 409 });
+      await expect(placeUnassigned()).rejects.toMatchObject({ status: 409 });
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

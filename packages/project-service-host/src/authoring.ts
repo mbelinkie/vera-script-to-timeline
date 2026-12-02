@@ -1431,7 +1431,7 @@ export function createAuthoringHandler(
         "expectedDocumentRevision", "placement", "cueId", "acknowledgeNarrationOverlap"]) ||
         !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.cueId) ||
         (isResearchAudio ? !uuid(body.itemId) || !revision(body.itemVersion) || body.itemVersion === 0 ||
-          (body.sourceVersion !== null && (!revision(body.sourceVersion) || body.sourceVersion === 0)) ||
+          !revision(body.sourceVersion) || body.sourceVersion === 0 ||
           typeof body.role !== "string" || !["effects", "ambience", "dialogue", "music"].includes(body.role) ||
           typeof body.acknowledgeNarrationOverlap !== "boolean" ||
           body.role === "dialogue" && body.acknowledgeNarrationOverlap !== true :
@@ -1474,7 +1474,7 @@ export function createAuthoringHandler(
         }
         const prepared = isResearchAudio
           ? await resolveResearchAudioSource(research, researchMedia, projectId,
-            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number | null)
+            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number)
           : await resolveResearchClipAudioSource(research, researchMedia, projectId,
             body.researchProjectId.toLowerCase(), (body.clipId as string).toLowerCase(), body.clipVersion as number);
         const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000,
@@ -1692,8 +1692,9 @@ export function createAuthoringHandler(
                 if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
                   return researchResponse(403, { error: "research_project_forbidden" });
                 }
-                const current = await research.catalog.audioSelection(pin.researchProjectId, pin.itemId, pin.itemVersion);
-                if (current.status !== "candidate" || !Object.entries(pin).every(([key, expected]) =>
+                const current = await research.catalog.audioSelection(pin.researchProjectId, pin.itemId, pin.itemVersion,
+                  { verifyUnassignedPlayback: true });
+                if ((current.status !== "candidate" && current.status !== "unassigned") || !Object.entries(pin).every(([key, expected]) =>
                     Reflect.get(current.selection, key) === expected)) {
                   return researchResponse(409, { error: "research_audio_changed" });
                 }

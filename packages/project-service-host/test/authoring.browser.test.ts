@@ -607,7 +607,7 @@ describe("browser authoring over the local project service", () => {
     audioCandidate("Door closing", "sound_effect"), audioCandidate("Theme music", "music"),
     { status: "relink_required", selection: { ...audioPin, itemId: randomUUID(), title: "Local original", role: "music" } },
     { status: "unavailable", selection: { ...audioPin, itemId: randomUUID(), title: "Missing original", role: "speech" } },
-    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio" } },
+    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio", sourceVersion: 2 } },
   ];
   let audioEnabled = false;
   let audioStale = false;
@@ -677,10 +677,14 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
             { audio: structuredClone(audioFixtures), nextOffset: null });
         },
-        audioSelection: (projectId, itemId, expectedVersion) => {
+        audioSelection: (projectId, itemId, expectedVersion, options) => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
           if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          if (choice.status === "unassigned" && options?.verifyUnassignedPlayback && audioPlacementWav) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection,
+              playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } });
+          }
           return Promise.resolve(structuredClone(choice));
         },
         audioPreparationSelection: (projectId, itemId, expectedVersion) => {
@@ -3236,9 +3240,15 @@ describe("browser authoring over the local project service", () => {
         await (await open("Unsorted audio", true)).press("Enter");
         await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
-        expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+        const restored = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(restored).toMatchObject({
           role: removed.role, source: removed.source, timing: removed.timing,
         });
+        await page.locator(`[data-audio-cue="${restored.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const gain = page.locator(`[data-audio-occurrence="${restored.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.gainDb).toBe(-24);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };

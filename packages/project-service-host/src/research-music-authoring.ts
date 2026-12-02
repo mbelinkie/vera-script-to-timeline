@@ -76,7 +76,7 @@ export async function resolveResearchAudioSource(
   itemId: string,
   itemVersion: number,
   role: "effects" | "ambience" | "dialogue" | "music",
-  sourceVersion: number | null,
+  sourceVersion: number,
 ): Promise<PreparedResearchMusic> {
   const { catalog } = research;
   if (config.projectId !== projectId || !catalog.audioPreparationSelection || !catalog.musicPlayback) {
@@ -91,9 +91,9 @@ export async function resolveResearchAudioSource(
       throw new ResearchReadError(403, "Research project access was refused.");
     }
     const current = await read(researchProjectId, itemId, itemVersion);
-    if (sourceVersion === null ? current.role !== undefined :
-      current.role !== namedRole[role] || current.selection.sourceVersion !== sourceVersion) {
-      throw new ResearchReadError(409, "The saved Audio role changed. Choose the item again.");
+    if (current.selection.sourceVersion !== sourceVersion ||
+        current.role !== undefined && current.role !== namedRole[role]) {
+      throw new ResearchReadError(409, "The saved Audio role or source changed. Choose the item again.");
     }
     return current;
   };

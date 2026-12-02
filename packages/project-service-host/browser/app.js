@@ -1838,7 +1838,7 @@ async function queueResearchAudioInsert(item, placement) {
     const selected = typeof placement === "function" ? placement(latest) : placement;
     if (selected?.kind !== "selected_words") throw new Error("Select current spoken words.");
     return { researchProjectId: item.researchProjectId, itemId: item.itemId, itemVersion: item.itemVersion,
-      role, sourceVersion: item.status === "candidate" ? item.sourceVersion : null, cueId, placement: selected, acknowledgeNarrationOverlap: role === "dialogue" };
+      role, sourceVersion: item.sourceVersion, cueId, placement: selected, acknowledgeNarrationOverlap: role === "dialogue" };
   }, "Place Research audio", { structural: true, research: true, researchAudio: true, expectedProjectId: projectId });
 }
 
