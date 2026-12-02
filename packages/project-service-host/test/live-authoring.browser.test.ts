@@ -858,6 +858,9 @@ it("#910 retains an unstorable warning when reconnect is refused", async () => {
         return binding.change(basis, next, { label: "Fixture narration edit" });
       })`)).toBe(true);
     };
+    // Bound the fixture's automatic reconnect delay even if the offline merge
+    // takes long enough to reach the backoff cap.
+    await editor.evaluate(() => { Math.random = () => 0.1; });
     await editor.context().setOffline(true);
     await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
     await expect.poll(() => read(editor)).toMatchObject({ state: "offline", text: "hello world" });
@@ -877,10 +880,29 @@ it("#910 retains an unstorable warning when reconnect is refused", async () => {
     await expect.poll(() => status.innerText()).toBe(warning);
     expect(await editor.locator("#retry-save").isHidden()).toBe(true);
 
-    let refuse = true;
+    let allowed = 0;
+    await editor.evaluate(() => {
+      Math.random = () => 0.99;
+      let clicking = false;
+      const button = document.querySelector("#retry-save")!;
+      button.addEventListener("click", () => { clicking = true; }, { capture: true });
+      button.addEventListener("click", () => { clicking = false; });
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (clicking && typeof input === "string" && input.endsWith("/collaboration-ticket")) {
+          performance.mark("test-toolbar-retry-request");
+        }
+        return nativeFetch(input, init);
+      };
+    });
+    const clicked = () => editor.evaluate(() =>
+      performance.getEntriesByName("test-toolbar-retry-request").length > 0);
     await editor.route("**/authoring/projects/*/collaboration-ticket", async (route) => {
-      if (refuse) await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
-      else await route.continue();
+      if (!await clicked()) await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
+      else {
+        allowed++;
+        await route.continue();
+      }
     });
     await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
     await expect.poll(() => read(editor), { timeout: 15_000 }).toMatchObject({
@@ -894,11 +916,15 @@ it("#910 retains an unstorable warning when reconnect is refused", async () => {
     expect(held.revision).toBe(lastGood.revision);
     expect(held.digest).toBe(lastGood.digest);
 
-    refuse = false;
-    await editor.locator("#retry-save").click();
+    await expect.poll(async () => {
+      if (await clicked()) return true;
+      await editor.locator("#retry-save").click();
+      return clicked();
+    }, { timeout: 15_000 }).toBe(true);
     await expect.poll(() => read(editor), { timeout: 15_000 }).toMatchObject({
       state: "synced", connectionRefused: false, materialization: "unstorable", savedHead: null,
     });
+    expect(allowed).toBe(1);
     await expect.poll(() => status.innerText()).toBe(warning);
     expect(await editor.locator("#retry-save").isHidden()).toBe(true);
     await changeText(editor, "Recovered narration.");

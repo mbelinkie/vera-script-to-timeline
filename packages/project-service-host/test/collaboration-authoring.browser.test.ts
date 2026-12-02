@@ -287,7 +287,15 @@ it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffer
     expect((await h.documents.getDocument(h.projectId, h.actors.owner!))
       .document.activeDraft.blocks[0]).toMatchObject({ text: original });
     expect(editor.opened()).toBe(1);
-    await toolbar.click();
+    const clicked = () => editor.page.evaluate(() =>
+      performance.getEntriesByName("test-toolbar-retry-request").length > 0);
+    // An automatic attempt may already be in flight. Keep the outage closed
+    // until a real toolbar click starts a request, rather than racing its completion.
+    await expect.poll(async () => {
+      if (await clicked()) return true;
+      await toolbar.click();
+      return clicked();
+    }, { timeout: 15_000 }).toBe(true);
     await status(editor.page, "Synced");
     await saved(editor.page);
     expect(allowed).toBe(1);
