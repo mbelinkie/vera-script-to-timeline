@@ -91,6 +91,19 @@ function compare(a: ContributionRecord, b: ContributionRecord): number {
   return streamOrder[a.sourceCursor.stream] - streamOrder[b.sourceCursor.stream] ||
     a.sourceCursor.position - b.sourceCursor.position || a.sourceCursor.ordinal - b.sourceCursor.ordinal;
 }
+/**
+ * Proven order between two operations, from evidence only. Within a stream the
+ * position decides. A document record carries the live head it was saved from
+ * (liveBasis), so every live operation at or below it came first. Nothing else
+ * orders two streams: not a shared token ID or word, nor wall-clock time, nor
+ * the stream sort order. A document operation is never proven before a live one.
+ */
+function before(a: ContributionRecord, b: ContributionRecord): boolean {
+  const left = a.sourceCursor, right = b.sourceCursor;
+  if (left.stream === right.stream) return left.position < right.position;
+  return left.stream === "live" && right.stream === "document" &&
+    b.liveBasis !== undefined && left.position <= b.liveBasis;
+}
 function operation(record: ContributionRecord): string {
   return JSON.stringify([record.sourceCursor.stream, record.sourceCursor.position]);
 }
@@ -351,50 +364,19 @@ function resolveLatest(units: Unit[]): void {
       }
       latest.set(key, part);
     }
-    // Stream positions cannot be compared, but a saved revision that removes
-    // the exact token (same ID and word) a live operation inserted can only
-    // have read it after that insertion. The reverse direction is the same
-    // proof. A matching ID and word is not enough on its own: the same word can
-    // be inserted, removed and inserted again under one ID. A link counts only
-    // while no other verified order puts the removing operation before the
-    // inserting one, so contradictory (cyclic) links prove nothing.
+    // A saved removal proves a live insertion was read only when the order is
+    // evidence: the save's live basis covers the insertion (before()). A shared
+    // ID or word, wall-clock time or stream sort order proves nothing, and the
+    // reverse direction (saved insertion, later live removal) is unordered.
     const removals = new Map<string, WorkPart[]>();
     for (const part of parts) if (part.historical && part.value !== undefined && part.view.part.startsWith("word:")) {
       const list = removals.get(part.key) ?? [];
       list.push(part); removals.set(part.key, list);
     }
-    const links = (insertion: WorkPart) => (removals.get(insertion.key) ?? []).filter(removal =>
-      removal.value === insertion.value && removal.record.sourceCursor.stream !== insertion.record.sourceCursor.stream);
-    const orderEdges = new Map<string, Set<string>>();
-    const edge = (from: string, to: string) => {
-      const list = orderEdges.get(from) ?? new Set<string>();
-      list.add(to); orderEdges.set(from, list);
-    };
-    const lastInStream = new Map<ContributionStream, ContributionRecord>();
-    for (const part of ordered) {
-      const stream = part.record.sourceCursor.stream, previous = lastInStream.get(stream);
-      if (previous && previous.sourceCursor.position !== part.record.sourceCursor.position) {
-        edge(operation(previous), operation(part.record));
-      }
-      lastInStream.set(stream, part.record);
-    }
-    for (const part of parts) if (!part.historical && part.value !== undefined && part.view.part.startsWith("word:")) {
-      for (const removal of links(part)) edge(operation(part.record), operation(removal.record));
-    }
-    const reaches = (from: string, to: string) => {
-      const seenOperations = new Set<string>(), queue = [from];
-      while (queue.length) {
-        const at = queue.pop()!;
-        if (at === to) return true;
-        if (seenOperations.has(at)) continue;
-        seenOperations.add(at);
-        queue.push(...orderEdges.get(at) ?? []);
-      }
-      return false;
-    };
     for (const part of parts) {
       if (part.historical || part.value === undefined || part.view.state !== "unknown") continue;
-      if (links(part).some(removal => !reaches(operation(removal.record), operation(part.record)))) {
+      if ((removals.get(part.key) ?? []).some(removal => removal.value === part.value &&
+          removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record))) {
         part.view.state = "overwritten"; part.view.interval = null; part.view.location = null;
       }
     }

@@ -201,26 +201,64 @@ describe("trusted contribution projection", () => {
     expect([all.overwrittenSummaries.length, all.visibleReferences.length, all.nextReferenceId]).toEqual([3, 1, null]);
   });
 
-  it("links a saved-revision token removal to the earlier live insertion it overwrote", () => {
+  it("links a saved-revision token removal to a live insertion only when the save's live basis covers it", () => {
     const base = words(["a", "Hello"]);
     const wet = words(["a", "Hello"], ["d", "wet"]);
     const dry = words(["a", "Hello"], ["n", "dry"]);
-    const records = [
-      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet }),
-      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry },
-        { sourceCursor: { stream: "document", position: 2, ordinal: 0 } }),
-    ];
-    const result = project(records, [target("row", script(), { text: dry })]);
+    const insertion = (position = 1) => event(position, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet });
+    const save = (liveBasis?: number) => event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry },
+      { sourceCursor: { stream: "document", position: 2, ordinal: 0 }, ...liveBasis === undefined ? {} : { liveBasis } });
+    const run = (records: ContributionRecord[]) => project(records, [target("row", script(), { text: dry })]);
+    const result = run([insertion(), save(1)]);
     expect(result.coverage).toBe("complete");
     expect(result.pendingCount).toBe(2);
     expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
     expect(result.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => [part.part, part.state])]))
       .toEqual([["Jonah", [["word:d", "removed"], ["word:n", "current"]]]]);
+    // A basis above the live position covers it as well.
+    expect(run([insertion(), save(5)]).overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    // Without a basis the two streams are unordered, so nothing is overwritten.
+    const unordered = run([insertion(), save()]);
+    expect(unordered.overwrittenSummaries).toEqual([]);
+    expect(unordered.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.map(part => part.state)).toEqual(["unknown"]);
+    // A live insertion above the basis is not covered by it.
+    expect(run([insertion(3), save(2)]).overwrittenSummaries).toEqual([]);
     // A word that was reviewed or replaced with a different word is not linked.
     const other = words(["a", "Hello"], ["d", "xyz"]);
-    const unlinked = project([records[0]!, { ...records[1]!, evidence: { ...(records[1]!.evidence as object), beforeText: other } } as ContributionRecord],
-      [target("row", script(), { text: dry })]);
+    const unlinked = run([insertion(), { ...save(1), evidence: { ...(save(1).evidence as object), beforeText: other } } as ContributionRecord]);
     expect(unlinked.overwrittenSummaries).toEqual([]);
+  });
+
+  it("never orders a saved insertion before a live removal, because a saved row does not record the revision it folded in", () => {
+    const base = words(["a", "Hello"]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const records = [
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet },
+        { sourceCursor: { stream: "document", position: 1, ordinal: 0 }, liveBasis: 1 }),
+      event(9, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: base }),
+    ];
+    const result = project(records, [target("row", script(), { text: base })]);
+    expect(result.overwrittenSummaries).toEqual([]);
+    expect(result.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.map(part => part.state)).toEqual(["unknown"]);
+  });
+
+  it("orders operations globally, so a save that removes one row's word and adds another's proves nothing about a later live reinsertion", () => {
+    const empty = words();
+    const wet = words(["d", "wet"]);
+    const zig = words(["z", "zig"]);
+    const rekeyed = words(["x", "wet"]);
+    const saved = (ordinal: number) => ({ sourceCursor: { stream: "document" as const, position: 1, ordinal } });
+    const records = [
+      event(1, "Jonah", "A", "modified", { fields: ["text"], beforeText: wet, afterText: empty }, saved(0)),
+      event(1, "Jonah", "B", "modified", { fields: ["text"], beforeText: empty, afterText: zig }, saved(1)),
+      event(1, "Dana", "B", "modified", { fields: ["text"], beforeText: zig, afterText: empty }),
+      event(2, "Dana", "A", "modified", { fields: ["text"], beforeText: empty, afterText: wet }),
+    ];
+    const result = project(records, [target("A", script(), { text: rekeyed }), target("B", script(), { text: empty })]);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Dana");
+    const dana = result.visibleReferences.filter(ref => ref.actorId === "Dana").flatMap(ref => ref.parts)
+      .find(part => part.semanticId === "A");
+    expect(dana?.state).toBe("unknown");
   });
 
   it("does not link a removal to an insertion whose order across streams is contradicted by another link", () => {
@@ -262,7 +300,7 @@ describe("trusted contribution projection", () => {
     const wet = words(["a", "Hello"], ["d", "wet"]);
     const dry = words(["a", "Hello"], ["n", "dry"]);
     const rekeyed = words(["a", "Hello"], ["x", "wet"]);
-    const saved = (position: number) => ({ sourceCursor: { stream: "document" as const, position, ordinal: 0 } });
+    const saved = (position: number) => ({ sourceCursor: { stream: "document" as const, position, ordinal: 0 }, liveBasis: 1 });
     const insertion = () => event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet });
     const danaWord = (result: ReturnType<typeof project>) =>
       result.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.find(part => part.part === "word:d");
