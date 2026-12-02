@@ -19,6 +19,7 @@ import { setInterval } from "node:timers";
 import { promisify } from "node:util";
 
 import { buildSharedRoadmap, fetchNativeDependencies, loadProgressModel } from "./project-progress-lib.mjs";
+import { parseDependencies } from "./roadmap.mjs";
 
 const run = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -321,27 +322,61 @@ async function gh(args, rest = false) {
   return JSON.parse(stdout);
 }
 
-let dependencyCache = null;
-const queueSignature = (models) => createHash("sha256")
-  .update(JSON.stringify(buildSharedRoadmap(models).queue.map((item) => item.key).sort())).digest("hex");
-
-async function dependenciesFor(models, { force }) {
-  const signature = queueSignature(models);
-  const maxAge = force ? DEPENDENCY_FORCE_FLOOR_MS : DEPENDENCY_TTL_MS;
-  const fresh = (entry) => entry?.signature === signature && Date.now() - entry.at <= maxAge
-    && !(entry.value?.errors?.length);
-  if (fresh(dependencyCache)) return dependencyCache.value;
+function declarationKey(item) {
   try {
-    const entry = JSON.parse(await readFile(DEPENDENCY_FILE, "utf8"));
-    if (fresh(entry)) { dependencyCache = entry; return entry.value; }
-  } catch { /* no usable shared copy */ }
-  dependencyCache = { at: Date.now(), signature, value: await fetchNativeDependencies(ROOT, models) };
-  try {
-    await mkdir(path.dirname(DEPENDENCY_FILE), { recursive: true });
-    await writeFile(DEPENDENCY_FILE, JSON.stringify(dependencyCache));
-  } catch { /* the in-memory copy still works */ }
-  return dependencyCache.value;
+    return ["valid", parseDependencies(item.body, `${item.owner}/${item.repo}`)
+      .map(({ repository, number }) => `${repository}#${number}`).sort()];
+  } catch {
+    return ["invalid", createHash("sha256").update(JSON.stringify(item.body ?? null)).digest("hex")];
+  }
 }
+
+function queueSignature(models) {
+  const entries = buildSharedRoadmap(models).queue.map((item) => [item.key, declarationKey(item)])
+    .sort(([a], [b]) => a.localeCompare(b));
+  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+
+function freshDependencyEntry(entry, signature, now, maxAge) {
+  const value = entry?.value;
+  const age = now - entry?.at;
+  return entry?.signature === signature && Number.isFinite(entry.at)
+    && age >= 0 && age <= maxAge
+    && value !== null && typeof value === "object"
+    && value.dependencies !== null && typeof value.dependencies === "object"
+    && !Array.isArray(value.dependencies)
+    && Array.isArray(value.verified) && Array.isArray(value.errors)
+    && value.errors.every((error) => typeof error === "string")
+    && value.verified.every((key) => typeof key === "string"
+      && Array.isArray(value.dependencies[key])
+      && value.dependencies[key].every((node) => typeof node?.url === "string"
+        && ["OPEN", "CLOSED"].includes(node.state)));
+}
+
+export function makeDependencyReader({
+  file = DEPENDENCY_FILE, now = Date.now,
+  fetchDependencies = (models) => fetchNativeDependencies(ROOT, models),
+} = {}) {
+  let dependencyCache = null;
+  return async function dependenciesFor(models, { force = false } = {}) {
+    const signature = queueSignature(models);
+    const maxAge = force ? DEPENDENCY_FORCE_FLOOR_MS : DEPENDENCY_TTL_MS;
+    const fresh = (entry) => freshDependencyEntry(entry, signature, now(), maxAge);
+    if (fresh(dependencyCache)) return dependencyCache.value;
+    try {
+      const entry = JSON.parse(await readFile(file, "utf8"));
+      if (fresh(entry)) { dependencyCache = entry; return entry.value; }
+    } catch { /* no usable shared copy */ }
+    dependencyCache = { at: now(), signature, value: await fetchDependencies(models) };
+    try {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify(dependencyCache));
+    } catch { /* the in-memory copy still works */ }
+    return dependencyCache.value;
+  };
+}
+
+const dependenciesFor = makeDependencyReader();
 
 // Open pull requests come from the REST API (separate allowance); `gh pr list` uses GraphQL.
 async function openPulls(repo) {

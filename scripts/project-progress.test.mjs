@@ -591,3 +591,43 @@ test("reads shared blocker states once per batch instead of once per issue", asy
   assert.equal(Object.keys(result.dependencies).length, 6);
   assert.deepEqual(Object.values(result.dependencies)[0].map((node) => node.state).sort(), ["CLOSED", "OPEN"]);
 });
+
+test("per-issue body-only blocker bound survives shared state prefetch", async () => {
+  const base = "https://github.com/example/roadmap/issues/";
+  const issues = [51, 50, 1].map((count, index) => ({
+    status: "Ready", labels: ["type:implementation"], "queue Order": index + 1,
+    content: { type: "Issue", number: index + 1, title: `Issue ${index + 1}`,
+      url: base + (index + 1), body: "## Dependencies\n" + Array.from({ length: count },
+        (_, i) => `- Blocked by #${100 + i}`).join("\n") },
+  }));
+  const model = buildProgressModel(parseProjectItems({ items: issues }));
+  const loaded = [];
+  const result = await fetchNativeDependencies("/fixture", [model], { queryGraphql: async (query) => {
+    if (query.includes("VeraQueueDependencies")) return { data: Object.fromEntries(issues.map(({ content }, i) =>
+      [`i${i}`, { issue: { ...content, blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } }])) };
+    const entries = [...query.matchAll(/(d\d+): repository\(owner:"example",name:"roadmap"\) \{ issue\(number:(\d+)\)/g)];
+    loaded.push(...entries.map((match) => Number(match[2])));
+    return { data: Object.fromEntries(entries.map((match) =>
+      [match[1], { issue: { url: base + match[2], state: "CLOSED" } }])) };
+  } });
+  assert.deepEqual(result.verified, [base + 2, base + 3]);
+  assert.equal(result.dependencies[base + 1], undefined);
+  assert.equal(result.dependencies[base + 2].length, 50);
+  assert.deepEqual(result.dependencies[base + 3], [{ url: base + 100, state: "CLOSED" }]);
+  assert.deepEqual(result.errors, ["Canonical dependency list exceeds the bounded read for example/roadmap#1."]);
+  assert.equal(new Set(loaded).size, loaded.length, "shared states are not reread");
+  assert.ok(loaded.includes(100) && loaded.includes(149));
+});
+
+test("a changed Project declaration cannot be verified against a stale GraphQL body", async () => {
+  const model = programModel([programIssue(401, "vera-script-to-timeline", 13, "Operations")], 2, "Master");
+  model.workItems[0].body = "## Dependencies\n- Blocked by #348";
+  const source = { url: model.workItems[0].url, body: "## Dependencies\nNone",
+    blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } };
+  const result = await fetchNativeDependencies("/fixture", [model], {
+    queryGraphql: async () => ({ data: { i0: { issue: source } } }),
+  });
+  assert.deepEqual(result.verified, []);
+  assert.deepEqual(result.dependencies, {});
+  assert.match(result.errors.join(), /Canonical dependency declaration changed/);
+});

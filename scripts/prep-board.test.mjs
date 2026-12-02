@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { URL } from "node:url";
@@ -271,4 +275,102 @@ test("the Codex prep prompt maps code, posts a brief and never launches DeepSeek
   assert.match(text, /Code map/);
   assert.match(text, /Don't call vera_launch_deepseek/);
   assert.doesNotMatch(text, /\{\{/);
+});
+
+const cacheEpoch = 1_800_000_000_000;
+const none = "## Dependencies\nNone";
+const blocked = "## Dependencies\n- Blocked by #99";
+const invalid = "Missing dependency heading";
+function cacheModels(good = none, bad = invalid) {
+  return [model("Timeline", [good, bad].map((body, i) => {
+    const item = issue(TL, 10 + i, { status: "Ready", queue: 10 + i });
+    item.content.body = body;
+    return item;
+  }))];
+}
+function cacheSnapshot({ blocked = false, repaired = false } = {}) {
+  const good = url(TL, 10), bad = url(TL, 11);
+  return {
+    dependencies: { [good]: blocked ? [{ url: url(TL, 99), state: "OPEN" }] : [], ...(repaired ? { [bad]: [] } : {}) },
+    verified: repaired ? [good, bad] : [good],
+    errors: repaired ? [] : ["Canonical Dependencies section needs verification for fixture #11."],
+  };
+}
+function cacheFile(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "vera-prep-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, "dependencies.json");
+}
+function cacheProcess(file, models, snapshot, offset = 0, force = false) {
+  const script = `
+    import { makeDependencyReader } from ${JSON.stringify(new URL("./prep-board.mjs", import.meta.url).href)};
+    const { file, models, snapshot, time, force } = JSON.parse(process.argv[1]);
+    let calls = 0;
+    const read = makeDependencyReader({ file, now: () => time, fetchDependencies: async () => { calls++; return snapshot; } });
+    const value = await read(models, { force });
+    console.log(JSON.stringify({ calls, value }));
+  `;
+  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script,
+    JSON.stringify({ file, models, snapshot, time: cacheEpoch + offset, force })], { encoding: "utf8" }));
+}
+function cacheRows(models, value) {
+  return Object.fromEntries(buildBoard(models, value, {}).rows.map((row) => [row.number, row]));
+}
+
+test("edited declaration invalidates a warm persisted snapshot and changes groomability", (t) => {
+  const file = cacheFile(t);
+  const initial = cacheModels(none, none);
+  const first = cacheSnapshot({ repaired: true });
+  const seed = cacheProcess(file, initial, first);
+  assert.equal(seed.calls, 1);
+  assert.equal(cacheRows(initial, seed.value)[10].canGroom, true);
+  const edited = cacheModels(blocked, none);
+  const next = cacheProcess(file, edited, cacheSnapshot({ blocked: true, repaired: true }), 1, true);
+  assert.equal(next.calls, 1);
+  assert.equal(cacheRows(edited, next.value)[10].canGroom, false);
+  assert.match(cacheRows(edited, next.value)[10].reasons.join(), /Waiting on Timeline #99/);
+  assert.equal(cacheRows(edited, next.value)[11].canGroom, true);
+});
+
+test("partial persisted snapshots keep failed rows unverified at both inclusive expiry boundaries", (t) => {
+  for (const [force, limit] of [[true, 120_000], [false, 600_000]]) {
+    const file = cacheFile(t);
+    const models = cacheModels();
+    const partial = cacheSnapshot();
+    assert.equal(cacheProcess(file, models, partial).calls, 1);
+    const warm = cacheProcess(file, models, cacheSnapshot({ blocked: true }), limit, force);
+    assert.equal(warm.calls, 0);
+    assert.deepEqual(warm.value, partial);
+    const board = buildBoard(models, warm.value, {});
+    assert.equal(board.rows.find((row) => row.number === 10).canGroom, true);
+    const failed = board.rows.find((row) => row.number === 11);
+    assert.equal(failed.canGroom, false);
+    assert.match(failed.reasons.join(), /Dependencies not verified/i);
+    assert.deepEqual(board.dependencyErrors, partial.errors);
+    const expired = cacheProcess(file, models, cacheSnapshot({ blocked: true }), limit + 1, force);
+    assert.equal(expired.calls, 1);
+    assert.deepEqual(expired.value, cacheSnapshot({ blocked: true }));
+  }
+});
+
+test("equivalent declarations reuse persisted cache, but invalid-to-None repairs refresh", (t) => {
+  const file = cacheFile(t);
+  const original = cacheModels("## Dependencies\n- Blocked by #98\n- Blocked by #99");
+  const equivalent = cacheModels("Updated prose\n## Dependencies\n* Blocked by " + url(TL, 99) + "\n- Blocked by mbelinkie/" + TL + "#98");
+  const first = cacheSnapshot({ blocked: true });
+  assert.equal(cacheProcess(file, original, first).calls, 1);
+  assert.equal(cacheProcess(file, equivalent, first, 1).calls, 0);
+  const repaired = cacheModels(equivalent[0].workItems[0].body, none);
+  const fresh = cacheProcess(file, repaired, cacheSnapshot({ blocked: true, repaired: true }), 2);
+  assert.equal(fresh.calls, 1);
+  assert.equal(cacheRows(repaired, fresh.value)[11].canGroom, true);
+});
+
+test("corrupt disk snapshots and future timestamps are not warm hits", (t) => {
+  const file = cacheFile(t), models = cacheModels(none, none), snapshot = cacheSnapshot({ repaired: true });
+  assert.equal(cacheProcess(file, models, snapshot).calls, 1);
+  const entry = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...entry, value: { verified: [url(TL, 10)], errors: [], dependencies: {} } }));
+  assert.equal(cacheProcess(file, models, snapshot, 1).calls, 1);
+  assert.equal(cacheProcess(file, models, snapshot, -1).calls, 1);
 });

@@ -516,19 +516,36 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
           errors.push(`Canonical Dependencies section needs verification for ${item.owner}/${item.repo}#${item.number}.`);
           continue;
         }
+        // A REST Project body and the later GraphQL read can straddle an edit.
+        // Never cache verified states under the wrong declaration signature.
+        // Older callers without a Project body still use the authoritative read.
+        if (typeof item.body === "string") {
+          const identities = (list) => JSON.stringify(list.map(({ repository, number }) => `${repository}#${number}`).sort());
+          let matches = false;
+          try {
+            matches = identities(parseDependencies(item.body, `${item.owner}/${item.repo}`)) === identities(canonical);
+          } catch { /* invalid Project declaration cannot certify this snapshot */ }
+          if (!matches) {
+            errors.push(`Canonical dependency declaration changed for ${item.owner}/${item.repo}#${item.number}.`);
+            continue;
+          }
+        }
         const byUrl = new Map(result.nodes.map((node) => [node.url, node]));
         for (const dependency of canonical) {
           const url = `https://github.com/${dependency.repository}/issues/${dependency.number}`;
           if (!byUrl.has(url)) byUrl.set(url, { url });
         }
-        for (const [url, node] of byUrl) {
-          if (!["OPEN", "CLOSED"].includes(node.state) && stateCache.has(url)) byUrl.set(url, stateCache.get(url));
-        }
-        const missingStates = [...byUrl.values()].filter((node) => !["OPEN", "CLOSED"].includes(node.state));
-        if (missingStates.length > 50) {
+        const needsState = (node) => !["OPEN", "CLOSED"].includes(node.state);
+        // The per-issue bound is independent of whether a shared read already
+        // populated these states.
+        if ([...byUrl.values()].filter(needsState).length > 50) {
           errors.push(`Canonical dependency list exceeds the bounded read for ${item.owner}/${item.repo}#${item.number}.`);
           continue;
         }
+        for (const [url, node] of byUrl) {
+          if (needsState(node) && stateCache.has(url)) byUrl.set(url, stateCache.get(url));
+        }
+        const missingStates = [...byUrl.values()].filter(needsState);
         if (missingStates.length) {
           const fields = missingStates.map((dependency, index) => {
             const location = issueLocation(dependency.url);
