@@ -815,7 +815,7 @@ describe("#921 exact Draft supporting text anchors", () => {
     expect(result).toEqual({
       ...expected, version: original.version + 1,
       placement: {
-        kind: "unplaced", reason: expect.stringMatching(/removed or reshaped/),
+        kind: "unplaced", reason: "The exact anchored narration text was removed or reshaped.",
         priorAnchor: placement.kind === "point" ? placement.anchor : placement.range,
         sourceOrderKey: original.orderKey,
       },
