@@ -14,7 +14,10 @@ from vera_timeline_agent.v2_package import (
 Json = dict[str, Any]
 
 
-def _inputs() -> tuple[Json, Json, Json]:
+MARKER = "report-citation-text/v1"
+
+
+def _inputs() -> tuple[Json, Json, Json, Json]:
     document: Json = {
         "activeDraft": {
             "supportingItems": [
@@ -56,21 +59,56 @@ def _inputs() -> tuple[Json, Json, Json]:
     report_rows = copy.deepcopy(rows)
     report_rows[0]["content"] = "Research evidence"
     report_rows[1]["content"] = "Detached evidence"
-    return document, manifest, {"itemResults": report_rows}
+    dependencies: Json = {
+        "compiler": {"version": "compiler/v2", "reportCitationText": MARKER}
+    }
+    return document, dependencies, manifest, {"itemResults": report_rows}
 
 
 def test_exact_citation_rows_pass() -> None:
-    document, manifest, report = _inputs()
-    _validate_citation_rows(document, manifest, report)
+    document, dependencies, manifest, report = _inputs()
+    _validate_citation_rows(document, dependencies, manifest, report)
 
 
-def test_older_report_without_citation_text_still_verifies() -> None:
-    document, manifest, report = _inputs()
+def test_report_frozen_before_citation_text_still_verifies() -> None:
+    document, dependencies, manifest, report = _inputs()
+    del dependencies["compiler"]["reportCitationText"]
     for row in report["itemResults"]:
         del row["content"]
-    _validate_citation_rows(document, manifest, report)
+    _validate_citation_rows(document, dependencies, manifest, report)
     document["activeDraft"]["supportingItems"][0]["content"] = "Edited later"
-    _validate_citation_rows(document, manifest, report)
+    _validate_citation_rows(document, dependencies, manifest, report)
+
+
+def test_text_without_the_frozen_marker_is_rejected() -> None:
+    document, dependencies, manifest, report = _inputs()
+    del dependencies["compiler"]["reportCitationText"]
+    with pytest.raises(V2PackageError, match="citation"):
+        _validate_citation_rows(document, dependencies, manifest, report)
+
+
+def test_current_build_cannot_drop_every_row_text_with_a_wrong_id_and_version() -> None:
+    document, dependencies, manifest, report = _inputs()
+    for row in report["itemResults"]:
+        del row["content"]
+    for rows in (report["itemResults"], manifest["supportingItemResults"]):
+        rows[0].update(itemId="forged", version=9)
+    with pytest.raises(V2PackageError, match="citation"):
+        _validate_citation_rows(document, dependencies, manifest, report)
+
+
+def test_current_build_requires_text_on_every_citation_row() -> None:
+    document, dependencies, manifest, report = _inputs()
+    del report["itemResults"][1]["content"]
+    with pytest.raises(V2PackageError, match="citation"):
+        _validate_citation_rows(document, dependencies, manifest, report)
+
+
+def test_unknown_marker_value_is_rejected() -> None:
+    document, dependencies, manifest, report = _inputs()
+    dependencies["compiler"]["reportCitationText"] = "report-citation-text/v9"
+    with pytest.raises(V2PackageError, match="citation"):
+        _validate_citation_rows(document, dependencies, manifest, report)
 
 
 @pytest.mark.parametrize(
@@ -88,7 +126,7 @@ def test_older_report_without_citation_text_still_verifies() -> None:
     ],
 )
 def test_mismatched_citation_evidence_is_rejected(damage: str) -> None:
-    document, manifest, report = _inputs()
+    document, dependencies, manifest, report = _inputs()
     rows = report["itemResults"]
     if damage == "text":
         rows[0]["content"] = "Forged evidence"
@@ -123,4 +161,4 @@ def test_mismatched_citation_evidence_is_rejected(damage: str) -> None:
             {k: v for k, v in rows[-1].items() if k != "content"}
         )
     with pytest.raises(V2PackageError, match="citation"):
-        _validate_citation_rows(document, manifest, report)
+        _validate_citation_rows(document, dependencies, manifest, report)

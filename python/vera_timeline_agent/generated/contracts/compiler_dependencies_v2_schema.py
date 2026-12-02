@@ -232,6 +232,7 @@ class CompilerIdentityV2(TypedDict):
     version: NonEmptyString
     sourceHash: ContentHash
     profileHash: ContentHash
+    reportCitationText: NotRequired[Literal["report-citation-text/v1"]]
 
 
 class NarrationAudioBindingV2(TypedDict):

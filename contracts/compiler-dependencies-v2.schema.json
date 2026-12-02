@@ -385,6 +385,10 @@
         },
         "profileHash": {
           "$ref": "#/$defs/ContentHash"
+        },
+        "reportCitationText": {
+          "const": "report-citation-text/v1",
+          "description": "Frozen provenance: the build report retains the exact author-entered text of every active citation row. Absent on builds frozen before this evidence existed, whose reports never carry citation text and keep verifying under their original rules."
         }
       }
     },

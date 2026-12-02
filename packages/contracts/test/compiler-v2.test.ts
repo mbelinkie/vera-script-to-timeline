@@ -619,6 +619,7 @@ describe("#923 authored marker frame conflicts", () => {
 
   it("preserves music diagnostics and citation dispositions alongside conflicting authored notes", () => {
     const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    deps.compiler.reportCitationText = "report-citation-text/v1";
     const [first, second] = doc.activeDraft.blocks;
     const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
     const compile = () => {
@@ -668,8 +669,33 @@ describe("#923 authored marker frame conflicts", () => {
     expect(conflict.manifest.timeline).toEqual(baseline.manifest.timeline);
   });
 
+  it("keeps citation text out of reports built under frozen dependencies that predate it", () => {
+    const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    const [first, second] = doc.activeDraft.blocks;
+    const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
+    doc.activeDraft.supportingItems.push(
+      { id: id(9921), orderKey: "a1", version: 3, role: "citation", content: "Research evidence", placement: point },
+      { id: id(9922), orderKey: "a2", version: 2, role: "citation", content: "Detached evidence", placement: { kind: "unplaced", reason: "Original text removed" } },
+    );
+    const historical = compileTimelineV2(doc, deps);
+    if (!historical.ok) throw new Error(JSON.stringify(historical.diagnostics.map((item) => item.code)));
+    expect(historical.report.itemResults).toEqual([
+      { itemId: id(9921), version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null },
+      { itemId: id(9922), version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed" },
+    ]);
+    expect(historical.reportJson).not.toContain("Research evidence");
+    // Only the frozen marker changes the report: the manifest is unchanged either way.
+    const current = structuredClone(deps);
+    current.compiler.reportCitationText = "report-citation-text/v1";
+    const retained = compileTimelineV2(doc, current);
+    if (!retained.ok) throw new Error(JSON.stringify(retained.diagnostics.map((item) => item.code)));
+    expect(retained.report.itemResults.map((item) => ("content" in item ? item.content : undefined))).toEqual(["Research evidence", "Detached evidence"]);
+    expect(retained.manifest.supportingItemResults).toEqual(historical.manifest.supportingItemResults);
+  });
+
   it("keeps a citation longer than the generic report string limit exactly, as the saved script allows", () => {
     const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    deps.compiler.reportCitationText = "report-citation-text/v1";
     const [first, second] = doc.activeDraft.blocks;
     const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
     for (const length of [4096, 4097, 20000]) {

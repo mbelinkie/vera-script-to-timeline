@@ -2290,8 +2290,10 @@ function compileSupportingItems(
       continue;
     }
     const reason = item.placement.kind === "unplaced" ? item.placement.reason : null;
-    // An active citation keeps its readable author-entered row in the build report. It is evidence only: no event, source or speech.
-    items.push({ itemId: item.id, version: item.version, role: item.role, disposition: item.placement.kind === "unplaced" ? "unplaced" : "omitted", recordRange: null, reason, ...(item.role === "citation" ? { content: item.content } : {}) });
+    // Under dependencies frozen with the report-citation-text marker, an active citation keeps its readable author-entered row in the build report.
+    // It is evidence only: no event, source or speech. Earlier frozen builds keep their original report rows byte for byte.
+    const retainsCitationText = item.role === "citation" && dependencies.compiler.reportCitationText === "report-citation-text/v1";
+    items.push({ itemId: item.id, version: item.version, role: item.role, disposition: item.placement.kind === "unplaced" ? "unplaced" : "omitted", recordRange: null, reason, ...(retainsCitationText ? { content: item.content } : {}) });
   }
   // Retain the exact candidate markers in the blocked build evidence. Resolve
   // cannot deliver two markers on one frame, and neither authored note wins.

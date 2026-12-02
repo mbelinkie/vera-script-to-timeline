@@ -1640,6 +1640,10 @@ export interface CompilerIdentityV2 {
   version: string;
   sourceHash: string;
   profileHash: string;
+  /**
+   * Frozen provenance: the build report retains the exact author-entered text of every active citation row. Absent on builds frozen before this evidence existed, whose reports never carry citation text and keep verifying under their original rules.
+   */
+  reportCitationText?: "report-citation-text/v1";
 }
 export interface AuthoringDefaultsV2 {
   settingsHash: string;
