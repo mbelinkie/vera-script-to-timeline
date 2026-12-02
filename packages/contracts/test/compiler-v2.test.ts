@@ -2100,6 +2100,7 @@ describe("pure v2 compiler", () => {
 
     const baseline = visualOnlyDocument(structuredClone(slate));
     const deps = visualOnlyDependencies();
+    deps.compiler.reportCitationText = "report-citation-text/v1";
     const media = (doc: ScriptDocumentV2, input: CompilerDependenciesV2) => resolveMediaRequirementsV2(doc, {
       timing: input.narrationTimingMaps, defaults: input.authoringDefaults,
       sourceDescriptors: input.occurrenceResolutions, frameRate: input.timeline.frameRate,
@@ -2148,12 +2149,17 @@ describe("pure v2 compiler", () => {
     expect(restoredResult.document.activeDraft.supportingItems).toEqual([citation]);
     expect(restoredResult.document.activeDraft.blocks.map((item) => item.id)).toEqual([slate.id, row.id]);
     const restoredDeps = dependencies();
+    restoredDeps.compiler.reportCitationText = "report-citation-text/v1";
     const restored = compileTimelineV2(restoredResult.document, restoredDeps);
     const restoredNeeds = media(restoredResult.document, restoredDeps);
     expect(restored.ok, JSON.stringify(restored)).toBe(true);
     expect(restoredNeeds.ok, JSON.stringify(restoredNeeds)).toBe(true);
     if (restored.ok && restoredNeeds.ok) {
       expect(restored.manifestJson).not.toBe(expected.manifestJson);
+      // With citation text retained, the restored citation appears only once it is back in the active draft.
+      expect(restored.reportJson).toContain(citation.content);
+      expect(restored.report.itemResults.map((item) => ("content" in item ? item.content : undefined)))
+        .toEqual([citation.content]);
       expect(restored.manifest.events.some((event) => event.kind === "narration")).toBe(true);
       expect(restored.manifest.events.some((event) => event.kind === "primary_visual")).toBe(true);
       expect(restoredNeeds.requirements.some((item) => item.payloadId === id(17))).toBe(true);
