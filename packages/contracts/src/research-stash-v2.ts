@@ -7,6 +7,7 @@ import { insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2 } from 
 import { readKeptOriginalAsset, readKeptStillProvenance } from "./research-still-records.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
 import { isCoverageRefusalV2 } from "./authoring-v2-coverage.js";
+import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 
 export type StashResearchItemV2 = NonNullable<ScriptDocumentV2["stashResearchItems"]>[number];
 
@@ -55,7 +56,7 @@ export function researchStashLocationProblemV2(document: ScriptDocumentV2, item:
 const safeText = (text: string, required = false): boolean =>
   text.length <= 20_000 && !/[\0\p{Surrogate}]/u.test(text) && (!required || !!text.trim());
 
-/** Called after strict schema validation: no invented audio shape or live catalog access. */
+/** Called after strict schema validation: frozen metadata only, no live catalog access. */
 export function researchStashSnapshotProblemV2(item: StashResearchItemV2): string | null {
   if (item.kind === "quote") {
     const q = item.quote;
@@ -73,7 +74,7 @@ export function researchStashSnapshotProblemV2(item: StashResearchItemV2): strin
           displayName !== undefined && !safeText(displayName)) return "The kept picture must belong to this quote or source.";
       try { readKeptOriginalAsset(picture.original); } catch { return "The quote picture pin is invalid."; }
     }
-  } else {
+  } else if (item.kind === "still") {
     const s = item.still;
     if (!safeText(s.title, true) || [s.credit, s.licence, s.usageNote, s.provenance.altText].some(
       (text) => text !== undefined && !safeText(text))) return "The still must retain bounded saved metadata.";
@@ -81,6 +82,22 @@ export function researchStashSnapshotProblemV2(item: StashResearchItemV2): strin
       readKeptOriginalAsset(s.original);
       readKeptStillProvenance(s.provenance);
     } catch { return "The kept still pin or provenance is invalid."; }
+  } else {
+    const { researchSelection, researchClipAudio } = item.source;
+    if (researchSelection && !researchClipAudio) {
+      if (!safeText(researchSelection.title, true) || researchSelection.startMs >= researchSelection.endMs) {
+        return "The saved audio selection must retain a valid name and source range.";
+      }
+    } else if (researchClipAudio && !researchSelection && item.role === "dialogue") {
+      const { snapshot, firstSample, endSample } = researchClipAudio;
+      const selection = snapshot.loggedSelection;
+      const duration = (selection.exportEndMs - selection.exportStartMs) * 48;
+      if (!safeText(snapshot.video.title, true) || selection.exportStartMs > selection.transcriptStartMs ||
+          selection.transcriptStartMs >= selection.transcriptEndMs || selection.transcriptEndMs > selection.exportEndMs ||
+          !Number.isSafeInteger(duration) || duration <= 0 || endSample - firstSample !== duration) {
+        return "Logged clip audio requires a verified Dialogue source window.";
+      }
+    } else return "The saved audio must pin exactly one supported Research source and role.";
   }
   return null;
 }
@@ -183,6 +200,27 @@ export function consumeResearchStashItemV2(
         itemId: item.still.itemId, itemVersion: item.still.itemVersion, placement: target.placement,
       })
       : refuseResearchStash(document, "Choose a destination for this saved Research item kind.");
+  return finishResearchStashPlacementV2(document, itemId, result);
+}
+
+/** The host has reauthorized and placed the exact saved pin using the Library's
+ * role-aware adapter. Do not consume a saved item for a different or old cue. */
+export function consumePlacedResearchStashAudioV2(
+  document: ScriptDocumentV2, itemId: string, cueId: string, result: RowEditResultV2,
+): RowEditResultV2 {
+  if (!result.ok) return { ...result, document };
+  const item = document.stashResearchItems?.find((candidate) => candidate.id === itemId);
+  const span = result.document.rowAudioSpans?.find((candidate) => candidate.id === cueId);
+  if (item?.kind !== "audio" || !span || document.rowAudioSpans?.some((candidate) => candidate.id === cueId) ||
+      (span.role ?? "music") !== item.role || !sameAuthoringJsonV2(span.source, item.source)) {
+    return refuseResearchStash(document, "The audio placement did not preserve the exact saved source and role.");
+  }
+  return finishResearchStashPlacementV2(document, itemId, result);
+}
+
+function finishResearchStashPlacementV2(
+  document: ScriptDocumentV2, itemId: string, result: RowEditResultV2,
+): RowEditResultV2 {
   if (!result.ok) return { ...result, document };
   if (result.document.rowEditRevision !== (document.rowEditRevision ?? 0) + 1 ||
       JSON.stringify(result.document.stashResearchItems) !== JSON.stringify(document.stashResearchItems)) {
