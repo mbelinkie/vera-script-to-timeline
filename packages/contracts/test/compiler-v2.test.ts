@@ -9,6 +9,7 @@ import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
+import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
 import type { CompilerDependenciesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
@@ -630,6 +631,10 @@ describe("#923 authored marker frame conflicts", () => {
     const baseline = compile();
     expect(baseline.report.status).toBe("ready");
     expect(baseline.manifest.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame)).toEqual([96]);
+    const baselineNeeds = resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+    const baselinePrompter = exportPrompter(doc, { includeSectionNavigation: true, includeBeatNumbers: true });
+    expect(baselineNeeds.ok).toBe(true);
+    expect(baselinePrompter.ok).toBe(true);
     const placedCitation = { id: id(9915), orderKey: "a1", version: 3, role: "citation", content: "Research evidence", placement: point } satisfies SupportingItemV2;
     const unplacedCitation = { id: id(9916), orderKey: "a2", version: 2, role: "citation", content: "Detached evidence", placement: { kind: "unplaced", reason: "Original text removed" } } satisfies SupportingItemV2;
     doc.activeDraft.supportingItems.push(placedCitation, unplacedCitation);
@@ -641,14 +646,33 @@ describe("#923 authored marker frame conflicts", () => {
     expect(cited.report.itemResults).toEqual(citationResults);
     // The readable row lives in the report only; the manifest keeps its original shape.
     expect(cited.manifest.supportingItemResults).toEqual(citationResults.map((item) => ({ itemId: item.itemId, version: item.version, role: item.role, disposition: item.disposition, recordRange: item.recordRange, reason: item.reason })));
+    // Citations are evidence only: no event, source preparation, runtime or prompter speech.
+    const mediaInput = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
+    const prompter = (value: ScriptDocumentV2) => exportPrompter(value, { includeSectionNavigation: true, includeBeatNumbers: true });
     expect(cited.manifest.events).toEqual(baseline.manifest.events);
-    // Edits after freezing do not change the evidence already produced.
-    const frozenReportJson = cited.reportJson;
-    placedCitation.content = "Edited after the build";
-    expect(frozenReportJson).toContain("Research evidence");
-    expect(frozenReportJson).not.toContain("Edited after the build");
+    expect(cited.manifest.timeline).toEqual(baseline.manifest.timeline);
+    expect(cited.manifest.sources).toEqual(baseline.manifest.sources);
+    expect(cited.report.mediaPreparation).toEqual(baseline.report.mediaPreparation);
+    const citedNeeds = resolveMediaRequirementsV2(doc, mediaInput);
+    expect(citedNeeds.ok).toBe(true);
+    expect(citedNeeds).toEqual(baselineNeeds);
+    expect(prompter(doc)).toEqual(baselinePrompter);
+    expect(JSON.stringify(prompter(doc))).not.toContain("Research evidence");
+
+    // Freeze revision A, then edit the live citation: the frozen job still reports A, and only a new freeze reports B.
+    const frozenDoc = structuredClone(doc);
+    placedCitation.content = "Edited after the freeze";
+    placedCitation.version = 4;
+    const frozenBuild = compileTimelineV2(frozenDoc, deps);
+    if (!frozenBuild.ok) throw new Error(JSON.stringify(frozenBuild));
+    expect(frozenBuild.reportJson).toBe(cited.reportJson);
+    expect(frozenBuild.report.itemResults[0]).toMatchObject({ itemId: placedCitation.id, version: 3, content: "Research evidence" });
+    expect(frozenBuild.reportJson).not.toContain("Edited after the freeze");
+    const refrozen = compile();
+    expect(refrozen.report.itemResults[0]).toMatchObject({ itemId: placedCitation.id, version: 4, content: "Edited after the freeze" });
+    expect(refrozen.manifest.events).toEqual(baseline.manifest.events);
     placedCitation.content = "Research evidence";
-    expect(cited.manifest.events).toEqual(baseline.manifest.events);
+    placedCitation.version = 3;
 
     doc.activeDraft.supportingItems.push(
       { id: id(9917), orderKey: "a3", version: 1, role: "editor_note", content: "First note", placement: point },
