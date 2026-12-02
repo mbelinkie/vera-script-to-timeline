@@ -68,6 +68,17 @@ describe("trusted contribution projection", () => {
     expect(result.coverage).toBe("complete");
   });
 
+  it("reserves a verified token match before text-only edge matching, so a prepended duplicate word is attributed", () => {
+    const before = words(["a", "go"]);
+    const after = words(["n", "go"], ["a", "go"]);
+    const records = [event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })];
+    const result = project(records, [target("row", script(), { text: after })]);
+    expect(result.pendingCount).toBe(1);
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.interval])))
+      .toEqual([[["word:n", "current", { startOffset: 0, endOffset: 2 }]]]);
+    expect(result.coverage).toBe("complete");
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);

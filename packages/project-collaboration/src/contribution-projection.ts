@@ -125,15 +125,18 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
     }
   }
   // Saved edits may regenerate tokens. Equal edge words are not evidence of
-  // an edit merely because the token IDs changed.
+  // an edit merely because the token IDs changed. Stable-ID matches are
+  // reserved above, so edge matching is one-to-one over the tokens they left.
+  const freeOld = old.filter(token => !unchangedOld.has(token.id));
+  const freeNext = next.filter(token => !unchangedNext.has(token.id));
   let left = 0;
-  while (left < old.length && left < next.length &&
-      tokenValue(before, old[left]!) === tokenValue(after, next[left]!)) {
-    unchangedOld.add(old[left]!.id); unchangedNext.add(next[left]!.id); left++;
+  while (left < freeOld.length && left < freeNext.length &&
+      tokenValue(before, freeOld[left]!) === tokenValue(after, freeNext[left]!)) {
+    unchangedOld.add(freeOld[left]!.id); unchangedNext.add(freeNext[left]!.id); left++;
   }
-  let a = old.length - 1, b = next.length - 1;
-  while (a >= left && b >= left && tokenValue(before, old[a]!) === tokenValue(after, next[b]!)) {
-    unchangedOld.add(old[a]!.id); unchangedNext.add(next[b]!.id); a--; b--;
+  let a = freeOld.length - 1, b = freeNext.length - 1;
+  while (a >= left && b >= left && tokenValue(before, freeOld[a]!) === tokenValue(after, freeNext[b]!)) {
+    unchangedOld.add(freeOld[a]!.id); unchangedNext.add(freeNext[b]!.id); a--; b--;
   }
   return {
     removed: old.filter(token => !unchangedOld.has(token.id)),
