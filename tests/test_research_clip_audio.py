@@ -273,7 +273,9 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         # signed-view role predicate directly so a topology or hash mismatch
         # cannot mask an incorrectly admitted alternate audio lane.
         ambience = next(
-            event for event in package.view["events"] if event["trackId"] == "ambience-a6"
+            event
+            for event in package.view["events"]
+            if event["trackId"] == "ambience-a6"
         )
         audio_tracks = {
             track["index"]: track["id"]
