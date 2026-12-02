@@ -195,28 +195,43 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
     expect(await firstNarration(editor).innerText()).toBe(expected);
     expect(await firstNarration(owner).innerText()).toBe("ZZZ");
 
-    // #872: retain the refused draft for actual clipboard copy and discard.
+    // A later accepted peer edit requests a forced redraw while refusal is
+    // active, even though the local draft must stay available for copying.
+    await expect.poll(() => editor.locator("#discard-edit").isEnabled()).toBe(true);
+    const latestPeerText = "ZZZ peer";
+    await firstNarration(owner).fill(latestPeerText);
+    await firstNarration(owner).blur();
+    await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    await expect.poll(() => editor.evaluate<string>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text)`)).toBe(latestPeerText);
+    // The observed peer update queued scheduleRender's zero-delay task before
+    // this browser task; let it run before inspecting the mounted draft.
+    await editor.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(await firstNarration(editor).innerText(), "refused draft survives forced peer redraw").toBe(expected);
+
+    // #872/#911: the refused draft must be selectable through actual browser input.
     await editor.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.origin });
     await editor.bringToFront();
-    await firstNarration(editor).evaluate((root) => {
-      const range = document.createRange();
-      range.selectNodeContents(root);
-      const selection = document.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-    });
+    const refused = firstNarration(editor);
+    await refused.click();
+    await editor.keyboard.press("ControlOrMeta+a");
+    await expect.poll(() => refused.evaluate((root) => {
+      const selection = document.getSelection();
+      return Boolean(selection && !selection.isCollapsed &&
+        root.contains(selection.anchorNode) && root.contains(selection.focusNode));
+    })).toBe(true);
     expect(await editor.evaluate(() => document.getSelection()!.toString())).toBe(expected);
-    await editor.keyboard.press("Control+c");
+    await editor.keyboard.press("ControlOrMeta+c");
     await expect.poll(() => editor.evaluate(() => navigator.clipboard.readText())).toBe(expected);
     await expect.poll(() => editor.locator("#discard-edit").isEnabled()).toBe(true);
     editor.once("dialog", (dialog) => dialog.accept());
     await editor.locator("#discard-edit").click();
-    await expect.poll(() => firstNarration(editor).innerText(), { timeout: 15_000 }).toBe("ZZZ");
+    await expect.poll(() => firstNarration(editor).innerText(), { timeout: 15_000 }).toBe(latestPeerText);
     await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
     expect(await editor.locator("#discard-edit").isHidden()).toBe(true);
     expect(await firstNarration(editor).getAttribute("contenteditable")).toBe("true");
     expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0])
-      .toMatchObject({ text: "ZZZ" });
+      .toMatchObject({ text: latestPeerText });
   } finally {
     await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
@@ -430,9 +445,17 @@ it.each([false, true])("#872 settles interrupted Extras Undo after reconnect (co
     await expect.poll(state).toBe("offline");
     await editor.context().setOffline(false);
     await expect.poll(state, { timeout: 15_000 }).toBe("synced");
-    const reply = editor.waitForResponse((response) => response.url().endsWith(path) && response.request().method() === "POST");
+    // Synced transport alone does not guarantee the saved basis has moved.
+    // In the lost-receipt case Retry must replay across the advanced head.
+    await expect.poll(() => editor.evaluate<number | null>(`import('/app.js').then(app =>
+      app.acknowledgedSavedHead().head?.revision ?? null)`), { timeout: 15_000 })
+      .toBe(before.revision + (committed ? 1 : 0));
+    const reply = editor.waitForResponse((response) => response.url().endsWith(path) && response.request().method() === "POST")
+      .catch(() => null);
     await editor.locator("#retry-save").click();
+    await expect.poll(() => bodies.length, { message: "Retry must send the frozen Undo request again" }).toBe(2);
     const response = await reply;
+    if (!response) throw new Error("Retry sent the Undo request but no response arrived");
     expect(response.status(), await response.text()).toBe(200);
     expect(await response.json()).toMatchObject({ revision: before.revision + 1, duplicateDelivery: committed });
     expect(bodies).toEqual([bodies[0], bodies[0]]);
@@ -521,10 +544,13 @@ it.each([false, true])("#872 clears Extras history across checkpoint restore (de
       expect(await editor.locator("#undo").isHidden()).toBe(true);
     } else {
       await saved(editor);
+      await expect.poll(() => editor.evaluate(`import('/app.js').then(app =>
+        app.acknowledgedSavedHead().head)`)).toMatchObject({ revision: before.revision + 1, digest: checkpoint.digest });
       await expect.poll(() => editor.locator("#undo").isDisabled()).toBe(true);
       expect(await editor.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
     }
-    await editor.keyboard.press("Control+z");
+    await editor.keyboard.press("ControlOrMeta+z");
+    if (!demoted) await saved(editor);
     const after = await h.documents.getDocument(h.projectId, h.actors.owner!);
     expect(after.revision).toBe(before.revision + 1);
     expect(after.digest).toBe(checkpoint.digest);
