@@ -433,7 +433,9 @@ test("a second Project copy's edited declaration invalidates a warm persisted sn
   const edited = cacheProcess(file, copyModels(none, blocked), verifiedTen, 3);
   assert.equal(edited.calls, 1);
   const reverse = cacheProcess(file, copyModels(blocked, none), verifiedTen, 4);
-  assert.equal(reverse.calls, 1, "the order of copies must not matter to a changed declaration");
+  assert.equal(reverse.calls, 0, "the same set of declarations reuses the snapshot whatever the copy order");
+  const third = cacheProcess(file, copyModels(blocked, blocked), verifiedTen, 5);
+  assert.equal(third.calls, 1, "removing the conflict is a new declaration set");
 });
 
 test("conflicting Project copies leave the row unverified and ungroomable, even on a warm cache hit", (t) => {
