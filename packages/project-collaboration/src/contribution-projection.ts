@@ -151,6 +151,8 @@ interface WorkPart {
   view: ContributionPart;
   /** A removed word consumes a former attribution for the same token. */
   historical: boolean;
+  /** The exact word, for parts that carry one. Links a removal to its insertion across streams. */
+  value?: string;
 }
 interface Unit {
   id: string;
@@ -167,8 +169,9 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const location = present ? current.location : null;
   const historicalLocation = evidence.before;
   const parts: WorkPart[] = [];
-  function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false) {
-    parts.push({ record, target, key: JSON.stringify([target, part]), historical,
+  function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false,
+    value?: string) {
+    parts.push({ record, target, key: JSON.stringify([target, part]), historical, ...value === undefined ? {} : { value },
       view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
   }
   const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
@@ -202,7 +205,7 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
 
   if (record.changeKind !== "added") {
     for (const token of removed) add("word:" + token.id, "removed",
-      { startOffset: token.startOffset, endOffset: token.endOffset }, true);
+      { startOffset: token.startOffset, endOffset: token.endOffset }, true, tokenValue(evidence.beforeText!, token));
   }
   const currentText = current?.text;
   const currentTokens = new Map(currentText?.tokens.map(token => [token.id, token]));
@@ -216,7 +219,8 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
     const wordState = matches ? state : state === "overwritten" || (actual !== undefined && present)
       ? "overwritten" : "unknown";
     add("word:" + token.id, wordState,
-      matches && location ? { startOffset: actual.startOffset, endOffset: actual.endOffset } : null);
+      matches && location ? { startOffset: actual.startOffset, endOffset: actual.endOffset } : null,
+      false, tokenValue(evidence.afterText!, token));
   }
   // A non-text entity edit may carry no field evidence in a legacy record.
   if (!parts.length) add("entity", "unknown");
@@ -305,6 +309,22 @@ function resolveLatest(units: Unit[]): void {
         }
       }
       latest.set(key, part);
+    }
+    // Stream positions cannot be compared, but a saved revision that removes
+    // the exact token (same ID and word) a live operation inserted can only
+    // have read it after that insertion. That verified link supersedes the
+    // earlier attribution. The reverse direction is the same proof.
+    const removals = new Map<string, WorkPart[]>();
+    for (const part of parts) if (part.historical && part.value !== undefined && part.view.part.startsWith("word:")) {
+      const list = removals.get(part.key) ?? [];
+      list.push(part); removals.set(part.key, list);
+    }
+    for (const part of parts) {
+      if (part.historical || part.value === undefined || part.view.state !== "unknown") continue;
+      if (removals.get(part.key)?.some(removal => removal.value === part.value &&
+          removal.record.sourceCursor.stream !== part.record.sourceCursor.stream)) {
+        part.view.state = "overwritten"; part.view.interval = null; part.view.location = null;
+      }
     }
     // Live and document stream positions cannot be compared. If the current
     // view does not distinguish competing claims, report unknown, not an

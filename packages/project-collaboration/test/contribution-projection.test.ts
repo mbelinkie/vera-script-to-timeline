@@ -135,6 +135,28 @@ describe("trusted contribution projection", () => {
     expect([seen.size, pages]).toEqual([501, 2]);
   });
 
+  it("links a saved-revision token removal to the earlier live insertion it overwrote", () => {
+    const base = words(["a", "Hello"]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const dry = words(["a", "Hello"], ["n", "dry"]);
+    const records = [
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet }),
+      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry },
+        { sourceCursor: { stream: "document", position: 2, ordinal: 0 } }),
+    ];
+    const result = project(records, [target("row", script(), { text: dry })]);
+    expect(result.coverage).toBe("complete");
+    expect(result.pendingCount).toBe(2);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    expect(result.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => [part.part, part.state])]))
+      .toEqual([["Jonah", [["word:d", "removed"], ["word:n", "current"]]]]);
+    // A word that was reviewed or replaced with a different word is not linked.
+    const other = words(["a", "Hello"], ["d", "xyz"]);
+    const unlinked = project([records[0]!, { ...records[1]!, evidence: { ...(records[1]!.evidence as object), beforeText: other } } as ContributionRecord],
+      [target("row", script(), { text: dry })]);
+    expect(unlinked.overwrittenSummaries).toEqual([]);
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);
