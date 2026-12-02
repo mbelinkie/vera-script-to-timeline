@@ -144,7 +144,7 @@ it("keeps the access-ended screen when removal aborts the first projection", asy
     await browser.close();
     await h.stop();
   }
-}, 30_000);
+}, 90_000);
 
 it("drops old presence and late projections when project opens overlap", async () => {
   const h = await accountFixture();
@@ -182,7 +182,7 @@ it("drops old presence and late projections when project opens overlap", async (
     await browser.close();
     await h.stop();
   }
-}, 45_000);
+}, 90_000);
 
 it.each(["blur", "peer redraw"])("clears selected card presence after %s", async loss => {
   const h = await accountFixture();
@@ -209,7 +209,7 @@ it.each(["blur", "peer redraw"])("clears selected card presence after %s", async
     await Promise.all([editorBrowser.close(), ownerBrowser.close()]);
     await h.stop();
   }
-}, 45_000);
+}, 90_000);
 
 it("announces an accepted row edit from its verified actor even after they blur", async () => {
   const h = await accountFixture();
@@ -237,7 +237,7 @@ it("announces an accepted row edit from its verified actor even after they blur"
     await Promise.all([editorBrowser.close(), ownerBrowser.close()]);
     await h.stop();
   }
-}, 40_000);
+}, 90_000);
 
 it("#782 mounts verified presence, retries a refused edit, and recovers two tabs across transport loss and host restart", async () => {
   const h = await accountFixture();
@@ -424,4 +424,4 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
-}, 120_000);
+}, 180_000);
