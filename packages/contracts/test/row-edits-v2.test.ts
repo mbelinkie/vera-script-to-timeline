@@ -918,6 +918,138 @@ function gap(sectionId: string | null, afterRowId: string | null, beforeRowId: s
   return { sectionId, afterRowId, beforeRowId };
 }
 
+describe("#921 Draft supporting anchors on row deletion", () => {
+  function sample() {
+    const owner = richNarration(31000);
+    const survivor = row(51000);
+    const trailing = row(71000);
+    const marker: SupportingItemV2 = { ...citation(owner, 99001), role: "editor_note", version: 4 };
+    const range: SupportingItemV2 = {
+      ...citation(owner, 99002), version: 7,
+      placement: { kind: "range", range: {
+        blockId: owner.id, startTokenId: owner.tokens[0]!.id, endTokenId: owner.tokens[1]!.id,
+        startAffinity: "before", endAffinity: "after", quotedText: owner.text, anchorVersion: 1,
+      } },
+    };
+    const gapAnchor = { kind: "between_blocks" as const, beforeBlockId: owner.id, afterBlockId: survivor.id };
+    const gapMarker: SupportingItemV2 = {
+      ...citation(owner, 99003), role: "editor_note",
+      placement: { kind: "point", anchor: gapAnchor }, displayAttachment: gapAnchor,
+    };
+    const overlayAnchor = { kind: "event_edge" as const, eventId: owner.overlayEvents[0]!.id, edge: "end" as const };
+    const overlayCitation: SupportingItemV2 = {
+      ...citation(owner, 99004), placement: { kind: "point", anchor: overlayAnchor },
+      displayAttachment: overlayAnchor,
+    };
+    const historical: SupportingItemV2 = {
+      ...citation(owner, 99005), version: 9,
+      placement: { kind: "unplaced", reason: "Previously removed text", priorAnchor: gapAnchor, sourceOrderKey: "old-order" },
+    };
+    delete historical.displayAttachment;
+    const historicalWord: SupportingItemV2 = {
+      ...citation(owner, 99012), role: "editor_note", version: 5,
+      placement: { kind: "unplaced", reason: "Previously reshaped word", priorAnchor: wordAnchor(owner), sourceOrderKey: "prior-word" },
+    };
+    delete historicalWord.displayAttachment;
+    const intact = citation(survivor, 99006);
+    const localReference: SupportingItemV2 = { ...citation(owner, 99007), role: "reference" };
+    const lost = [marker, range, gapMarker, overlayCitation];
+    const document = documentWith([owner, survivor, trailing], {
+      supportingItems: [marker, historical, range, intact, gapMarker, localReference, overlayCitation, historicalWord],
+    });
+    expect(validateScriptDocumentV2(document).diagnostics).toEqual([]);
+    return { owner, survivor, trailing, lost, historical, intact, localReference, document };
+  }
+
+  it("preserves deleted owner, gap and overlay anchors, historical evidence and unaffected items in one saved revision", () => {
+    const { owner, survivor, trailing, lost, historical, intact, localReference, document } = sample();
+    const before = structuredClone(document);
+    const result = applyRowEditV2(document, 0, { kind: "delete_rows", rowIds: [owner.id] });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.rowEditRevision).toBe(1);
+    expect(result.document.activeDraft.blocks).toEqual([survivor, trailing]);
+    const expected = before.activeDraft.supportingItems.flatMap((item) => {
+      if (item.id === localReference.id) return [];
+      if (!lost.some((original) => original.id === item.id)) return [item];
+      const placement = item.placement;
+      if (placement.kind !== "point" && placement.kind !== "range") throw new Error("Expected live anchor");
+      const recovered: SupportingItemV2 = {
+        ...item, version: item.version + 1,
+        placement: {
+          kind: "unplaced", reason: "The anchored Draft row was deleted.", sourceOrderKey: item.orderKey,
+          priorAnchor: placement.kind === "point" ? placement.anchor : placement.range,
+        },
+      };
+      delete recovered.displayAttachment;
+      return [recovered];
+    });
+    expect(result.document.activeDraft.supportingItems).toEqual(expected);
+    expect(result.document.activeDraft.supportingItems[1]).toEqual(historical);
+    expect(result.document.activeDraft.supportingItems[3]).toEqual(intact);
+    expect(document).toEqual(before);
+    expect(validateScriptDocumentV2(result.document).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document)))
+      .toEqual({ ok: true, document: result.document });
+    // The historical gap references the surviving endpoint as well: removing it
+    // later must not increment either the historical or the recovered gap item.
+    const second = applyRowEditV2(result.document, 1, { kind: "delete_rows", rowIds: [survivor.id] });
+    expect(second.ok, JSON.stringify(second.diagnostics)).toBe(true);
+    expect(second.document.rowEditRevision).toBe(2);
+    expect(second.document.activeDraft.supportingItems.filter((item) => item.id !== intact.id))
+      .toEqual(expected.filter((item) => item.id !== intact.id));
+    expect(validateScriptDocumentV2(second.document).diagnostics).toEqual([]);
+  });
+
+  it("refuses stale revisions, version overflow and unrelated cross-row references atomically", () => {
+    const { owner, survivor, document, lost } = sample();
+    const command = { kind: "delete_rows" as const, rowIds: [owner.id] };
+    const initial = structuredClone(document);
+    const stale = applyRowEditV2(document, 1, command);
+    expect(stale.ok).toBe(false);
+    expect(stale.diagnostics[0]?.code).toBe("ROW_REVISION_STALE");
+    expect(stale.document).toBe(document);
+    expect(document).toEqual(initial);
+    const overflow = structuredClone(document);
+    overflow.activeDraft.supportingItems.find((item) => item.id === lost[1]!.id)!.version = Number.MAX_SAFE_INTEGER;
+    const cross = structuredClone(document);
+    cross.activeDraft.supportingItems.push({
+      ...citation(owner, 99008), role: "reference",
+      placement: { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: owner.id, afterBlockId: survivor.id } },
+    });
+    const displayOnly = structuredClone(document);
+    displayOnly.activeDraft.supportingItems.push({
+      ...citation(survivor, 99013), displayAttachment: { kind: "word", anchor: wordAnchor(owner) },
+    });
+    for (const [candidate, code] of [[overflow, "ROW_CONTENT_INVALID"], [cross, "ROW_REFERENCE_REVIEW_REQUIRED"], [displayOnly, "ROW_REFERENCE_REVIEW_REQUIRED"]] as const) {
+      const before = structuredClone(candidate);
+      const result = applyRowEditV2(candidate, 0, command);
+      expect(result.ok).toBe(false);
+      expect(result.diagnostics[0]?.code).toBe(code);
+      expect(result.document).toBe(candidate);
+      expect(candidate).toEqual(before);
+    }
+  });
+
+  it("leaves Stash supporting items untouched on Draft deletion and retains existing Stash deletion semantics", () => {
+    const { owner, survivor, trailing, document } = sample();
+    const stashMarker: SupportingItemV2 = { ...citation(trailing, 99009), role: "editor_note" };
+    const stashCitation = citation(trailing, 99010);
+    document.activeDraft.supportingItems.push(stashMarker, stashCitation);
+    const stashed = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [trailing.id], bundleId: id(99011) });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    expect(stashed.document.stash?.[0]?.supportingItems).toEqual([stashMarker, stashCitation]);
+    const deleted = applyRowEditV2(stashed.document, 1, { kind: "delete_rows", rowIds: [owner.id] });
+    expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
+    expect(deleted.document.activeDraft.blocks.map((block) => block.id)).toEqual([survivor.id]);
+    expect(deleted.document.stash).toEqual(stashed.document.stash);
+    const removed = applyRowEditV2(deleted.document, 2, { kind: "delete_rows", rowIds: [trailing.id] });
+    expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+    expect(removed.document.stash ?? []).toEqual([]);
+    expect(removed.document.activeDraft.supportingItems).toEqual(deleted.document.activeDraft.supportingItems);
+    expect(validateScriptDocumentV2(removed.document).diagnostics).toEqual([]);
+  });
+});
+
 describe("script section-break edits", () => {
   it("creates a titled section at the exact between-row gap, preserving rows and the prior section", () => {
     const [a, b, c] = [row(800), row(801), row(802)];

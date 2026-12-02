@@ -620,7 +620,7 @@ function gapIndex(blocks: Block[], gap: RowGapV2): number | null {
 }
 
 /** Resolve only supported anchor fields, never quoted text or proximity. */
-function supportingRows(item: SupportingItemV2, blocks: Block[]): Set<string> {
+function supportingRows(item: SupportingItemV2, blocks: Block[], ignoreHistoricalPlacement = false): Set<string> {
   const result = new Set<string>();
   const visit = (value: unknown): void => {
     if (!value || typeof value !== "object") return;
@@ -633,7 +633,7 @@ function supportingRows(item: SupportingItemV2, blocks: Block[]): Set<string> {
       } else visit(child);
     }
   };
-  visit(item.placement);
+  if (!ignoreHistoricalPlacement || item.placement.kind !== "unplaced") visit(item.placement);
   visit(item.displayAttachment);
   return result;
 }
@@ -1413,25 +1413,44 @@ function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: {
   }
 
   const allRows = [...working.activeDraft.blocks, ...stashedRows];
-  const filterSupportingItems = (items: SupportingItemV2[]): SupportingItemV2[] | null => {
+  const filterSupportingItems = (items: SupportingItemV2[], isDraft = false): SupportingItemV2[] | AuthoringDiagnosticV2 => {
     const retained: SupportingItemV2[] = [];
     for (const item of items) {
-      const references = supportingRows(item, allRows);
+      const recoverDraftItem = isDraft && activeSelected.length > 0 && (item.role === "editor_note" || item.role === "citation");
+      // Prior anchors on already-Unplaced Draft markers/citations are evidence,
+      // not live row ownership. Leave the existing Stash and other role rules alone.
+      const references = supportingRows(item, allRows, recoverDraftItem);
       const touchesSelected = [...references].some((rowId) => selected.has(rowId));
       if (!touchesSelected) {
         retained.push(item);
         continue;
       }
-      if ([...references].some((rowId) => !selected.has(rowId))) return null;
+      if (recoverDraftItem && recoverableSupportingPlacement(item)) {
+        const placementOnly = { ...item };
+        delete placementOnly.displayAttachment;
+        // A separate display attachment does not invalidate a still-live
+        // semantic placement; keep the existing boundary guard in that case.
+        if ([...supportingRows(placementOnly, allRows)].some((rowId) => selected.has(rowId))) {
+          const problem = unplaceSupportingItem(item, "The anchored Draft row was deleted.");
+          if (problem) return problem;
+          retained.push(item);
+          continue;
+        }
+      }
+      if ([...references].some((rowId) => !selected.has(rowId))) {
+        return diagnostic("ROW_REFERENCE_REVIEW_REQUIRED", isDraft
+          ? "A supporting item crosses the selected row boundary. Review its anchors before deleting these rows."
+          : "A saved supporting item crosses the selected row boundary. Review its anchors before deleting these rows.");
+      }
     }
     return retained;
   };
-  const activeItems = filterSupportingItems(working.activeDraft.supportingItems);
-  if (!activeItems) return diagnostic("ROW_REFERENCE_REVIEW_REQUIRED", "A supporting item crosses the selected row boundary. Review its anchors before deleting these rows.");
+  const activeItems = filterSupportingItems(working.activeDraft.supportingItems, true);
+  if (!Array.isArray(activeItems)) return activeItems;
   const bundleItems = new Map<string, SupportingItemV2[]>();
   for (const bundle of working.stash ?? []) {
     const items = filterSupportingItems(bundle.supportingItems);
-    if (!items) return diagnostic("ROW_REFERENCE_REVIEW_REQUIRED", "A saved supporting item crosses the selected row boundary. Review its anchors before deleting these rows.");
+    if (!Array.isArray(items)) return items;
     if (bundle.rows.every((row) => selected.has(row.id)) && items.length > 0) {
       return diagnostic("ROW_REFERENCE_REVIEW_REQUIRED", "A saved supporting item has no safe row anchor in the deleted Stash bundle. Review it before deleting these rows.");
     }
