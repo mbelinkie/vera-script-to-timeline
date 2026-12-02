@@ -888,7 +888,8 @@ def test_clip_relink_keeps_receipt_trim(tmp_path: Path) -> None:
 
 def test_relink_requires_trusted_approval(fixture: Fixture) -> None:
     approval, state, _source, _project = fixture
-    for authorize in (lambda _: False, lambda _: 1):
+    # A truthy non-True answer is not permission either.
+    for authorize in (lambda _: False, cast(Any, lambda _: 1)):
         with pytest.raises(ImportModelError) as refused:
             relink_local_file(
                 approval, state_root=state, authorize=authorize, decoder=FakeDecoder()
