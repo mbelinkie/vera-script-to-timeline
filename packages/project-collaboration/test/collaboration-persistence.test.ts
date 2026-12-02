@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
+import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { applyProjectAuthorizationMigration } from "@vera/project-authorization";
 import {
@@ -11,6 +12,8 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
+  checkedDocument,
+  sha256,
 } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
 
@@ -49,11 +52,16 @@ async function snapshot(db: PGlite, projectId: string) {
       "ideas_revision::text,materialization,state_base64,last_actor_id,diagnostics_json,updated_at::text" +
       " FROM stt_live_heads WHERE project_id=$1", [projectId],
   )).rows;
-  const saved = (await db.query<{ revision: string; document_json: string; content_digest: string }>(
+  const saved = (await db.query<{
+    revision: string; document_id: string; document_json: string; content_digest: string; updated_by: string;
+  }>(
     "SELECT revision::text,document_id,document_json,content_digest,updated_by,updated_at::text" +
       " FROM stt_document_heads WHERE project_id=$1", [projectId],
   )).rows;
-  const revisions = (await db.query(
+  const revisions = (await db.query<{
+    revision: string; document_id: string; expected_revision: string; actor_id: string;
+    content_digest: string; document_json: string;
+  }>(
     "SELECT revision::text,document_id,expected_revision::text,actor_id,client_mutation_id," +
       "request_digest,content_digest,document_json,created_at::text" +
       " FROM stt_document_revisions WHERE project_id=$1 ORDER BY revision", [projectId],
@@ -215,12 +223,87 @@ async function preparePending(db: PGlite) {
   return evidence;
 }
 
-it("keeps both acknowledged edits pending through controlled disk-backed shutdown", async () => {
+async function recoverPending(db: PGlite, before: Awaited<ReturnType<typeof preparePending>>) {
+  const { projectId, rowId, owner, editor, original, merged, pending, history, authorship, status } = before;
+  // Before constructing the new service, prove the pending bytes, old revision,
+  // accepted log and attribution survived the actual engine close/reopen.
+  expect(await snapshot(db, projectId)).toEqual(pending);
+
+  // The expected document comes from the acknowledged clients, not the recovered
+  // head. The canonical live hash excludes itself; the saved digest covers JSON.
+  const content: Partial<ScriptDocumentV2> = { ...merged };
+  delete content.liveHeadSequence;
+  delete content.liveStateVector;
+  delete content.liveContentHash;
+  const stamped = {
+    ...content, liveHeadSequence: status.liveSequence, liveStateVector: status.stateVector,
+  };
+  const expected = checkedDocument({ ...stamped, liveContentHash: sha256CanonicalJson(stamped) },
+    projectId, original.document.id);
+  expect(expected.digest).not.toBe(original.digest);
+
+  const restarted = server(db);
+  try {
+    // Same startup entry point as the host. No new editor, replay or manual flush.
+    expect(restarted.collaboration.isActive(projectId)).toBe(false);
+    await restarted.collaboration.recover();
+    const after = await snapshot(db, projectId);
+    expect(after.live).toEqual([expect.objectContaining({
+      live_sequence: "3", materialized_sequence: "3", document_revision: "1",
+      materialization: "current", ideas_revision: pending.live[0]!.ideas_revision,
+      last_actor_id: history[2]!.actorId,
+    })]);
+    const saved = await restarted.documents.getDocument(projectId, editor);
+    expect(saved).toEqual({
+      projectId, revision: original.revision + 1, digest: expected.digest, document: expected.document,
+    });
+    expect(saved.document.activeDraft.blocks.find((block) => block.id === rowId)).toMatchObject({
+      id: rowId, text: "Well, hello world again",
+    });
+    expect(saved.document.liveHeadSequence).toBe(status.liveSequence);
+    expect(saved.document.liveStateVector).toBe(status.stateVector);
+    expect(saved.document.liveContentHash).toBe(expected.document.liveContentHash);
+    expect(after.saved).toEqual([expect.objectContaining({
+      revision: "1", document_id: original.document.id, document_json: expected.documentJson,
+      content_digest: expected.digest, updated_by: history[2]!.actorId,
+    })]);
+    expect(sha256(after.saved[0]!.document_json)).toBe(saved.digest);
+    expect(after.revisions).toHaveLength(2);
+    expect(after.revisions[0]).toEqual(pending.revisions[0]);
+    expect(after.revisions[1]).toMatchObject({
+      revision: "1", expected_revision: "0", document_id: original.document.id,
+      actor_id: history[2]!.actorId, content_digest: saved.digest, document_json: expected.documentJson,
+    });
+    expect(after.updates).toEqual(pending.updates);
+    expect(after.clients).toEqual(pending.clients);
+    expect(after.materializations).toEqual([expect.objectContaining({
+      live_sequence: "3", document_revision: "1", ideas_revision: null,
+    })]);
+    expect(await restarted.collaboration.history(projectId, owner)).toEqual(history);
+    expect(await restarted.collaboration.authorship(projectId, editor, rowId)).toEqual(authorship);
+
+    // A second startup recovery must not append a revision or mutate any of
+    // the persisted rows (including their exact timestamps and binary log).
+    await restarted.collaboration.recover();
+    expect(await snapshot(db, projectId)).toEqual(after);
+    expect(await restarted.documents.getDocument(projectId, owner)).toEqual(saved);
+    expect(await restarted.collaboration.history(projectId, editor)).toEqual(history);
+    expect(await restarted.collaboration.authorship(projectId, owner, rowId)).toEqual(authorship);
+  } finally {
+    await restarted.hub.close();
+  }
+}
+
+it("recovers both acknowledged pending edits and their attribution after a disk-backed restart", async () => {
   const directory = await mkdtemp(join(tmpdir(), "vera-collaboration-persistence-"));
   try {
-    await withDatabase(join(directory, "database"), async (db) => {
+    const path = join(directory, "database");
+    const before = await withDatabase(path, async (db) => {
       await migrate(db);
       return await preparePending(db);
+    });
+    await withDatabase(path, async (db) => {
+      await recoverPending(db, before);
     });
   } finally {
     await rm(directory, { recursive: true, force: true });
