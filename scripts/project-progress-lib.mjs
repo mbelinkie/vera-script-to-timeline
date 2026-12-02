@@ -116,10 +116,13 @@ function optionalText(value) {
 
 // GitHub CLI JSON flattens custom Project fields onto each item. Accept either
 // the display name or the CLI camelCase spelling; absent fields are optional.
+function normalizeFieldName(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 function projectField(item, name) {
-  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const key = Object.keys(item).find((candidate) =>
-    candidate.toLowerCase().replace(/[^a-z0-9]/g, "") === normalized);
+  const normalized = normalizeFieldName(name);
+  const key = Object.keys(item).find((candidate) => normalizeFieldName(candidate) === normalized);
   return key === undefined ? null : item[key];
 }
 
@@ -555,6 +558,11 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
 // shares the single-user GraphQL allowance with Zodex, Codex and every other agent.
 // The result has the same shape `gh project item-list --format json` returns.
 const REST_ITEM_FIELDS = ["Status", "Priority", "Size", "Workstream", "Acceptance", "Queue Order", "Program Milestone", "Milestone Order"];
+const restFieldNames = new Map(REST_ITEM_FIELDS.map((name) => [normalizeFieldName(name), name]));
+
+function canonicalRestField(name) {
+  return typeof name === "string" ? restFieldNames.get(normalizeFieldName(name)) : undefined;
+}
 
 function restFieldValue(field) {
   const value = field?.value;
@@ -570,9 +578,10 @@ export function ghShapedItemsFromRest(restItems, owner) {
     const issueLike = item.content_type === "Issue" || item.content_type === "PullRequest";
     const flattened = {};
     for (const field of item.fields ?? []) {
-      if (!REST_ITEM_FIELDS.includes(field.name)) continue;
+      const name = canonicalRestField(field.name);
+      if (!name) continue;
       // The CLI lower-cases the first letter of each field name ("queue Order").
-      flattened[field.name.charAt(0).toLowerCase() + field.name.slice(1)] = restFieldValue(field);
+      flattened[name.charAt(0).toLowerCase() + name.slice(1)] = restFieldValue(field);
     }
     const repoMatch = /\/repos\/([^/]+\/[^/]+)$/.exec(content.repository_url ?? "");
     return {
@@ -585,7 +594,7 @@ export function ghShapedItemsFromRest(restItems, owner) {
           type: item.content_type, number: content.number, title: content.title, body: content.body ?? "",
           url: content.html_url, repository: repoMatch ? repoMatch[1] : `${owner}`,
         }
-        : { type: item.content_type, id: content.id, title: content.title, body: content.body ?? "" },
+        : { type: item.content_type, id: content.node_id ?? content.id, title: content.title, body: content.body ?? "" },
     };
   });
   return { items, totalCount: items.length };
@@ -596,7 +605,7 @@ export async function fetchProjectItemsRest(projectConfig, repositoryRoot, execI
   const gh = async (args) => JSON.parse((await execImpl("gh", ["api", ...args],
     { cwd: repositoryRoot, maxBuffer: 64 * 1024 * 1024 })).stdout);
   const fields = (await gh([`${base}/fields?per_page=100`, "--paginate", "--slurp"])).flat();
-  const ids = REST_ITEM_FIELDS.map((name) => fields.find((field) => field.name === name)?.id).filter(Boolean);
+  const ids = REST_ITEM_FIELDS.map((name) => fields.find((field) => canonicalRestField(field.name) === name)?.id).filter(Boolean);
   const pages = await gh([`${base}/items?per_page=100&fields=${ids.join(",")}`, "--paginate", "--slurp"]);
   return ghShapedItemsFromRest(pages.flat(), projectConfig.owner);
 }
@@ -605,9 +614,12 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
   const projectConfig = options.projectConfig
     ?? JSON.parse(await readFile(path.join(repositoryRoot, ".github", "vera-roadmap.json"), "utf8"));
   let projectDocument = options.projectData;
+  let parsedProject;
   if (!projectDocument && (!options.execFile || options.restExec) && process.env.VERA_PROJECT_ITEMS_TRANSPORT !== "graphql") {
     try {
-      projectDocument = await fetchProjectItemsRest(projectConfig, repositoryRoot, options.restExec);
+      const candidate = await fetchProjectItemsRest(projectConfig, repositoryRoot, options.restExec);
+      parsedProject = parseProjectItems(candidate);
+      projectDocument = candidate;
     } catch {
       projectDocument = undefined; // fall back to the GraphQL CLI read below
     }
@@ -626,6 +638,7 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
       );
     }
   }
+  parsedProject ??= parseProjectItems(projectDocument);
   let codeStats = options.codeStats ?? null;
   let codeStatsError = null;
   if (!codeStats) {
@@ -638,7 +651,7 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
     }
   }
   return {
-    ...buildProgressModel(parseProjectItems(projectDocument)),
+    ...buildProgressModel(parsedProject),
     projectTitle: projectConfig.projectTitle,
     projectNumber: projectConfig.projectNumber,
     projectUrl: `https://github.com/users/${projectConfig.owner}/projects/${projectConfig.projectNumber}`,

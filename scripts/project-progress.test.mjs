@@ -448,6 +448,116 @@ test("loadProgressModel prefers REST and falls back to the CLI when REST fails",
   assert.equal(fellBack.workItems.length, 1);
 });
 
+test("REST selects and converts normalized custom field names with CLI parity", async () => {
+  const fields = [
+    { id: 1, name: "sTaTus", data_type: "single_select", value: { name: { raw: "Ready" } } },
+    { id: 2, name: "Queue order", data_type: "number", value: 7 },
+    { id: 3, name: "program-milestone", data_type: "text", value: { raw: "M1" } },
+    { id: 4, name: "PRIORITY", data_type: "single_select", value: { name: { raw: "P1" } } },
+    { id: 9, name: "Unrelated", data_type: "text", value: { raw: "ignored" } },
+  ];
+  const exec = async (command, args) => {
+    assert.equal(command, "gh");
+    assert.equal(args[0], "api");
+    assert.deepEqual(args.slice(2), ["--paginate", "--slurp"]);
+    if (args[1].includes("/fields?")) return { stdout: JSON.stringify([fields.slice(0, 2), fields.slice(2)]) };
+    assert.equal(args[1], "users/example/projectsV2/2/items?per_page=100&fields=1,4,2,3");
+    return { stdout: JSON.stringify([[restItem(1, { fields })]]) };
+  };
+  const rest = await fetchProjectItemsRest({ owner: "example", projectNumber: 2 }, "/fixture", exec);
+  const cli = { items: [{
+    status: "Ready", priority: "P1", "queue Order": 7, "program Milestone": "M1",
+    labels: restItem(1).content.labels,
+    content: { type: "Issue", number: 1, title: "Issue 1", body: "Body", url: restItem(1).content.html_url },
+  }], totalCount: 1 };
+  assert.equal(rest.items[0].unrelated, undefined);
+  assert.deepEqual(parseProjectItems(rest), parseProjectItems(cli));
+  assert.equal(parseProjectItems(rest).workItems[0].queueOrder, 7);
+});
+
+test("REST historical draft identity matches CLI content node ID, not database or item ID", async () => {
+  const draft = {
+    id: 99, node_id: "PVTI_d", content_type: "DraftIssue",
+    content: { id: 7, node_id: "DI_d", title: "Historical — X", body: "b" },
+    fields: [{ id: 1, name: "Status", data_type: "single_select", value: { name: { raw: "Done" } } }],
+  };
+  const exec = async (_command, args) => ({ stdout: JSON.stringify(args[1].includes("/fields?")
+    ? [[{ id: 1, name: "Status" }]] : [[draft]]) });
+  const rest = await fetchProjectItemsRest({ owner: "example", projectNumber: 2 }, "/fixture", exec);
+  const cli = { totalCount: 1, items: [{
+    id: "PVTI_d", title: "Historical — X", status: "Done",
+    content: { type: "DraftIssue", id: "DI_d", title: "Historical — X", body: "b" },
+  }] };
+  assert.deepEqual(parseProjectItems(rest), parseProjectItems(cli));
+  assert.equal(parseProjectItems(rest).workItems[0].number, "historical-DI_d");
+});
+
+test("invalid successful REST response falls back exactly once; invalid CLI still rejects", async () => {
+  const projectConfig = { owner: "example", projectNumber: 2, projectTitle: "Fixture" };
+  const malformed = restItem(1);
+  delete malformed.content.html_url;
+  const restCalls = [];
+  const cliCalls = [];
+  const restExec = async (_command, args) => {
+    restCalls.push(args);
+    return { stdout: JSON.stringify(args[1].includes("/fields?") ? [[{ id: 1, name: "Status" }]] : [[malformed]]) };
+  };
+  const cliData = { totalCount: 1, items: [projectData.items[1]] };
+  const execFile = async (_command, args) => {
+    cliCalls.push(args);
+    return { stdout: JSON.stringify(cliData) };
+  };
+  const options = { projectConfig, codeStats: {}, restExec, execFile };
+  const result = await loadProgressModel("/fixture", options);
+  assert.equal(result.workItems[0].number, 2);
+  assert.equal(restCalls.length, 2);
+  assert.equal(cliCalls.length, 1);
+  assert.deepEqual(cliCalls[0].slice(0, 5), ["project", "item-list", "2", "--owner", "example"]);
+  const invalidCli = clone(cliData);
+  delete invalidCli.items[0].content.url;
+  let invalidCliCalls = 0;
+  await assert.rejects(loadProgressModel("/fixture", {
+    ...options, execFile: async () => {
+      invalidCliCalls += 1;
+      return { stdout: JSON.stringify(invalidCli) };
+    },
+  }), /missing its number, title, or URL/);
+  assert.equal(invalidCliCalls, 1);
+  await assert.rejects(loadProgressModel("/fixture", { ...options, projectData: invalidCli }),
+    /missing its number, title, or URL/);
+  assert.equal(restCalls.length, 4);
+  assert.equal(cliCalls.length, 1);
+});
+
+test("valid REST skips CLI and explicit GraphQL override skips all REST calls", async (t) => {
+  const oldTransport = process.env.VERA_PROJECT_ITEMS_TRANSPORT;
+  t.after(() => {
+    if (oldTransport === undefined) delete process.env.VERA_PROJECT_ITEMS_TRANSPORT;
+    else process.env.VERA_PROJECT_ITEMS_TRANSPORT = oldTransport;
+  });
+  delete process.env.VERA_PROJECT_ITEMS_TRANSPORT;
+  const projectConfig = { owner: "example", projectNumber: 2, projectTitle: "Fixture" };
+  let restCalls = 0;
+  let cliCalls = 0;
+  const restExec = async (_command, args) => {
+    restCalls += 1;
+    return { stdout: JSON.stringify(args[1].includes("/fields?") ? [[{ id: 1, name: "Status" }]] : [[restItem(1)]]) };
+  };
+  const execFile = async (_command, args) => {
+    cliCalls += 1;
+    assert.deepEqual(args.slice(0, 3), ["project", "item-list", "2"]);
+    return { stdout: JSON.stringify({ totalCount: 1, items: [projectData.items[1]] }) };
+  };
+  const options = { projectConfig, codeStats: {}, restExec, execFile };
+  assert.equal((await loadProgressModel("/fixture", options)).workItems[0].number, 1);
+  assert.equal(restCalls, 2);
+  assert.equal(cliCalls, 0);
+  process.env.VERA_PROJECT_ITEMS_TRANSPORT = "graphql";
+  assert.equal((await loadProgressModel("/fixture", options)).workItems[0].number, 2);
+  assert.equal(restCalls, 2);
+  assert.equal(cliCalls, 1);
+});
+
 test("reads shared blocker states once per batch instead of once per issue", async () => {
   const issues = Array.from({ length: 6 }, (_, index) => ({
     number: index + 1, title: `Issue ${index + 1}`, url: `https://github.com/example/roadmap/issues/${index + 1}`,
