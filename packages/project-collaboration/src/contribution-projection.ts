@@ -160,6 +160,29 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
   };
 }
 
+/** The text between consecutive words, keyed by the words that bound it (null at an edge). */
+function gapsOf(text: ContributionText) {
+  const gaps: { left: string | null; right: string | null; value: string }[] = [];
+  let previousEnd = 0, previous: string | null = null;
+  for (const token of text.tokens) {
+    const word = tokenValue(text, token);
+    gaps.push({ left: previous, right: word, value: text.value.slice(previousEnd, token.startOffset) });
+    previousEnd = token.endOffset; previous = word;
+  }
+  gaps.push({ left: previous, right: null, value: text.value.slice(previousEnd) });
+  return gaps;
+}
+/**
+ * A punctuation or spacing edit moves no word token. It is still current only
+ * while that exact gap, between the same words, is in the current text.
+ */
+function neutralEditSurvives(before: ContributionText, after: ContributionText, current: ContributionText): boolean {
+  const old = gapsOf(before), next = gapsOf(after), now = gapsOf(current);
+  if (old.length !== next.length) return true;
+  return next.every((gap, index) => gap.value === old[index]!.value ||
+    now.some(actual => actual.left === gap.left && actual.right === gap.right && actual.value === gap.value));
+}
+
 interface WorkPart {
   record: ContributionRecord;
   target: string;
@@ -216,7 +239,9 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
     // (punctuation or spacing only), keep the field itself so it stays located.
     if ((field === "text" || field === "title") && (evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length) &&
         (removed.length || added.length)) continue;
-    add("field:" + field, field.startsWith("payload.") ? contentState : state);
+    const neutral = (field === "text" || field === "title") && evidence.beforeText !== null && evidence.afterText !== null &&
+      state === "current" && current?.text != null && !neutralEditSurvives(evidence.beforeText, evidence.afterText, current.text);
+    add("field:" + field, neutral ? "overwritten" : field.startsWith("payload.") ? contentState : state);
   }
 
   if (record.changeKind !== "added") {

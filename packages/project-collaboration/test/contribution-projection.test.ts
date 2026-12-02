@@ -105,6 +105,26 @@ describe("trusted contribution projection", () => {
       .toEqual([[["field:text", "current", script()]]]);
   });
 
+  it("does not keep a punctuation-only text part current after a later word edit removes the punctuation", () => {
+    const before = words(["a", "please"], ["b", "go"], ["c", "now"]);
+    const bracketed: ContributionText = { value: "please [go] now", tokens: [
+      { id: "a", startOffset: 0, endOffset: 6 }, { id: "b", startOffset: 8, endOffset: 10 },
+      { id: "c", startOffset: 12, endOffset: 15 }] };
+    const stop = words(["a", "please"], ["n", "stop"], ["c", "now"]);
+    const records = [
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: bracketed }),
+      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: bracketed, afterText: stop }),
+    ];
+    const result = project(records, [target("row", script(), { text: stop })]);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    expect(result.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => [part.part, part.state])]))
+      .toEqual([["Jonah", [["word:b", "removed"], ["word:n", "current"]]]]);
+    // While the punctuation is still in the current text, Dana's part stays current.
+    const kept = project(records.slice(0, 1), [target("row", script(), { text: bracketed })]);
+    expect(kept.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state]))).toEqual([[["field:text", "current"]]]);
+    expect(kept.overwrittenSummaries).toEqual([]);
+  });
+
   it("counts an atomic reorder once when one swapped row is also edited, keeping the text edit as evidence", () => {
     const before = words(["a", "Hello"]);
     const after = words(["a", "Hello"], ["n", "there"]);
