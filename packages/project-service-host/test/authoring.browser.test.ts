@@ -3366,7 +3366,7 @@ describe("browser authoring over the local project service", () => {
           }
           await expect.poll(async () => (await savedItems()).length).toBe(prior.length + 1);
           const captured = (await savedItems()).at(-1)!;
-          expect(captured).toMatchObject({ kind: "audio", role, sectionId, noteRowId, source: { researchSelection: { title } } });
+          expect(captured).toMatchObject({ kind: "audio", role, sectionId, noteRowId: noteId, source: { researchSelection: { title } } });
           await expect.poll(history).toEqual(["Add Research item to Stash", ...undoBefore].slice(0, 10));
           expect((await read()).document.rowAudioSpans ?? []).toEqual([]);
           await closeLibrary();
@@ -3390,7 +3390,7 @@ describe("browser authoring over the local project service", () => {
         await clip.press("Enter");
         await expect.poll(async () => (await savedItems()).length).toBe(6);
         const clipItem = (await savedItems()).at(-1)!;
-        expect(clipItem).toMatchObject({ kind: "audio", role: "dialogue", sectionId, noteRowId,
+        expect(clipItem).toMatchObject({ kind: "audio", role: "dialogue", sectionId, noteRowId: noteId,
           source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } } });
         await expect.poll(history).toEqual(["Add Research item to Stash"]);
         await closeLibrary();
