@@ -2990,6 +2990,18 @@ async function updateSortingDocument(trial, operations, result) {
   return true;
 }
 
+// Pin against the provisional document after earlier queued operations, not
+// the saved head. Rebase reuses the recorded command without recalculating it.
+function pinSortingJoin(document, command) {
+  if (command?.kind !== "join_rows" || Object.hasOwn(command, "destinationRowId")) return command;
+  if (command.direction !== "previous" && command.direction !== "next") return command;
+  const blocks = document.activeDraft.blocks;
+  const index = blocks.findIndex((block) => block.id === command.rowId);
+  const target = index < 0 ? undefined : blocks[index + (command.direction === "previous" ? -1 : 1)];
+  // The model supplies the existing refusal for an invalid neighbour.
+  return target?.type === "narration" ? { ...command, destinationRowId: target.id } : command;
+}
+
 function queueSortingCommand(command, label, options) {
   if (!canEditAccount()) return Promise.resolve(false);
   const trial = sortingTrial;
@@ -3013,7 +3025,7 @@ function queueSortingCommand(command, label, options) {
         expected.text === "" && !expected.plainDirection;
       if (!matches && !cleared) throw new Error("The row changed while you were typing.");
     }
-    const resolved = typeof command === "function" ? command(before) : command;
+    const resolved = pinSortingJoin(before, typeof command === "function" ? command(before) : command);
     const operations = [...trial.operations];
     const apply = (operation) => {
       operations.push(operation);

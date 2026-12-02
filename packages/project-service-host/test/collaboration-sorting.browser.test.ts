@@ -255,3 +255,76 @@ it("#955 rebases genuinely disjoint adjacent swaps and saves both orders", async
     await expect.poll(() => draftOrder(editor)).toEqual([middle, first, extra, last]);
   }, "Sorting disjoint adjacent swaps", ["Extra words"]);
 }, 120_000);
+
+/** Select the complete generated row and invoke its actual selected-word join action. */
+async function joinPreviousInTrial(page: Page, rowId: string, label: string) {
+  await page.getByRole("button", { name: `Expand ${label}` }).click();
+  const narration = page.locator(`[data-sorting-row-id="${rowId}"] [data-narration-editor]`);
+  await narration.focus();
+  await narration.evaluate((root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const first = walker.nextNode() as Text | null;
+    if (!first) throw new Error("Missing narration text");
+    let last = first;
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) last = node;
+    document.getSelection()!.setBaseAndExtent(first, 0, last, last.length);
+  });
+  await page.getByRole("button", { name: "Join to previous row", exact: true }).click();
+}
+
+it("#955 refuses a join replay when a peer inserts a new adjacent destination", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    await owner.locator("#open-sorting").click();
+    await joinPreviousInTrial(owner, middle, "Middle words");
+    await expect.poll(() => trialOrder(owner)).toEqual([first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+
+    const gap = editor.locator(`[data-row-gap][data-after-row-id="${first}"][data-before-row-id="${middle}"]`);
+    await gap.getByRole("button", { name: "Add row", exact: true }).click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).length, { timeout: 15_000 }).toBe(4);
+    const peer = await savedBlocks(h, projectId);
+    const inserted = peer[1]!;
+    expect(inserted.type).toBe("narration");
+    expect(peer.map((row) => row.id)).toEqual([first, inserted.id, middle, last]);
+    await expect.poll(() => owner.locator("#sorting-conflict").innerText(), { timeout: 15_000 })
+      .toContain("The row this join targets has changed");
+    expect(await trialOrder(owner)).toEqual([first, last]);
+    expect(await owner.locator(`[data-sorting-row-id="${first}"]`).innerText()).toContain("Opening words Middle words");
+    expect(await owner.locator("#sorting-accept").isDisabled()).toBe(true);
+    await expect.poll(() => owner.locator("#sorting-discard").isEnabled()).toBe(true);
+    expect(await savedBlocks(h, projectId)).toEqual(peer);
+
+    owner.once("dialog", async (dialog) => await dialog.accept());
+    await owner.locator("#sorting-discard").click();
+    await expect.poll(() => draftOrder(owner)).toEqual([first, inserted.id, middle, last]);
+    expect(await savedBlocks(h, projectId)).toEqual(peer);
+  }, "Sorting pinned join refuses a new neighbour");
+}, 120_000);
+
+it("#955 pins a join against an earlier trial move and accepts after unrelated peer text", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    await owner.locator("#open-sorting").click();
+    await owner.getByRole("button", { name: "Move Middle words down" }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual([first, last, middle]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+    // The destination is now Closing words, not the original Opening words.
+    await joinPreviousInTrial(owner, middle, "Middle words");
+    await expect.poll(() => trialOrder(owner)).toEqual([first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+    await appendText(editor, 0, " plus peer text");
+    await expect.poll(async () => (await savedBlocks(h, projectId))[0], { timeout: 15_000 })
+      .toMatchObject({ text: "Opening words plus peer text" });
+    await expect.poll(() => owner.locator(`[data-sorting-row-id="${first}"]`).innerText(), { timeout: 15_000 })
+      .toContain("plus peer text");
+    expect(await owner.locator("#sorting-conflict").isHidden()).toBe(true);
+    expect(await trialOrder(owner)).toEqual([first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+    await owner.locator("#sorting-accept").click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).map((row) => row.id), { timeout: 15_000 })
+      .toEqual([first, last]);
+    const blocks = await savedBlocks(h, projectId);
+    expect(blocks[0]).toMatchObject({ text: "Opening words plus peer text" });
+    expect(blocks[1]).toMatchObject({ text: "Closing words Middle words" });
+    await expect.poll(() => draftOrder(editor), { timeout: 15_000 }).toEqual([first, last]);
+  }, "Sorting pinned join after a trial move");
+}, 120_000);

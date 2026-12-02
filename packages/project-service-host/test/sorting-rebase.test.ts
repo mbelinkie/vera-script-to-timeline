@@ -54,6 +54,17 @@ describe("#829 Sorting trial rebase", () => {
     expect(sortingConflict(baseline, script(["b"]), edit)).toEqual({ rowIds: ["a"] });
   });
 
+  it("#955 treats the pinned join destination as edited but leaves adjacency to replay", () => {
+    const baseline = script(["a", "b", "c"]);
+    const operations = [{ kind: "command", command: {
+      kind: "join_rows", rowId: "b", direction: "previous", words: null, destinationRowId: "a",
+    } }];
+    expect(sortingTouchedIds(baseline, operations).edited).toEqual(new Set(["b", "a"]));
+    expect(sortingConflict(baseline, { activeDraft: { blocks: [row("a", "peer words"), row("b"), row("c")] } },
+      operations)).toEqual({ rowIds: ["a"] });
+    expect(sortingConflict(baseline, script(["a", "new", "b", "c"]), operations)).toBeNull();
+  });
+
   it("reads Stash rows, batches and visual edits, and ignores undo markers", () => {
     const baseline = script(["a"], [row("note", "saved note")]);
     const edit = [{ kind: "batch", operations: [{ kind: "undo" },
