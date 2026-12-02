@@ -1757,7 +1757,11 @@ export function queueResearchClipAudioInsert({ researchProjectId, clipId, clipVe
   const target = selectedNarrationTarget() ?? lastQuoteTarget;
   if (!placement && target?.selected) placement = quotePlacementFromSelection(target);
   clearAudioTarget();
-  if (!placement || sortingTrial || !window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
+  if (!placement) {
+    setSaveStatus("Select current spoken words before placing clip audio.");
+    return Promise.resolve(false);
+  }
+  if (sortingTrial || !window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
     return Promise.resolve(false);
   }
   const cueId = crypto.randomUUID();

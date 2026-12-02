@@ -597,13 +597,9 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     const started = generation;
     render();
     try {
-      if (await insertAudio(clip, placement)) {
-        if (generation === started) close();
-        onStatus("Logged clip audio added without picture.");
-      } else {
-        if (generation === started) close();
-        onStatus("Logged clip audio was not added.");
-      }
+      const success = await insertAudio(clip, placement);
+      if (generation === started) close();
+      if (success) onStatus("Logged clip audio added without picture.");
     } catch {
       onStatus("Logged clip audio is unavailable or the script changed.");
     } finally {

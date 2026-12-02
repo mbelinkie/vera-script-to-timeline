@@ -3255,13 +3255,18 @@ describe("browser authoring over the local project service", () => {
         await cancelClip.press("Enter");
         await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
         expect(await read()).toEqual(beforeClip);
+        await writeLoggedClipAudioWorker(worker, 4);
+        const unavailable = await openClipAudio();
+        page.once("dialog", dialog => void dialog.accept());
+        await unavailable.press("Enter");
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        expect(await read()).toEqual(beforeClip);
+        await writeLoggedClipAudioWorker(worker);
         const addClip = await openClipAudio();
-        const confirmation = page.waitForEvent("dialog");
-        const click = addClip.press("Enter");
-        const prompt = await confirmation;
-        const message = prompt.message();
-        await prompt.accept();
-        await click;
+        let message = "";
+        page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
+        await addClip.press("Enter");
         expect(message).toContain("over the selected narration");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
