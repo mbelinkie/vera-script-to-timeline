@@ -3021,12 +3021,75 @@ def _source_audio_range(
     return {"startFrame": start_counter, "durationFrames": end_counter - start_counter}
 
 
+def _authored_marker_title(
+    event: JsonObject,
+    document: JsonObject,
+    manifest: JsonObject,
+    report: JsonObject,
+) -> str:
+    """Project a placed editor note, not a section heading or generated warning."""
+    marker = cast(JsonObject, event["marker"])
+    origin = marker["supportingItemId"]
+    text = cast(str, marker["text"])
+    items = [
+        item
+        for item in document["activeDraft"]["supportingItems"]
+        if item["id"] == origin
+    ]
+    manifest_results = [
+        result
+        for result in manifest["supportingItemResults"]
+        if result["itemId"] == origin
+    ]
+    report_results = [
+        result for result in report["itemResults"] if result["itemId"] == origin
+    ]
+    if not any(
+        item["role"] == "editor_note"
+        for item in (*items, *manifest_results, *report_results)
+    ):
+        return text
+
+    # The origin is stable across edits; the compiled event is version-specific.
+    # Use the typed frozen results, not text heuristics or a caller's role flag.
+    if len(items) != 1 or items[0]["role"] != "editor_note":
+        raise _error(f"authored marker {origin} differs from its frozen placed note")
+    item = items[0]
+    expected_result = {
+        "itemId": origin,
+        "version": item["version"],
+        "role": "editor_note",
+        "disposition": "placed",
+        "recordRange": event["recordRange"],
+        "reason": None,
+    }
+    if (
+        item["placement"]["kind"] != "point"
+        or item["content"] != text
+        or event["eventId"]
+        != _stable_compiler_id(
+            f"script-marker:{document['id']}:{origin}:{item['version']}"
+        )
+        or manifest_results != [expected_result]
+        or report_results != [expected_result]
+    ):
+        raise _error(f"authored marker {origin} differs from its frozen placed note")
+    for line in text.splitlines():
+        title = line.strip()
+        if title:
+            return title
+    raise _error(f"authored marker {origin} has no nonblank title line")
+
+
 def _delivery_view(
     manifest: JsonObject,
     dependencies: JsonObject,
     prepared: Mapping[str, _Preparation],
     artifacts: Mapping[str, _InputArtifact],
     *,
+    document: JsonObject,
+    report: JsonObject,
+    legacy_marker_names: bool = False,
     source_paths: Mapping[str, str] | None = None,
     validate: bool = True,
     cache: _MediaCacheSession | None = None,
@@ -3136,12 +3199,19 @@ def _delivery_view(
                 event_id == _stable_compiler_id(marker_prefix + code)
                 for code in _MUSIC_WARNING_CODES
             )
+            name = (
+                "Music warning"
+                if music_warning
+                else marker["text"]
+                if legacy_marker_names
+                else _authored_marker_title(event, document, manifest, report)
+            )
             markers.append(
                 {
                     "id": event_id,
                     "frame": record_start,
                     "color": "YELLOW",
-                    "name": "Music warning" if music_warning else marker["text"],
+                    "name": name,
                     "note": marker["text"],
                     "provenance": event,
                 }
@@ -3252,6 +3322,8 @@ def _delivery_view(
             view,
             prepared,
             artifacts,
+            document=document,
+            report=report,
             cache=cache,
             encoded_bars_evidence=encoded_bars_evidence,
         )
@@ -3274,6 +3346,9 @@ def _validate_delivery_view(
     prepared: Mapping[str, _Preparation],
     artifacts: Mapping[str, _InputArtifact],
     *,
+    document: JsonObject,
+    report: JsonObject,
+    allow_legacy_marker_names: bool = False,
     cache: _MediaCacheSession | None = None,
     encoded_bars_evidence: JsonObject | None = None,
 ) -> None:
@@ -3517,16 +3592,26 @@ def _validate_delivery_view(
                 "audio",
             )
 
-    expected = _delivery_view(
-        manifest,
-        dependencies,
-        prepared,
-        artifact_map,
-        source_paths=source_paths,
-        validate=False,
-        encoded_bars_evidence=encoded_bars_evidence,
-    )
-    if view != expected:
+    def project(*, legacy: bool) -> JsonObject:
+        return _delivery_view(
+            manifest,
+            dependencies,
+            prepared,
+            artifact_map,
+            document=document,
+            report=report,
+            legacy_marker_names=legacy,
+            source_paths=source_paths,
+            validate=False,
+            encoded_bars_evidence=encoded_bars_evidence,
+        )
+
+    # Verification alone accepts an exact historical whole-view projection.
+    # Check it first so historical whitespace-only notes remain readable.
+    # Never accept a mixture of old and new names on individual markers.
+    if allow_legacy_marker_names and view == project(legacy=True):
+        return
+    if view != project(legacy=False):
         raise _error("delivery view differs from the exact v2 manifest projection")
 
 
@@ -5137,6 +5222,9 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         view,
         prepared,
         artifacts,
+        document=document,
+        report=report,
+        allow_legacy_marker_names=True,
         encoded_bars_evidence=encoded_bars_evidence,
     )
 
@@ -5320,6 +5408,8 @@ def _build_v2_package(
         dependencies,
         prepared,
         artifacts,
+        document=document,
+        report=report,
         cache=cache,
         encoded_bars_evidence=encoded_bars_evidence,
     )
