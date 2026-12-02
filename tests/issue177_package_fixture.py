@@ -29,6 +29,7 @@ _SCENARIOS = {
     "shared-preparation": "issue531-shared-preparation",
     "intentional-slate": "visual-only-default-25fps",
     "named-section-markers": "named-section-markers",
+    "editor-note-marker": "editor-note-marker",
     "verified-reuse": "reuse-nonzero-inpoint",
     "source-audio-quiet": "selected-clip-ntsc",
     "source-audio-full": "selected-clip-ntsc",
@@ -141,6 +142,48 @@ def _refresh_document_closure(
         identity.update(identity_values)
     report["dependenciesHash"] = _compiler_hash(dependencies)
     report["manifest"]["contentHash"] = _compiler_hash(manifest)
+
+
+def set_editor_note(case: PackageCase, text: str, *, version: int = 1) -> str:
+    """Edit the compiler's synthetic editor-note fixture and close its hashes."""
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    item = next(
+        item
+        for item in document["activeDraft"]["supportingItems"]
+        if item["role"] == "editor_note"
+    )
+    origin: str = item["id"]
+    item.update(content=text, version=version)
+    event = next(
+        event
+        for event in manifest["events"]
+        if event["kind"] == "script_marker"
+        and event["marker"]["supportingItemId"] == origin
+    )
+    event_result = next(
+        result
+        for result in report["eventResults"]
+        if result["eventId"] == event["eventId"]
+    )
+    event["marker"]["text"] = text
+    event["eventId"] = _stable_id(f"script-marker:{document['id']}:{origin}:{version}")
+    event_result.update(eventId=event["eventId"], message=text)
+    for results in (manifest["supportingItemResults"], report["itemResults"]):
+        next(result for result in results if result["itemId"] == origin)["version"] = (
+            version
+        )
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        _write_json(path, value)
+    return origin
 
 
 def _report_event(event: Json) -> Json:
