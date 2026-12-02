@@ -353,17 +353,48 @@ function resolveLatest(units: Unit[]): void {
     }
     // Stream positions cannot be compared, but a saved revision that removes
     // the exact token (same ID and word) a live operation inserted can only
-    // have read it after that insertion. That verified link supersedes the
-    // earlier attribution. The reverse direction is the same proof.
+    // have read it after that insertion. The reverse direction is the same
+    // proof. A matching ID and word is not enough on its own: the same word can
+    // be inserted, removed and inserted again under one ID. A link counts only
+    // while no other verified order puts the removing operation before the
+    // inserting one, so contradictory (cyclic) links prove nothing.
     const removals = new Map<string, WorkPart[]>();
     for (const part of parts) if (part.historical && part.value !== undefined && part.view.part.startsWith("word:")) {
       const list = removals.get(part.key) ?? [];
       list.push(part); removals.set(part.key, list);
     }
+    const links = (insertion: WorkPart) => (removals.get(insertion.key) ?? []).filter(removal =>
+      removal.value === insertion.value && removal.record.sourceCursor.stream !== insertion.record.sourceCursor.stream);
+    const orderEdges = new Map<string, Set<string>>();
+    const edge = (from: string, to: string) => {
+      const list = orderEdges.get(from) ?? new Set<string>();
+      list.add(to); orderEdges.set(from, list);
+    };
+    const lastInStream = new Map<ContributionStream, ContributionRecord>();
+    for (const part of ordered) {
+      const stream = part.record.sourceCursor.stream, previous = lastInStream.get(stream);
+      if (previous && previous.sourceCursor.position !== part.record.sourceCursor.position) {
+        edge(operation(previous), operation(part.record));
+      }
+      lastInStream.set(stream, part.record);
+    }
+    for (const part of parts) if (!part.historical && part.value !== undefined && part.view.part.startsWith("word:")) {
+      for (const removal of links(part)) edge(operation(part.record), operation(removal.record));
+    }
+    const reaches = (from: string, to: string) => {
+      const seenOperations = new Set<string>(), queue = [from];
+      while (queue.length) {
+        const at = queue.pop()!;
+        if (at === to) return true;
+        if (seenOperations.has(at)) continue;
+        seenOperations.add(at);
+        queue.push(...orderEdges.get(at) ?? []);
+      }
+      return false;
+    };
     for (const part of parts) {
       if (part.historical || part.value === undefined || part.view.state !== "unknown") continue;
-      if (removals.get(part.key)?.some(removal => removal.value === part.value &&
-          removal.record.sourceCursor.stream !== part.record.sourceCursor.stream)) {
+      if (links(part).some(removal => !reaches(operation(removal.record), operation(part.record)))) {
         part.view.state = "overwritten"; part.view.interval = null; part.view.location = null;
       }
     }

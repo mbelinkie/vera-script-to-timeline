@@ -223,6 +223,26 @@ describe("trusted contribution projection", () => {
     expect(unlinked.overwrittenSummaries).toEqual([]);
   });
 
+  it("does not link a removal to an insertion whose order across streams is contradicted by another link", () => {
+    const base = words(["a", "Hello"], ["d", "wet"]);
+    const wetness = words(["a", "Hello"], ["d", "wetness"]);
+    const rekeyed = words(["a", "Hello"], ["x", "wet"]);
+    const records = [
+      // A saved edit extends wet to wetness, then Dana trims it back live with the same ID.
+      event(1, "Jonah", "row", "modified", { fields: ["text"], beforeText: base, afterText: wetness },
+        { sourceCursor: { stream: "document", position: 1, ordinal: 0 } }),
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: wetness, afterText: base }),
+      // A later token-only save rekeys the surviving word.
+      event(2, "me", "row", "modified", { fields: ["text"], beforeText: base, afterText: rekeyed },
+        { sourceCursor: { stream: "document", position: 2, ordinal: 0 } }),
+    ];
+    const result = project(records, [target("row", script(), { text: rekeyed })]);
+    expect(result.overwrittenSummaries).toEqual([]);
+    expect(result.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.map(part => [part.part, part.state]))
+      .toEqual([["word:d", "removed"], ["word:d", "unknown"]]);
+    expect(result.coverage).toBe("partial");
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);
