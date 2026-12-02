@@ -616,6 +616,48 @@ describe("#923 authored marker frame conflicts", () => {
     }
     expect(compile().reportJson).toBe(conflict.reportJson);
   });
+
+  it("preserves music diagnostics and citation dispositions alongside conflicting authored notes", () => {
+    const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    const [first, second] = doc.activeDraft.blocks;
+    const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
+    const compile = () => {
+      const result = compileTimelineV2(doc, deps);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result;
+    };
+    const baseline = compile();
+    expect(baseline.report.status).toBe("ready");
+    expect(baseline.manifest.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame)).toEqual([96]);
+    const placedCitation = { id: id(9915), orderKey: "a1", version: 3, role: "citation", content: "Research evidence", placement: point } satisfies SupportingItemV2;
+    const unplacedCitation = { id: id(9916), orderKey: "a2", version: 2, role: "citation", content: "Detached evidence", placement: { kind: "unplaced", reason: "Original text removed" } } satisfies SupportingItemV2;
+    doc.activeDraft.supportingItems.push(placedCitation, unplacedCitation);
+    const cited = compile();
+    const citationResults = [
+      { itemId: placedCitation.id, version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null },
+      { itemId: unplacedCitation.id, version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed" },
+    ];
+    expect(cited.report.itemResults).toEqual(citationResults);
+    expect(cited.manifest.events).toEqual(baseline.manifest.events);
+
+    doc.activeDraft.supportingItems.push(
+      { id: id(9917), orderKey: "a3", version: 1, role: "editor_note", content: "First note", placement: point },
+      { id: id(9918), orderKey: "a4", version: 1, role: "editor_note", content: "Second note", placement: point },
+    );
+    const conflict = compile();
+    expect(conflict.report.status).toBe("blocked");
+    expect(conflict.report.itemResults.filter((item) => item.role === "citation")).toEqual(citationResults);
+    expect(conflict.manifest.supportingItemResults.filter((item) => item.role === "citation")).toEqual(citationResults);
+    expect(conflict.report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER")).toEqual(
+      baseline.report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER"),
+    );
+    expect(conflict.report.diagnostics.some((item) => item.code === "MUSIC_SOURCE_SHORTER")).toBe(true);
+    expect(conflict.manifest.events.filter((event) => event.kind === "script_marker").map((event) => [event.recordRange.startFrame, event.marker?.supportingItemId]).sort()).toEqual(
+      [[96, id(9917)], [96, id(9918)]],
+    );
+    expect(conflict.manifest.events.filter((event) => event.kind !== "script_marker")).toEqual(baseline.manifest.events.filter((event) => event.kind !== "script_marker"));
+    expect(conflict.manifest.timeline).toEqual(baseline.manifest.timeline);
+  });
 });
 
 describe("#100 verified A5 music compilation", () => {
