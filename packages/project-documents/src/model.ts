@@ -10,7 +10,7 @@ import type { AuthoringProjectSettingsV1, ScriptDocumentV2 } from "@vera/contrac
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
 
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
-  "idempotency_conflict" | "already_exists" | "service_unavailable";
+  "idempotency_conflict" | "already_exists" | "service_unavailable" | "content_mismatch";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";

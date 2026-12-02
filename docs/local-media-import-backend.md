@@ -160,6 +160,31 @@ attestations from an import receipt. Frozen public schemas/goldens are
 unchanged. Presenter assets (#43), UI (#85/#377), provider acquisition and
 service endpoints are outside #381.
 
+## Relink a missing project copy (#945)
+
+If a project-owned copy goes missing, the writer picks the original file
+again. `relink_local_file` (in-process API, no CLI switch) takes the
+operator's grant for the picked file with the **same** project, import, asset
+and media-reference IDs, kind, clip use, SHA-256 and size as the existing
+receipt. Identity is content only: a different file, even with the same
+name, is refused with `content_mismatch` before anything is written. A
+present project copy is never overwritten (`publication_conflict`), and
+nothing is moved or deleted. The copy is restored at the receipt's own
+locator and original filename.
+
+**No original location is stored** (Producer decision, 2026-12-02). The
+receipt and attempt records are unchanged; a write-once private
+`relinks/<importId>.<identity>.json` names only the restored file's
+inode identity, so `--verify-existing` and replays accept exactly that file
+after close and reopen. Any other replacement still needs inspection.
+
+In the project document, the trusted host then calls
+`ProjectDocumentService.relinkLocalFile` with the receipt fingerprint and the
+picked file's measured hash and size. A match records one revision (one Undo
+entry) that keeps the Stash or script clip's `media_reference`, payload
+identity and trim; Undo restores the saved original revision. Research clips
+(#84) are excluded.
+
 ## Repeatable focused checks
 
 ```sh

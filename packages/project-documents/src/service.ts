@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { isLocalFileRelinkOfV2, relinkLocalFileV2, type LocalFileRelinkV2 } from "@vera/contracts/authoring-v2-local-relink";
 import type { PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV1, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
@@ -295,6 +296,19 @@ export interface FootageReplacementSave {
   expectedDigest: string;
   clientMutationId: string;
   edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
+    { kind: "undo"; originalRevision: number };
+}
+/**
+ * Find original for a local import (#945). The trusted local companion hashes
+ * the bytes of the file the writer picked and supplies the #381 receipt's
+ * fingerprint; no file location is ever sent or stored. Undo restores the
+ * saved original revision as one step.
+ */
+export interface LocalFileRelinkSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  clientMutationId: string;
+  edit: { kind: "relink"; relink: LocalFileRelinkV2 } |
     { kind: "undo"; originalRevision: number };
 }
 export interface ExtrasOperationInput {
@@ -1696,6 +1710,69 @@ export class ProjectDocumentService {
         const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
         if (replacement.digest !== priorHead.digest) throw conflict();
         nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+      }
+      const next = checkedDocument(nextDocument, projectId, current.document_id);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next);
+      return { ...receipt, document: next.document };
+    });
+  }
+
+  /**
+   * Relink a moved local file (#945): a verified content match records one
+   * revision that keeps the clip's identity and trim; a different file is
+   * refused with `content_mismatch` and nothing is written.
+   */
+  async relinkLocalFile(
+    projectIdInput: string, principal: PrincipalRef, input: LocalFileRelinkSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const requestDigest = fingerprint({ operation: "local_file_relink", ...input });
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+        [projectId, actor, mutationId],
+      );
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+          document: saved.document, duplicateDelivery: true };
+      }
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],
+      );
+      if (!head.rows[0]) throw missing();
+      const current = head.rows[0];
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+
+      let nextDocument: ScriptDocumentV2;
+      if (input.edit.kind === "relink") {
+        const result = relinkLocalFileV2(priorHead.document, input.edit.relink);
+        if (!result.ok) {
+          if (result.code === "content_mismatch") {
+            throw new ProjectDocumentError("content_mismatch", 409, { message: result.message });
+          }
+          throw conflict({ reason: result.code, message: result.message });
+        }
+        nextDocument = result.document;
+      } else {
+        // Undo is only the revision immediately after the saved original.
+        const originalRevision = requireRevision(input.edit.originalRevision);
+        if (originalRevision >= expected) throw conflict();
+        const relinked = await this.selectRevision(db, projectId, originalRevision + 1);
+        if (relinked.revision !== expected || relinked.digest !== priorHead.digest) throw conflict();
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        if (!isLocalFileRelinkOfV2(original.document, relinked.document)) throw conflict();
+        nextDocument = original.document;
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
