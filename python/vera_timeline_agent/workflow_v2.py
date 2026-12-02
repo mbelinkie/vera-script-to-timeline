@@ -45,6 +45,9 @@ VIEW_SCHEMA_V2 = "resolve-native-view/v2"
 RECEIPT_SCHEMA_V2 = "v2-package-verification/v1"
 DELIVERY_VERSION = "2"
 SUPPORTED_V2_IDENTITIES = SUPPORTED_IDENTITIES | {("21.2.0", "6")}
+# Qualified native/simple Cross Dissolve builds (#292, #590, #769).
+NATIVE_CROSS_DISSOLVE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
+NATIVE_OPENING_FADE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
 BUILD_FILE_NAMES = (
     "timeline-manifest.json",
     "build-report.json",
@@ -3952,6 +3955,25 @@ def _fractional_source_range_matches(
         return False
 
 
+def _require_native_transition_build(
+    identity: tuple[object, object], plans: Sequence[Mapping[str, Any]]
+) -> None:
+    """Refuse native Cross Dissolve on builds without a measured placement."""
+    if (
+        any("outgoingEventId" not in plan for plan in plans)
+        and identity not in NATIVE_OPENING_FADE_IDENTITIES
+    ):
+        raise WorkflowV2Error(
+            "Opening fades at frame zero require "
+            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
+        )
+    if identity not in NATIVE_CROSS_DISSOLVE_IDENTITIES:
+        raise WorkflowV2Error(
+            "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
+            "or 21.2.0 build 6"
+        )
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -4240,15 +4262,8 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
-        if has_native_transitions and connected_identity != ("21.1.1", "10"):
-            if any("outgoingEventId" not in plan for plan in transition_plans):
-                raise WorkflowV2Error(
-                    "Opening fades at frame zero require "
-                    "Resolve Studio 21.1.1 build 10."
-                )
-            raise WorkflowV2Error(
-                "native Cross Dissolve requires measured Studio 21.1.1 build 10"
-            )
+        if has_native_transitions:
+            _require_native_transition_build(connected_identity, transition_plans)
         result["manualCompletion"] = list(adapter.probe(settings))
         stage = "new target collision check"
         if existing_project is None:

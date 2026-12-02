@@ -3919,3 +3919,32 @@ def test_native_stage_observer_is_ordered_and_marks_uncertain_writes(
     assert seen == expected_stages
     assert result["status"] == ("verified" if failure is None else "mutation_failed")
     assert result["partialTargetRetained"] == (failure is not None)
+
+
+@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+def test_issue769_native_cross_dissolve_builds_cover_cut_section_and_opening(
+    identity: tuple[str, str],
+) -> None:
+    two_sided = {"outgoingEventId": "out", "incomingEventId": "in"}
+    opening = {"incomingEventId": "in"}
+    workflow_v2._require_native_transition_build(identity, [two_sided])
+    workflow_v2._require_native_transition_build(identity, [opening, two_sided])
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [("21.2.0", "5"), ("21.2.1", "6"), ("21.1.1", "9"), ("21.0.4", "5")],
+)
+def test_issue769_other_builds_keep_explicit_native_transition_refusals(
+    identity: tuple[str, str],
+) -> None:
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="requires measured Studio"):
+        workflow_v2._require_native_transition_build(
+            identity, [{"outgoingEventId": "out", "incomingEventId": "in"}]
+        )
+    with pytest.raises(
+        workflow_v2.WorkflowV2Error, match="Opening fades at frame zero"
+    ):
+        workflow_v2._require_native_transition_build(
+            identity, [{"incomingEventId": "in"}]
+        )

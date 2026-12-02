@@ -970,8 +970,23 @@ Both effects retained their geometry and unique IDs after save, close and
 reopen. The opening route requires a reused 24 fps source, a full first clip
 and at least 24 source frames before the trim. An overlapping dissolve is
 refused before any native write. The native Cross Dissolve gate for other Resolve
-builds remains explicit. [21.2 qualification](https://github.com/mbelinkie/vera-script-to-timeline/issues/769)
-is separate.
+builds remains explicit.
+
+**#769 Studio 21.2.0 build 6.** With Local scripting, at 24 fps, in generated
+two-clip fixtures (320×180, 120-frame sources, rows using source frames 24–96,
+12-frame handles each side), the normal CLI placed the same native/simple
+Cross Dissolve and reopened it intact. Two-sided cut across a section marker:
+clips `[0,72)` and `[72,144)`, Cross Dissolve `[60,84)`, marker at frame 72,
+unchanged clip trims (left/right offsets 24/24, source frames 24–96).
+Frame-zero fade: the first-clip `AddTransition` (start position, right
+alignment, 24 frames) placed a Cross Dissolve at `[0,24)` with the same
+two-sided dissolve at `[60,84)` and marker at 72. All items kept unique IDs
+across save, close and reopen, and the verifier accepted the 21.1.1 getter
+shape (source-time getters include the dissolve handles) on 21.2. Before the
+guard change the same package refused before any native write. The build gate now
+accepts exactly 21.1.1 build 10 and 21.2.0 build 6; other builds, other
+effects, 21.2 browser controls and finished-timeline updates stay unproven and
+refused.
 
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
