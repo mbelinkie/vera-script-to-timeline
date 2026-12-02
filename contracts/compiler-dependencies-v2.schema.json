@@ -385,6 +385,10 @@
         },
         "profileHash": {
           "$ref": "#/$defs/ContentHash"
+        },
+        "reportCitationText": {
+          "const": "report-citation-text/v1",
+          "description": "Frozen provenance: the build report retains the exact author-entered text of every active citation row. Absent on builds frozen before this evidence existed, whose reports never carry citation text and keep verifying under their original rules."
         }
       }
     },
@@ -1774,6 +1778,106 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "unplaced"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "recordRange": {
+                "type": "null"
+              },
+              "reason": {
+                "$ref": "#/$defs/NonEmptyString"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "placed"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "recordRange": {
+                "$ref": "#/$defs/FrameRangeV2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CitationReportItemResultV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "itemId",
+        "version",
+        "role",
+        "disposition",
+        "recordRange",
+        "reason",
+        "content"
+      ],
+      "properties": {
+        "itemId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "version": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "role": {
+          "const": "citation"
+        },
+        "disposition": {
+          "enum": [
+            "placed",
+            "unplaced",
+            "omitted",
+            "blocked"
+          ]
+        },
+        "recordRange": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRangeV2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact frozen author-entered text of an active citation, with no limit beyond the saved script's own. Present only in a build report whose frozen compiler identity carries reportCitationText."
         }
       },
       "allOf": [
