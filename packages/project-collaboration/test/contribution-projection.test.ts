@@ -243,6 +243,82 @@ describe("trusted contribution projection", () => {
     expect(result.coverage).toBe("partial");
   });
 
+  it("treats regenerated unchanged edge IDs as unchanged, but a retained ID with different text as an edit", () => {
+    const before = words(["a", "Hello"], ["b", "world"]);
+    const regenerated = words(["x", "Hello"], ["y", "brave"], ["z", "world"]);
+    const edges = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: regenerated })],
+      [target("row", script(), { text: regenerated })]);
+    expect(edges.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state]))).toEqual([[["word:y", "current"]]]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const wetness = words(["a", "Hello"], ["d", "wetness"]);
+    const same = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: wet, afterText: wetness })],
+      [target("row", script(), { text: wetness })]);
+    expect(same.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.interval])))
+      .toEqual([[["word:d", "removed", { startOffset: 6, endOffset: 9 }], ["word:d", "current", { startOffset: 6, endOffset: 13 }]]]);
+  });
+
+  describe("cross-stream overwrite linking guards", () => {
+    const base = words(["a", "Hello"]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const dry = words(["a", "Hello"], ["n", "dry"]);
+    const rekeyed = words(["a", "Hello"], ["x", "wet"]);
+    const saved = (position: number) => ({ sourceCursor: { stream: "document" as const, position, ordinal: 0 } });
+    const insertion = () => event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet });
+    const danaWord = (result: ReturnType<typeof project>) =>
+      result.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.find(part => part.part === "word:d");
+
+    it("does not link a removal of a different token that has the same word", () => {
+      const other = words(["a", "Hello"], ["e", "wet"]);
+      const records = [insertion(), event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: other, afterText: dry }, saved(2))];
+      const result = project(records, [target("row", script(), { text: dry })]);
+      expect(result.overwrittenSummaries).toEqual([]);
+      expect(danaWord(result)?.state).toBe("unknown");
+    });
+
+    it("does not link an earlier removal in the same stream as the insertion", () => {
+      const records = [
+        event(1, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry }),
+        event(2, "Dana", "row", "modified", { fields: ["text"], beforeText: dry, afterText: wet }),
+      ];
+      const result = project(records, [target("row", script(), { text: rekeyed })]);
+      // Only Jonah's own dry word is replaced; Dana's later word is not overwritten by the earlier removal.
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Jonah"]);
+      expect(danaWord(result)?.state).toBe("unknown");
+    });
+
+    it("does not link a removal when the token is still present at the cutoff", () => {
+      const records = [insertion(), event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry }, saved(2))];
+      const result = project(records, [target("row", script(), { text: wet })]);
+      expect(result.overwrittenSummaries).toEqual([]);
+      expect(danaWord(result)?.state).toBe("current");
+    });
+  });
+
+  it("filters competing overwritten summaries by actor, and rejects a summary-only cursor once the actor filter changes", () => {
+    const base = words(["a", "Hello"]);
+    const mid = words(["a", "Hello"], ["b", "wet"]);
+    const last = words(["a", "Hello"], ["c", "dry"]);
+    const records = [
+      event(1, "Dana", "r1", "modified", { fields: ["text"], beforeText: base, afterText: mid }),
+      event(2, "Jonah", "r2", "modified", { fields: ["text"], beforeText: base, afterText: mid }),
+      event(11, "me", "r1", "modified", { fields: ["text"], beforeText: mid, afterText: last }),
+      event(12, "me", "r2", "modified", { fields: ["text"], beforeText: mid, afterText: last }),
+    ];
+    const current = [target("r1", script(), { text: last }), target("r2", script(), { text: last })];
+    const actors = (options: Partial<ContributionProjectionRequest>) =>
+      project(records, current, options).overwrittenSummaries.map(summary => summary.actorId);
+    expect(actors({})).toEqual(["Dana", "Jonah"]);
+    expect(actors({ actorId: "Jonah" })).toEqual(["Jonah"]);
+    expect(actors({ actorId: "Dana" })).toEqual(["Dana"]);
+    expect(actors({ actorId: "Jonah", showRemoved: false })).toEqual(["Jonah"]);
+    const first = project(records, current, { limit: 1 });
+    expect(first.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    expect(project(records, current, { limit: 1, afterReferenceId: first.nextReferenceId! }).overwrittenSummaries
+      .map(summary => summary.actorId)).toEqual(["Jonah"]);
+    expect(() => project(records, current, { actorId: "Jonah", limit: 1, afterReferenceId: first.overwrittenSummaries[0]!.referenceId }))
+      .toThrow("Unknown contribution continuation");
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);
