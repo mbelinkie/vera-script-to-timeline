@@ -1,20 +1,22 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
 import {
-  applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
+  applyProjectAuthorizationMigration, MIGRATION_DIGEST, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
 } from "@vera/project-authorization";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { createProjectApiHandler } from "../src/api.js";
 import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
+  PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
 } from "../src/migration.js";
 import {
   ProjectDocumentService, type CheckpointApprovalReceipt, type CheckpointCreateReceipt,
@@ -35,6 +37,40 @@ async function migrate(db: PGlite) {
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+}
+
+const migrationScriptDigests = [
+  MIGRATION_DIGEST,
+  PROJECT_DOCUMENTS_MIGRATION_DIGEST,
+  PROJECT_COMMENTS_MIGRATION_DIGEST,
+  PROJECT_HISTORY_MIGRATION_DIGEST,
+  PROJECT_IDEAS_MIGRATION_DIGEST,
+  PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+];
+
+function scriptDigest(sql: string): string {
+  return createHash("sha256").update(sql).digest("hex");
+}
+
+async function observeMigrationScripts(db: PGlite): Promise<string[]> {
+  const exec = vi.spyOn(db, "exec");
+  try {
+    const query = vi.spyOn(db, "query");
+    try {
+      await migrate(db);
+      return [
+        // Every exec in this scoped startup is a script dispatch.
+        ...exec.mock.calls.map(([sql]) => scriptDigest(sql)),
+        // Include the query fallback, but not bootstrap or receipt queries.
+        ...query.mock.calls.map(([sql]) => scriptDigest(sql))
+          .filter((digest) => migrationScriptDigests.includes(digest)),
+      ].sort();
+    } finally {
+      query.mockRestore();
+    }
+  } finally {
+    exec.mockRestore();
+  }
 }
 
 async function withDatabase<T>(path: string, action: (db: PGlite) => Promise<T>): Promise<T> {
@@ -152,7 +188,8 @@ it("retains attributed history, approved pinned checkpoint and restored head acr
 
   try {
     const before = await withDatabase(path, async (db) => {
-      await migrate(db);
+      expect(await observeMigrationScripts(db), "initial migration scripts")
+        .toEqual([...migrationScriptDigests].sort());
       const { auth, request } = httpHarness(db);
       const genesis = await request<{ documentRevision: number; documentDigest: string }>(
         "", "owner", "POST", 201, project,
@@ -236,7 +273,8 @@ it("retains attributed history, approved pinned checkpoint and restored head acr
     await withDatabase(path, async (db) => {
       expect(await receipts(db)).toEqual(before.migrations);
       expect(await counts(db, project.projectId)).toEqual(expectedCounts);
-      await migrate(db);
+      expect(await observeMigrationScripts(db), "migration scripts executed on reopen")
+        .toEqual([]);
       expect(await receipts(db)).toEqual(before.migrations);
       expect(await counts(db, project.projectId)).toEqual(expectedCounts);
       const { request } = httpHarness(db);

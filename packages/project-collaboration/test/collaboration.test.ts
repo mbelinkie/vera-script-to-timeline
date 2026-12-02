@@ -241,6 +241,97 @@ describe("live collaboration", () => {
     expect((saved.document.activeDraft.blocks[1] as NarrationBlockV2).text).toBe("2 three four");
   });
 
+  it("#979 keeps token IDs when the same person undoes and redoes typed text", async () => {
+    const h = await harness(["hello world"]);
+    const [row] = h.rowIds as [string];
+    const a = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    await settle(la);
+    const tokens = () => (documentOf(a).activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens;
+    const original = tokens();
+    editRow(a, row, (text) => text + " Auditword.");
+    await settle(la);
+    const typed = tokens();
+    expect(typed.map((token) => token.value)).toEqual(["hello", "world", "Auditword."]);
+    expect(typed.slice(0, 2)).toEqual(original);
+
+    a.undo();
+    await settle(la);
+    expect(tokens()).toEqual(original);
+    a.redo();
+    await settle(la);
+    expect(tokens()).toEqual(typed);
+    a.undo();
+    a.redo();
+    expect(tokens()).toEqual(typed);
+  });
+
+  it("#979 keeps the ID of a restored character that only becomes a word start in a later edit", async () => {
+    const h = await harness(["a"]);
+    const [row] = h.rowIds as [string];
+    const a = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    await settle(la);
+    const tokens = () => (documentOf(a).activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens;
+    editRow(a, row, (text) => text + "b");
+    editRow(a, row, (text) => text.replace("ab", "a b"));
+    await settle(la);
+    const split = tokens();
+    expect(split.map((token) => token.value)).toEqual(["a", "b"]);
+    a.undo(); a.undo();
+    a.redo(); a.redo();
+    await settle(la);
+    expect(tokens()).toEqual(split);
+  });
+
+  it("#979 keeps token IDs unique when two editors restore the same deleted word", async () => {
+    const h = await harness(["base Echo."]);
+    const [row] = h.rowIds as [string];
+    const a = client();
+    const b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, lb);
+    const tokens = (c: CollaborationClient) =>
+      (documentOf(c).activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens;
+    const original = tokens(a);
+    editRow(a, row, (text) => text.replace(" Echo.", ""));
+    editRow(b, row, (text) => text.replace(" Echo.", ""));
+    await settle(la, lb);
+    expect(rowText(a, row)).toBe("base");
+    a.undo();
+    b.undo();
+    await settle(la, lb);
+    const ids = tokens(a).map((token) => token.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(tokens(a)).toEqual(tokens(b));
+    expect(tokens(a)[0]).toEqual(original[0]);
+    const saved = await h.documents.getDocument(h.projectId, h.viewer);
+    expect((saved.document.activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens)
+      .toEqual(tokens(a));
+  });
+
+  it("#979 keeps a large Redo well under the update limit", async () => {
+    const h = await harness(["a"]);
+    const [row] = h.rowIds as [string];
+    const a = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    await settle(la);
+    const words = " b".repeat(10_000);
+    editRow(a, row, (text) => text + words);
+    await settle(la);
+    const typed = (documentOf(a).activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens;
+    a.undo();
+    await settle(la);
+    const sizes: number[] = [];
+    a.doc.on("update", (update: Uint8Array) => { sizes.push(update.byteLength); });
+    a.redo();
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(100_000);
+    await settle(la);
+    expect((documentOf(a).activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens)
+      .toEqual(typed);
+  }, 60_000);
+
   it("undoes only the person's own change", async () => {
     const h = await harness(["hello world"]);
     const [row] = h.rowIds as [string];
