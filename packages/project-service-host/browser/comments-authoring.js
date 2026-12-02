@@ -67,11 +67,11 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       const action = activeActions.get(threadId);
       if (action) parent.append(action.root);
     },
+    actionPending: threadId => activeActions.has(threadId),
     onAction(intent) {
       if (!context.canEdit || !authorized()) return;
+      if (activeActions.has(intent.threadId)) return;
       const draft = getDraft(intent);
-      const previous = activeActions.get(intent.threadId);
-      if (previous && previous !== draft && previous.controller.snapshot().draft) return;
       activeActions.set(intent.threadId, draft);
       if (!draft.controller.snapshot().draft) draft.controller.begin(intent);
       if (intent.kind !== "reattach") void draft.controller.submit();
@@ -96,10 +96,14 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
             state.view.documentRevision >= (view?.documentRevision ?? -1) && !same(view, state.view)) {
           view = state.view; schedulePublish();
         }
+        if (activeActions.get(intent.threadId) === entry) schedulePublish();
       },
-      onAccepted(accepted) {
+      onAccepted(accepted, receipt) {
         if (accepted.kind === "create") pendingOpen = accepted.threadId;
-        if (activeActions.get(accepted.threadId) === entry) activeActions.delete(accepted.threadId);
+        // A durable write may be visible to other readers before its receipt
+        // and refreshed CAS basis reach this panel. Keep the action slot
+        // owned until the accepted revision has actually been observed here.
+        if (activeActions.get(accepted.threadId) === entry) entry.acceptedRevision = receipt.commentRevision;
         schedulePublish();
       },
     });
@@ -114,6 +118,14 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     queueMicrotask(() => { pendingRefresh = false; publish(); });
   }
   function publish() {
+    for (const [id, entry] of activeActions) {
+      const state = entry.controller.snapshot();
+      if (!state.draft && (entry.acceptedRevision === undefined ||
+          (view?.commentRevision ?? -1) >= entry.acceptedRevision)) {
+        activeActions.delete(id);
+        entry.acceptedRevision = undefined;
+      }
+    }
     const next = composerContext();
     for (const entry of drafts.values()) {
       if (!same(entry.basis, next) || entry.directory !== directory) {

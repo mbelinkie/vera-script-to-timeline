@@ -200,7 +200,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     }
     root.append(messages);
     if (canCompose()) composer(root, threadKey(thread.id), { kind: "reply", threadId: thread.id }, true);
-    if (props.view && !props.error && props.canEdit) {
+    if (props.view && !props.error && props.canEdit && !props.actionPending?.(thread.id)) {
       root.append(button(thread.resolved ? "Reopen" : "Resolve",
         () => dispatch({ kind: thread.resolved ? "reopen" : "resolve", threadId: thread.id })));
       if (thread.attachment.status === "stale") root.append(button("Reattach…",

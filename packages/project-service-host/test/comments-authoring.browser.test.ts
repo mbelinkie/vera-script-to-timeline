@@ -166,12 +166,43 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await selectWords(narration);
     await panel(editor.page).getByRole("button", { name: "Choose selected target" }).click();
     await expect.poll(() => panel(editor.page).getByRole("button", { name: "Attach discussion here" }).isEnabled(), wait).toBe(true);
-    await panel(editor.page).getByRole("button", { name: "Attach discussion here" }).click();
-    await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
-    expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: { quotedText: "second edit" } });
-    await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).click();
+    // Deliberately let the server commit before the browser receives its
+    // receipt. The panel must not expose a conflicting next action yet.
+    let releaseReceipt!: () => void;
+    const heldReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
+    let reattachStatus: number | undefined;
+    await editor.page.route(h.origin + url(h.projectId) + "/operations", async route => {
+      if (route.request().postDataJSON()?.operation?.kind !== "reattach") {
+        await route.continue(); return;
+      }
+      const response = await route.fetch();
+      reattachStatus = response.status();
+      await heldReceipt;
+      await route.fulfill({ response });
+    });
+    try {
+      await panel(editor.page).getByRole("button", { name: "Attach discussion here" }).click();
+      await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
+      expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: { quotedText: "second edit" } });
+      await expect.poll(() => reattachStatus, wait).toBe(200);
+      expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
+    } finally {
+      releaseReceipt();
+      await editor.page.unrouteAll({ behavior: "wait" });
+    }
+    const transition = async (label: string, kind: string) => {
+      const basis = (await view(h)).commentRevision;
+      const [response] = await Promise.all([
+        editor.page.waitForResponse(response => response.url() === h.origin + url(h.projectId) + "/operations" &&
+          response.request().postDataJSON()?.operation?.kind === kind, wait),
+        panel(editor.page).getByRole("button", { name: label, exact: true }).click(),
+      ]);
+      expect(response.status(), await response.text()).toBe(200);
+      expect(response.request().postDataJSON()).toMatchObject({ expectedCommentRevision: basis, operation: { kind, threadId: thread.id } });
+    };
+    await transition("Resolve", "resolve");
     await expect.poll(async () => (await view(h)).threads[0]?.resolved, wait).toBe(true);
-    await panel(editor.page).getByRole("button", { name: "Reopen", exact: true }).click();
+    await transition("Reopen", "reopen");
     await expect.poll(async () => (await view(h)).threads[0]?.resolved, wait).toBe(false);
     expect([...editor.errors, ...viewer.errors, ...outsider.errors]).toEqual([]);
   } finally {
