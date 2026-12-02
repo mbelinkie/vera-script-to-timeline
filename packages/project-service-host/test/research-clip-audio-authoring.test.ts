@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { createAuthoringHandler, type AuthoringResearchAccess } from "../src/authoring.js";
+import { writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 
 const origin = "http://127.0.0.1:42117";
 const id = (value: number) => `20000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
@@ -38,14 +39,7 @@ describe("#800 logged clip audio intent", () => {
       };
       const config = { projectId: document.projectId, mediaRoot: directory, exportRoot: directory,
         preparedInputs: directory, cwd: directory, python: join(directory, "worker") };
-      const hash = "sha256:" + "a".repeat(64);
-      const setWorker = async () => writeFile(config.python, `#!/usr/bin/env node
-const fs = require("node:fs");
-const request = JSON.parse(fs.readFileSync(0, "utf8"));
-if (request.action !== "prepare_clip_audio") process.exit(4);
-if (${state.workerExit}) process.exit(${state.workerExit});
-console.log(JSON.stringify({durationSamples:96000,source:{mediaReferenceId:${JSON.stringify(id(10))},artifactId:${JSON.stringify(id(11))},artifactVersion:1,contentHash:${JSON.stringify(hash)},researchClipAudio:{snapshot:request.pin,cutHash:${JSON.stringify(hash)},probeHash:${JSON.stringify(hash)},sourceAudioHash:${JSON.stringify(hash)},streamIndex:1,firstSample:6000,endSample:102000}}}));
-`, { mode: 0o700 });
+      const setWorker = () => writeLoggedClipAudioWorker(config.python, state.workerExit);
       await setWorker();
       await writeFile(join(directory, "compiler-dependencies.json"), JSON.stringify({
         document: { projectId: document.projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },

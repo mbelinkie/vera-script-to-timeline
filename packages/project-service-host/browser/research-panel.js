@@ -215,7 +215,7 @@ const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(ite
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
-  getDocument, insert, insertAudio, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
+  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
   const closeButton = root.querySelector("[data-footage-close]");
@@ -283,6 +283,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   let quotePreviewUrl = null;
   let mode = "browse";
   let selection = null;
+  let audioTarget = null;
   let opener = openButton;
   let returnToStash = null;
   let committing = false;
@@ -384,6 +385,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     chosen = null;
     clearQuoteChoice();
     selection = null;
+    audioTarget = null;
     chooser.hidden = true;
     root.hidden = true;
     results.replaceChildren();
@@ -568,20 +570,21 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     renderUsageJumps(card, usageOf("footage", clip));
     card.append(preview);
     if (insertAudio && selection?.placement?.kind !== "stash") {
-      const audioOnly = make(doc, "button", "footage-item__preview", "Use audio only");
+      const audioOnly = make(doc, "button", "footage-item__preview", "Place audio only");
       audioOnly.type = "button";
+      audioOnly.dataset.clipAudioPlace = clip.id;
       audioOnly.disabled = committing;
-      audioOnly.setAttribute("aria-label", "Use audio only: " + titleText);
+      audioOnly.setAttribute("aria-label", "Place audio only: " + titleText);
       audioOnly.addEventListener("click", () => {
         if (committing) return;
         try {
           const placement = typeof selection?.placement === "function"
             ? selection.placement(getDocument()) : selection?.placement;
-          if (placement?.kind !== "selected_words") {
+          if (selection && placement?.kind !== "selected_words") {
             onStatus("Select spoken words, then open Library from the selection to use clip audio.");
             return;
           }
-          void commitAudio(clip, selection.placement);
+          void commitAudio(clip, selection?.placement ?? (audioTarget?.pointOnly ? null : audioTarget));
         } catch {
           onStatus("The selected words changed. Choose the words again.");
         }
@@ -596,10 +599,9 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     const started = generation;
     render();
     try {
-      if (await insertAudio(clip, placement)) {
-        if (generation === started) close();
-        onStatus("Logged clip audio added without picture.");
-      } else onStatus("Logged clip audio was not added.");
+      const success = await insertAudio(clip, placement);
+      if (generation === started) close();
+      if (success) onStatus("Logged clip audio added without picture.");
     } catch {
       onStatus("Logged clip audio is unavailable or the script changed.");
     } finally {
@@ -856,9 +858,14 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       audioDetail.textContent = audioDetails(current);
       audioExcerpt.textContent = current.speechExcerpt ?? "";
       audioAction.textContent = current.status === "relink_required" ? "Relink the original in Research before use."
-        : current.status === "unassigned" ? "Assign a role in Research before use."
         : current.status === "unavailable" ? "This selection cannot currently be used."
-        : "Placement and playback from the Library are not available yet.";
+        : current.status === "unassigned" ? "Choose a role for this use only." : "Place on current spoken words.";
+      if (insertKeptAudio && ["candidate", "unassigned"].includes(current.status)) {
+        const action = make(doc, "button", "footage-item__preview", "Place audio");
+        action.type = "button";
+        action.addEventListener("click", () => void commitKeptAudio(current));
+        audioAction.append(action);
+      }
       render();
     } catch (error) {
       if (request !== audioSelectionGeneration || projectRequest !== generation || !visible) return;
@@ -872,6 +879,23 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       render();
     }
   };
+  const commitKeptAudio = async (item) => {
+    if (committing || !insertKeptAudio) return;
+    committing = true;
+    const started = generation;
+    try {
+      const success = await insertKeptAudio(item, audioTarget ?? selection?.placement);
+      if (started !== generation) return;
+      if (success) { close(); onStatus("Audio placed in script."); }
+      else close();
+    } catch {
+      if (generation === started) close();
+      onStatus("Audio was not placed. The source or script may have changed.");
+    } finally {
+      committing = false;
+      render();
+    }
+  };
   const renderAudio = (item) => {
     const card = make(doc, "article", "footage-item footage-item--audio");
     const media = make(doc, "div", "footage-item__thumbnail", "♫");
@@ -880,6 +904,14 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     const title = make(doc, "button", "footage-item__title", item.title);
     title.type = "button";
     title.dataset.audioItem = item.itemId;
+    if (insertKeptAudio && ["candidate", "unassigned"].includes(item.status)) {
+      title.draggable = true;
+      title.dataset.audioDrag = item.itemId;
+      title.addEventListener("dragstart", (event) => {
+        event.dataTransfer?.setData("application/x-vera-research-audio", item.itemId);
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+      });
+    }
     title.setAttribute("aria-label", `Inspect audio ${item.title}`);
     title.addEventListener("click", () => { void inspectAudio(item); });
     copy.append(title, make(doc, "p", "footage-item__source", audioDetails(item)));
@@ -912,7 +944,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       seed: mode === "quick" ? selection?.seed : "",
     };
     const usage = currentUsage();
-    const found = filterResearchLibraryItems(clips, quotes, usage, filters, stills, selection ? [] : audio);
+    const found = filterResearchLibraryItems(clips, quotes, usage, filters, stills, selection?.placement?.kind === "stash" ? [] : audio);
     const footageCount = found.filter((entry) => entry.kind === "footage").length;
     const quoteCount = found.filter((entry) => entry.kind === "quote").length;
     const stillCount = found.filter((entry) => entry.kind === "still").length;
@@ -929,7 +961,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     } else {
       const all = filterResearchLibraryItems(clips, quotes, usage, {
         ...filters, query: "", logger: "", topic: "", seed: "", showUsed: true,
-      }, stills, selection ? [] : audio);
+      }, stills, selection?.placement?.kind === "stash" ? [] : audio);
       if (currentKind() === "audio") {
         status.textContent = audioLoading ? "Loading saved audio…" : audioError ? "Saved audio is temporarily unavailable."
           : audioNextOffset !== null ? "No matches in loaded audio. Search more audio to include older items."
@@ -978,7 +1010,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     if (showStills && stillsNextOffset !== null) status.textContent += " · More stills are available";
     if (showStills && stillError && currentKind() !== "stills") status.textContent += " · Stills temporarily unavailable";
     if (clipLoadError && currentKind() === "all") status.textContent += " · Footage temporarily unavailable";
-    const showAudio = ["all", "audio"].includes(currentKind()) && !selection;
+    const showAudio = ["all", "audio"].includes(currentKind()) && selection?.placement?.kind !== "stash";
     audioMore.hidden = !showAudio || audioNextOffset === null;
     audioMore.disabled = audioLoading;
     audioMore.textContent = audioLoading ? "Loading audio…" : hasQuoteSearch() ? "Search more audio" : "Load more audio";
@@ -1169,7 +1201,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     if (stillResult.status === "fulfilled") addStillPage(stillResult.value, projectId, 0);
     else stillError = true;
     populateFilters();
-    if (!selection) void loadMoreAudio(true);
+    if (selection?.placement?.kind !== "stash") void loadMoreAudio(true);
     render();
   };
   const scheduleQuoteSearch = () => {
@@ -1184,16 +1216,16 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       if (visible && quotesNextOffset !== null) void loadMoreQuotes({ auto: true, searchRequest: quoteSearchGeneration });
     }, 180);
   };
-  const open = async ({ quick = false, placement = null, stillPlacement = null, seed = "", from = openButton, onClose = null } = {}) => {
+  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, seed = "", from = openButton, onClose = null } = {}) => {
     onOpen?.();
     player.hide();
     opener = from;
     returnToStash = onClose;
     mode = quick ? "quick" : "browse";
     selection = quick ? { placement, stillPlacement, seed } : null;
+    audioTarget = audioPlacement;
     resetAudio();
-    kindButtons.forEach((button) => { button.disabled = (placement?.kind === "stash" && button.dataset.footageKind !== "footage") ||
-      (quick && button.dataset.footageKind === "audio"); });
+    kindButtons.forEach((button) => { button.disabled = placement?.kind === "stash" && button.dataset.footageKind !== "footage"; });
     if (placement?.kind === "stash") {
       setKind("footage");
       search.value = "";
@@ -1236,7 +1268,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     selection?.placement?.kind !== "stash" ? quotes.find((quote) =>
     quote.itemId.toLowerCase() === String(quoteId ?? "").toLowerCase() &&
     quote.researchProjectId.toLowerCase() === projects.value.toLowerCase()) ?? null : null;
-  openButton.addEventListener("click", () => visible ? close() : void open());
+  openButton.addEventListener("click", () => visible ? close() : void open({ audioPlacement: getAudioPlacement?.() }));
   closeButton.addEventListener("click", close);
   cancel.addEventListener("click", () => { chosen = null; chooser.hidden = true; player.hide(); search.focus(); });
   quoteCancel.addEventListener("click", () => clearQuoteChoice(true));
@@ -1311,7 +1343,10 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       close();
     }
   });
-  return { open, close, update: render, refresh, dropClip, dropQuote, dropStill, currentProject: () => projects.value };
+  const dropAudio = (id) => visible && !accessDenied && !committing &&
+    selection?.placement?.kind !== "stash" ? audio.find((item) => item.itemId === id &&
+      item.researchProjectId === projects.value && ["candidate", "unassigned"].includes(item.status)) ?? null : null;
+  return { open, close, update: render, refresh, dropClip, dropQuote, dropStill, dropAudio, currentProject: () => projects.value };
 }
 
 // Resolve the rendered card against the current document, never against a

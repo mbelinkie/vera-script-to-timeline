@@ -15,6 +15,25 @@ import type { ResearchCutTranscriptClock } from "@vera/contracts/research-clip-c
 
 const execFile = promisify(execFileCallback);
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
+
+export function writeLoggedClipAudioWorker(path: string, exitCode = 0) {
+  return writeFile(path, `#!/usr/bin/env node
+const fs = require("node:fs");
+const request = JSON.parse(fs.readFileSync(0, "utf8"));
+if (request.action !== "prepare_clip_audio") process.exit(4);
+if (${exitCode}) process.exit(${exitCode});
+const { exportStartMs, exportEndMs } = request.pin.loggedSelection;
+const durationSamples = (exportEndMs - exportStartMs) * 48;
+const hash = "sha256:" + "a".repeat(64);
+console.log(JSON.stringify({ durationSamples, source: {
+  mediaReferenceId: "20000000-0000-4000-8000-00000000000a",
+  artifactId: "20000000-0000-4000-8000-00000000000b", artifactVersion: 1, contentHash: hash,
+  researchClipAudio: { snapshot: request.pin, cutHash: hash, probeHash: hash, sourceAudioHash: hash,
+    streamIndex: 1, firstSample: 6000, endSample: 6000 + durationSamples },
+} }));
+`, { mode: 0o700 });
+}
+
 const width = 64;
 const height = 64;
 const frameColors = [
