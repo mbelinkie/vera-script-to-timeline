@@ -189,14 +189,17 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const contentState = present && evidence.afterContentId !== null
     ? current.contentId === undefined ? "unknown" : current.contentId !== evidence.afterContentId ? "overwritten" : state
     : state;
+  const { removed, added } = changedTokens(evidence.beforeText, evidence.afterText);
   if (replacement) add("payload", contentState);
   for (const field of evidence.fields) {
     if (field === "order" || (replacement && field.startsWith("payload."))) continue;
-    if ((field === "text" || field === "title") && (evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length)) continue;
+    // Word parts carry a located text edit. When the token diff is empty
+    // (punctuation or spacing only), keep the field itself so it stays located.
+    if ((field === "text" || field === "title") && (evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length) &&
+        (removed.length || added.length)) continue;
     add("field:" + field, field.startsWith("payload.") ? contentState : state);
   }
 
-  const { removed, added } = changedTokens(evidence.beforeText, evidence.afterText);
   if (record.changeKind !== "added") {
     for (const token of removed) add("word:" + token.id, "removed",
       { startOffset: token.startOffset, endOffset: token.endOffset }, true);

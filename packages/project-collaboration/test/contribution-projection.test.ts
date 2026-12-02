@@ -79,6 +79,18 @@ describe("trusted contribution projection", () => {
     expect(result.coverage).toBe("complete");
   });
 
+  it("keeps a located text-field part when a text edit leaves every word token unchanged", () => {
+    const before = words(["a", "please"], ["b", "go"], ["c", "now"]);
+    const after: ContributionText = { value: "please [go] now", tokens: [
+      { id: "a", startOffset: 0, endOffset: 6 }, { id: "b", startOffset: 8, endOffset: 10 },
+      { id: "c", startOffset: 12, endOffset: 15 }] };
+    const records = [event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })];
+    const result = project(records, [target("row", script(), { text: after })]);
+    expect(result.coverage).toBe("complete");
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.location])))
+      .toEqual([[["field:text", "current", script()]]]);
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);
