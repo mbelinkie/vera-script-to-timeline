@@ -79,6 +79,20 @@ describe("trusted contribution projection", () => {
     expect(result.coverage).toBe("complete");
   });
 
+  it("does not match equal words across a verified token, so a fresh word after a kept word keeps its attribution", () => {
+    const before = words(["a", "go"], ["s", "stay"]);
+    const after = words(["s", "stay"], ["n", "go"]);
+    const records = [event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })];
+    const result = project(records, [target("row", script(), { text: after })]);
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.interval])))
+      .toEqual([[["word:a", "removed", { startOffset: 0, endOffset: 2 }], ["word:n", "current", { startOffset: 5, endOffset: 7 }]]]);
+    // An equal word inside the same bounded run is still an unchanged regenerated token.
+    const rekeyed = words(["s", "stay"], ["n", "go"]);
+    const same = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: words(["s", "stay"], ["a", "go"]), afterText: rekeyed })],
+      [target("row", script(), { text: rekeyed })]);
+    expect(same.visibleReferences.flatMap(ref => ref.parts.map(part => part.part))).toEqual(["field:text"]);
+  });
+
   it("keeps a located text-field part when a text edit leaves every word token unchanged", () => {
     const before = words(["a", "please"], ["b", "go"], ["c", "now"]);
     const after: ContributionText = { value: "please [go] now", tokens: [

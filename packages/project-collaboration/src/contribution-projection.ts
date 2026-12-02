@@ -126,17 +126,33 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
   }
   // Saved edits may regenerate tokens. Equal edge words are not evidence of
   // an edit merely because the token IDs changed. Stable-ID matches are
-  // reserved above, so edge matching is one-to-one over the tokens they left.
-  const freeOld = old.filter(token => !unchangedOld.has(token.id));
-  const freeNext = next.filter(token => !unchangedNext.has(token.id));
-  let left = 0;
-  while (left < freeOld.length && left < freeNext.length &&
-      tokenValue(before, freeOld[left]!) === tokenValue(after, freeNext[left]!)) {
-    unchangedOld.add(freeOld[left]!.id); unchangedNext.add(freeNext[left]!.id); left++;
-  }
-  let a = freeOld.length - 1, b = freeNext.length - 1;
-  while (a >= left && b >= left && tokenValue(before, freeOld[a]!) === tokenValue(after, freeNext[b]!)) {
-    unchangedOld.add(freeOld[a]!.id); unchangedNext.add(freeNext[b]!.id); a--; b--;
+  // reserved above and act as anchors: edge matching is one-to-one and only
+  // inside the corresponding runs between two anchors, never across one. If
+  // the anchors were reordered the runs do not correspond, so nothing is
+  // matched by text alone.
+  const anchors = old.filter(token => unchangedOld.has(token.id));
+  const nextIndex = new Map(next.map((token, index) => [token.id, index]));
+  const anchorIndexes = anchors.map(token => nextIndex.get(token.id)!);
+  if (anchorIndexes.every((index, at) => at === 0 || index > anchorIndexes[at - 1]!)) {
+    const runs = (tokens: Token[], isAnchor: (token: Token) => boolean) => {
+      const result: Token[][] = [[]];
+      for (const token of tokens) { if (isAnchor(token)) result.push([]); else result.at(-1)!.push(token); }
+      return result;
+    };
+    const oldRuns = runs(old, token => unchangedOld.has(token.id));
+    const nextRuns = runs(next, token => unchangedNext.has(token.id));
+    for (let run = 0; run < oldRuns.length; run++) {
+      const freeOld = oldRuns[run]!, freeNext = nextRuns[run]!;
+      let left = 0;
+      while (left < freeOld.length && left < freeNext.length &&
+          tokenValue(before, freeOld[left]!) === tokenValue(after, freeNext[left]!)) {
+        unchangedOld.add(freeOld[left]!.id); unchangedNext.add(freeNext[left]!.id); left++;
+      }
+      let a = freeOld.length - 1, b = freeNext.length - 1;
+      while (a >= left && b >= left && tokenValue(before, freeOld[a]!) === tokenValue(after, freeNext[b]!)) {
+        unchangedOld.add(freeOld[a]!.id); unchangedNext.add(freeNext[b]!.id); a--; b--;
+      }
+    }
   }
   return {
     removed: old.filter(token => !unchangedOld.has(token.id)),
