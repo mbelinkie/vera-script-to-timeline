@@ -445,8 +445,24 @@ describe("revisioned Draft production notes and citations (#924)", () => {
   });
 
   it("refuses reattaching a production note to a range", () => {
-    const { document, reattach, range } = refusalFixture();
+    const { document, note, other, reattach, range } = refusalFixture();
+    // The identical range is valid for a citation; only the role makes it invalid.
+    const citationDocument = { ...document, activeDraft: { ...document.activeDraft,
+      supportingItems: [{ ...note, role: "citation" as const }, other],
+    } };
+    const citation = applyRowEditV2(citationDocument, 7, { ...reattach, placement: range });
+    expect(citation.ok).toBe(true);
+    expect(citation.document.activeDraft.supportingItems[0]).toMatchObject({
+      id: note.id, role: "citation", version: 4, placement: range,
+    });
     expectAtomicRefusal(document, 7, { ...reattach, placement: range }, "ROW_CONTENT_INVALID");
+    // The shared saved-document schema independently enforces the same role constraint.
+    const invalidSaved = { ...document, activeDraft: { ...document.activeDraft,
+      supportingItems: [{ ...note, placement: range }, other],
+    } };
+    const validation = validateScriptDocumentV2(invalidSaved);
+    expect(validation.valid).toBe(false);
+    expect(validation.diagnostics.map((diagnostic) => diagnostic.code)).toContain("SCHEMA_INVALID");
   });
 
   it("refuses stale document revision for every action", () => {
