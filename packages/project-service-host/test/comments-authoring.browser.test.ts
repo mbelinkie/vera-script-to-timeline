@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chromium, type Browser, type Page, type Locator } from "playwright";
+import { chromium, type Browser, type Page, type Locator, type Response } from "playwright";
 import { expect, it } from "vitest";
 import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
@@ -77,6 +77,12 @@ async function openList(page: Page) {
   const back = panel(page).getByRole("button", { name: "Back to all comments" });
   if (await back.isVisible()) await back.click();
 }
+
+// The body is only fetched on failure: Chromium drops it once the page navigates.
+const expectOk = async (response: Response) => {
+  const body = response.status() === 200 ? "" : await response.text().catch(() => "<body unavailable>");
+  expect(response.status(), body).toBe(200);
+};
 
 it("#786 Viewer posts, mentions and replies without changing the script; Editor restores exact identity and explicitly reattaches stale words", async () => {
   const h = await accountFixture();
@@ -176,8 +182,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     // receipt. The panel must not expose a conflicting next action yet.
     const operationPath = url(h.projectId) + "/operations";
     await editor.page.evaluate(path => {
-      const originalFetch = window.fetch;
-      const nativeFetch = originalFetch.bind(window);
+      const nativeFetch = window.fetch.bind(window);
       let releaseReceipt!: () => void;
       const heldReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
       // Chromium must send the actual authorized request. Hold only the
@@ -188,7 +193,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
         return response;
       };
       window.addEventListener("test-release-comment-receipt", () => {
-        window.fetch = originalFetch;
+        window.fetch = nativeFetch;
         releaseReceipt();
       }, { once: true });
     }, operationPath);
@@ -199,7 +204,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
         panel(editor.page).getByRole("button", { name: "Attach discussion here" }).click(),
       ]);
       // Report the real gateway response before checking the committed state.
-      expect(response.status(), await response.text()).toBe(200);
+      await expectOk(response);
       await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
       expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: { quotedText: "second edit" } });
       expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
@@ -213,7 +218,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
           operationKind(response.request().postDataJSON()) === kind, wait),
         panel(editor.page).getByRole("button", { name: label, exact: true }).click(),
       ]);
-      expect(response.status(), await response.text()).toBe(200);
+      await expectOk(response);
       expect(response.request().postDataJSON()).toMatchObject({ expectedCommentRevision: basis, operation: { kind, threadId: thread.id } });
     };
     await transition("Resolve", "resolve");
