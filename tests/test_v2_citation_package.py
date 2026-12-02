@@ -173,7 +173,8 @@ def test_package_refuses_mismatched_citation_evidence_and_revisions(
     mutation(document, dependencies, manifest, report)
     _write(case, document, dependencies, manifest, report)
 
-    with pytest.raises(V2PackageError, match="citation"):
+    # The closed manifest schema refuses citation text before the semantic checks do.
+    with pytest.raises(V2PackageError, match=r"citation|supportingItemResults"):
         case.build()
     assert not (case.project_root / BUILD_DIRECTORY).exists()
 
