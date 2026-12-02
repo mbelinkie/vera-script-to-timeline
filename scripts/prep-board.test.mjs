@@ -8,7 +8,7 @@ import test from "node:test";
 import { URL } from "node:url";
 
 import { buildProgressModel, parseProjectItems } from "./project-progress-lib.mjs";
-import { buildBoard, chatPrompt, codexPrompt, compareRows, deepseekState, finishedSince, nextPrepped, nextStep, notReadyReasons, prepPath, prsByIssue, rowsForTab, zodexBlockedRows } from "./prep-board.mjs";
+import { buildBoard, chatPrompt, codexPrompt, compareRows, deepseekState, finishedSince, nextPrepped, nextStep, notReadyReasons, openPulls, prepPath, prsByIssue, rowsForTab, zodexBlockedRows } from "./prep-board.mjs";
 import { buildPrompt, estimateCost, ineligibleReason, readAgentResult } from "../.github/deepseek/job.mjs";
 
 const TL = "vera-script-to-timeline";
@@ -373,4 +373,24 @@ test("corrupt disk snapshots and future timestamps are not warm hits", (t) => {
   writeFileSync(file, JSON.stringify({ ...entry, value: { verified: [url(TL, 10)], errors: [], dependencies: {} } }));
   assert.equal(cacheProcess(file, models, snapshot, 1).calls, 1);
   assert.equal(cacheProcess(file, models, snapshot, -1).calls, 1);
+});
+
+test("REST open PR reader paginates and maps the newest DeepSeek draft from page two", async () => {
+  const calls = [];
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({
+    number: i + 1, html_url: `https://github.com/mbelinkie/${TL}/pull/${i + 1}`,
+    head: { ref: i === 0 ? "deepseek/issue-6-100" : `other-${i}` },
+  }));
+  const second = { number: 101, html_url: `https://github.com/mbelinkie/${TL}/pull/101`,
+    head: { ref: "deepseek/issue-6-101" }, draft: true };
+  const pulls = await openPulls(TL, async (command, args) => {
+    calls.push([command, args]);
+    return { stdout: JSON.stringify([firstPage, [second]]) };
+  });
+  assert.deepEqual(calls, [["gh", ["api",
+    `repos/mbelinkie/${TL}/pulls?state=open&per_page=100`, "--paginate", "--slurp",
+  ]]]);
+  assert.equal(pulls.length, 101);
+  assert.deepEqual(prsByIssue(TL, pulls).get(`${TL}#6`),
+    { url: second.html_url, number: 101, runId: 101 });
 });

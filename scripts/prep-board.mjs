@@ -317,8 +317,8 @@ async function announce(rows) {
   await writeFile(STATE_FILE, JSON.stringify(Object.fromEntries(rows.map((row) => [row.key, row.stage]))));
 }
 
-async function gh(args, rest = false) {
-  const { stdout } = await run("gh", rest ? ["api", ...args] : args, { cwd: ROOT, maxBuffer: 32 * 1024 * 1024 });
+async function gh(args, rest = false, exec = run) {
+  const { stdout } = await exec("gh", rest ? ["api", ...args] : args, { cwd: ROOT, maxBuffer: 32 * 1024 * 1024 });
   return JSON.parse(stdout);
 }
 
@@ -379,8 +379,8 @@ export function makeDependencyReader({
 const dependenciesFor = makeDependencyReader();
 
 // Open pull requests come from the REST API (separate allowance); `gh pr list` uses GraphQL.
-async function openPulls(repo) {
-  const pages = await gh([`repos/${OWNER}/${repo}/pulls?state=open&per_page=100`, "--paginate", "--slurp"], true);
+export async function openPulls(repo, exec = run) {
+  const pages = await gh([`repos/${OWNER}/${repo}/pulls?state=open&per_page=100`, "--paginate", "--slurp"], true, exec);
   return pages.flat().slice(0, 200).map((pull) => ({ number: pull.number, url: pull.html_url, headRefName: pull.head?.ref }));
 }
 
