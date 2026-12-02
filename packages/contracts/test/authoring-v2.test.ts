@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+  applyRowEditV2,
+  serializeAuthoringDocumentV2,
+  deserializeAuthoringDocumentV2,
+  type DraftSupportingItemCommandV2,
   applyVisualSequenceEditV2,
   placementAnchorKeyV2,
   projectPrimarySequenceV2,
@@ -340,6 +344,107 @@ describe("authoring v2 validation and pure row projection", () => {
       placement: { kind: "unplaced", reason: "No editorial interval was chosen", neighboringBlockIds: [id(100)] },
       interval: null,
     });
+  });
+});
+
+describe("revisioned Draft production notes and citations (#924)", () => {
+  it("creates, edits, unplaces, reattaches and dismisses a stable production note", () => {
+    const row = narration();
+    const original = documentWith([row]);
+    let document = original;
+    const itemId = id(9300);
+    const point = { kind: "point", anchor: wordPoint(row, 2) } as const;
+    const transact = (command: DraftSupportingItemCommandV2) => {
+      const before = document;
+      const revision = before.rowEditRevision ?? 0;
+      const result = applyRowEditV2(before, revision, command);
+      expect(result.diagnostics).toEqual([]);
+      expect(result.ok).toBe(true);
+      expect(result.document).not.toBe(before);
+      expect(result.document.rowEditRevision).toBe(revision + 1);
+      expect(result.document.activeDraft.blocks).toEqual(original.activeDraft.blocks);
+      expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+      document = result.document;
+    };
+    transact({ kind: "create_draft_supporting_item", role: "editor_note", itemId,
+      orderKey: "b0", content: "Review this shot\nFull note", placement: point });
+    expect(document.activeDraft.supportingItems).toEqual([{
+      id: itemId, version: 1, orderKey: "b0", role: "editor_note",
+      content: "Review this shot\nFull note", placement: point,
+    }]);
+    transact({ kind: "edit_draft_supporting_item", itemId, expectedItemVersion: 1, content: "New production note" });
+    expect(document.activeDraft.supportingItems[0]).toMatchObject({ id: itemId, version: 2, content: "New production note", placement: point });
+    transact({ kind: "unplace_draft_supporting_item", itemId, expectedItemVersion: 2, reason: "Choose another word" });
+    expect(document.activeDraft.supportingItems[0]).toMatchObject({
+      id: itemId, version: 3, placement: { kind: "unplaced", reason: "Choose another word",
+        priorAnchor: point.anchor, sourceOrderKey: "b0" },
+    });
+    transact({ kind: "edit_draft_supporting_item", itemId, expectedItemVersion: 3, content: "Still needs review" });
+    expect(document.activeDraft.supportingItems[0]).toMatchObject({
+      id: itemId, version: 4, placement: { kind: "unplaced", priorAnchor: point.anchor },
+    });
+    const audibleEnd = { kind: "point", anchor: { kind: "audible_word_end", anchor: { ...anchor(row, 4), affinity: "after" } } } as const;
+    transact({ kind: "reattach_draft_supporting_item", itemId, expectedItemVersion: 4, placement: audibleEnd });
+    expect(document.activeDraft.supportingItems[0]).toMatchObject({ id: itemId, version: 5, placement: audibleEnd });
+    transact({ kind: "dismiss_draft_supporting_item", itemId, expectedItemVersion: 5 });
+    expect(document.activeDraft.supportingItems).toEqual([]);
+    expect(original.activeDraft.supportingItems).toEqual([]);
+    expect(original.rowEditRevision).toBeUndefined();
+  });
+
+  it("preserves exact citation range evidence and leaves other items unchanged", () => {
+    const row = narration();
+    const range = { kind: "range", range: {
+      blockId: row.id, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[1]!.id,
+      startAffinity: "before", endAffinity: "after", quotedText: "we can", anchorVersion: row.version,
+    } } as const;
+    const other: SupportingItemV2 = { id: id(9301), version: 1, orderKey: "a1", role: "draft_note",
+      content: "Unrelated note", placement: { kind: "unplaced", reason: "Draft" } };
+    const original = documentWith([row], [other]);
+    const itemId = id(9302);
+    const created = applyRowEditV2(original, 0, { kind: "create_draft_supporting_item", itemId,
+      role: "citation", content: "Author-entered source", orderKey: "b1", placement: range });
+    expect(created.ok).toBe(true);
+    expect(created.document.activeDraft.supportingItems[1]).toMatchObject({ id: itemId, version: 1, placement: range });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(created.document))).toEqual({ ok: true, document: created.document });
+    const unplaced = applyRowEditV2(created.document, 1, { kind: "unplace_draft_supporting_item", itemId,
+      expectedItemVersion: 1, reason: "Review source anchor" });
+    expect(unplaced.ok).toBe(true);
+    expect(unplaced.document.activeDraft.supportingItems[1]).toMatchObject({
+      id: itemId, version: 2, placement: { kind: "unplaced", priorAnchor: range.range, sourceOrderKey: "b1" },
+    });
+    const placed = applyRowEditV2(unplaced.document, 2, { kind: "reattach_draft_supporting_item", itemId,
+      expectedItemVersion: 2, placement: range });
+    expect(placed.ok).toBe(true);
+    expect(placed.document.activeDraft.supportingItems[1]).toMatchObject({ id: itemId, version: 3, placement: range });
+    const dismissed = applyRowEditV2(placed.document, 3, { kind: "dismiss_draft_supporting_item", itemId, expectedItemVersion: 3 });
+    expect(dismissed.ok).toBe(true);
+    expect(dismissed.document.activeDraft.supportingItems).toEqual([other]);
+    expect(dismissed.document.rowEditRevision).toBe(4);
+    expect(original.activeDraft.supportingItems).toEqual([other]);
+  });
+
+  it("supports adjacent gaps, named overlay edges and initial Unplaced intent", () => {
+    const row = narration({ overlays: (r) => [{
+      id: id(9304), payload: visual(9305) as OverlayEventV2["payload"],
+      timing: { kind: "timed", start: wordPoint(r, 2), end: wordPoint(r, 4) }, version: 1,
+    }] });
+    const next = { ...narration({ blockId: 300 }), orderKey: "a1" };
+    const document = documentWith([row, next]);
+    const placements = [
+      { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: next.id } },
+      { kind: "point", anchor: { kind: "event_edge", eventId: row.overlayEvents[0]!.id, edge: "end" } },
+      { kind: "unplaced", reason: "Location undecided" },
+    ] as const;
+    for (const [index, placement] of placements.entries()) {
+      const result = applyRowEditV2(document, 0, { kind: "create_draft_supporting_item",
+        role: "editor_note", itemId: id(9310 + index), orderKey: "b0", content: "Production note", placement });
+      expect(result.diagnostics).toEqual([]);
+      expect(result.ok).toBe(true);
+      expect(result.document.activeDraft.supportingItems[0]).toMatchObject({ version: 1, placement });
+      expect(result.document.rowEditRevision).toBe(1);
+      expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+    }
   });
 });
 
