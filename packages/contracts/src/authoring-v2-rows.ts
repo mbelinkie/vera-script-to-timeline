@@ -3,7 +3,7 @@ import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequence
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
-import { validateScriptDocumentV2, isMusicCuePointCurrentV2, wordBoundaryOrderV2 } from "./authoring-v2-validation.js";
+import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2 } from "./authoring-v2-validation.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
 import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
@@ -636,6 +636,42 @@ function supportingRows(item: SupportingItemV2, blocks: Block[]): Set<string> {
   visit(item.placement);
   visit(item.displayAttachment);
   return result;
+}
+
+/** Only these Draft placements have the explicit recoverable-anchor policy. */
+function recoverableSupportingPlacement(item: SupportingItemV2): boolean {
+  return ((item.role === "editor_note" || item.role === "citation") && item.placement.kind === "point") ||
+    (item.role === "citation" && item.placement.kind === "range");
+}
+
+/** Preserve the exact original placement as evidence, not as a live display anchor. */
+function unplaceSupportingItem(item: SupportingItemV2, reason: string): AuthoringDiagnosticV2 | null {
+  const placement = item.placement;
+  if (!recoverableSupportingPlacement(item) || (placement.kind !== "point" && placement.kind !== "range")) return null;
+  if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
+    return diagnostic("ROW_CONTENT_INVALID", "The supporting item version cannot advance safely.");
+  }
+  item.placement = {
+    kind: "unplaced", reason, sourceOrderKey: item.orderKey,
+    priorAnchor: structuredClone(placement.kind === "point" ? placement.anchor : placement.range),
+  };
+  delete item.displayAttachment;
+  item.version += 1;
+  return null;
+}
+
+/** Exact anchors do not follow a token ID inherited by a split or joined word. */
+function supportingTextTokens(item: SupportingItemV2, row: NarrationBlockV2): string[] {
+  const placement = item.placement;
+  if (placement.kind === "point") {
+    const anchor = placement.anchor;
+    return (anchor.kind === "word" || anchor.kind === "audible_word_end") && anchor.anchor.blockId === row.id
+      ? [anchor.anchor.tokenId] : [];
+  }
+  if (placement.kind !== "range" || placement.range.blockId !== row.id) return [];
+  const start = row.tokens.findIndex((token) => token.id === placement.range.startTokenId);
+  const end = row.tokens.findIndex((token) => token.id === placement.range.endTokenId);
+  return start >= 0 && end >= start ? row.tokens.slice(start, end + 1).map((token) => token.id) : [];
 }
 
 function locations(document: ScriptDocumentV2): Section[] {
@@ -2247,6 +2283,20 @@ export function applyRowEditV2(
       if (coverage.unattachedVisuals.length > 0) row.unattachedVisuals = coverage.unattachedVisuals;
       else delete row.unattachedVisuals;
       blocks[index] = row;
+    }
+    const lostIds = new Set([...splice.deletedTokenIds, ...splice.reshapedTokenIds.keys()]);
+    const nextTokens = new Map(splice.row.tokens.map((token) => [token.id, token]));
+    for (const token of current.tokens) {
+      const next = nextTokens.get(token.id);
+      if (!next || next.value !== token.value || next.spoken !== token.spoken) lostIds.add(token.id);
+    }
+    for (const item of working.activeDraft.supportingItems) {
+      if (!recoverableSupportingPlacement(item)) continue;
+      const tokens = supportingTextTokens(item, current);
+      if (tokens.length === 0 || !isSupportingPlacementCurrentV2(item, document)) continue;
+      if (!tokens.some((id) => lostIds.has(id)) && isSupportingPlacementCurrentV2(item, working)) continue;
+      const problem = unplaceSupportingItem(item, "The exact anchored narration text was removed or reshaped.");
+      if (problem) return { ok: false, document, diagnostics: [problem] };
     }
   } else if (command.kind === "set_stash_completion") {
     const entry = working.stashOutline?.find((candidate) => candidate.rowId === command.rowId);
