@@ -15,6 +15,7 @@ type CommandBody = {
   command: { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] };
 };
 type SavedHead = { projectId: string; revision: number; digest: string; liveSequence: number };
+type SavedDocumentView = { projectId: string; revision: number; digest: string; document: ScriptDocumentV2 };
 type LiveSnapshot = {
   actorId: string;
   document: ScriptDocumentV2;
@@ -162,15 +163,42 @@ async function liveRead(page: Page): Promise<LiveSnapshot> {
   return snapshot as LiveSnapshot;
 }
 
-async function waitForAcceptedCards(page: Page, expected: RowCards[]) {
+async function waitForAcceptedCards(page: Page, expected: RowCards[], options: { allowPending?: boolean } = {}) {
   await expect.poll(async () => {
     const live = await liveRead(page);
-    return live.acknowledged && live.saved.head &&
+    return live.acknowledged && live.saved.head && live.saved.materialization === "current" &&
+      (options.allowPending || !live.saved.pending) && !live.saved.refused &&
       JSON.stringify(rowCards(live.document)) === JSON.stringify(expected)
       ? live.saved.head
       : null;
   }, { timeout: 6_000, interval: 50 }).not.toBeNull();
   return liveRead(page);
+}
+
+async function freshSavedDocument(h: Fixture, projectId: string, who: "owner" | "editor") {
+  const response = await h.request(`/authoring/projects/${projectId}/document`, who);
+  expect(response.status).toBe(200);
+  return await response.json() as SavedDocumentView;
+}
+
+/** Read through both authenticated host sessions, not either browser's live cache. */
+async function assertFreshSavedCards(
+  h: Fixture,
+  projectId: string,
+  expected: RowCards[],
+  head: SavedHead,
+) {
+  const [owner, editor] = await Promise.all([
+    freshSavedDocument(h, projectId, "owner"),
+    freshSavedDocument(h, projectId, "editor"),
+  ]);
+  for (const saved of [owner, editor]) {
+    expect(saved.projectId).toBe(projectId);
+    expect(saved.revision).toBe(head.revision);
+    expect(saved.digest).toBe(head.digest);
+    expect(rowCards(saved.document)).toEqual(expected);
+  }
+  expect(owner.document).toEqual(editor.document);
 }
 
 function deferred<T>() {
@@ -316,27 +344,86 @@ it("#917 captures overlapping visual-card reorders on one acknowledged basis and
     ownerBarrier.release();
     const [ownerAccepted, editorAccepted] = await Promise.all([
       waitForAcceptedCards(owner.page, expectedOwner),
-      waitForAcceptedCards(editor.page, expectedOwner),
+      // B's browser command is still pending at the route barrier, but its
+      // live document and acknowledged head must already include A.
+      waitForAcceptedCards(editor.page, expectedOwner, { allowPending: true }),
     ]);
     expect(ownerAccepted.saved.head).toEqual(editorAccepted.saved.head);
 
     editorBarrier.release();
     await expect.poll(() => editor.page.locator("#save-status").innerText(), { timeout: 6_000 })
-      .toMatch(/script changed/iu);
+      .toBe("The script changed while that edit was being prepared. Try again on the current script.");
     const editorAfterRefusal = await waitForAcceptedCards(editor.page, expectedOwner);
-    expect(editorAfterRefusal.saved.head).toEqual(ownerAccepted.saved.head);
+    const ownerAfterRefusal = await waitForAcceptedCards(owner.page, expectedOwner);
+    expect(editorAfterRefusal.saved.head).toEqual(ownerAfterRefusal.saved.head);
     expect(editorAfterRefusal.saved.pending).toBe(false);
     expect(editorAfterRefusal.saved.refused).toBe(false);
+    expect(ownerAfterRefusal.saved.pending).toBe(false);
+    expect(ownerAfterRefusal.saved.refused).toBe(false);
     await Promise.all([assertDom(owner.page, expectedOwner), assertDom(editor.page, expectedOwner)]);
-    await expect.poll(() => owner.page.locator("#save-status").innerText(), { timeout: 2_000 }).toBe("Saved");
+    await saved(owner.page);
+    await expect.poll(() => editor.page.locator("#save-status").innerText(), { timeout: 2_000 })
+      .toBe("The script changed while that edit was being prepared. Try again on the current script.");
     await expect.poll(() => owner.page.locator("#undo").isEnabled(), { timeout: 2_000 }).toBe(true);
     await expect.poll(() => owner.page.locator("#undo-history li").allTextContents())
       .toEqual(["Reorder visuals"]);
     await expect.poll(() => editor.page.locator("#undo").isDisabled()).toBe(true);
     await expect.poll(() => editor.page.locator("#undo-history li").allTextContents())
       .toEqual(["Nothing to undo in this session"]);
+    const ownerOnlyHead = ownerAfterRefusal.saved.head;
+    if (!ownerOnlyHead) throw new Error("A's accepted reorder must have an acknowledged saved head");
+    await assertFreshSavedCards(h, project.projectId, expectedOwner, ownerOnlyHead);
     expect(ownerBarrier.count()).toBe(1);
     expect(editorBarrier.count()).toBe(1);
+    expect([...owner.errors, ...editor.errors]).toEqual([]);
+    expect([...owner.puts, ...editor.puts]).toEqual([]);
+
+    // Remove the response barriers before retrying through the ordinary UI.
+    await Promise.all([ownerBarrier.dispose(), editorBarrier.dispose()]);
+    ownerBarrier = undefined;
+    editorBarrier = undefined;
+
+    const expectedBoth = reorder(expectedOwner, 1, [1, 0, 2]);
+    await dragBefore(editor.page, secondRow.rowId, secondRow.cards[1]!.id, secondRow.cards[0]!.id);
+    await Promise.all([saved(owner.page), saved(editor.page)]);
+    await Promise.all([assertDom(owner.page, expectedBoth), assertDom(editor.page, expectedBoth)]);
+    const [ownerAfterRetry, editorAfterRetry] = await Promise.all([
+      waitForAcceptedCards(owner.page, expectedBoth),
+      waitForAcceptedCards(editor.page, expectedBoth),
+    ]);
+    expect(ownerAfterRetry.saved.head).toEqual(editorAfterRetry.saved.head);
+    expect(await owner.page.locator("#undo-history li").allTextContents()).toEqual(["Reorder visuals"]);
+    expect(await editor.page.locator("#undo-history li").allTextContents()).toEqual(["Reorder visuals"]);
+    await expect.poll(() => owner.page.locator("#undo").isEnabled()).toBe(true);
+    await expect.poll(() => editor.page.locator("#undo").isEnabled()).toBe(true);
+    const retryHead = ownerAfterRetry.saved.head;
+    if (!retryHead) throw new Error("Both accepted reorders must have an acknowledged saved head");
+    await assertFreshSavedCards(h, project.projectId, expectedBoth, retryHead);
+
+    // A's later Undo must remove only A's own accepted reorder. B's action
+    // and its per-session history entry remain intact.
+    await owner.page.getByRole("button", { name: "Undo Reorder visuals", exact: true }).click();
+    const expectedAfterOwnerUndo = reorder(project.expected, 1, [1, 0, 2]);
+    await Promise.all([saved(owner.page), saved(editor.page)]);
+    await Promise.all([
+      assertDom(owner.page, expectedAfterOwnerUndo),
+      assertDom(editor.page, expectedAfterOwnerUndo),
+    ]);
+    const [ownerAfterUndo, editorAfterUndo] = await Promise.all([
+      waitForAcceptedCards(owner.page, expectedAfterOwnerUndo),
+      waitForAcceptedCards(editor.page, expectedAfterOwnerUndo),
+    ]);
+    expect(ownerAfterUndo.saved.head).toEqual(editorAfterUndo.saved.head);
+    await expect.poll(() => owner.page.locator("#undo").isDisabled()).toBe(true);
+    await expect.poll(() => owner.page.locator("#undo-history li").allTextContents())
+      .toEqual(["Nothing to undo in this session"]);
+    await expect.poll(() => editor.page.locator("#undo").isEnabled()).toBe(true);
+    await expect.poll(() => editor.page.locator("#undo-history li").allTextContents())
+      .toEqual(["Reorder visuals"]);
+    const undoHead = ownerAfterUndo.saved.head;
+    if (!undoHead) throw new Error("A's Undo must have an acknowledged saved head");
+    await assertFreshSavedCards(h, project.projectId, expectedAfterOwnerUndo, undoHead);
+    await Promise.all([saved(owner.page), saved(editor.page)]);
     expect([...owner.errors, ...editor.errors]).toEqual([]);
     expect([...owner.puts, ...editor.puts]).toEqual([]);
   } finally {
