@@ -26,14 +26,22 @@ def _inputs() -> tuple[Json, Json, Json, Json]:
                     "version": 3,
                     "role": "citation",
                     "content": "Research evidence",
+                    "placement": {"kind": "point", "anchor": {}},
                 },
                 {
                     "id": "c2",
                     "version": 2,
                     "role": "citation",
                     "content": "Detached evidence",
+                    "placement": {"kind": "unplaced", "reason": "Removed"},
                 },
-                {"id": "n1", "version": 1, "role": "editor_note", "content": "Note"},
+                {
+                    "id": "n1",
+                    "version": 1,
+                    "role": "editor_note",
+                    "content": "Note",
+                    "placement": {"kind": "unplaced", "reason": "Detached"},
+                },
             ]
         }
     }
@@ -123,6 +131,11 @@ def test_unknown_marker_value_is_rejected() -> None:
         "manifest-text",
         "disposition",
         "text-on-note",
+        "reason-in-both",
+        "reason-dropped-in-both",
+        "disposition-in-both",
+        "range-in-both",
+        "extra-manifest-row",
     ],
 )
 def test_mismatched_citation_evidence_is_rejected(damage: str) -> None:
@@ -145,6 +158,27 @@ def test_mismatched_citation_evidence_is_rejected(damage: str) -> None:
         manifest["supportingItemResults"][0]["content"] = "Research evidence"
     elif damage == "disposition":
         rows[1]["disposition"] = "omitted"
+    elif damage in {
+        "reason-in-both",
+        "reason-dropped-in-both",
+        "disposition-in-both",
+        "range-in-both",
+    }:
+        # The same wrong outcome in both artifacts still differs from the placement.
+        for results in (rows, manifest["supportingItemResults"]):
+            if damage == "reason-in-both":
+                results[1]["reason"] = "A different reason"
+            elif damage == "reason-dropped-in-both":
+                results[0]["reason"] = "Invented reason"
+            elif damage == "disposition-in-both":
+                results[0]["disposition"] = "placed"
+                results[0]["recordRange"] = {"startFrame": 0, "endFrame": 1}
+            else:
+                results[0]["recordRange"] = {"startFrame": 0, "endFrame": 1}
+    elif damage == "extra-manifest-row":
+        manifest["supportingItemResults"].append(
+            {**manifest["supportingItemResults"][0], "itemId": "ghost"}
+        )
     elif damage == "text-on-note":
         rows.append(
             {

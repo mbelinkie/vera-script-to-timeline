@@ -793,19 +793,42 @@ def _validate_citation_rows(
             frozen_item is None
             or item_id in seen
             or "content" not in row
-            or row.get("version") != frozen_item["version"]
             or row.get("content") != frozen_item["content"]
             or {key: value for key, value in row.items() if key != "content"}
-            != manifest_by_id.get(item_id)
+            != _expected_citation_result(frozen_item)
+            or manifest_by_id.get(item_id) != _expected_citation_result(frozen_item)
         ):
             raise _error(
                 f"citation row {item_id} differs from its frozen document item"
             )
         seen.add(item_id)
-    if seen != set(frozen):
+    manifest_citations = [
+        cast(str, row["itemId"])
+        for row in manifest_rows
+        if row.get("role") == "citation"
+    ]
+    if seen != set(frozen) or sorted(manifest_citations) != sorted(frozen):
         raise _error(
             "citation rows do not cover the frozen document's active citations"
         )
+
+
+def _expected_citation_result(item: JsonObject) -> JsonObject:
+    """The citation's outcome, derived only from the frozen item's own placement.
+
+    A citation is evidence, never a timeline event: an unplaced one says why, any
+    other one is omitted without a range. Neither artifact is trusted for this.
+    """
+    placement = cast(JsonObject, item["placement"])
+    unplaced = placement.get("kind") == "unplaced"
+    return {
+        "itemId": item["id"],
+        "version": item["version"],
+        "role": "citation",
+        "disposition": "unplaced" if unplaced else "omitted",
+        "recordRange": None,
+        "reason": placement.get("reason") if unplaced else None,
+    }
 
 
 def _validate_temporary_presenter_report(
