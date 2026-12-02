@@ -59,8 +59,36 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
         headers: { "content-type": "application/json" }, body: JSON.stringify({ role }) });
       expect(response.status).toBe(200);
     };
-    const holdLiveWrite = async (suffix: string, roles: Array<"viewer" | "editor">) => {
+    const holdLiveWrite = async (suffix: string, roles: Array<"viewer" | "editor">, holdRender = false) => {
       await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+      if (holdRender) {
+        // Model the race where an editor redraw is queued when membership
+        // changes. Delay only the next render timer, not network or retry
+        // timers; the real access-hold path must cancel it.
+        await editor.evaluate(() => {
+          // Use the DOM timer surface, not Node's global setTimeout overload.
+          const browserWindow: Window = window;
+          const schedule = browserWindow.setTimeout.bind(browserWindow);
+          const cancel = browserWindow.clearTimeout.bind(browserWindow);
+          let pending: number | undefined;
+          browserWindow.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+            if (pending === undefined && delay === 0 && new Error().stack?.includes("scheduleRender")) {
+              pending = schedule(handler, 60_000, ...args);
+              document.documentElement.dataset.testPendingRender = "scheduled";
+              return pending;
+            }
+            return schedule(handler, delay, ...args);
+          };
+          browserWindow.clearTimeout = (id) => {
+            if (pending !== undefined && id === pending) {
+              document.documentElement.dataset.testPendingRender = "cancelled";
+              browserWindow.setTimeout = schedule;
+              browserWindow.clearTimeout = cancel;
+            }
+            cancel(id);
+          };
+        });
+      }
       const sessions = h.mode.sessions!;
       const originalLookup = sessions.session.bind(sessions);
       let release!: () => void;
@@ -78,13 +106,18 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
       try {
         await text.fill(original + suffix);
         await frame;
+        if (holdRender) {
+          await expect.poll(() => editor.locator("html").getAttribute("data-test-pending-render"),
+            { timeout: 10_000 }).toBe("scheduled");
+        }
         for (const role of roles) {
           await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
         }
       } finally { sessions.session = originalLookup; release(); }
     };
-    await holdLiveWrite(" REFUSED SYNTHETIC TEXT", ["viewer"]);
+    await holdLiveWrite(" REFUSED SYNTHETIC TEXT", ["viewer"], true);
     await visible(editor, "#account-notice");
+    expect(await editor.locator("html").getAttribute("data-test-pending-render")).toBe("cancelled");
     await expect.poll(async () => await editor.locator('[contenteditable="true"]').count()).toBe(0);
     expect(await editor.locator("#script-rows").innerText()).toContain("REFUSED SYNTHETIC TEXT");
     await change("editor");

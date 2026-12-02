@@ -87,6 +87,14 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(source.document).toEqual({ ...initial.document, title: "Editor revision" });
     expect(source.digest).toBe(first.digest);
     expect(first.digest).not.toBe(createdProject.documentDigest);
+    // Select historical bytes while the saved head is already different.
+    const second = await put("owner", 1, "Producer revision");
+    expect(second).toMatchObject({ projectId: initial.projectId, revision: 2, duplicateDelivery: false });
+    expect(second.digest).not.toBe(first.digest);
+    expect(await head()).toEqual({
+      projectId: initial.projectId, revision: 2, digest: second.digest,
+      document: { ...initial.document, title: "Producer revision" },
+    });
     const checkpointId = randomUUID();
     const path = id + "/checkpoints/" + checkpointId;
     const checkpoint = () => send<CheckpointView>(path, "GET", "viewer", 200);
@@ -109,13 +117,6 @@ it("proves attributed history and checkpoint invariants through the public API",
       projectId: initial.projectId, checkpoints: [summary], nextBeforeCheckpointId: null,
     });
 
-    const second = await put("owner", 1, "Producer revision");
-    expect(second).toMatchObject({ projectId: initial.projectId, revision: 2, duplicateDelivery: false });
-    expect(second.digest).not.toBe(first.digest);
-    expect(await head()).toEqual({
-      projectId: initial.projectId, revision: 2, digest: second.digest,
-      document: { ...initial.document, title: "Producer revision" },
-    });
     const firstPage = await send<DocumentHistoryPage>(id + "/history?limit=2", "GET", "viewer", 200);
     expect(firstPage.projectId).toBe(initial.projectId);
     expect(firstPage.revisions.map((r) => r.revision)).toEqual([2, 1]);
@@ -275,6 +276,20 @@ it("proves attributed history and checkpoint invariants through the public API",
     });
     const laterHead = await head();
     const laterHistory = await history();
+    expect(laterHead).toEqual({
+      projectId: initial.projectId, revision: 4, digest: later.digest,
+      document: laterDetail.document,
+    });
+    // A fresh stale request must not restore over a divergent saved head,
+    // even if the API reports the expected conflict response.
+    expect(await send(path + "/restore", "POST", "editor", 409, {
+      expectedRevision: 3, clientMutationId: randomUUID(),
+    })).toEqual({ error: "version_conflict", currentRevision: 4, currentDigest: later.digest });
+    expect(await head()).toEqual(laterHead);
+    expect(await history()).toEqual(laterHistory);
+    expect(await detail(4)).toEqual(laterDetail);
+    expect(await checkpoint()).toEqual(approvedCheckpoint);
+    expect(await list()).toEqual(approvedList);
     // An old restore receipt must not roll back an intervening edit.
     expect(await send(path + "/restore", "POST", "editor", 200, restored.input))
       .toEqual({ ...restored.receipt, duplicateDelivery: true });
