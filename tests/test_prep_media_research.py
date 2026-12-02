@@ -144,6 +144,36 @@ def _serve(state: _ServerState) -> Iterator[str]:
         thread.join(timeout=2)
 
 
+def _byte_cut(folder: Path, snapshot: dict[str, Any], *, content: bytes) -> Path:
+    """Model the producer's revision-bearing package without invoking FFmpeg."""
+    from vera_timeline_agent.research_cut_binding import cut_identity
+
+    folder.mkdir(parents=True)
+    artifacts = []
+    for name, data in (
+        (f"{CLIP_ID}.mp4", content),
+        (f"{CLIP_ID}.en.srt", b"fixture subtitle"),
+    ):
+        (folder / name).write_bytes(data)
+        artifacts.append(
+            {
+                "name": name,
+                "byteSize": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
+    (folder / f"{CLIP_ID}.json").write_text(
+        json.dumps(
+            {
+                **cut_identity(snapshot),
+                "clipVersion": snapshot["clipVersion"],
+                "artifacts": artifacts,
+            }
+        )
+    )
+    return folder
+
+
 def _generated_audio_cut(
     folder: Path, snapshot: dict[str, Any], *, audio_seconds: float | None = 3.25
 ) -> Path:
