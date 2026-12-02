@@ -558,6 +558,66 @@ describe("#676 exact section markers", () => {
   });
 });
 
+describe("#923 authored marker frame conflicts", () => {
+  it("blocks both notes at one exact frame and preserves distinct-frame notes without changing runtime", () => {
+    const { doc, deps } = threeRowMusicFixture();
+    delete doc.rowAudioSpans;
+    delete deps.musicBindings;
+    const compile = () => {
+      const result = compileTimelineV2(doc, deps);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result;
+    };
+    const baseline = compile();
+    expect(baseline.report.status).toBe("ready");
+    const [first, second, third] = doc.activeDraft.blocks;
+    const firstPoint = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
+    const secondPoint = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: second!.id, afterBlockId: third!.id } } as const;
+    const firstNote = { id: id(9912), orderKey: "a1", version: 2, role: "editor_note", content: "Check this cut.\nFull note.", placement: firstPoint } satisfies SupportingItemV2;
+    const secondNote = { id: id(9911), orderKey: "a2", version: 1, role: "editor_note", content: "Check the next cut.", placement: secondPoint } satisfies SupportingItemV2;
+    doc.activeDraft.supportingItems.push(firstNote, secondNote);
+
+    const distinct = compile();
+    expect(distinct.report.status).toBe("ready");
+    const markers = distinct.manifest.events.filter((event) => event.kind === "script_marker");
+    expect(markers).toMatchObject([
+      { recordRange: { startFrame: 96, endFrame: 97 }, marker: { supportingItemId: firstNote.id, text: firstNote.content } },
+      { recordRange: { startFrame: 192, endFrame: 193 }, marker: { supportingItemId: secondNote.id, text: secondNote.content } },
+    ]);
+    expect(distinct.report.itemResults).toEqual([
+      { itemId: firstNote.id, version: 2, role: "editor_note", disposition: "placed", recordRange: { startFrame: 96, endFrame: 97 }, reason: null },
+      { itemId: secondNote.id, version: 1, role: "editor_note", disposition: "placed", recordRange: { startFrame: 192, endFrame: 193 }, reason: null },
+    ]);
+
+    doc.activeDraft.supportingItems[1] = { ...secondNote, placement: firstPoint };
+    const conflict = compile();
+    expect(conflict.report.status).toBe("blocked");
+    const diagnostics = conflict.report.diagnostics.filter((item) => item.code === "COLLAPSED_BOUNDARY");
+    expect(diagnostics).toHaveLength(1);
+    const diagnostic = diagnostics[0]!;
+    expect(diagnostic).toMatchObject({ severity: "blocking", entity: { kind: "supporting_item", id: secondNote.id } });
+    expect(diagnostic.message).toContain("exact frame 96");
+    expect(diagnostic.message).toContain(firstNote.id);
+    expect(diagnostic.message).toContain(secondNote.id);
+    expect(conflict.report.readiness).toMatchObject({ preview: "blocked", release: "blocked", blockingIssueIds: [diagnostic.id] });
+    expect(conflict.report.itemResults).toEqual(distinct.report.itemResults.map((item) => ({ ...item, disposition: "blocked", recordRange: { startFrame: 96, endFrame: 97 }, reason: diagnostic.message })));
+    expect(conflict.manifest.supportingItemResults).toEqual(conflict.report.itemResults);
+    const conflictingMarkers = conflict.manifest.events.filter((event) => event.kind === "script_marker");
+    expect(conflictingMarkers).toHaveLength(2);
+    for (const marker of markers) {
+      expect(conflictingMarkers.find((event) => event.eventId === marker.eventId)).toMatchObject({
+        marker: marker.marker, recordRange: { startFrame: 96, endFrame: 97 },
+      });
+      expect(conflict.report.eventResults.find((event) => event.eventId === marker.eventId)).toMatchObject({ disposition: "blocked", recordRange: { startFrame: 96, endFrame: 97 }, message: marker.marker!.text });
+    }
+    for (const result of [distinct, conflict]) {
+      expect(result.manifest.timeline).toEqual(baseline.manifest.timeline);
+      expect(result.manifest.events.filter((event) => event.kind !== "script_marker")).toEqual(baseline.manifest.events);
+    }
+    expect(compile().reportJson).toBe(conflict.reportJson);
+  });
+});
+
 describe("#100 verified A5 music compilation", () => {
   const compile = (doc: ScriptDocumentV2, deps: CompilerDependenciesV2) => {
     const result = compileTimelineV2(doc, deps);
