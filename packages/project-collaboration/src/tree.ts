@@ -247,6 +247,8 @@ function derivedUuid(name: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+const derivedTokenId = (key: string | null, index: number): string => derivedUuid(`vera-token:${key ?? index}`);
+
 /** The Yjs identity of the character at `index`: stable for as long as that character exists. */
 export function characterKey(text: Y.Text, index: number): string | null {
   const item = Y.createRelativePositionFromTypeIndex(text, index).item;
@@ -269,7 +271,7 @@ function deriveTokens(row: YMap, text: Y.Text): Token[] {
     const key = characterKey(text, match.index);
     const seeded = key !== null && seeds instanceof Y.Map ? (seeds as YMap).get(key) : undefined;
     tokens.push({
-      id: typeof seeded === "string" ? seeded : derivedUuid(`vera-token:${key ?? match.index}`),
+      id: typeof seeded === "string" ? seeded : derivedTokenId(key, match.index),
       value: match[0],
       startOffset: match.index,
       endOffset: match.index + match[0].length,
@@ -633,4 +635,56 @@ export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObjec
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
     draftEdit && target ? { ...draftEdit, target } : undefined);
+}
+
+/** The part of a Yjs DeleteSet this module reads. */
+export interface RestoredItems { clients: Map<number, Array<{ clock: number; len: number }>> }
+
+/**
+ * Undo and Redo bring deleted characters back as new Yjs items, so a restored
+ * word would otherwise get a new token ID. Give each restored word start the
+ * ID its original character had, so saved Stash and history entries, and
+ * anchors on the word, still match after the same person undoes and redoes.
+ * `restored` is the DeleteSet of the stack item that was just popped.
+ */
+export function carryRestoredTokenIds(doc: Y.Doc, restored: RestoredItems, origin: unknown): void {
+  const byText = new Map<Y.Text, Map<string, string>>();
+  for (const [client, ranges] of restored.clients) {
+    for (const { clock, len } of ranges) {
+      for (let at = clock; at < clock + len; at += 1) {
+        // The same walk Yjs uses to follow a redone item to its replacement.
+        let next: Y.ID | null = Y.createID(client, at);
+        let item: Y.Item | Y.AbstractStruct;
+        let diff = 0;
+        do {
+          if (diff > 0) next = Y.createID(next.client, next.clock + diff);
+          item = Y.getItem(doc.store, next);
+          diff = next.clock - item.id.clock;
+          next = item instanceof Y.Item ? item.redone : null;
+        } while (next !== null);
+        const id = Y.createID(item.id.client, item.id.clock + diff);
+        if (!(item instanceof Y.Item) || item.deleted || !(item.parent instanceof Y.Text)) continue;
+        const keys = byText.get(item.parent) ?? new Map<string, string>();
+        keys.set(`${id.client}:${id.clock}`, `${client}:${at}`);
+        byText.set(item.parent, keys);
+      }
+    }
+  }
+  if (!byText.size) return;
+  doc.transact(() => {
+    for (const [text, keys] of byText) {
+      const row = text._item?.parent;
+      if (!(row instanceof Y.Map)) continue;
+      const seeds: unknown = (row as YMap).get(TOKEN_SEEDS);
+      if (!(seeds instanceof Y.Map)) continue;
+      for (const token of deriveTokens(row as YMap, text)) {
+        const key = characterKey(text, token.startOffset);
+        const old = key === null ? undefined : keys.get(key);
+        if (key === null || old === undefined) continue;
+        const id = (seeds as YMap).get(old);
+        const carried = typeof id === "string" ? id : derivedTokenId(old, 0);
+        if (carried !== token.id) (seeds as YMap).set(key, carried);
+      }
+    }
+  }, origin);
 }

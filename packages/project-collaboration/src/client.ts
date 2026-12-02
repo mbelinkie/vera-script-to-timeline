@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { LiveStatus } from "./service.js";
-import { applyRootChange, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -43,6 +43,7 @@ export class CollaborationClient {
   failure: string | undefined;
 
   private readonly origin = {};
+  private readonly carryOrigin = {};
   private readonly listeners = new Set<() => void>();
   private transport: ClientTransport | undefined;
   private loaded = false;
@@ -65,6 +66,10 @@ export class CollaborationClient {
       // stayed unstorable until another edit. Row text is Y.Text, so peers'
       // text edits are never overwritten.
       ignoreRemoteMapChanges: true,
+    });
+    // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
+    this.undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      carryRestoredTokenIds(this.doc, stackItem.deletions, this.carryOrigin);
     });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === REMOTE) {
