@@ -469,6 +469,9 @@ export {
 } from "./research-clip-browser-insert.js";
 export {
   indexResearchClipUsageV2,
+  listSavedResearchClipOccurrencesV2,
+  type SavedResearchClipOccurrenceV2,
+  type SavedResearchClipSurfaceV2,
   type ResearchClipLocationKindV2,
   type ResearchClipUseLocationV2,
   type ResearchClipUsageV2,

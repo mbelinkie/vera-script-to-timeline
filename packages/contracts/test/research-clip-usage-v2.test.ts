@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { indexResearchClipUsageV2, insertResearchClipBrowserV2 } from "../src/authoring-v2.js";
+import { indexResearchClipUsageV2, insertResearchClipBrowserV2, listSavedResearchClipOccurrencesV2 } from "../src/authoring-v2.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import { createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
-  researchCandidate, researchId, researchMirroredNote, researchNestedNote, researchNote,
+  boundPrimaryFixture, researchCandidate, researchId, researchMirroredNote, researchNestedNote, researchNote,
   researchOccurrence, researchStashFixture,
 } from "./issue-367-fixture.js";
 
@@ -87,6 +87,103 @@ describe("Research clip usage derived from the saved document", () => {
     }]);
     expect(doc).toEqual(before);
     expect(indexResearchClipUsageV2(doc)).toEqual([usage]);
+  });
+
+  it("collects each bound owner's own pin, media and selected range without changing identity locations", () => {
+    const { doc, row, slot } = boundPrimaryFixture();
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing bound primary");
+    const primary = slot.payload;
+    const waiting = row.unattachedVisuals![0]!;
+    waiting.payload.selectedSourceRange = { startFrame: 32, durationFrames: 12 };
+    waiting.payload.sourceUsage = { sourceInFrame: 32 };
+    const overlay = researchNestedNote(850100).overlayEvents[0]!;
+    overlay.payload = {
+      ...structuredClone(primary), payloadId: researchId(851010),
+      selectedSourceRange: { startFrame: 44, durationFrames: 20 }, sourceUsage: { sourceInFrame: 44 },
+    };
+    row.overlayEvents = [overlay];
+
+    const standalone = researchOccurrence(851100);
+    const additional = researchOccurrence(851200);
+    // Deliberately distinct pin and media, not merely a second copy of the base range.
+    additional.researchClip!.clipVersion = 7;
+    additional.frameBinding!.clipVersion = 7;
+    additional.frameBinding!.mediaReferenceId = researchId(8512010);
+    additional.payload.source = { kind: "media_reference", mediaReferenceId: researchId(8512010) };
+    additional.visualOnlyTiming.selectedSourceRange = { startFrame: 52, durationFrames: 16 };
+    standalone.additionalVisuals = [{
+      payload: additional.payload, visualOnlyTiming: additional.visualOnlyTiming,
+      researchClip: additional.researchClip!, frameBinding: additional.frameBinding!,
+    }];
+
+    const mirror = researchMirroredNote(851300);
+    const mirrorSlot = mirror.primaryVisualSequence!.slots[0]!;
+    if (mirrorSlot.kind !== "content" || mirrorSlot.payload.kind !== "visual") throw new Error("Missing bound mirror");
+    const mirrorPayload = mirrorSlot.payload;
+    // JSON property order and return provenance must not change canonical mirror equality.
+    mirrorPayload.selectedSourceRange = { durationFrames: 36, startFrame: 24 };
+    mirror.stashOrigin!.returnEligible = false;
+    const parked = doc.stash![1]!.rows[0]!;
+    if (parked.type !== "narration" || !parked.attachedFootage) throw new Error("Missing parked owner");
+    const attached = parked.attachedFootage.clip;
+    attached.visualOnlyTiming.selectedSourceRange = { startFrame: 64, durationFrames: 8 };
+    const unresolved = researchOccurrence(851400, false);
+    doc.activeDraft.blocks = [standalone, row, mirror, unresolved];
+    assertValid(doc);
+    const before = structuredClone(doc);
+
+    const occurrences = listSavedResearchClipOccurrencesV2(doc);
+    const [usage] = indexResearchClipUsageV2(doc);
+    expect(occurrences.map(({ surface, location }) => [surface, location.rowId, location.kind, location.placementId]))
+      .toEqual([
+        ["script", standalone.id, "visual_only", standalone.id],
+        ["script", standalone.id, "visual_only", additional.payload.payloadId],
+        ["script", row.id, "primary", slot.id],
+        ["script", row.id, "overlay", overlay.id],
+        ["script", row.id, "unattached", waiting.slotId],
+        ["script", mirror.id, "primary", mirrorSlot.id],
+        ["script", unresolved.id, "visual_only", unresolved.id],
+        ["stash", parked.id, "attached", attached.id],
+      ]);
+    expect(occurrences.map(({ payloadId, pictureKind, snapshot, frameBinding, selectedSourceRange, mediaReferenceId }) =>
+      ({ payloadId, pictureKind, snapshot, frameBinding, selectedSourceRange, mediaReferenceId })))
+      .toEqual([
+        ...[standalone, additional].map((owner) => ({
+          payloadId: owner.payload.payloadId, pictureKind: "clip", snapshot: owner.researchClip,
+          frameBinding: owner.frameBinding, selectedSourceRange: owner.visualOnlyTiming.selectedSourceRange,
+          mediaReferenceId: owner.frameBinding!.mediaReferenceId,
+        })),
+        ...[primary, overlay.payload, waiting.payload, mirrorPayload].map((owner) => ({
+          payloadId: owner.payloadId, pictureKind: "clip", snapshot: owner.researchClip,
+          frameBinding: owner.frameBinding, selectedSourceRange: owner.selectedSourceRange,
+          mediaReferenceId: owner.frameBinding!.mediaReferenceId,
+        })),
+        {
+          payloadId: unresolved.payload.payloadId, pictureKind: "unresolved_visual", snapshot: unresolved.researchClip,
+          frameBinding: undefined, selectedSourceRange: undefined, mediaReferenceId: undefined,
+        },
+        {
+          payloadId: attached.payload.payloadId, pictureKind: "clip", snapshot: attached.researchClip,
+          frameBinding: attached.frameBinding, selectedSourceRange: attached.visualOnlyTiming.selectedSourceRange,
+          mediaReferenceId: attached.frameBinding!.mediaReferenceId,
+        },
+      ]);
+    expect(usage?.scriptCount).toBe(7);
+    expect(usage?.stashCount).toBe(1);
+    expect(usage?.scriptUses).toEqual(occurrences.filter((item) => item.surface === "script").map((item) => item.location));
+    expect(usage?.stashUses).toEqual(occurrences.filter((item) => item.surface === "stash").map((item) => item.location));
+    expect(doc).toEqual(before);
+
+    // A changed bound primary range is independent of the attached owner.
+    mirrorPayload.selectedSourceRange = { startFrame: 28, durationFrames: 20 };
+    mirrorPayload.sourceUsage = { sourceInFrame: 28 };
+    assertValid(doc);
+    const independent = listSavedResearchClipOccurrencesV2(doc).filter((item) => item.location.rowId === mirror.id);
+    expect(independent.map((item) => [item.location.kind, item.location.placementId, item.selectedSourceRange])).toEqual([
+      ["primary", mirrorSlot.id, mirrorPayload.selectedSourceRange],
+      ["attached", mirror.attachedFootage!.clip.id, mirror.attachedFootage!.clip.visualOnlyTiming.selectedSourceRange],
+    ]);
+    expect(indexResearchClipUsageV2(doc)[0]?.scriptCount).toBe(8);
   });
 
   it("uses the first three and last five authored words, or the entire short row", () => {
@@ -193,11 +290,21 @@ describe("Research clip usage derived from the saved document", () => {
       [standalone.id, "visual_only"], [note.id, "attached"],
       [nested.id, "primary"], [nested.id, "overlay"],
     ]);
-    // For legacy/partial outlines, no saved row is silently lost.
+    const assertParkedOrder = (rowIds: string[]): void => {
+      const occurrences = listSavedResearchClipOccurrencesV2(doc);
+      expect(occurrences.map((item) => item.surface)).toEqual(["stash", "stash", "stash", "stash"]);
+      expect(occurrences.map((item) => item.location.rowId)).toEqual(rowIds);
+      expect(indexResearchClipUsageV2(doc)[0]?.stashUses).toEqual(occurrences.map((item) => item.location));
+    };
+    assertParkedOrder([standalone.id, note.id, nested.id, nested.id]);
+    // For legacy/partial outlines, no saved row is silently lost or counted twice.
     doc.stashOutline = doc.stashOutline.filter((item) => item.rowId !== standalone.id);
+    doc.stashOutline.push(doc.stashOutline[0]!);
     expect(indexResearchClipUsageV2(doc)[0]?.stashCount).toBe(4);
+    assertParkedOrder([note.id, nested.id, nested.id, standalone.id]);
     delete doc.stashOutline;
     expect(indexResearchClipUsageV2(doc)[0]?.stashCount).toBe(4);
+    assertParkedOrder([note.id, standalone.id, nested.id, nested.id]);
   });
 
   it("keeps near-mirrors distinct but counts an exact mirror once after provenance changes", () => {
