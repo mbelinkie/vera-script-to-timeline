@@ -3588,7 +3588,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(2);
       expect((await load()).document.stashResearchItems![0]!.id).toBe(firstId);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
-      await editor.press("End");
+      // End moves to the end of the visual line, not the row, when both panels narrow Draft.
+      await placeCaret(editor, "alpha beta gamma delta".length);
       await editor.press("!");
       await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta!");
       const stale = await load();
