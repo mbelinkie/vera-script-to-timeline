@@ -702,6 +702,71 @@ describe("#100 verified A5 music compilation", () => {
     expect(session.document.activeDraft).toEqual(doc.activeDraft);
   });
 
+  it.each([false, true])("#972 creates adjacent cues with explicit next-row start pin: %s", (explicitPin) => {
+    const { doc, deps } = threeRowMusicFixture();
+    const [first, second] = doc.activeDraft.blocks;
+    doc.activeDraft.blocks = [first!, second!];
+    const { id: firstCueId, source } = doc.rowAudioSpans![0]!;
+    delete doc.rowAudioSpans;
+    const session = createRowEditSessionV2(doc, undefined, [source]);
+    const command = { kind: "create_row_audio_span", cueId: firstCueId, rowId: first!.id,
+      expectedRowVersion: first!.version, source } as const;
+    expect(session.apply(command).ok).toBe(true);
+    if (explicitPin) {
+      const moved = session.apply({ kind: "move_music_cue_endpoint", cueId: firstCueId,
+        endpoint: "timelineOut", expectedRevision: session.revision,
+        point: { kind: "row_edge", blockId: second!.id, edge: "start" } });
+      expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    }
+    const previous = structuredClone(session.document.rowAudioSpans);
+    const undoDepth = session.undoDepth;
+    const added = session.apply({ ...command, cueId: id(242), rowId: second!.id, expectedRowVersion: second!.version });
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowAudioSpans).toEqual([...previous!, {
+      id: id(242), startRowId: second!.id, endRowId: second!.id, source, settings: { gainDb: -12 },
+    }]);
+    deps.musicBindings!.push({ ...deps.musicBindings![0]!, spanId: id(242) });
+    const { manifest, report } = compile(added.document, deps);
+    expect(report.status).toBe("ready");
+    expect(manifest.events.filter((event) => event.kind === "music").map((event) => event.recordRange))
+      .toEqual([{ startFrame: 0, endFrame: 96 }, { startFrame: 96, endFrame: 192 }]);
+    expect(session.undoDepth).toBe(undoDepth + 1);
+    expect(session.undo().document.rowAudioSpans).toEqual(previous);
+    expect(session.undoDepth).toBe(undoDepth);
+  });
+
+  it("#972 still refuses other music references and spans covering the target row", () => {
+    const assertOccupied = (doc: ScriptDocumentV2) => {
+      const row = doc.activeDraft.blocks[1]!;
+      const source = doc.rowAudioSpans![0]!.source;
+      const session = createRowEditSessionV2(doc, undefined, [source]);
+      const result = session.apply({ kind: "create_row_audio_span", cueId: id(242),
+        rowId: row.id, expectedRowVersion: row.version, source });
+      expect(result.diagnostics[0]?.code).toBe("MUSIC_CUE_ROW_OCCUPIED");
+      expect(result.ok).toBe(false);
+      expect(session.document).toEqual(doc);
+      expect(session.undoDepth).toBe(0);
+    };
+    const { doc } = threeRowMusicFixture();
+    const [first, second, third] = doc.activeDraft.blocks;
+    const span = doc.rowAudioSpans![0]!;
+    assertOccupied(doc); // Legacy A-C range covers B.
+    span.endRowId = first!.id;
+    span.timing = {
+      sourceInFrame: 0,
+      timelineIn: { kind: "row_edge", blockId: first!.id, edge: "start" },
+      timelineOut: { kind: "row_edge", blockId: second!.id, edge: "end" },
+    };
+    assertOccupied(doc);
+    span.timing.timelineIn = { kind: "row_edge", blockId: second!.id, edge: "start" };
+    span.timing.timelineOut = { kind: "row_edge", blockId: third!.id, edge: "end" };
+    assertOccupied(doc);
+    const words = wordMusicFixture();
+    words.span.endRowId = words.row.id;
+    words.span.timing = words.timing;
+    assertOccupied(words.doc);
+  });
+
   it("creates a narration cue with the same bounded legacy intent, including a short source without looping", () => {
     const { doc, deps, row, span } = wordMusicFixture();
     const source = span.source;
