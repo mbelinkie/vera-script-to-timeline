@@ -123,8 +123,8 @@ describe("Research clip usage derived from the saved document", () => {
     // JSON property order and return provenance must not change canonical mirror equality.
     mirrorPayload.selectedSourceRange = { durationFrames: 36, startFrame: 24 };
     mirror.stashOrigin!.returnEligible = false;
-    const parked = doc.stash![1]!.rows[0]!;
-    if (parked.type !== "narration" || !parked.attachedFootage) throw new Error("Missing parked owner");
+    const parked = doc.stash?.[1]?.rows[0];
+    if (parked?.type !== "narration" || !parked.attachedFootage) throw new Error("Missing parked owner");
     const attached = parked.attachedFootage.clip;
     attached.visualOnlyTiming.selectedSourceRange = { startFrame: 64, durationFrames: 8 };
     const unresolved = researchOccurrence(851400, false);
