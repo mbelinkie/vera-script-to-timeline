@@ -133,7 +133,10 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await saved(viewer.page);
     await openList(viewer.page);
     await panel(viewer.page).locator('[data-comment-thread="' + thread.id + '"]').click();
-    expect(await panel(viewer.page).locator(".comments-panel__messages").innerText()).toContain("Generated Viewer reply");
+    const reopened = await panel(viewer.page).locator(".comments-panel__messages").innerText();
+    expect(reopened).toContain("Generated Viewer discussion");
+    expect(reopened).toContain("Mentions: " + h.actors.editor!.principalId);
+    expect(reopened).toContain("Generated Viewer reply");
     const after = await h.documents.getDocument(h.projectId, h.actors.owner!);
     expect(after.document).toEqual(before.document);
     expect(after.revision).toBe(before.revision);
@@ -302,3 +305,230 @@ it("#786 block and card discussions navigate Sorting at both widths without disc
     await h.stop();
   }
 }, 120_000);
+
+const REVIEW_ROWS = 10;
+const reviewWords = (text: string) => [...text.matchAll(/[^\s[\]]+/gu)].map(match => ({
+  id: randomUUID(), value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
+}));
+/** A ten-row project (long enough to scroll) shared by an editor and the owner. */
+async function reviewProject(h: Fixture) {
+  const projectId = randomUUID();
+  const document = structuredClone(h.document);
+  document.id = randomUUID(); document.projectId = projectId; document.title = "Synthetic review-round comments";
+  const [seed] = document.activeDraft.blocks;
+  if (seed?.type !== "narration") throw new Error("Expected narration");
+  const blocks = Array.from({ length: REVIEW_ROWS }, (_, index) => {
+    const row = structuredClone(seed);
+    row.id = randomUUID(); row.orderKey = "row-" + String(index + 1).padStart(2, "0");
+    row.text = "Row " + (index + 1) + " words"; row.tokens = reviewWords(row.text);
+    if (row.primaryVisualSequence) {
+      row.primaryVisualSequence.id = randomUUID();
+      row.primaryVisualSequence.slots = row.primaryVisualSequence.slots.map(slot => slot.kind !== "content"
+        ? { ...slot, id: randomUUID() }
+        : { ...slot, id: randomUUID(), payload: { ...slot.payload, payloadId: randomUUID() } });
+    }
+    return row;
+  });
+  document.activeDraft.blocks = blocks;
+  await h.documents.createProject(h.actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
+  await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+  return { projectId, ids: blocks.map(block => block.id) };
+}
+async function withReview(run: (h: Fixture, project: Awaited<ReturnType<typeof reviewProject>>, open: (who: string) => ReturnType<typeof actor>) => Promise<void>) {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    const project = await reviewProject(h);
+    await run(h, project, async who => {
+      const browser = await chromium.launch(); browsers.push(browser);
+      return actor(browser, h, who, project.projectId);
+    });
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}
+const rowOf = (page: Page, id: string) => page.locator('[data-row-id="' + id + '"]');
+async function commentOnRow(page: Page, id: string, body: string) {
+  const row = rowOf(page, id);
+  await row.hover();
+  await row.locator("[data-row-action-trigger]").click();
+  await row.getByRole("menuitem", { name: "Comment on row" }).click();
+  await post(page, body);
+}
+async function commentOnCard(page: Page, id: string) {
+  const card = rowOf(page, id).locator(".visual-card").first();
+  await card.scrollIntoViewIfNeeded();
+  await card.hover();
+  const trigger = card.locator("[data-visual-action-trigger]");
+  if (await trigger.count()) await trigger.click();
+  await card.locator("[data-comment-context]").click();
+}
+const sortOrder = (page: Page) => page.locator("[data-sorting-row-id]").evaluateAll(rows => rows.map(row => row.getAttribute("data-sorting-row-id")));
+
+it("#786 review: a second Comment on the same card reopens the active discussion; navigation clears the sticky app bar", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const target = ids[4]!;
+    await commentOnCard(page, target);
+    await post(page, "Card discussion");
+    await openList(page);
+    await commentOnCard(page, target);
+    // The existing thread opens for reply; no second create composer starts.
+    await expect.poll(() => panel(page).locator("[data-discussion-heading]").count(), wait).toBe(1);
+    expect(await panel(page).locator("[data-discussion-heading]").innerText()).toMatch(/^Visual · .+/u);
+    expect(await panel(page).getByRole("button", { name: "Post", exact: true }).count()).toBe(0);
+    expect(await panel(page).getByRole("button", { name: "Post reply" }).count()).toBe(1);
+    expect((await view(h, projectId)).threads.length).toBe(1);
+
+    await commentOnRow(page, ids[4]!, "Row discussion");
+    const rowThread = (await view(h, projectId)).threads.find(thread => thread.attachment.anchor.kind === "block")!;
+    const cardThread = (await view(h, projectId)).threads.find(thread => thread.attachment.anchor.kind === "card")!;
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      for (const [thread, locate] of [[cardThread, () => rowOf(page, target).locator(".visual-card").first()],
+        [rowThread, () => rowOf(page, target)]] as const) {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await openList(page);
+        await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+        await expect.poll(async () => {
+          const box = await locate().evaluate(el => el.getBoundingClientRect().top);
+          const bar = await page.locator(".app-bar").evaluate(el => el.getBoundingClientRect().bottom);
+          return box >= bar - 1;
+        }, wait).toBe(true);
+        await expect.poll(() => page.evaluate(() => scrollY), wait).toBeGreaterThan(0);
+        // The bar is sticky: it must still be on screen, so the target has to clear it.
+        expect(await page.locator(".app-bar").evaluate(el => el.getBoundingClientRect().top)).toBe(0);
+      }
+      expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Whole row · “Row 5 words”");
+    }
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#786 review: Undo keys typed into a comment reply never undo a Sorting move", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const { page, errors } = await open("editor");
+    await commentOnRow(page, ids[0]!, "Block discussion");
+    await openList(page);
+    await page.locator("#open-sorting").click();
+    await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+    const moved = [ids[1], ids[0], ...ids.slice(2)];
+    await expect.poll(() => sortOrder(page), wait).toEqual(moved);
+    await openList(page);
+    await panel(page).locator("[data-comment-thread]").first().click();
+    const reply = panel(page).getByRole("textbox");
+    await reply.fill("typing a reply");
+    await reply.focus();
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(700);
+    expect(await sortOrder(page)).toEqual(moved);
+    expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#786 review: a discussion opened while Sorting rebases still expands its row when the rebase settles", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const editor = await open("editor");
+    const owner = await open("owner");
+    const page = editor.page;
+    await commentOnRow(page, ids[0]!, "Block discussion");
+    await openList(page);
+    await commentOnCard(page, ids[9]!);
+    await post(page, "Far card discussion");
+    const threads = (await view(h, projectId)).threads;
+    const blockThread = threads.find(thread => thread.attachment.anchor.kind === "block")!;
+    const cardThread = threads.find(thread => thread.attachment.anchor.kind === "card")!;
+    await page.locator("#open-sorting").click();
+    await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+    await expect.poll(() => sortOrder(page), wait).toEqual([ids[1], ids[0], ...ids.slice(2)]);
+    await openList(page);
+    await panel(page).locator('[data-comment-thread="' + blockThread.id + '"]').click();
+    await expect.poll(() => rowOf(page, ids[9]!).getAttribute("class"), wait).toContain("sorting-row--collapsed");
+    // Hold the rebase's preview request so the page is observably mid-rebase.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.continue(); });
+    try {
+      await owner.page.locator("[data-narration-editor]").nth(4).evaluate(el => {
+        (el as HTMLElement).focus();
+        const range = document.createRange(); range.selectNodeContents(el); range.collapse(false);
+        document.getSelection()!.removeAllRanges(); document.getSelection()!.addRange(range);
+        document.execCommand("insertText", false, " peer");
+      });
+      await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator");
+      await openList(page);
+      await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
+    } finally { release(); }
+    await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("was merged into this trial");
+    await expect.poll(() => rowOf(page, ids[9]!).getAttribute("class"), wait).not.toContain("sorting-row--collapsed");
+    expect(await rowOf(page, ids[0]!).getAttribute("class")).toContain("sorting-row--collapsed");
+    expect(await sortOrder(page)).toEqual([ids[1], ids[0], ...ids.slice(2)]);
+    expect([...editor.errors, ...owner.errors]).toEqual([]);
+  });
+}, 180_000);
+
+it("#786 review: opening a discussion never redraws refused Sorting text; it applies once the text is discarded", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await commentOnRow(page, ids[0]!, "Block discussion");
+    await openList(page);
+    await commentOnCard(page, ids[9]!);
+    await post(page, "Far card discussion");
+    const cardThread = (await view(h, projectId)).threads.find(thread => thread.attachment.anchor.kind === "card")!;
+    await page.locator("#open-sorting").click();
+    await openList(page);
+    await panel(page).locator("[data-comment-thread]").first().click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    await page.route("**/sorting-trial", route => route.fulfill({ status: 409, contentType: "application/json",
+      body: JSON.stringify({ error: "stale" }) }));
+    await editable.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" refused text");
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    const refusedText = await editable.innerText();
+    expect(refusedText).toMatch(/^Row 1 words \S/u);
+    await openList(page);
+    await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
+    await page.waitForTimeout(500);
+    expect(await rowOf(page, ids[0]!).locator("[data-narration-editor]").innerText()).toBe(refusedText);
+    expect(await rowOf(page, ids[9]!).getAttribute("class")).toContain("sorting-row--collapsed");
+    expect(await page.locator("#save-status").innerText()).toContain("Your unsaved text is still here");
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator("#discard-edit").click();
+    const far = rowOf(page, ids[9]!);
+    await expect.poll(async () => (await far.getAttribute("class")) ?? "", wait).not.toContain("sorting-row--collapsed");
+    await expect.poll(() => far.locator(".visual-card").first().evaluate(el => el.getBoundingClientRect().top >=
+      document.querySelector(".app-bar")!.getBoundingClientRect().bottom - 1), wait).toBe(true);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#786 review: an unposted discussion stays listed and reopens after a collaborator removes its row", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const editor = await open("editor");
+    const owner = await open("owner");
+    const row = rowOf(editor.page, ids[2]!);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    await panel(editor.page).getByRole("textbox").fill("Unposted note");
+    await panel(editor.page).getByRole("button", { name: "Back to all comments" }).click();
+    await expect.poll(() => panel(editor.page).locator("[data-comment-draft]").count(), wait).toBe(1);
+    const gone = rowOf(owner.page, ids[2]!);
+    await gone.hover();
+    await gone.locator("[data-row-action-trigger]").click();
+    owner.page.once("dialog", dialog => void dialog.accept());
+    await gone.getByRole("menuitem", { name: "Delete row" }).click();
+    await expect.poll(() => rowOf(editor.page, ids[2]!).count(), wait).toBe(0);
+    await openList(editor.page);
+    await expect.poll(() => panel(editor.page).locator("[data-comment-draft]").count(), wait).toBe(1);
+    await panel(editor.page).locator("[data-comment-draft]").click();
+    await expect.poll(() => panel(editor.page).getByRole("textbox").inputValue(), wait).toBe("Unposted note");
+    expect(await panel(editor.page).innerText()).toContain("Original target unavailable");
+    expect([...editor.errors, ...owner.errors]).toEqual([]);
+  });
+}, 180_000);

@@ -68,6 +68,12 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       if (action) parent.append(action.root);
     },
     actionPending: threadId => activeActions.has(threadId),
+    // Unposted discussions must stay reachable even when their target is gone.
+    listDrafts: () => [...drafts.values()].flatMap(entry => {
+      const { draft } = entry.controller.snapshot();
+      return entry.intent.kind === "create" && draft?.kind === "create" && draft.body?.trim()
+        ? [{ anchor: entry.intent.anchor, body: draft.body }] : [];
+    }),
     onAction(intent) {
       if (!context.canEdit || !authorized()) return;
       if (activeActions.has(intent.threadId)) return;
@@ -258,6 +264,10 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
   }
   async function start(anchor, basis) {
     if (!authorized()) return;
+    // r36: an active discussion for this exact target is reopened, not duplicated.
+    const existing = view.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
+      same(thread.attachment.anchor, anchor));
+    if (existing) { openThread(existing.id); return; }
     const result = await takeCapture(anchor, basis);
     if (!result) return;
     open();

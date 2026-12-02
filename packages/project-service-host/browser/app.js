@@ -65,6 +65,7 @@ let projectionGeneration = 0;
 let projectionTimer;
 let editRefused = false;
 let refusedMessage = "";
+let pendingNavigation = null;
 let renderRequested = false;
 let forceRender = false;
 let renderTimer;
@@ -378,6 +379,7 @@ element("account-discard").addEventListener("click", async () => {
     accountHold = false;
     await showScript(activeProjectId);
     element("account-notice").hidden = true;
+    flushNavigation();
   } catch { accountHold = true; element("account-notice-title").textContent = "Couldn’t load the saved script. Try again."; }
   finally { button.disabled = false; }
 });
@@ -1370,6 +1372,7 @@ function scheduleRender(force = false) {
     renderRequested = false;
     forceRender = false;
     renderEditor();
+    flushNavigation();
   }, 0);
 }
 
@@ -3233,6 +3236,7 @@ function finishSorting(accepted) {
     setSaveStatus();
   }
   setSortingMode(false);
+  pendingNavigation = null;
   renderEditor();
   stashPanel?.update();
   updatePrompterControls();
@@ -3254,6 +3258,8 @@ function sortingButton(label, text) {
 
 function updateSortingControls() {
   if (!sortingTrial) return;
+  // Settled rebases, commands and refusals release a deferred discussion target.
+  if (pendingNavigation) queueMicrotask(flushNavigation);
   const { busy, pending, preview, operations, conflict } = sortingTrial;
   const waiting = busy || pending > 0 || composingRows.size > 0;
   // Until a collaborator's change is merged (or reported as a conflict), nothing may be saved.
@@ -4082,6 +4088,9 @@ element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
   if (document.querySelector("dialog[open]") || pendingExtras) return;
+  // The comments sidebar is not the script: its composer keeps native text
+  // undo and never reaches script or Sorting history.
+  if (event.target?.closest?.("#comments-sidebar")) return;
   if (sortingTrial) {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
         event.key.toLowerCase() === "z" && !event.defaultPrevented) {
@@ -4267,6 +4276,7 @@ element("discard-edit").addEventListener("click", () => {
   renderRequested = false;
   renderEditor();
   setSaveStatus();
+  flushNavigation();
 });
 
 async function saveName() {
@@ -4480,6 +4490,32 @@ researchStillPanel = mountResearchStillPanel({
   onClose: () => { stashPickerLocation = null; },
 });
 selectedDropDrag = mountSelectedDropDragging(element("script-rows"));
+// A discussion's target is shown only when nothing else owns the rows: refused
+// Sorting text, a rebase in flight or a pending command keep their redraw guard.
+function navigationBlocked() {
+  // Only a Sorting redraw can destroy refused text or race a rebase.
+  return Boolean(sortingTrial && !sortingTrial.preview) && Boolean(pendingExtras || editRefused || conflicted ||
+    accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size);
+}
+function scrollToDiscussionTarget(anchor) {
+  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
+  const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
+    .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
+  const target = card || row;
+  if (!target) return;
+  // The app bar is sticky: start-aligned scrolling would leave the target behind it.
+  const bar = document.querySelector(".app-bar");
+  target.style.scrollMarginTop = `${(bar ? bar.getBoundingClientRect().height : 0) + 12}px`;
+  target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+function flushNavigation() {
+  if (!pendingNavigation || navigationBlocked()) return;
+  const anchor = pendingNavigation;
+  pendingNavigation = null;
+  if (sortingTrial && !sortingTrial.preview) renderEditor();
+  scrollToDiscussionTarget(anchor);
+}
 comments = mountAuthoringComments({
   sidebar: element("comments-sidebar"), root: element("comments-panel"), toggle: element("open-comments"),
   closeButton: element("close-comments"), feedback: element("comments-feedback"), rows: element("script-rows"),
@@ -4513,15 +4549,16 @@ comments = mountAuthoringComments({
   },
   focusTarget(anchor) {
     const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
-    if (sortingTrial && !sortingTrial.preview && !sortingTrial.pending && !sortingTrial.busy) {
-      // D103: navigate without touching the trial's commands, undo, or order.
-      sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId);
-      renderEditor();
+    // D103: navigation never touches the trial's commands, undo, or order. It
+    // only chooses which row is expanded, and redraws once nothing else owns the rows.
+    if (sortingTrial && !sortingTrial.preview) { sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId); }
+    pendingNavigation = anchor;
+    if (navigationBlocked()) {
+      if (editRefused) sortingStatus("Your unsaved text is kept. The discussion opens after you copy or discard it.");
+      scheduleRender(true);
+      return;
     }
-    const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
-    const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
-      .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
-    (card || row)?.scrollIntoView({ block: "start", inline: "nearest" });
+    flushNavigation();
   },
   onOpen() {
     if (!element("footage-panel").hidden) researchPanel?.close();

@@ -141,7 +141,31 @@ export function mountCommentsPanel({ root, ...initial }) {
     parent.append(form);
   }
 
+  function renderDrafts() {
+    const list = (props.listDrafts?.() ?? []).filter(item => canCompose());
+    if (!list.length) return;
+    const group = node("section", undefined, "comments-panel__group");
+    group.append(node("h3", "Unposted (" + list.length + ")"));
+    for (const draft of list) {
+      const label = currentLabel(draft.anchor);
+      const item = button(label ? targetTitle(draft.anchor, label) : "Original " +
+        ({ text: "words", card: "visual", block: "row", between_blocks: "gap" }[draft.anchor.kind]), () => {
+        creating = structuredClone(draft.anchor);
+        selected = null;
+        render();
+        root.querySelector("textarea")?.focus();
+      });
+      item.className = "comments-panel__thread";
+      item.dataset.commentDraft = "";
+      item.append(node("span", label ? "Draft · not posted" : "Draft · not posted · target unavailable", "comments-panel__status"),
+        node("span", draft.body));
+      group.append(item);
+    }
+    root.append(group);
+  }
+
   function renderList() {
+    renderDrafts();
     const sections = [["active", "Active"], ["orphaned", "Orphaned comments"], ["resolved", "Resolved"]];
     for (const [key, title] of sections) {
       const list = threads().filter(thread => groupFor(thread) === key);
