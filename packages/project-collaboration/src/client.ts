@@ -21,6 +21,27 @@ export interface ClientOptions {
 
 const REMOTE = "remote";
 
+function canDeleteUndoItem(doc: Y.Doc, item: Y.Item): boolean {
+  if (item.deleted || item.parentSub !== "version" || !(item.parent instanceof Y.Map)) {
+    return true;
+  }
+  const document: unknown = doc.getMap(ROOT_KEY).get("document");
+  if (!(document instanceof Y.Map)) return true;
+  const draft: unknown = document.get("activeDraft");
+  if (!(draft instanceof Y.Map)) return true;
+  const blocks: unknown = draft.get("blocks");
+  if (!(blocks instanceof Y.Map) || item.parent.parent !== blocks) return true;
+  const row = item.parent as Y.Map<unknown>;
+  const id = row.get("id");
+  if (typeof id !== "string" || blocks.get(id) !== row) return true;
+  const version = row.get("version");
+  // For a surviving direct row version, normal redo has already tried to
+  // restore the previous value. If a remote conflict prevented restoration,
+  // don't delete the last valid bookkeeping value (#907/#952).
+  // The row entity itself can still be removed by Undo.
+  return !(typeof version === "number" && Number.isSafeInteger(version) && version > 0);
+}
+
 function base64ToBytes(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
 }
@@ -59,12 +80,9 @@ export class CollaborationClient {
     this.undoManager = new Y.UndoManager(this.doc.getMap(ROOT_KEY), {
       trackedOrigins: new Set([this.origin]),
       captureTimeout: options.undoCaptureMs ?? 500,
-      // Row fields are Y.Map keys with one winner per key. Without this, Undo
-      // cannot restore a key a peer changed concurrently, so the winner's Undo
-      // deleted it outright (e.g. a row's `version`) and the merged script
-      // stayed unstorable until another edit. Row text is Y.Text, so peers'
-      // text edits are never overwritten.
-      ignoreRemoteMapChanges: true,
+      // Keep Yjs's default peer-map protection; only preserve a surviving
+      // required Draft row version if ordinary replay cannot restore it.
+      deleteFilter: (item) => canDeleteUndoItem(this.doc, item),
     });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === REMOTE) {

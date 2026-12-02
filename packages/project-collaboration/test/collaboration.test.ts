@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { ProjectDocumentError } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -9,7 +9,7 @@ import { CollaborationClient } from "../src/client.js";
 import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
 import { encodeMessage } from "../src/protocol.js";
 import { sameJson, type JsonObject } from "../src/tree.js";
-import { editRow, harness, link, rowText, server, settle } from "./helpers.js";
+import { editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
 
 const clients: CollaborationClient[] = [];
 function client(): CollaborationClient {
@@ -26,6 +26,12 @@ function content(document: unknown): JsonObject {
   return copy;
 }
 const documentOf = (item: CollaborationClient) => (item.read() as unknown as { document: ScriptDocumentV2 }).document;
+
+function narrationOf(item: CollaborationClient, row: string): NarrationBlockV2 {
+  const block = documentOf(item).activeDraft.blocks.find((candidate) => candidate.id === row);
+  if (!block || block.type !== "narration") throw new Error("Missing narration fixture");
+  return block;
+}
 
 describe("live collaboration", () => {
   it("#871 releases only the disconnected write lease after the database recovers", async () => {
@@ -260,48 +266,197 @@ describe("live collaboration", () => {
     expect(sameJson(a.read(), b.read())).toBe(true);
   });
 
-  // Yjs keeps one winner per map key. By default an Undo cannot restore a key
-  // that another person changed concurrently, so whichever side won lost the
-  // key outright (here the row's `version`) and the merged script became
-  // unstorable until a later edit. Try both sides so the winner always undoes.
-  for (const undoer of ["first", "second"] as const) {
-    it(`keeps a row's fields when the ${undoer} of two concurrent offline edits is undone`, async () => {
+  for (const undoer of ["winner", "loser"] as const) {
+    it(`#952 retains peer text and a savable version on ${undoer} Undo`, async () => {
       const h = await harness(["hello world"]);
-      const [row] = h.rowIds as [string];
-      const a = client();
-      const b = client();
-      let la = await link(h.hub, h.projectId, h.owner, a);
-      let lb = await link(h.hub, h.projectId, h.editor, b);
-      await settle(la, lb);
-      la.drop();
-      lb.drop();
-      const edit = (item: CollaborationClient, version: number, suffix: string) => item.change((root) => {
-        const block = (root as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks
-          .find((candidate) => candidate.id === row) as NarrationBlockV2;
-        block.text += suffix;
-        block.version = version;
-      });
-      edit(a, 5, " A");
-      edit(b, 6, " B");
-      la = await link(h.hub, h.projectId, h.owner, a);
-      lb = await link(h.hub, h.projectId, h.editor, b);
-      await settle(la, lb);
-      expect(sameJson(a.read(), b.read())).toBe(true);
-
-      (undoer === "first" ? a : b).undo();
-      await settle(la, lb);
-      for (const item of [a, b]) {
-        const block = documentOf(item).activeDraft.blocks.find((candidate) => candidate.id === row) as NarrationBlockV2;
-        expect(typeof block.version).toBe("number");
-      }
-      expect(sameJson(a.read(), b.read())).toBe(true);
-      await vi.waitFor(async () => {
+      try {
+        const [row] = h.rowIds as [string];
+        const first = client();
+        const second = client();
+        const [a, b] = [first, second].sort((x, y) => x.doc.clientID - y.doc.clientID) as
+          [CollaborationClient, CollaborationClient];
+        let la = await link(h.hub, h.projectId, h.owner, a);
+        let lb = await link(h.hub, h.projectId, h.editor, b);
+        await settle(la, lb);
+        expect(a.doc.clientID).toBeLessThan(b.doc.clientID);
+        expect(a.hasAcknowledgedDocument && b.hasAcknowledgedDocument).toBe(true);
+        la.drop();
+        lb.drop();
+        const edit = (item: CollaborationClient, version: number, suffix: string) => item.change((root) => {
+          const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+          const block = document.activeDraft.blocks.find((candidate) => candidate.id === row) as NarrationBlockV2;
+          block.text += suffix;
+          block.version = version;
+        });
+        edit(a, 5, " A");
+        edit(b, 6, " B");
+        expect(narrationOf(a, row)).toMatchObject({ version: 5, text: "hello world A" });
+        expect(narrationOf(b, row)).toMatchObject({ version: 6, text: "hello world B" });
+        la = await link(h.hub, h.projectId, h.owner, a);
+        lb = await link(h.hub, h.projectId, h.editor, b);
+        await settle(la, lb);
+        const before = await h.documents.getDocument(h.projectId, h.owner);
+        for (const item of [a, b]) {
+          expect(narrationOf(item, row)).toMatchObject({ version: 6, text: "hello world A B" });
+          expect(item.status?.materialization).toBe("current");
+          expect(item.hasAcknowledgedDocument).toBe(true);
+        }
+        expect(sameJson(a.read(), b.read())).toBe(true);
+        expect(before.document.activeDraft.blocks.find(candidate => candidate.id === row))
+          .toMatchObject({ version: 6, text: "hello world A B" });
+        expect(sameJson(content(before.document), content(documentOf(a)))).toBe(true);
+        const target = undoer === "winner" ? b : a;
+        expect(target.undoManager.canUndo()).toBe(true);
+        // Exercise precisely the manager entry point the browser uses.
+        expect(target.undoManager.undo()).not.toBeNull();
+        await settle(la, lb);
+        const expected = undoer === "winner" ? "hello world A" : "hello world B";
+        for (const item of [a, b]) {
+          const block = narrationOf(item, row);
+          expect(block.text).toBe(expected);
+          expect(Number.isSafeInteger(block.version)).toBe(true);
+          expect(block.version).toBeGreaterThan(0);
+          // Narrow policy: the current valid winner's bookkeeping value survives.
+          expect(block.version).toBe(6);
+          expect(item.state).toBe("synced");
+          expect(item.hasAcknowledgedDocument).toBe(true);
+          expect(item.status?.materialization).toBe("current");
+        }
+        expect(sameJson(a.read(), b.read())).toBe(true);
         const saved = await h.documents.getDocument(h.projectId, h.owner);
-        const block = saved.document.activeDraft.blocks.find((candidate) => candidate.id === row) as NarrationBlockV2;
-        expect(block.text).toBe(rowText(a, row));
-      }, { timeout: 4_000 });
+        expect(saved.revision).toBeGreaterThan(before.revision);
+        expect(saved.document.activeDraft.blocks.find(candidate => candidate.id === row))
+          .toMatchObject({ version: 6, text: expected });
+        expect(sameJson(content(saved.document), content(documentOf(a)))).toBe(true);
+        expect(a.status?.documentDigest).toBe(saved.digest);
+        expect(b.status?.documentDigest).toBe(saved.digest);
+        expect(a.status?.documentRevision).toBe(saved.revision);
+        expect(b.status?.documentRevision).toBe(saved.revision);
+      } finally { await h.hub.close(); }
     });
   }
+
+  it("#952 Undo cannot overwrite a peer's later synced visual hold", async () => {
+    const h = await harness(["hello world"]);
+    try {
+      const a = client(), b = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      const lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      const id = randomUUID();
+      const initial: VisualOnlyBlockV2 = {
+        type: "visual_only", id, orderKey: "z", version: 1,
+        payload: {
+          kind: "visual", payloadId: randomUUID(), pictureKind: "image",
+          source: { kind: "media_reference", mediaReferenceId: randomUUID() },
+          audioPolicy: "mute", framingPolicy: "contain",
+        },
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      };
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        document.activeDraft.blocks.push(initial);
+      });
+      await settle(la, lb);
+      a.undoManager.clear(); // setup only, not product fix
+      const holdRow = (document: ScriptDocumentV2): VisualOnlyBlockV2 => {
+        const row = document.activeDraft.blocks.find(block => block.id === id);
+        if (!row || row.type !== "visual_only") throw new Error("Missing hold fixture");
+        return row;
+      };
+      const setHold = (item: CollaborationClient, ms: number, version: number) => item.change(root => {
+        const row = holdRow((root as unknown as { document: ScriptDocumentV2 }).document);
+        row.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: ms };
+        row.version = version;
+      });
+      const check = async (ms: number, version: number) => {
+        for (const item of [a, b]) {
+          expect(holdRow(documentOf(item))).toMatchObject({
+            version, visualOnlyTiming: { kind: "visual_only", durationOverrideMs: ms },
+          });
+          expect(item.state).toBe("synced");
+          expect(item.hasAcknowledgedDocument).toBe(true);
+          expect(item.status?.materialization).toBe("current");
+        }
+        expect(sameJson(a.read(), b.read())).toBe(true);
+        const saved = await h.documents.getDocument(h.projectId, h.owner);
+        expect(holdRow(saved.document)).toMatchObject({ version, visualOnlyTiming: { durationOverrideMs: ms } });
+        expect(sameJson(content(saved.document), content(documentOf(a)))).toBe(true);
+        expect(a.status?.documentDigest).toBe(saved.digest);
+        expect(b.status?.documentDigest).toBe(saved.digest);
+        expect(a.status?.documentRevision).toBe(saved.revision);
+        expect(b.status?.documentRevision).toBe(saved.revision);
+        return saved;
+      };
+      await check(4000, 1);
+      setHold(a, 6000, 2);
+      await settle(la, lb);
+      await check(6000, 2);
+      setHold(b, 8000, 3);
+      await settle(la, lb);
+      const before = await check(8000, 3);
+      expect(a.undoManager.canUndo()).toBe(true);
+      a.undoManager.undo();
+      await settle(la, lb);
+      const saved = await check(8000, 3);
+      expect(saved.revision).toBe(before.revision); // pure superseded action is a no-op
+      // No edits, reseed, retries-as-edits, or repair writes after Undo.
+    } finally { await h.hub.close(); }
+  });
+
+  it("#952 normal local Undo and Redo restore text, version and whole rows", async () => {
+    const h = await harness(["hello world"]);
+    try {
+      const a = client(), b = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      const lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      const row = h.rowIds[0]!;
+      const original = narrationOf(a, row);
+      const check = async () => {
+        await settle(la, lb);
+        const saved = await h.documents.getDocument(h.projectId, h.owner);
+        for (const item of [a, b]) {
+          expect(item.hasAcknowledgedDocument).toBe(true);
+          expect(item.status?.materialization).toBe("current");
+          expect(item.status?.documentDigest).toBe(saved.digest);
+          expect(item.status?.documentRevision).toBe(saved.revision);
+          expect(sameJson(content(saved.document), content(documentOf(item)))).toBe(true);
+        }
+        return saved.document;
+      };
+      a.change(root => {
+        const block = (root as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks
+          .find(candidate => candidate.id === row) as NarrationBlockV2;
+        block.text += " local";
+        block.version += 1;
+      });
+      await check();
+      expect(narrationOf(a, row)).toMatchObject({ version: original.version + 1, text: "hello world local" });
+      expect(a.undoManager.undo()).not.toBeNull();
+      await check();
+      expect(narrationOf(a, row)).toMatchObject({ version: original.version, text: original.text });
+      expect(a.undoManager.redo()).not.toBeNull();
+      await check();
+      expect(narrationOf(a, row)).toMatchObject({ version: original.version + 1, text: "hello world local" });
+
+      const inserted = narrationRow("new row");
+      inserted.orderKey = "z";
+      a.change(root => {
+        (root as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks.push(inserted);
+      });
+      await check();
+      expect(narrationOf(a, inserted.id)).toMatchObject({ version: inserted.version, text: inserted.text });
+      expect(a.undoManager.undo()).not.toBeNull();
+      expect((await check()).activeDraft.blocks.some(block => block.id === inserted.id)).toBe(false);
+      expect(a.undoManager.redo()).not.toBeNull();
+      const restored = await check();
+      expect(restored.activeDraft.blocks.find(block => block.id === inserted.id)).toMatchObject({
+        id: inserted.id, type: inserted.type, version: inserted.version, text: inserted.text,
+        primaryVisualSequence: inserted.primaryVisualSequence,
+      });
+    } finally { await h.hub.close(); }
+  });
 
   it("lets a viewer watch but refuses a viewer's change", async () => {
     const h = await harness(["hello world"]);
