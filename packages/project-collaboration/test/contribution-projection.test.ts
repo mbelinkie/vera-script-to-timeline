@@ -230,6 +230,29 @@ describe("trusted contribution projection", () => {
     expect(visible({ actorId: "Dana", showRemoved: false })).toEqual([[["Dana", false]], []]);
   });
 
+  it("projects saved document-stream Stash additions, edits and deletions", () => {
+    const first = words(["a", "Hello"]);
+    const second = words(["a", "Hello"], ["b", "there"]);
+    const saved = (position: number) => ({ sourceCursor: { stream: "document" as const, position, ordinal: 0 }, targetKind: "stash" as const });
+    const records = [
+      event(1, "Dana", "stashed", "added", { before: null, after: stash(), afterText: first }, saved(1)),
+      event(2, "Jonah", "stashed", "modified", { fields: ["text"], before: stash(), after: stash(), beforeText: first, afterText: second }, saved(2)),
+      event(3, "Dana", "gone", "removed", { before: stash(), after: null, beforeText: first }, saved(3)),
+    ];
+    const result = project(records, [target("stashed", stash(), { text: second }),
+      { collection: "row", semanticId: "gone", state: "absent", location: null }]);
+    expect(result).toMatchObject({ coverage: "complete", pendingCount: 3, rangeCount: 3 });
+    expect(result.visibleReferences.map(ref => [ref.actorId, ref.targetKind, ref.removed,
+      ref.parts.map(part => [part.semanticId, part.part, part.state, part.location?.surface ?? null, part.interval])])).toEqual([
+      ["Dana", "stash", false, [["stashed", "entity", "current", "stash", null],
+        ["stashed", "word:a", "current", "stash", { startOffset: 0, endOffset: 5 }]]],
+      ["Jonah", "stash", false, [["stashed", "word:b", "current", "stash", { startOffset: 6, endOffset: 11 }]]],
+      ["Dana", "stash", true, [["gone", "entity", "removed", "stash", null]]],
+    ]);
+    expect(result.removedSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    expect(result.overwrittenSummaries).toEqual([]);
+  });
+
   it("counts actual discussion actions, excludes system and unknown actions, and uses inclusive exact dates and stable paging", () => {
     const comment = (position: number, actorId: string, changeKind: ContributionRecord["changeKind"], occurredAt: string):
       ContributionRecord => ({
