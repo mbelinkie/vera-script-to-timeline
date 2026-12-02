@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from issue600_cropdetect_fixture import (
     OVERRIDE_CONTROL,
     generate_issue600_cropdetect_fixtures,
 )
+from vera_timeline_agent import cropdetect
 from vera_timeline_agent.cropdetect import CropRect, analyze_media
 
 
@@ -83,3 +87,75 @@ def test_ffmpeg_whole_range_evidence_rejects_ambiguous_or_unsafe_frames(
     assert paths["letterbox"].read_bytes() == before
     assert OVERRIDE_CONTROL["source_fixture"] == "letterbox"
     assert OVERRIDE_CONTROL["expected_action"] == "preserve-explicit-framing"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("rate", ["24", "24000/1001"])
+@pytest.mark.parametrize(("codec", "suffix"), [("libx264", ".mp4"), ("ffv1", ".mkv")])
+def test_ffmpeg_analyzes_only_the_used_frames(
+    tmp_path: Path, subtests: pytest.Subtests, rate: str, codec: str, suffix: str
+) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if ffmpeg is None or ffprobe is None:
+        pytest.skip("ffmpeg and ffprobe are required for synthetic cropdetect fixtures")
+
+    path = tmp_path / f"letterbox{suffix}"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=s=320x134:r={rate}:d=5,pad=320:180:0:23:black",
+            "-c:v",
+            codec,
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    before = path.read_bytes()
+    frame_period = 1 / Fraction(rate)
+    for first, stop in [(0, 120), (0, 96), (12, 108), (13, 109)]:
+        with subtests.test(first=first, stop=stop):
+            start, end = float(first * frame_period), float(stop * frame_period)
+            with patch.object(
+                cropdetect, "_read_luma_samples", wraps=cropdetect._read_luma_samples
+            ) as read_luma:
+                detection = analyze_media(
+                    path,
+                    (start, end),
+                    timeline_size=(320, 180),
+                    ffmpeg=ffmpeg,
+                    ffprobe=ffprobe,
+                )
+            assert detection.accepted, detection.refusal_reason
+            assert detection.zoom == 1.3637
+            expected_frames = range(first, stop, 4)
+            assert len(detection.samples) == len(expected_frames)
+            read_luma.assert_called_once()
+            *_, crop_records, _ = read_luma.call_args.args
+            assert [
+                (sample.pts_seconds, sample.cropdetect_rect)
+                for sample in detection.samples
+            ] == crop_records
+            for index, (sample, frame) in enumerate(
+                zip(detection.samples, expected_frames, strict=True)
+            ):
+                assert sample.frame_index == index
+                assert sample.active_rect == CropRect(0, 22, 320, 134)
+                assert sample.pts_seconds == pytest.approx(
+                    float(frame * frame_period), abs=0.00051
+                )
+                assert sample.pts_seconds < end
+    assert path.read_bytes() == before

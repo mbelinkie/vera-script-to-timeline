@@ -449,9 +449,9 @@ def _read_crop_records(
     ffmpeg: str,
     limit: float,
 ) -> list[tuple[float, CropRect]]:
-    selection = _select_filter(stride)
+    selection = _sampling_filter(end, stride)
     filtergraph = f"{selection},cropdetect=limit={limit:.9f}:round=1:reset=1:skip=0"
-    command = _ffmpeg_prefix(path, start, end, ffmpeg)
+    command = _ffmpeg_prefix(path, start, ffmpeg)
     command.extend(["-vf", filtergraph, "-fps_mode", "passthrough", "-f", "null", "-"])
     result = _run_process(command, "FFmpeg cropdetect")
     lines = [
@@ -488,8 +488,8 @@ def _read_luma_samples(
     chroma_bytes = 2 * ((width + 1) // 2) * ((height + 1) // 2)
     frame_bytes = luma_bytes + chroma_bytes
     pixel_format = "yuv420p" if color_range == "tv" else "yuvj420p"
-    command = _ffmpeg_prefix(path, start, end, ffmpeg)
-    filtergraph = f"{_select_filter(stride)},showinfo,format={pixel_format}"
+    command = _ffmpeg_prefix(path, start, ffmpeg)
+    filtergraph = f"{_sampling_filter(end, stride)},showinfo,format={pixel_format}"
     command.extend(
         [
             "-vf",
@@ -640,11 +640,14 @@ def _read_exact(stream: IO[bytes], size: int) -> bytes:
     return bytes(chunks)
 
 
-def _select_filter(stride: int) -> str:
-    return f"select=not(mod(n\\,{stride}))"
+def _sampling_filter(end: float, stride: int) -> str:
+    # Bound both passes before sampling or logging. Output-side -to can drop
+    # a frame after cropdetect or showinfo has already logged it.
+    # trim compares against the end in the input time base and preserves PTS.
+    return f"trim=end={end:.9f},select=not(mod(n\\,{stride}))"
 
 
-def _ffmpeg_prefix(path: Path, start: float, end: float, ffmpeg: str) -> list[str]:
+def _ffmpeg_prefix(path: Path, start: float, ffmpeg: str) -> list[str]:
     return [
         ffmpeg,
         "-nostdin",
@@ -656,8 +659,6 @@ def _ffmpeg_prefix(path: Path, start: float, end: float, ffmpeg: str) -> list[st
         f"{start:.9f}",
         "-i",
         str(path),
-        "-to",
-        f"{end:.9f}",
         "-map",
         "0:v:0",
         "-an",
