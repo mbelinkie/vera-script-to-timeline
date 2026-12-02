@@ -31,6 +31,11 @@ export interface ContributionRecord extends ContributionFact {
   actorId: string | null;
   occurredAt: string;
   origin: "user" | "system" | "unknown";
+  /**
+   * Document records only: the live position of the revision this save was
+   * made from. Every live operation at or below it precedes this record.
+   */
+  liveBasis?: number;
 }
 export interface ContributionGap {
   stream: ContributionStream;
@@ -142,7 +147,7 @@ function gap(page: PageData, stream: ContributionStream, position: number, reaso
 function appendFacts(
   page: PageData, records: ContributionRecord[], stream: ContributionStream, position: number,
   row: { actor_id: string; occurred_at: Date | string }, origin: ContributionRecord["origin"],
-  facts: ContributionFact[],
+  facts: ContributionFact[], liveBasis?: number,
 ): void {
   // One source operation is atomic across pages, even if it has many targets.
   const bytes = Buffer.byteLength(JSON.stringify(facts), "utf8");
@@ -154,7 +159,7 @@ function appendFacts(
   page.verified ||= origin !== "unknown";
   for (const [ordinal, fact] of facts.entries()) {
     records.push({ ...fact, actorId: origin === "user" ? row.actor_id : null, origin, occurredAt,
-      sourceCursor: { stream, position, ordinal } });
+      sourceCursor: { stream, position, ordinal }, ...liveBasis === undefined ? {} : { liveBasis } });
   }
 }
 
@@ -528,7 +533,9 @@ export class ContributionEvidenceReader {
               // direct authored save. An unchanged stamp can be carried forward.
               gap(page, "document", position, "missing_history");
             } else {
-              appendFacts(page, records, "document", position, row, "user", facts);
+              const basis = before.liveHeadSequence;
+              appendFacts(page, records, "document", position, row, "user", facts,
+                basis > 0 && basis <= liveUpper ? basis : undefined);
             }
           } catch (error) {
             gap(page, "document", position, error instanceof EvidenceLimitError ? "payload_limit" : "invalid_history");

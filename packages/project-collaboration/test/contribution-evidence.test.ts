@@ -286,6 +286,9 @@ describe("authorized contribution evidence", () => {
       evidence: { beforeText: { value: "hello world" }, afterText: { value: "direct saved prose" } },
     }]);
 
+    // A save with no live stamp carries no live basis.
+    expect((await allPages(h, saved, baseline.cutoff)).records[0]).not.toHaveProperty("liveBasis");
+
     // Model unavailable history on the disposable fixture, preserving the captured head.
     await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER tr_stt_document_revision_immutable");
     try {
@@ -297,6 +300,26 @@ describe("authorized contribution evidence", () => {
       records: [], coverage: "unavailable", nextPageToken: null,
       gaps: [{ stream: "document", position: 1, reason: "missing_history" }],
     });
+  });
+
+  it("stamps a direct save after a materialization with the live position it was saved from", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change((text) => { text.insert(6, "wet "); });
+    await h.collaboration.flush(h.projectId);
+    const materialized = await h.documents.getDocument(h.projectId, h.owner);
+    const document = structuredClone(materialized.document);
+    typedText(document, "direct saved prose");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: materialized.revision, clientMutationId: randomUUID(), document,
+    });
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const { records, final } = await allPages(h, boundary);
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    const direct = records.filter((record) => record.sourceCursor.stream === "document");
+    expect(direct).toMatchObject([{ actorId: h.editor.principalId, sourceCursor: { position: 2 }, liveBasis: 2 }]);
+    // Live records never carry a basis.
+    expect(records.filter((record) => record.sourceCursor.stream === "live").some((record) => "liveBasis" in record)).toBe(false);
   });
 
   it("retains other streams when live evidence is oversized and detects a missing application comment event", async () => {

@@ -34,7 +34,11 @@ time, origin, and semantic identity. Stream order is live, document, then
 comment. Within a stream the persisted sequence controls the order, with a
 deterministic ordinal for multiple facts from the same operation. The ordinal
 counts facts. The stream and position identify the operation. There is no
-inferred total ordering across streams.
+total ordering across streams. The one partial-order rule is live to document:
+a direct-save document record carries `liveBasis`, the live head of the
+revision it was saved from (set only when positive and within the live
+cutoff), so every live operation at or below it precedes that record. The
+reverse direction is not provable from stored rows and stays unordered.
 
 Count user-origin facts. Live text evidence includes the before and after text
 with token IDs and UTF-16 offsets for each version. Stash moves retain the row
