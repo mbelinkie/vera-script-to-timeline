@@ -312,6 +312,60 @@ describe("trusted contribution projection", () => {
     expect(result.coverage).toBe("partial");
   });
 
+  describe("occurrences, not token IDs, carry attribution", () => {
+    const saved = (position: number, liveBasis?: number) => ({
+      sourceCursor: { stream: "document" as const, position, ordinal: 0 }, ...liveBasis === undefined ? {} : { liveBasis },
+    });
+    const dana = (result: ReturnType<typeof project>) => result.visibleReferences.filter(ref => ref.actorId === "Dana")
+      .map(ref => ref.parts.map(part => [part.part, part.state]));
+
+    it("keeps a trimmed-back word unoverwritten when a later save only rekeys it", () => {
+      const wet = words(["d", "wet"]);
+      const wetness = words(["d", "wetness"]);
+      const rekeyed = words(["x", "wet"]);
+      const records = [
+        event(1, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: wetness }, saved(1)),
+        event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: wetness, afterText: wet }),
+        event(2, "me", "row", "modified", { fields: ["text"], beforeText: wetness, afterText: rekeyed }, saved(2, 1)),
+      ];
+      const result = project(records, [target("row", script(), { text: rekeyed })]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Dana");
+      expect(dana(result)).toEqual([[["word:d", "removed"], ["word:d", "unknown"]]]);
+    });
+
+    it("treats reinserting the same word under the same ID as a new occurrence", () => {
+      const empty = words();
+      const wet = words(["d", "wet"]);
+      const records = [
+        event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: empty, afterText: wet }),
+        event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: empty }),
+        event(3, "Dana", "row", "modified", { fields: ["text"], beforeText: empty, afterText: wet }),
+      ];
+      const result = project(records, [target("row", script(), { text: wet })]);
+      expect(result.overwrittenSummaries.map(summary => [summary.actorId, summary.referenceId]))
+        .toEqual([["Dana", JSON.stringify(["live", 1, 0])]]);
+      expect(result.visibleReferences.map(ref => [ref.actorId, ref.sourceCursor.position, ref.parts.map(part => part.state)]))
+        .toEqual([["Jonah", 2, ["removed"]], ["Dana", 3, ["current"]]]);
+    });
+
+    it("overwrites an occurrence when a later occurrence of the same ID is proven later, and only then", () => {
+      const empty = words();
+      const wet = words(["d", "wet"]);
+      const records = (liveBasis?: number) => [
+        event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: empty, afterText: wet }),
+        event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: empty, afterText: wet }, saved(2, liveBasis)),
+      ];
+      const proven = project(records(1), [target("row", script(), { text: wet })]);
+      expect(proven.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      expect(proven.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => part.state)])).toEqual([["Jonah", ["current"]]]);
+      // Unordered claims on the same ID are not settled by stream order.
+      const unordered = project(records(), [target("row", script(), { text: wet })]);
+      expect(unordered.overwrittenSummaries).toEqual([]);
+      expect(unordered.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => part.state)]))
+        .toEqual([["Dana", ["unknown"]], ["Jonah", ["unknown"]]]);
+    });
+  });
+
   it("treats regenerated unchanged edge IDs as unchanged, but a retained ID with different text as an edit", () => {
     const before = words(["a", "Hello"], ["b", "world"]);
     const regenerated = words(["x", "Hello"], ["y", "brave"], ["z", "world"]);
