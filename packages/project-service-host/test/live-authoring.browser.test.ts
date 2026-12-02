@@ -562,6 +562,114 @@ it.each([false, true])("#872 clears Extras history across checkpoint restore (de
   }
 }, 120_000);
 
+// #979: one editor's text Undo/Redo recreates the characters, which used to give the
+// row's words new token IDs and made the later Redo Stash look like a peer change.
+async function sameRowStash(peer: "none" | "text" | "token") {
+  const peerEdit = peer !== "none";
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const rows = (page: Page) => page.locator("[data-narration-editor]");
+    const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
+      { timeout: 15_000 }).toBe(true);
+    const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const check = async (texts: string[]) => {
+      for (const page of [owner, editor]) {
+        await expect.poll(() => rows(page).allTextContents(), { timeout: 15_000 }).toEqual(texts);
+        await saved(page);
+      }
+    };
+    const undoLabel = (label: string) => expect.poll(() => editor.locator("#undo").getAttribute("aria-label")).toBe(label);
+    const original = await firstNarration(editor).innerText();
+    await owner.getByRole("button", { name: "Add row", exact: true }).last().click();
+    await expect.poll(() => rows(owner).count()).toBe(2);
+    await rows(owner).last().fill("Independent row.");
+    await rows(owner).last().blur();
+    await check([original, "Independent row."]);
+    const text = original + " Auditword.";
+    await setOffsets(editor, original.length, original.length, " Auditword.");
+    await firstNarration(editor).blur();
+    await check([text, "Independent row."]);
+    const typed = (await read()).document.activeDraft.blocks[0]!;
+    const target = editor.locator(`#script-rows [data-row-id="${typed.id}"]`);
+    await target.hover();
+    await target.locator("[data-row-action-trigger]").click();
+    await target.getByRole("menuitem", { name: "Stash row" }).click();
+    await check(["Independent row."]);
+    await undoLabel("Undo Stash row");
+    await editor.locator("#undo").click();
+    await check([text, "Independent row."]);
+    await undoLabel("Undo Edit narration");
+    await editor.locator("#undo").click();
+    await check([original, "Independent row."]);
+    await editor.keyboard.press("Control+Shift+z");
+    await check([text, "Independent row."]);
+    const redone = (await read()).document.activeDraft.blocks[0]!;
+    if (!("tokens" in typed) || !("tokens" in redone)) throw new Error("Expected a narration row");
+    expect(redone.tokens).toEqual(typed.tokens);
+    const headBefore = (await read()).revision;
+    if (peer === "text") {
+      await setOffsets(owner, text.length, text.length, " Peer.");
+      await firstNarration(owner).blur();
+      await check([text + " Peer.", "Independent row."]);
+    } else if (peer === "token") {
+      // Only the ID of the last word changes, never its text or position.
+      const peerId = randomUUID();
+      const lastId = (page: Page) => page.evaluate(`import('/app.js').then(app => {
+        const tokens = app.currentLiveAuthoring().read().document.activeDraft.blocks[0].tokens;
+        return tokens[tokens.length - 1].id;
+      })`);
+      expect(await owner.evaluate(`import('/app.js').then(app => {
+        const binding = app.currentLiveAuthoring();
+        const basis = binding.read().document;
+        const next = structuredClone(basis);
+        next.activeDraft.blocks[0].tokens.at(-1).id = ${JSON.stringify(peerId)};
+        return binding.change(basis, next, { label: "Fixture token edit" });
+      })`)).toBe(true);
+      await expect.poll(() => lastId(editor), { timeout: 15_000 }).toBe(peerId);
+      await check([text, "Independent row."]);
+      expect((await read()).document.activeDraft.blocks[0]).toMatchObject({ text });
+    }
+    const headPeer = (await read()).revision;
+    expect(headPeer).toBeGreaterThanOrEqual(headBefore);
+    const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
+    const reply = editor.waitForResponse((response) =>
+      response.url().endsWith(path) && response.request().method() === "POST", { timeout: 15_000 });
+    await editor.keyboard.press("Control+Shift+z");
+    const response = await reply;
+    if (peerEdit) {
+      expect(response.status(), await response.text()).toBe(409);
+      expect(await response.json()).toMatchObject({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+      expect((await read()).document.stash?.flatMap((bundle) => bundle.rows).map(({ id }) => id) ?? [])
+        .not.toContain(typed.id);
+      expect((await read()).revision).toBe(headPeer);
+    } else {
+      expect(response.status(), await response.text()).toBe(200);
+      await check(["Independent row."]);
+      expect((await read()).document.stash?.flatMap((bundle) => bundle.rows).map(({ id }) => id))
+        .toContain(typed.id);
+    }
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}
+
+it("#979 redoes a Stash after undoing and redoing text in the same row", async () => {
+  await sameRowStash("none");
+}, 120_000);
+
+it("#979 still refuses a redone Stash after a peer edits the same row", async () => {
+  await sameRowStash("text");
+}, 120_000);
+
+it("#979 still refuses a redone Stash after a peer changes only a word's token ID", async () => {
+  await sameRowStash("token");
+}, 120_000);
+
 it("merges offline and disjoint editor changes and refuses a stale structural command", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
