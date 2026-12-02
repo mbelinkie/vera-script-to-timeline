@@ -600,6 +600,10 @@ export type SupportingItemResultV2 = {
   disposition: "placed" | "unplaced" | "omitted" | "blocked";
   recordRange: FrameRangeV2 | null;
   reason: string | null;
+  /**
+   * Exact frozen author-entered text of an active citation row. Present only in build reports, only for role citation.
+   */
+  content?: string;
 };
 /**
  * Versioned report for one frozen v2 build, including typed diagnostics, source sufficiency, preparation state, migration issues, readiness, and recovery actions.

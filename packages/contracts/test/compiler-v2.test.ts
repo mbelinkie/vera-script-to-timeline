@@ -634,10 +634,19 @@ describe("#923 authored marker frame conflicts", () => {
     doc.activeDraft.supportingItems.push(placedCitation, unplacedCitation);
     const cited = compile();
     const citationResults = [
-      { itemId: placedCitation.id, version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null },
-      { itemId: unplacedCitation.id, version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed" },
+      { itemId: placedCitation.id, version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null, content: "Research evidence" },
+      { itemId: unplacedCitation.id, version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed", content: "Detached evidence" },
     ];
     expect(cited.report.itemResults).toEqual(citationResults);
+    // The readable row lives in the report only; the manifest keeps its original shape.
+    expect(cited.manifest.supportingItemResults).toEqual(citationResults.map((item) => ({ itemId: item.itemId, version: item.version, role: item.role, disposition: item.disposition, recordRange: item.recordRange, reason: item.reason })));
+    expect(cited.manifest.events).toEqual(baseline.manifest.events);
+    // Edits after freezing do not change the evidence already produced.
+    const frozenReportJson = cited.reportJson;
+    placedCitation.content = "Edited after the build";
+    expect(frozenReportJson).toContain("Research evidence");
+    expect(frozenReportJson).not.toContain("Edited after the build");
+    placedCitation.content = "Research evidence";
     expect(cited.manifest.events).toEqual(baseline.manifest.events);
 
     doc.activeDraft.supportingItems.push(
@@ -647,7 +656,7 @@ describe("#923 authored marker frame conflicts", () => {
     const conflict = compile();
     expect(conflict.report.status).toBe("blocked");
     expect(conflict.report.itemResults.filter((item) => item.role === "citation")).toEqual(citationResults);
-    expect(conflict.manifest.supportingItemResults.filter((item) => item.role === "citation")).toEqual(citationResults);
+    expect(conflict.manifest.supportingItemResults.filter((item) => item.role === "citation")).toEqual(citationResults.map((item) => ({ itemId: item.itemId, version: item.version, role: item.role, disposition: item.disposition, recordRange: item.recordRange, reason: item.reason })));
     expect(conflict.report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER")).toEqual(
       baseline.report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER"),
     );

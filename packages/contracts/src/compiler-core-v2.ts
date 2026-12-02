@@ -2290,7 +2290,8 @@ function compileSupportingItems(
       continue;
     }
     const reason = item.placement.kind === "unplaced" ? item.placement.reason : null;
-    items.push({ itemId: item.id, version: item.version, role: item.role, disposition: item.placement.kind === "unplaced" ? "unplaced" : "omitted", recordRange: null, reason });
+    // An active citation keeps its readable author-entered row in the build report. It is evidence only: no event, source or speech.
+    items.push({ itemId: item.id, version: item.version, role: item.role, disposition: item.placement.kind === "unplaced" ? "unplaced" : "omitted", recordRange: null, reason, ...(item.role === "citation" ? { content: item.content } : {}) });
   }
   // Retain the exact candidate markers in the blocked build evidence. Resolve
   // cannot deliver two markers on one frame, and neither authored note wins.
@@ -2688,7 +2689,13 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       resolved.diagnostics.push(diagnostic("ROW_TRANSITION_CUT_SHORT_HANDLES", plan.reason!, entity("row_transition", plan.id, `rowTransitions/${plan.id}`),
         { kind: "details", message: plan.reason! }, ["none"], "warning"));
     }
-    const supportingItemResults = supporting.items;
+    const reportItemResults = supporting.items;
+    // The manifest keeps its original item-result shape; readable citation text is report-only evidence.
+    const supportingItemResults = reportItemResults.map((item) => {
+      const copy = { ...item };
+      delete copy.content;
+      return copy;
+    });
     const blockedMarkerItemIds = new Set(supportingItemResults.filter((item) => item.role === "editor_note" && item.disposition === "blocked").map((item) => item.itemId));
     const firstNarration = resolved.timedRows.find((item): item is TimedRow => item.kind === "narration");
     const onlyVisualOnly = resolved.timedRows.length === 1 && resolved.timedRows[0]?.kind === "visual_only" ? resolved.timedRows[0] : null;
@@ -2737,7 +2744,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
             : event.kind === "placeholder" ? `Blocked ${slate?.purpose === "undefined" ? "undefined visual" : "unresolved visual request"}; the preview slate is explicit and does not make this row build-ready.`
               : "Compiled from frozen source bindings.";
       return { eventId: event.eventId, kind: event.kind, disposition, sourceId: event.provenance.sourceId, trackId: event.trackId, recordRange: event.recordRange, message };
-    }), supportingItemResults);
+    }), reportItemResults);
     if (!validateManifest(manifest)) return fail(...schemaDiagnostics(validateManifest.errors, "MANIFEST"));
     if (!validateReport(report)) return fail(...schemaDiagnostics(validateReport.errors, "REPORT"));
     const manifestJson = canonicalJson(manifest); const reportJson = canonicalJson(report);
