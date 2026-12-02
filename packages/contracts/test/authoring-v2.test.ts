@@ -348,6 +348,163 @@ describe("authoring v2 validation and pure row projection", () => {
 });
 
 describe("revisioned Draft production notes and citations (#924)", () => {
+  const refusalFixture = () => {
+    const row = narration();
+    const point = { kind: "point", anchor: wordPoint(row, 2) } as const;
+    const range = { kind: "range", range: {
+      blockId: row.id, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[1]!.id,
+      startAffinity: "before", endAffinity: "after", quotedText: "we can", anchorVersion: row.version,
+    } } as const;
+    const note: SupportingItemV2 = { id: id(0xabcd), version: 3, role: "editor_note",
+      content: "Existing production note", orderKey: "b0", placement: point };
+    const other: SupportingItemV2 = { id: id(9301), version: 1, role: "draft_note",
+      content: "Other role", orderKey: "b1", placement: { kind: "unplaced", reason: "Draft" } };
+    const document = { ...documentWith([row], [note, other]), rowEditRevision: 7 };
+    const create = { kind: "create_draft_supporting_item", role: "editor_note",
+      itemId: id(9302), orderKey: "b2", content: "New note", placement: point } as const;
+    const edit = { kind: "edit_draft_supporting_item", itemId: note.id,
+      expectedItemVersion: note.version, content: "Replacement" } as const;
+    const reattach = { kind: "reattach_draft_supporting_item", itemId: note.id,
+      expectedItemVersion: note.version, placement: point } as const;
+    const unplace = { kind: "unplace_draft_supporting_item", itemId: note.id,
+      expectedItemVersion: note.version, reason: "Choose another anchor" } as const;
+    const dismiss = { kind: "dismiss_draft_supporting_item", itemId: note.id,
+      expectedItemVersion: note.version } as const;
+    return { row, point, range, note, other, document, create, edit, reattach, unplace, dismiss };
+  };
+
+  function expectAtomicRefusal(document: ScriptDocumentV2, revision: number, command: unknown, code: string) {
+    const snapshot = structuredClone(document);
+    const before = JSON.stringify(document);
+    const result = applyRowEditV2(document, revision, command as DraftSupportingItemCommandV2);
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(code);
+    expect(result.document).toBe(document);
+    expect(document).toEqual(snapshot);
+    expect(JSON.stringify(document)).toBe(before);
+  }
+
+  it("refuses extra command fields on every action", () => {
+    const { document, create, edit, reattach, unplace, dismiss } = refusalFixture();
+    for (const command of [create, edit, reattach, unplace, dismiss]) {
+      expectAtomicRefusal(document, 7, { ...command, extra: true }, "ROW_COMMAND_INVALID");
+    }
+  });
+
+  it("refuses malformed commands, blank content and caller-supplied history", () => {
+    const { document, create, edit, reattach, unplace, point } = refusalFixture();
+    for (const command of [
+      { ...create, itemId: "not-an-id" },
+      { ...create, content: " \n\t " },
+      { ...create, content: null },
+      { ...create, orderKey: " " },
+      { ...create, placement: null },
+      { ...create, placement: { kind: "unplaced", reason: " " } },
+      { ...create, placement: { kind: "unplaced", reason: "Later", priorAnchor: point.anchor } },
+      { ...edit, content: "\t " },
+      { ...edit, expectedItemVersion: 0 },
+      { ...edit, expectedItemVersion: 3.5 },
+      { ...edit, expectedItemVersion: Number.NaN },
+      { ...edit, expectedItemVersion: Number.MAX_SAFE_INTEGER + 1 },
+      { ...reattach, placement: { kind: "unplaced", reason: "Later" } },
+      { ...unplace, reason: " " },
+    ]) expectAtomicRefusal(document, 7, command, "ROW_COMMAND_INVALID");
+  });
+
+  it("refuses nested extra placement and anchor fields", () => {
+    const { document, create, point } = refusalFixture();
+    expectAtomicRefusal(document, 7, { ...create, placement: { ...point, extra: true } }, "ROW_CONTENT_INVALID");
+    expectAtomicRefusal(document, 7, { ...create, placement: {
+      ...point, anchor: { ...point.anchor, anchor: { ...point.anchor.anchor, extra: true } },
+    } }, "ROW_CONTENT_INVALID");
+  });
+
+  it("refuses case-insensitive duplicate and non-item document UUIDs", () => {
+    const { document, create, note, row } = refusalFixture();
+    for (const itemId of [note.id.toUpperCase(), note.id, row.id, row.tokens[0]!.id, document.projectId]) {
+      expectAtomicRefusal(document, 7, { ...create, itemId }, "ROW_CONTENT_INVALID");
+    }
+  });
+
+  it("refuses unsupported create roles and placements", () => {
+    const { document, create, range, point } = refusalFixture();
+    for (const role of ["draft_note", "picture", "audio_cue", "reference"]) {
+      expectAtomicRefusal(document, 7, { ...create, role }, "ROW_COMMAND_INVALID");
+    }
+    expectAtomicRefusal(document, 7, { ...create, placement: range }, "ROW_COMMAND_INVALID");
+    expectAtomicRefusal(document, 7, { ...create, role: "citation",
+      placement: { kind: "timed", start: point.anchor, end: point.anchor } }, "ROW_COMMAND_INVALID");
+  });
+
+  it("refuses editing, moving or dismissing another role or missing item", () => {
+    const { document, other, edit, reattach, unplace, dismiss } = refusalFixture();
+    for (const command of [edit, reattach, unplace, dismiss]) {
+      expectAtomicRefusal(document, 7, { ...command, itemId: other.id, expectedItemVersion: other.version }, "ROW_CONTENT_INVALID");
+      expectAtomicRefusal(document, 7, { ...command, itemId: id(9399) }, "ROW_CONTENT_INVALID");
+    }
+  });
+
+  it("refuses reattaching a production note to a range", () => {
+    const { document, reattach, range } = refusalFixture();
+    expectAtomicRefusal(document, 7, { ...reattach, placement: range }, "ROW_CONTENT_INVALID");
+  });
+
+  it("refuses stale document revision for every action", () => {
+    const { document, create, edit, reattach, unplace, dismiss } = refusalFixture();
+    for (const command of [create, edit, reattach, unplace, dismiss]) {
+      expectAtomicRefusal(document, 6, command, "ROW_REVISION_STALE");
+    }
+    expectAtomicRefusal({ ...document, rowEditRevision: Number.MAX_SAFE_INTEGER },
+      Number.MAX_SAFE_INTEGER, create, "ROW_REVISION_STALE");
+  });
+
+  it("refuses stale item revision for every target action", () => {
+    const { document, edit, reattach, unplace, dismiss } = refusalFixture();
+    for (const command of [edit, reattach, unplace, dismiss]) {
+      expectAtomicRefusal(document, 7, { ...command, expectedItemVersion: 2 }, "ROW_REVISION_STALE");
+    }
+  });
+
+  it("refuses version overflow without changing the saved note", () => {
+    const { document, note, edit, reattach, unplace } = refusalFixture();
+    note.version = Number.MAX_SAFE_INTEGER;
+    for (const command of [edit, reattach, unplace]) {
+      expectAtomicRefusal(document, 7, { ...command, expectedItemVersion: note.version }, "ROW_CONTENT_INVALID");
+    }
+  });
+
+  it("refuses stale exact point and range evidence", () => {
+    const { document, create, reattach, point, range } = refusalFixture();
+    const wrongWord = { ...point, anchor: { ...point.anchor, anchor: { ...point.anchor.anchor, quotedWord: "unrelated" } } };
+    expectAtomicRefusal(document, 7, { ...create, placement: wrongWord }, "ROW_CONTENT_INVALID");
+    expectAtomicRefusal(document, 7, { ...reattach, placement: wrongWord }, "ROW_CONTENT_INVALID");
+    expectAtomicRefusal(document, 7, { ...create, role: "citation",
+      placement: { ...range, range: { ...range.range, quotedText: "unrelated" } } }, "ROW_CONTENT_INVALID");
+    expectAtomicRefusal(document, 7, { ...create, placement: {
+      kind: "point", anchor: { kind: "event_edge", eventId: id(9399), edge: "start" },
+    } }, "ROW_CONTENT_INVALID");
+  });
+
+  it("refuses old row versions even if the quoted tokens still match", () => {
+    const { document, row, create, reattach, range } = refusalFixture();
+    row.version = 2;
+    expectAtomicRefusal(document, 7, create, "ROW_CONTENT_INVALID");
+    expectAtomicRefusal(document, 7, reattach, "ROW_CONTENT_INVALID");
+    expectAtomicRefusal(document, 7, { ...create, role: "citation", placement: range }, "ROW_CONTENT_INVALID");
+  });
+
+  it("preserves prior anchor evidence when repeat Unplaced is refused", () => {
+    const { document, unplace, point } = refusalFixture();
+    const result = applyRowEditV2(document, 7, unplace);
+    expect(result.ok).toBe(true);
+    expect(result.document.activeDraft.supportingItems[0]!.placement).toMatchObject({
+      kind: "unplaced", priorAnchor: point.anchor,
+    });
+    expectAtomicRefusal(result.document, 8, { ...unplace, expectedItemVersion: 4, reason: "New reason" }, "ROW_CONTENT_INVALID");
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document)))
+      .toEqual({ ok: true, document: result.document });
+  });
+
   it("creates, edits, unplaces, reattaches and dismisses a stable production note", () => {
     const row = narration();
     const original = documentWith([row]);
@@ -372,6 +529,7 @@ describe("revisioned Draft production notes and citations (#924)", () => {
       id: itemId, version: 1, orderKey: "b0", role: "editor_note",
       content: "Review this shot\nFull note", placement: point,
     }]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(document))).toEqual({ ok: true, document });
     transact({ kind: "edit_draft_supporting_item", itemId, expectedItemVersion: 1, content: "New production note" });
     expect(document.activeDraft.supportingItems[0]).toMatchObject({ id: itemId, version: 2, content: "New production note", placement: point });
     transact({ kind: "unplace_draft_supporting_item", itemId, expectedItemVersion: 2, reason: "Choose another word" });
