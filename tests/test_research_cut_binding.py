@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from collections.abc import Callable, Iterable
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from vera_timeline_agent.media_preparation import MediaTools
@@ -104,19 +105,23 @@ def test_strict_revision_copy_reverifies_existing_destination(tmp_path: Path) ->
 def test_strict_revision_copy_refuses_changed_staged_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from vera_timeline_agent import research_cut_binding as binder
-
     cut = _cut(tmp_path / "research")
     pin = {**SNAPSHOT, "clipVersion": 7}
     _set_revision(cut, 7)
-    original_copytree = binder.shutil.copytree
+    original_copytree = shutil.copytree
 
-    def changed_copy(src: Path, dst: Path, **kwargs: Any) -> Path:
-        result = original_copytree(src, dst, **kwargs)
+    def changed_copy(
+        src: Path,
+        dst: Path,
+        *,
+        symlinks: bool,
+        ignore: Callable[[str, list[str]], Iterable[str]],
+    ) -> Path:
+        result = original_copytree(src, dst, symlinks=symlinks, ignore=ignore)
         _set_revision(dst, 6)
         return result
 
-    monkeypatch.setattr(binder.shutil, "copytree", changed_copy)
+    monkeypatch.setattr(shutil, "copytree", changed_copy)
     dest = tmp_path / "cache"
     with pytest.raises(ValueError, match="frozen clip revision"):
         copy_cut(cut, pin, dest, require_revision=True)
