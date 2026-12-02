@@ -617,6 +617,8 @@ test("per-issue body-only blocker bound survives shared state prefetch", async (
   assert.deepEqual(result.errors, ["Canonical dependency list exceeds the bounded read for example/roadmap#1."]);
   assert.equal(new Set(loaded).size, loaded.length, "shared states are not reread");
   assert.ok(loaded.includes(100) && loaded.includes(149));
+  assert.equal(loaded.length, 50, "overbound-only state must not be prefetched");
+  assert.ok(!loaded.includes(150));
 });
 
 test("a changed Project declaration cannot be verified against a stale GraphQL body", async () => {

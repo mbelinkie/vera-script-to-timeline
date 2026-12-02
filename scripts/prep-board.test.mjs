@@ -353,6 +353,25 @@ test("partial persisted snapshots keep failed rows unverified at both inclusive 
   }
 });
 
+test("all-failed dependency snapshots stay unverified until the configured refresh window expires", (t) => {
+  const models = cacheModels(none, none);
+  const unavailable = { dependencies: {}, verified: [], errors: ["Dependency check failed for 2 queued issues; GitHub source unavailable."] };
+  const recovered = cacheSnapshot({ repaired: true });
+  for (const [force, limit] of [[true, 120_000], [false, 600_000]]) {
+    const file = cacheFile(t);
+    assert.equal(cacheProcess(file, models, unavailable).calls, 1);
+    const warm = cacheProcess(file, models, recovered, limit, force);
+    assert.equal(warm.calls, 0);
+    assert.deepEqual(warm.value, unavailable);
+    const board = buildBoard(models, warm.value, {});
+    assert.ok(board.rows.every((row) => !row.canGroom && /Dependencies not verified/i.test(row.reasons.join())));
+    assert.deepEqual(board.dependencyErrors, unavailable.errors);
+    const expired = cacheProcess(file, models, recovered, limit + 1, force);
+    assert.equal(expired.calls, 1);
+    assert.deepEqual(expired.value, recovered);
+  }
+});
+
 test("equivalent declarations reuse persisted cache, but invalid-to-None repairs refresh", (t) => {
   const file = cacheFile(t);
   const original = cacheModels("## Dependencies\n- Blocked by #98\n- Blocked by #99");

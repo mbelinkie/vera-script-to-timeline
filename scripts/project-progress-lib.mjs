@@ -489,9 +489,15 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
         if (!Array.isArray(nodes) || typeof issue.body !== "string") continue;
         for (const node of nodes) if (["OPEN", "CLOSED"].includes(node?.state)) stateCache.set(node.url, node);
         try {
-          for (const dependency of parseDependencies(issue.body, `${item.owner}/${item.repo}`)) {
-            wanted.add(`https://github.com/${dependency.repository}/issues/${dependency.number}`);
-          }
+          const canonicalUrls = parseDependencies(issue.body, `${item.owner}/${item.repo}`)
+            .map((dependency) => `https://github.com/${dependency.repository}/issues/${dependency.number}`);
+          const nativeByUrl = new Map(nodes.map((node) => [node.url, node]));
+          // Do not spend shared lookups on rows that cannot pass the per-issue bound.
+          // Count unresolved states before consulting the shared state cache.
+          const unresolved = new Set([...nativeByUrl.keys(), ...canonicalUrls].filter((url) =>
+            !["OPEN", "CLOSED"].includes(nativeByUrl.get(url)?.state)));
+          if (unresolved.size > 50) continue;
+          for (const url of canonicalUrls) wanted.add(url);
         } catch { /* reported per issue below */ }
       }
       const unknownStates = [...wanted].filter((url) => !stateCache.has(url));
