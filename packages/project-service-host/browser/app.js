@@ -1895,13 +1895,13 @@ function queueQuoteBoxRangeEdit({ rowId, overlayId, expectedRowVersion, expected
   }, "Adjust quote box range", { structural: true, researchQuoteBox: true, expectedProjectId: projectId });
 }
 
-function openFootageForWords({ rowId, text, selection, seed, from, kind }) {
+function openFootageForWords({ rowId, text, selection, seed, from }) {
   stashPickerLocation = null;
   stashPanel.close(false);
   const selectedRow = scriptDocument?.activeDraft?.blocks.find((item) => item.id === rowId);
   const expectedRowVersion = selectedRow?.type === "narration" ? selectedRow.version : null;
   const expectedSequenceVersion = selectedRow?.type === "narration" ? selectedRow.primaryVisualSequence?.version : null;
-  void researchPanel.open({ quick: true, seed, from, kind, placement: (latest) => {
+  void researchPanel.open({ quick: true, seed, from, placement: (latest) => {
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
     if (row?.type !== "narration" || row.text !== text || row.version !== expectedRowVersion ||
         row.primaryVisualSequence?.version !== expectedSequenceVersion) {

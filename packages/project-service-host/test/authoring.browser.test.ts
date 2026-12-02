@@ -3192,14 +3192,14 @@ describe("browser authoring over the local project service", () => {
         const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
         const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const before = await read();
-        const open = async (title: string, useSelectionAction = false) => {
+        const open = async (title: string, useLibraryButton = false) => {
           await selectText(editor, 0, 10);
-          if (useSelectionAction) {
-            await page.getByRole("button", { name: "Place audio…", exact: true }).click();
+          if (useLibraryButton) {
+            await page.getByRole("button", { name: "Library", exact: true }).click();
           } else {
             await page.keyboard.press("Control+Shift+F");
-            await page.getByRole("button", { name: "Audio", exact: true }).click();
           }
+          await page.getByRole("button", { name: "Audio", exact: true }).click();
           await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
           await page.getByRole("button", { name: `Inspect audio ${title}`, exact: true }).click();
           return page.getByRole("button", { name: "Place audio", exact: true });

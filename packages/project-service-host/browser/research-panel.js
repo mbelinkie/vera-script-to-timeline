@@ -1214,7 +1214,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       if (visible && quotesNextOffset !== null) void loadMoreQuotes({ auto: true, searchRequest: quoteSearchGeneration });
     }, 180);
   };
-  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, kind = "all", seed = "", from = openButton, onClose = null } = {}) => {
+  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, seed = "", from = openButton, onClose = null } = {}) => {
     onOpen?.();
     player.hide();
     opener = from;
@@ -1227,7 +1227,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       setKind("footage");
       search.value = "";
       showUsed.checked = true;
-    } else if (quick) setKind(kind);
+    } else if (quick) setKind("all");
     visible = true;
     root.hidden = false;
     openButton.setAttribute("aria-expanded", "true");
