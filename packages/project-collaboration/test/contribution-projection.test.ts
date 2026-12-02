@@ -91,6 +91,24 @@ describe("trusted contribution projection", () => {
       .toEqual([[["field:text", "current", script()]]]);
   });
 
+  it("counts an atomic reorder once when one swapped row is also edited, keeping the text edit as evidence", () => {
+    const before = words(["a", "Hello"]);
+    const after = words(["a", "Hello"], ["n", "there"]);
+    const records = [
+      event(1, "Dana", "A", "modified", { fields: ["text", "order"], before: script("row", null, 0), after: script("row", null, 1),
+        beforeText: before, afterText: after }),
+      event(1, "Dana", "B", "reordered", { before: script("row", null, 1), after: script("row", null, 0) },
+        { sourceCursor: { stream: "live", position: 1, ordinal: 1 } }),
+    ];
+    const result = project(records, [target("A", script("row", null, 1), { text: after }), target("B", script("row", null, 0))]);
+    expect(result.pendingCount).toBe(1);
+    expect(result.rangeCount).toBe(1);
+    expect(result.visibleReferences).toHaveLength(1);
+    expect(result.visibleReferences[0]?.records).toHaveLength(2);
+    expect(result.visibleReferences[0]?.parts.map(part => [part.semanticId, part.part, part.state]))
+      .toEqual([["A", "location", "current"], ["A", "word:n", "current"], ["B", "location", "current"]]);
+  });
+
   it("counts a whole added row and its cards once, retains later edits and distinguishes a card replacement from a property", () => {
     const first = words(["a", "Hello"]);
     const second = words(["a", "Hello"], ["b", "there"]);

@@ -239,8 +239,13 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
       const at = entityLocation(record.evidence);
       const collection = at?.collection ?? "unknown";
       // One atomic move/removal is one navigation/count unit, including
-      // affected peer order and descendants. Whole added rows own their cards.
-      if (record.changeKind === "moved" || record.changeKind === "reordered") id = operation(record) + ":move";
+      // affected peer order and descendants. A row edited while the operation
+      // reorders it joins that unit, so its text edit stays in the evidence.
+      // Whole added rows own their cards.
+      if (record.changeKind === "moved" || record.changeKind === "reordered" ||
+          record.changeKind === "modified" && record.evidence.fields.includes("order")) {
+        id = operation(record) + ":move";
+      }
       else if (record.changeKind === "removed") id = operation(record) + ":remove";
       else if (record.changeKind === "added") {
         let root = addedRows.get(JSON.stringify([operation(record), record.semanticId]));
