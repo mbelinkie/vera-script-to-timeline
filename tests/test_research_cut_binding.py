@@ -5,6 +5,7 @@ import json
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from vera_timeline_agent.media_preparation import MediaTools
@@ -71,6 +72,102 @@ def test_copy_verifies_selection_and_existing_bytes(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="byte verification"):
         copy_cut(cut, SNAPSHOT, dest)
     assert (cut / f"{CLIP_ID}.mp4").read_bytes() == f"{CLIP_ID}.mp4".encode()
+
+
+def _set_revision(folder: Path, version: object) -> None:
+    manifest = folder / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["clipVersion"] = version
+    manifest.write_text(json.dumps(record))
+
+
+def test_strict_revision_copy_reverifies_existing_destination(tmp_path: Path) -> None:
+    cut = _cut(tmp_path / "research")
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    # Historical visual cuts are still readable, but not eligible for audio.
+    verify_cut(cut, pin)
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        copy_cut(cut, pin, tmp_path / "cache", require_revision=True)
+    _set_revision(cut, 7)
+    dest = tmp_path / "cache"
+    copied = copy_cut(cut, pin, dest, require_revision=True)
+    assert copy_cut(cut, pin, dest, require_revision=True) == copied
+    _set_revision(copied, 6)
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        copy_cut(cut, pin, dest, require_revision=True)
+    # A contradictory producer revision is rejected by visual verification too.
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        verify_cut(copied, pin)
+    assert verify_cut(cut, pin, require_revision=True)[0].is_file()
+
+
+def test_strict_revision_copy_refuses_changed_staged_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import research_cut_binding as binder
+
+    cut = _cut(tmp_path / "research")
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    _set_revision(cut, 7)
+    original_copytree = binder.shutil.copytree
+
+    def changed_copy(src: Path, dst: Path, **kwargs: Any) -> Path:
+        result = original_copytree(src, dst, **kwargs)
+        _set_revision(dst, 6)
+        return result
+
+    monkeypatch.setattr(binder.shutil, "copytree", changed_copy)
+    dest = tmp_path / "cache"
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        copy_cut(cut, pin, dest, require_revision=True)
+    assert list(dest.iterdir()) == []
+    verify_cut(cut, pin, require_revision=True)
+
+
+@pytest.mark.parametrize("materialize", [True, False])
+def test_visual_resolve_prefers_revisioned_export_but_retains_legacy_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, materialize: bool
+) -> None:
+    from vera_timeline_agent import research_authoring_media as authoring
+    from vera_timeline_agent.research_cut_binding import research_clip_folder
+
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    root = tmp_path / "Media"
+    export = tmp_path / "exports"
+    export.mkdir()
+    legacy = _cut(export / CLIP_ID)
+    revisioned = _cut(export / f"{CLIP_ID}-v7")
+    _set_revision(revisioned, 7)
+    seen: list[Path] = []
+
+    def binding(
+        row: Json, folder: Path, _tools: MediaTools
+    ) -> tuple[Path, object, Json]:
+        seen.append(folder)
+        video, _digest = verify_cut(folder, pin)
+        row["frameBinding"] = {}
+        return video, object(), {"sourceFrameMap": {}}
+
+    monkeypatch.setattr(authoring, "bind_research_cut", binding)
+    request = {
+        "pin": pin,
+        "action": "resolve",
+        "materialize": materialize,
+        "rowId": "row",
+        "payloadId": "payload",
+    }
+    authoring.resolve(root, export, request)
+    directory = research_clip_folder(root, pin)
+    if materialize:
+        assert seen[0].parent == directory
+        verify_cut(seen[0], pin, require_revision=True)
+    else:
+        assert seen[0] == revisioned
+    # Existing project-local historical copies remain the first choice.
+    historical_root = tmp_path / "Historical Media"
+    historical = copy_cut(legacy, pin, research_clip_folder(historical_root, pin))
+    authoring.resolve(historical_root, export, request)
+    assert seen[-1] == historical
 
 
 def test_failed_clip_uses_label_and_logged_duration_without_claiming_frames() -> None:

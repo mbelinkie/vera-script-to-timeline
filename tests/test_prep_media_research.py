@@ -57,7 +57,7 @@ def _catalog_record(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def _cut_response(root: Path) -> dict[str, Any]:
-    folder = root / CLIP_ID
+    folder = root / f"{CLIP_ID}-v7"
     return {
         "clips": [
             {
@@ -67,7 +67,6 @@ def _cut_response(root: Path) -> dict[str, Any]:
                 "mediaPath": str(folder / f"{CLIP_ID}.mp4"),
                 "subtitlePaths": [
                     str(folder / f"{CLIP_ID}.en.srt"),
-                    str(folder / f"{CLIP_ID}.es.srt"),
                 ],
                 "manifestPath": str(folder / f"{CLIP_ID}.json"),
             }
@@ -84,6 +83,7 @@ class _ServerState:
     package_source: Path | None = None
     requests: list[dict[str, Any]] = field(default_factory=list)
     catalog_reads: int = 0
+    catalog_status: int = 200
 
 
 @contextmanager
@@ -114,7 +114,7 @@ def _serve(state: _ServerState) -> Iterator[str]:
                 return
             index = min(state.catalog_reads, len(state.catalog_records) - 1)
             state.catalog_reads += 1
-            self._send(200, state.catalog_records[index])
+            self._send(state.catalog_status, state.catalog_records[index])
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -249,6 +249,7 @@ def _generated_audio_cut(
         json.dumps(
             {
                 **cut_identity(snapshot),
+                "clipVersion": snapshot["clipVersion"],
                 "transcriptVersionId": version_id,
                 "transcriptClock": clock,
                 "artifacts": [
@@ -276,7 +277,7 @@ def test_authorized_logged_cut_audio_exact_nonzero_source_window(
     state = _ServerState(
         [_catalog_record(snapshot)],
         cut_body=_cut_response(root),
-        package_path=root / CLIP_ID,
+        package_path=root / f"{CLIP_ID}-v7",
         package_source=generated,
     )
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "synthetic-test-bearer")
@@ -351,22 +352,145 @@ def test_logged_cut_refuses_missing_or_short_audio(
     assert not output.exists()
 
 
-def test_existing_package_returns_without_auth_or_http(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("legacy_version", [6, None])
+def test_old_revision_with_identical_selection_is_not_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_version: int | None
 ) -> None:
+    snapshot = _snapshot()
+    old = {**snapshot, "clipVersion": 6}
+    root = tmp_path / "exports"
+    old_folder = _byte_cut(root / CLIP_ID, old, content=b"old media")
+    old_manifest = old_folder / f"{CLIP_ID}.json"
+    if legacy_version is None:
+        record = json.loads(old_manifest.read_text())
+        del record["clipVersion"]
+        old_manifest.write_text(json.dumps(record))
+    original_manifest = old_manifest.read_bytes()
+    new_source = _byte_cut(tmp_path / "generated", snapshot, content=b"new media")
+    target = root / f"{CLIP_ID}-v{snapshot['clipVersion']}"
+    response = _cut_response(root)
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_body=response,
+        package_path=target,
+        package_source=new_source,
+    )
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
+    with _serve(state) as origin:
+        result = adapter.acquire_research_cut(
+            snapshot, root, research_origin=origin, catalog_origin=origin
+        )
+
+    assert result == target
+    assert [r["method"] for r in state.requests] == ["GET", "POST", "GET"]
+    assert state.requests[1]["body"]["expectedClipVersion"] == snapshot["clipVersion"]
+    assert (target / f"{CLIP_ID}.mp4").read_bytes() == b"new media"
+    assert (old_folder / f"{CLIP_ID}.mp4").read_bytes() == b"old media"
+    assert old_manifest.read_bytes() == original_manifest
+
+
+@pytest.mark.parametrize("layout", [CLIP_ID, f"{CLIP_ID}-v7"])
+def test_exact_revision_cache_hit_requires_current_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    snapshot = _snapshot()
     root = tmp_path / "research"
-    package = root / CLIP_ID
-    package.mkdir(parents=True)
-    monkeypatch.delenv("VERA_RESEARCH_BEARER", raising=False)
-    state = _ServerState([_catalog_record(_snapshot())])
+    package = _byte_cut(root / layout, snapshot, content=b"current")
+    state = _ServerState([_catalog_record(snapshot)])
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
 
     with _serve(state) as origin:
         result = adapter.acquire_research_cut(
-            _snapshot(), package.parent, research_origin=origin, catalog_origin=origin
+            snapshot, root, research_origin=origin, catalog_origin=origin
         )
 
     assert result == package
+    assert [r["method"] for r in state.requests] == ["GET"]
+    assert state.requests[0]["authorization"] == "Bearer fake-test-token"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_cached_cut_denied_by_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    snapshot = _snapshot()
+    root = tmp_path / "research"
+    _byte_cut(root / f"{CLIP_ID}-v7", snapshot, content=b"current")
+    state = _ServerState([_catalog_record(snapshot)], catalog_status=status)
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
+    with (
+        _serve(state) as origin,
+        pytest.raises(adapter.ResearchCutAuthorizationError, match="authorization"),
+    ):
+        adapter.acquire_research_cut(
+            snapshot, root, research_origin=origin, catalog_origin=origin
+        )
+    assert [r["method"] for r in state.requests] == ["GET"]
+
+
+def test_cached_cut_without_bearer_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = _snapshot()
+    root = tmp_path / "research"
+    _byte_cut(root / CLIP_ID, snapshot, content=b"current")
+    monkeypatch.delenv("VERA_RESEARCH_BEARER", raising=False)
+    state = _ServerState([_catalog_record(snapshot)])
+    with (
+        _serve(state) as origin,
+        pytest.raises(adapter.ResearchCutError, match="BEARER"),
+    ):
+        adapter.acquire_research_cut(
+            snapshot, root, research_origin=origin, catalog_origin=origin
+        )
     assert state.requests == []
+
+
+@pytest.mark.parametrize("revision", [None, 6, True, 7.0, "7"])
+@pytest.mark.parametrize("cached", [True, False])
+def test_revision_specific_package_refuses_bad_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revision: Any, cached: bool
+) -> None:
+    snapshot = _snapshot()
+    root = tmp_path / "research"
+    target = root / f"{CLIP_ID}-v7"
+    package = _byte_cut(
+        target if cached else tmp_path / "source", snapshot, content=b"media"
+    )
+    manifest = package / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    if revision is None:
+        del record["clipVersion"]
+    else:
+        record["clipVersion"] = revision
+    manifest.write_text(json.dumps(record))
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_body=_cut_response(root),
+        package_path=target,
+        package_source=None if cached else package,
+    )
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
+    with (
+        _serve(state) as origin,
+        pytest.raises(ValueError, match="frozen clip revision"),
+    ):
+        adapter.acquire_research_cut(
+            snapshot, root, research_origin=origin, catalog_origin=origin
+        )
+    assert [r["method"] for r in state.requests] == (
+        ["GET"] if cached else ["GET", "POST", "GET"]
+    )
+    assert (target / f"{CLIP_ID}.json").read_bytes() == manifest.read_bytes()
+
+
+def test_audio_private_copy_requires_producer_revision(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _byte_cut(tmp_path / "old", {**snapshot, "clipVersion": 6}, content=b"old")
+    output = tmp_path / "audio.wav"
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
 
 
 def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
@@ -377,7 +501,8 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
     state = _ServerState(
         [_catalog_record(snapshot)],
         cut_body=_cut_response(root),
-        package_path=root / CLIP_ID,
+        package_path=root / f"{CLIP_ID}-v7",
+        package_source=_byte_cut(tmp_path / "source", snapshot, content=b"new media"),
     )
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
 
@@ -386,7 +511,7 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
             snapshot, root, research_origin=origin, catalog_origin=origin
         )
 
-    assert result == root / CLIP_ID
+    assert result == root / f"{CLIP_ID}-v7"
     assert [request["method"] for request in state.requests] == ["GET", "POST", "GET"]
     assert [request["path"] for request in state.requests] == [
         f"/api/projects/{PROJECT_ID}/clips/{CLIP_ID}",
@@ -400,6 +525,7 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
     assert state.requests[1]["body"] == {
         "clipIds": [CLIP_ID],
         "authorizationConfirmed": True,
+        "expectedClipVersion": 7,
     }
 
 
@@ -442,6 +568,7 @@ def test_catalog_must_match_frozen_clip_version_before_post(
     snapshot = _snapshot()
     changed = _catalog_record(snapshot)
     changed["version"] += 1
+    _byte_cut(tmp_path / "research" / f"{CLIP_ID}-v7", snapshot, content=b"cached")
     state = _ServerState([changed], cut_body=_cut_response(tmp_path / "research"))
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
 
@@ -469,7 +596,8 @@ def test_catalog_must_still_match_after_cut_before_returning_path(
     state = _ServerState(
         [_catalog_record(snapshot), changed],
         cut_body=_cut_response(root),
-        package_path=root / CLIP_ID,
+        package_path=root / f"{CLIP_ID}-v7",
+        package_source=_byte_cut(tmp_path / "source", snapshot, content=b"new media"),
     )
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
 
@@ -550,7 +678,7 @@ def test_cut_path_must_match_the_trusted_clip_directory(
     state = _ServerState(
         [_catalog_record(snapshot)],
         cut_body=body,
-        package_path=root / CLIP_ID,
+        package_path=root / f"{CLIP_ID}-v7",
     )
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "fake-test-token")
 
