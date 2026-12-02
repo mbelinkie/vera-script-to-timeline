@@ -200,7 +200,7 @@ describe("trusted contribution projection", () => {
       window: { after: { ...start, liveSequence: 1 }, includeSelf: false } }).overwrittenSummaries).toEqual([]);
   });
 
-  it("coalesces atomic Stash moves and deletion, and does not shrink global acknowledgment when filtered", () => {
+  it("coalesces atomic Stash moves and deletion, and filters by actor and Show removed one control at a time without shrinking global acknowledgment", () => {
     const records = [
       event(1, "Dana", "row", "moved", { before: script(), after: stash() }, { targetKind: "stash" }),
       event(1, "Dana", "card", "moved", { before: script("visual", "row"), after: stash("visual", "row") },
@@ -208,17 +208,26 @@ describe("trusted contribution projection", () => {
       event(2, "Jonah", "row2", "removed", { before: script(), after: null }),
       event(2, "Jonah", "card2", "removed", { before: script("visual", "row2"), after: null },
         { sourceCursor: { stream: "live", position: 2, ordinal: 1 } }),
+      event(3, "Jonah", "card3", "modified", { fields: ["payload.framing"], before: script("visual"), after: script("visual") }),
     ];
-    const current = [target("row", stash()), target("card", stash("visual", "row"))];
+    const current = [target("row", stash()), target("card", stash("visual", "row")), target("card3", script("visual"))];
     const all = project(records, current);
-    expect(all.pendingCount).toBe(2);
-    expect(all.visibleReferences.map(ref => [ref.removed, ref.records.length])).toEqual([[false, 2], [true, 2]]);
-    const filtered = project(records, current, { actorId: "Dana", showRemoved: false });
-    expect(filtered.pendingCount).toBe(all.pendingCount);
-    expect(filtered.cutoff).toEqual(all.cutoff);
-    expect(filtered.boundaryToken).toBe(all.boundaryToken);
-    expect(filtered.removedSummaries).toEqual([]);
-    expect(filtered.visibleReferences).toHaveLength(1);
+    expect(all.pendingCount).toBe(3);
+    expect(all.visibleReferences.map(ref => [ref.actorId, ref.removed, ref.records.length]))
+      .toEqual([["Dana", false, 2], ["Jonah", true, 2], ["Jonah", false, 1]]);
+    expect(all.removedSummaries.map(summary => summary.actorId)).toEqual(["Jonah"]);
+    const visible = (options: Partial<ContributionProjectionRequest>) => {
+      const result = project(records, current, options);
+      expect(result.pendingCount).toBe(all.pendingCount);
+      expect(result.cutoff).toEqual(all.cutoff);
+      expect(result.boundaryToken).toBe(all.boundaryToken);
+      return [result.visibleReferences.map(ref => [ref.actorId, ref.removed]), result.removedSummaries.map(summary => summary.actorId)];
+    };
+    // Actor alone hides Jonah's removal and edit. Show removed alone hides only the removal.
+    expect(visible({ actorId: "Dana" })).toEqual([[["Dana", false]], []]);
+    expect(visible({ showRemoved: false })).toEqual([[["Dana", false], ["Jonah", false]], []]);
+    expect(visible({ actorId: "Jonah" })).toEqual([[["Jonah", true], ["Jonah", false]], ["Jonah"]]);
+    expect(visible({ actorId: "Dana", showRemoved: false })).toEqual([[["Dana", false]], []]);
   });
 
   it("counts actual discussion actions, excludes system and unknown actions, and uses inclusive exact dates and stable paging", () => {
