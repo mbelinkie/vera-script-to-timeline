@@ -147,9 +147,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     bad_inputs = tmp_path / "bad-inputs"
     bad_inputs.mkdir()
     (bad_inputs / "script.json").write_text(json.dumps(bad_document))
-    (bad_inputs / "compiler-dependencies.json").write_text(
-        json.dumps(bad_dependencies)
-    )
+    (bad_inputs / "compiler-dependencies.json").write_text(json.dumps(bad_dependencies))
     (bad_inputs / "media-paths.json").write_text(json.dumps(paths))
     (bad_inputs / "preparation-paths.json").write_text(
         json.dumps({key: str(path) for key, path in case.preparation_paths.items()})
@@ -357,9 +355,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             for event in wrong_provenance_view["events"]
             if event["id"] == dialogue["eventId"]
         )
-        wrong_provenance_delivery["v2Event"] = copy.deepcopy(
-            wrong_provenance_event
-        )
+        wrong_provenance_delivery["v2Event"] = copy.deepcopy(wrong_provenance_event)
         with pytest.raises(
             workflow_v2.WorkflowV2Error,
             match="row audio must be bound exclusively to its signed role lane",
