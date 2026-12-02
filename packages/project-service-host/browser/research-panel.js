@@ -215,7 +215,7 @@ const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(ite
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
-  getDocument, insert, insertAudio, insertKeptAudio, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
+  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
   const closeButton = root.querySelector("[data-footage-close]");
@@ -283,6 +283,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   let quotePreviewUrl = null;
   let mode = "browse";
   let selection = null;
+  let audioTarget = null;
   let opener = openButton;
   let returnToStash = null;
   let committing = false;
@@ -384,6 +385,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     chosen = null;
     clearQuoteChoice();
     selection = null;
+    audioTarget = null;
     chooser.hidden = true;
     root.hidden = true;
     results.replaceChildren();
@@ -582,7 +584,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
             onStatus("Select spoken words, then open Library from the selection to use clip audio.");
             return;
           }
-          void commitAudio(clip, selection?.placement);
+          void commitAudio(clip, selection?.placement ?? (audioTarget?.pointOnly ? null : audioTarget));
         } catch {
           onStatus("The selected words changed. Choose the words again.");
         }
@@ -882,7 +884,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     committing = true;
     const started = generation;
     try {
-      const success = await insertKeptAudio(item, selection?.audioPlacement ?? selection?.placement);
+      const success = await insertKeptAudio(item, audioTarget ?? selection?.placement);
       if (started !== generation) return;
       if (success) { close(); onStatus("Audio placed in script."); }
       else close();
@@ -1220,7 +1222,8 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     opener = from;
     returnToStash = onClose;
     mode = quick ? "quick" : "browse";
-    selection = quick ? { placement, stillPlacement, audioPlacement, seed } : null;
+    selection = quick ? { placement, stillPlacement, seed } : null;
+    audioTarget = audioPlacement;
     resetAudio();
     kindButtons.forEach((button) => { button.disabled = placement?.kind === "stash" && button.dataset.footageKind !== "footage"; });
     if (placement?.kind === "stash") {
@@ -1265,7 +1268,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     selection?.placement?.kind !== "stash" ? quotes.find((quote) =>
     quote.itemId.toLowerCase() === String(quoteId ?? "").toLowerCase() &&
     quote.researchProjectId.toLowerCase() === projects.value.toLowerCase()) ?? null : null;
-  openButton.addEventListener("click", () => visible ? close() : void open());
+  openButton.addEventListener("click", () => visible ? close() : void open({ audioPlacement: getAudioPlacement?.() }));
   closeButton.addEventListener("click", close);
   cancel.addEventListener("click", () => { chosen = null; chooser.hidden = true; player.hide(); search.focus(); });
   quoteCancel.addEventListener("click", () => clearQuoteChoice(true));

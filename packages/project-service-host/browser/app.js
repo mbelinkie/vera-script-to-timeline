@@ -4419,6 +4419,10 @@ researchPanel = mountResearchPanel({
   insert: (clip, placement) => queueResearchClipInsert({ researchProjectId: clip.projectId,
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertKeptAudio: queueResearchAudioInsert,
+  getAudioPlacement: () => {
+    const target = selectedNarrationTarget() ?? lastQuoteTarget;
+    return target ? audioPlacementFromTarget(target) : null;
+  },
   insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
