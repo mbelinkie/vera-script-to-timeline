@@ -7,8 +7,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { URL } from "node:url";
 
-import { buildProgressModel, parseProjectItems } from "./project-progress-lib.mjs";
-import { buildBoard, chatPrompt, codexPrompt, compareRows, deepseekState, finishedSince, nextPrepped, nextStep, notReadyReasons, openPulls, prepPath, prsByIssue, rowsForTab, zodexBlockedRows } from "./prep-board.mjs";
+import { buildProgressModel, fetchNativeDependencies, parseProjectItems } from "./project-progress-lib.mjs";
+import { buildBoard, chatPrompt, codexPrompt, compareRows, deepseekState, finishedSince, nextPrepped, makeDependencyReader, nextStep, notReadyReasons, openPulls, prepPath, prsByIssue, rowsForTab, zodexBlockedRows } from "./prep-board.mjs";
 import { buildPrompt, estimateCost, ineligibleReason, readAgentResult } from "../.github/deepseek/job.mjs";
 
 const TL = "vera-script-to-timeline";
@@ -412,4 +412,88 @@ test("REST open PR reader paginates and maps the newest DeepSeek draft from page
   assert.equal(pulls.length, 101);
   assert.deepEqual(prsByIssue(TL, pulls).get(`${TL}#6`),
     { url: second.html_url, number: 101, runId: 101 });
+});
+
+// The same issue can sit on two Projects (the master roadmap and its original board).
+function copyModels(first, second, { firstQueue = 10, secondQueue = 10 } = {}) {
+  return [first, second].map((body, copy) => {
+    const item = issue(TL, 10, { status: "Ready", queue: copy === 0 ? firstQueue : secondQueue });
+    item.content.body = body;
+    return model(`Project ${copy + 1}`, [item]);
+  });
+}
+const verifiedTen = { dependencies: { [url(TL, 10)]: [] }, verified: [url(TL, 10)], errors: [] };
+
+test("a second Project copy's edited declaration invalidates a warm persisted snapshot", (t) => {
+  const file = cacheFile(t);
+  assert.equal(cacheProcess(file, copyModels(none, none), verifiedTen).calls, 1);
+  assert.equal(cacheProcess(file, copyModels(none, none), verifiedTen, 1).calls, 0);
+  assert.equal(cacheProcess(file, copyModels(none, "Prose\n## Dependencies\nNone"), verifiedTen, 2).calls, 0,
+    "an equivalent declaration on the second copy keeps the cache");
+  const edited = cacheProcess(file, copyModels(none, blocked), verifiedTen, 3);
+  assert.equal(edited.calls, 1);
+  const reverse = cacheProcess(file, copyModels(blocked, none), verifiedTen, 4);
+  assert.equal(reverse.calls, 1, "the order of copies must not matter to a changed declaration");
+});
+
+test("conflicting Project copies leave the row unverified and ungroomable, even on a warm cache hit", (t) => {
+  for (const [first, second, ranks] of [
+    [none, blocked, {}],
+    [blocked, none, {}],
+    [none, invalid, {}],
+    // The rank lives only on the second copy, so the merged row is the second copy.
+    [none, blocked, { firstQueue: null }],
+  ]) {
+    const file = cacheFile(t);
+    const models = copyModels(first, second, ranks);
+    const seed = cacheProcess(file, models, verifiedTen);
+    assert.equal(cacheRows(models, seed.value)[10].canGroom, false);
+    const warm = cacheProcess(file, models, verifiedTen, 1);
+    assert.equal(warm.calls, 0, "warm cache hit");
+    const row = cacheRows(models, warm.value)[10];
+    assert.equal(row.canGroom, false);
+    assert.match(row.reasons.join(), /Dependencies not verified/i);
+  }
+  const agreeing = copyModels(none, none);
+  const file = cacheFile(t);
+  cacheProcess(file, agreeing, verifiedTen);
+  assert.equal(cacheRows(agreeing, cacheProcess(file, agreeing, verifiedTen, 1).value)[10].canGroom, true);
+});
+
+test("a failed blocker lookup on an early card leaves later healthy rows verified in the reused snapshot", async (t) => {
+  const bodies = ["## Dependencies\n- Blocked by #98", none, blocked];
+  const models = [model("Timeline", bodies.map((body, i) => {
+    const item = issue(TL, 10 + i, { status: "Ready", queue: 10 + i });
+    item.content.body = body;
+    return item;
+  }))];
+  let graphqlCalls = 0;
+  const queryGraphql = async (query) => {
+    graphqlCalls += 1;
+    if (query.includes("VeraQueueDependencies")) {
+      return { data: Object.fromEntries(bodies.map((body, i) => [`i${i}`, { issue: { url: url(TL, 10 + i), body,
+        blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } }])) };
+    }
+    const data = {};
+    for (const match of query.matchAll(/(d\d+): repository\(owner:"mbelinkie",name:"vera-script-to-timeline"\) \{ issue\(number:(\d+)\)/g)) {
+      data[match[1]] = match[2] === "98" ? { issue: null } : { issue: { url: url(TL, Number(match[2])), state: "OPEN" } };
+    }
+    return { data };
+  };
+  let at = cacheEpoch;
+  const read = makeDependencyReader({ file: cacheFile(t), now: () => at,
+    fetchDependencies: (input) => fetchNativeDependencies("/fixture", input, { queryGraphql }) });
+  const first = await read(models);
+  const callsAfterFetch = graphqlCalls;
+  at += 1;
+  const reused = await read(models);
+  assert.equal(graphqlCalls, callsAfterFetch, "the partial snapshot is reused, not refetched");
+  assert.deepEqual(reused, first);
+  const rows = cacheRows(models, reused);
+  assert.equal(rows[10].canGroom, false);
+  assert.match(rows[10].reasons.join(), /Dependencies not verified/i);
+  assert.equal(rows[11].canGroom, true);
+  assert.equal(rows[12].canGroom, false);
+  assert.match(rows[12].reasons.join(), /Waiting on Timeline #99/);
+  assert.equal(reused.verified.includes(url(TL, 12)), true);
 });
