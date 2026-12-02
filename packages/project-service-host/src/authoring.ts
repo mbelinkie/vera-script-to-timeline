@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -24,8 +24,9 @@ import {
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { resolveResearchAudioSource, resolveResearchMusicSource } from "./research-music-authoring.js";
-import { handleResearchMedia, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
+import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -627,6 +628,7 @@ export function createAuthoringHandler(
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
 ) {
   const launchProof = randomBytes(32);
+  const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
@@ -707,6 +709,7 @@ export function createAuthoringHandler(
     const isVisualPreview = path === "/visual-preview" && request.method === "POST";
     const isProjection = path === "/projection" && request.method === "POST";
     const isResearchInsert = path === RESEARCH_INSERT && request.method === "POST";
+    const isResearchClipAudioPrepare = path === "/research-clip-audio-prepare" && request.method === "POST";
     const isResearchClipAudio = path === "/research-clip-audio-insert" && request.method === "POST";
     const isResearchAudio = path === "/research-audio-insert" && request.method === "POST";
     const isStillInsert = path === "/research-still-insert" && request.method === "POST";
@@ -720,7 +723,7 @@ export function createAuthoringHandler(
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
-        !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
+        !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
@@ -748,7 +751,7 @@ export function createAuthoringHandler(
       const mutates = request.method !== "GET" && !isProjection && !isPrompterExport && !isVisualPreview;
       if (startsSession) return Response.json({ error: "not_found" }, { status: 404 });
       if (mutates && (isCommand || isVisualCommand || isExtrasOperation || isSortingTrial ||
-          isResearchInsert || isResearchClipAudio || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
+          isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
         const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
         const projectId = sortingRoute?.[1] ?? /\/projects\/([^/]+)/u.exec(path)?.[1] ??
           body?.document?.projectId ?? body?.timelineProjectId;
@@ -1424,11 +1427,12 @@ export function createAuthoringHandler(
         return researchStillError(error);
       }
     }
-    if (isResearchClipAudio || isResearchAudio) {
+    if (isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio) {
       const body: unknown = await request.json().catch(() => null);
       if (!record(body) || !exact(body, ["timelineProjectId", "document", "researchProjectId",
         ...(isResearchAudio ? ["itemId", "itemVersion", "sourceVersion", "role"] : ["clipId", "clipVersion", "authorizationConfirmed"]),
-        "expectedDocumentRevision", "placement", "cueId", "acknowledgeNarrationOverlap"]) ||
+        "expectedDocumentRevision", "placement", "cueId", "acknowledgeNarrationOverlap",
+        ...(isResearchClipAudio ? ["preparedReceipt"] : [])]) ||
         !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.cueId) ||
         (isResearchAudio ? !uuid(body.itemId) || !revision(body.itemVersion) || body.itemVersion === 0 ||
           !revision(body.sourceVersion) || body.sourceVersion === 0 ||
@@ -1442,22 +1446,24 @@ export function createAuthoringHandler(
           "expectedSequenceVersion", "startTokenId", "endTokenId"]) || body.placement.kind !== "selected_words") {
         return researchResponse(400, { error: isResearchAudio ? "Choose saved audio, current spoken words and confirm Dialogue overlap." : "Choose a logged clip and confirm audio-only placement over narration." });
       }
+      const staleSelection = (message: string, status = 409) =>
+        researchResponse(status, { error: message, ...(isResearchAudio ? {} : { code: "stale-selection" }) });
       const document = body.document as ScriptDocumentV2;
       const role = (isResearchAudio ? body.role : "dialogue") as "effects" | "ambience" | "dialogue" | "music";
       const projectId = body.timelineProjectId.toLowerCase();
       if (document.projectId !== projectId || (document.rowEditRevision ?? 0) !== body.expectedDocumentRevision) {
-        return researchResponse(409, { error: "The script changed. Select the words again." });
+        return staleSelection("The script changed. Select the words again.");
       }
       const placement = body.placement;
       const row = document.activeDraft.blocks.find(item => item.id === placement.rowId);
       if (row?.type !== "narration" || row.state !== "active" || row.plainDirection ||
           row.version !== placement.expectedRowVersion || row.primaryVisualSequence?.version !== placement.expectedSequenceVersion) {
-        return researchResponse(409, { error: "The selected narration changed. Select the words again." });
+        return staleSelection("The selected narration changed. Select the words again.");
       }
       const tokens = spokenTokensV2(row);
       const first = tokens.findIndex(token => token.id === placement.startTokenId);
       const last = tokens.findIndex(token => token.id === placement.endTokenId);
-      if (first < 0 || last < first) return researchResponse(422, { error: "Select ordered spoken words." });
+      if (first < 0 || last < first) return staleSelection("Select ordered spoken words.", 422);
       if (!research || !researchMedia?.preparedInputs || researchMedia.projectId !== projectId) {
         return researchResponse(503, { error: "Verified audio or the project frame rate is unavailable." });
       }
@@ -1472,11 +1478,40 @@ export function createAuthoringHandler(
         if (!revision(rate.numerator) || rate.numerator === 0 || !revision(rate.denominator) || rate.denominator === 0) {
           return researchResponse(422, { error: "The project frame rate is unavailable." });
         }
-        const prepared = isResearchAudio
-          ? await resolveResearchAudioSource(research, researchMedia, projectId,
-            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number)
-          : await resolveResearchClipAudioSource(research, researchMedia, projectId,
-            body.researchProjectId.toLowerCase(), (body.clipId as string).toLowerCase(), body.clipVersion as number);
+        let prepared: { source: RowAudioSourceV2; durationSamples: number };
+        if (isResearchAudio) {
+          prepared = await resolveResearchAudioSource(research, researchMedia, projectId,
+            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number);
+        } else {
+          const researchProjectId = body.researchProjectId.toLowerCase();
+          const clipId = (body.clipId as string).toLowerCase();
+          const clipVersion = body.clipVersion as number;
+          const fingerprint = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+          // Exclude the whole-document revision: unrelated edits may advance it
+          // while acquisition runs. Bind the exact selected row and word range.
+          const identity = fingerprint([projectId, document.id, researchProjectId, clipId, clipVersion,
+            body.cueId, body.authorizationConfirmed, body.acknowledgeNarrationOverlap]);
+          const selection = fingerprint([row.id, row.version, row.primaryVisualSequence?.version,
+            row.text, placement.startTokenId, placement.endTokenId,
+            tokens.slice(first, last + 1).map(token => [token.id, token.value])]);
+          if (isResearchClipAudioPrepare) {
+            prepared = await resolveResearchClipAudioSource(research, researchMedia, projectId,
+              researchProjectId, clipId, clipVersion);
+            return researchResponse(200, { ok: true, preparedReceipt: clipAudioReceipts.seal({
+              identity, selection, source: prepared.source, durationSamples: prepared.durationSamples,
+            }) });
+          }
+          const receipt = clipAudioReceipts.open(body.preparedReceipt);
+          if (!receipt || receipt.identity !== identity) {
+            return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+          }
+          if (receipt.selection !== selection) return staleSelection("The selected narration changed. Select the words again.");
+          const pin = await readAuthorizedClipAudioPin(research, projectId, researchProjectId, clipId, clipVersion);
+          if (!isDeepStrictEqual(pin, receipt.source.researchClipAudio?.snapshot)) {
+            return researchResponse(409, { error: "The logged clip changed. Choose it again." });
+          }
+          prepared = receipt;
+        }
         const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000,
           { numerator: rate.numerator, denominator: rate.denominator });
         const anchor = (index: number, affinity: "before" | "after") => ({
