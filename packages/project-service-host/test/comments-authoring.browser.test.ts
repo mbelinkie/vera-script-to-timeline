@@ -174,37 +174,37 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await expect.poll(() => panel(editor.page).getByRole("button", { name: "Attach discussion here" }).isEnabled(), wait).toBe(true);
     // Deliberately let the server commit before the browser receives its
     // receipt. The panel must not expose a conflicting next action yet.
-    let releaseReceipt!: () => void;
-    const heldReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
-    let reattachDispatched = false;
-    let reattachResult: { status: number; body: string } | undefined;
-    await editor.page.route(h.origin + url(h.projectId) + "/operations", async route => {
-      if (operationKind(route.request().postDataJSON()) !== "reattach") {
-        await route.continue(); return;
-      }
-      // route.fetch uses Playwright's API transport, not Chromium's network
-      // stack. Forward the complete original headers (including account
-      // cookie and same-origin metadata) to the real account gateway.
-      reattachDispatched = true;
-      const response = await route.fetch({ headers: await route.request().allHeaders() });
-      reattachResult = { status: response.status(), body: await response.text() };
-      await heldReceipt;
-      await route.fulfill({ response });
-    });
+    const operationPath = url(h.projectId) + "/operations";
+    await editor.page.evaluate(path => {
+      const originalFetch = window.fetch;
+      const nativeFetch = originalFetch.bind(window);
+      let releaseReceipt!: () => void;
+      const heldReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
+      // Chromium must send the actual authorized request. Hold only the
+      // response returned to application code, not the network request.
+      window.fetch = async (input, init) => {
+        const response = await nativeFetch(input, init);
+        if (input === path && init?.method === "POST") await heldReceipt;
+        return response;
+      };
+      window.addEventListener("test-release-comment-receipt", () => {
+        window.fetch = originalFetch;
+        releaseReceipt();
+      }, { once: true });
+    }, operationPath);
     try {
-      await panel(editor.page).getByRole("button", { name: "Attach discussion here" }).click();
-      // Prove dispatch and the real service result before polling storage;
-      // a refused POST must report its response, not an attachment timeout.
-      await expect.poll(async () => ({ dispatched: reattachDispatched, responded: reattachResult !== undefined,
-        feedback: (await panel(editor.page).locator("[data-comments-action-slot]").allTextContents()).join(" ") }), wait)
-        .toMatchObject({ dispatched: true, responded: true });
-      expect(reattachResult?.status, reattachResult?.body).toBe(200);
+      const [response] = await Promise.all([
+        editor.page.waitForResponse(response => response.url() === h.origin + operationPath &&
+          operationKind(response.request().postDataJSON()) === "reattach", wait),
+        panel(editor.page).getByRole("button", { name: "Attach discussion here" }).click(),
+      ]);
+      // Report the real gateway response before checking the committed state.
+      expect(response.status(), await response.text()).toBe(200);
       await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
       expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: { quotedText: "second edit" } });
       expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
     } finally {
-      releaseReceipt();
-      await editor.page.unrouteAll({ behavior: "wait" });
+      await editor.page.evaluate(() => { window.dispatchEvent(new Event("test-release-comment-receipt")); });
     }
     const transition = async (label: string, kind: string) => {
       const basis = (await view(h)).commentRevision;
