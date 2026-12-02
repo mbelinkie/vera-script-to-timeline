@@ -16,6 +16,24 @@ const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "u
 const emptySha = createHash("sha256").digest("hex");
 // Derived from the service's own migration list so this test fails if the backup tool drifts.
 const names = [...ALLOWED_TABLES].sort();
+// Objects the migrations create, scanned from the same SQL files the service applies.
+const migrationSql = [
+  "project-authorization/migrations/001_identity_membership.sql",
+  "project-documents/migrations/001_stt_projects_documents.sql",
+  "project-documents/migrations/002_stt_project_comments.sql",
+  "project-documents/migrations/003_stt_project_history.sql",
+  "project-documents/migrations/002_stt_ideas.sql",
+  "project-documents/migrations/005_stt_subtitle_copies.sql",
+  "project-builds/migrations/001_project_builds.sql",
+  "project-builds/migrations/002_preflight_refusals.sql",
+  "project-builds/migrations/003_latest_music_warnings.sql",
+  "project-collaboration/migrations/001_stt_live_collaboration.sql",
+].map((file) => readFileSync(join(root, "packages", file), "utf8")).join("\n");
+const migrated = (kind: string): string[] => [
+  ...migrationSql.matchAll(new RegExp(`^\\s*CREATE (?:OR REPLACE )?${kind} (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`, "gimu")),
+].map((match) => match[1]!);
+const functionNames = [...new Set(migrated("FUNCTION"))];
+const indexNames = [...new Set(migrated("(?:UNIQUE )?INDEX"))];
 const receipts = EXPECTED_MIGRATIONS
   .map((m) => `${m.name}|${m.version}|${m.checksum}`)
   .sort((a, b) => a.split("|")[0]!.localeCompare(b.split("|")[0]!));
@@ -69,12 +87,20 @@ case "$sql" in
     if [[ "$db" != *restore* || "$db" == *existing* || -e '${join(scratch, "restored")}' ]]; then
       ${names.map((n) => `echo 'public.${n}|r'`).join("\n      ")}
       echo 'public.stt_build_events_id_seq|S'
+      ${indexNames.map((n) => `echo 'public.${n}|i'`).join("\n      ")}
     fi;;
   *'FROM vera_schema_migrations'*)
     printf '%s\\n' ${receipts.map((r) => `'${r}'`).join(" ")};;
   *'COPY (SELECT row_to_json'*) :;;
   *'SELECT count(*)'*)
-    if [[ "$db" == *rogue* && "$sql" == *'proname NOT IN'* ]]; then echo 1;
+    if [[ "$sql" == *'proname NOT IN'* ]]; then
+      # Evaluate the tool's function filter against the functions the migrations create.
+      unlisted=0
+      for fn in ${functionNames.join(" ")}; do
+        if [[ "$sql" != *"'$fn'"* ]]; then unlisted=$((unlisted + 1)); fi
+      done
+      if [[ "$db" == *rogue* ]]; then unlisted=$((unlisted + 1)); fi
+      echo "$unlisted"
     else echo 0; fi;;
   *) exit 9;;
 esac
@@ -123,6 +149,23 @@ touch '${join(scratch, "restored")}'`;
     expect(run("restore", { VERA_STT_QA_ARCHIVE_DIR: viaLink }).status).toBe(0);
   }, testTimeout);
 
+  it("uses the canonical archive path for all I/O after validating a symlinked parent", () => {
+    const real = join(scratch, "real-parent");
+    const evil = join(scratch, "evil-parent");
+    mkdirSync(real);
+    mkdirSync(join(evil, "private-backup"), { recursive: true, mode: 0o700 });
+    symlinkSync(real, join(scratch, "linked-parent"));
+    // Once validated, redirect the alias while pg_dump runs; later I/O must not follow it.
+    writeFileSync(join(fakeTools, "pg_dump"), `#!/usr/bin/env bash
+ln -sfn '${evil}' '${join(scratch, "linked-parent")}'
+printf 'PRIVATE_FAKE_DUMP_159'
+`, { mode: 0o700 });
+    const viaLink = join(scratch, "linked-parent", "private-backup");
+    expect(run("backup", { VERA_STT_QA_ARCHIVE_DIR: viaLink }).status).toBe(0);
+    expect(readManifest(join(real, "private-backup", "manifest.json")).archiveSha256).toMatch(/^[0-9a-f]{64}$/u);
+    expect(() => readFileSync(join(evil, "private-backup", "manifest.json"))).toThrow();
+  }, testTimeout);
+
   it("refuses wrong DB names, loopback bypass, elevated role, source-as-destination and existing backups", () => {
     for (const url of [
       "postgres://qaowner:secret@localhost/vera_stt_qa_synthetica",
@@ -158,9 +201,15 @@ touch '${join(scratch, "restored")}'`;
     expect(run("restore").status).not.toBe(0);
     writeFileSync(join(archive, "qa.dump"), original);
     const manifest = readManifest(join(archive, "manifest.json"));
+    const validChecksum = (manifest.inventory.migrations[0] as { checksum: string }).checksum;
     (manifest.inventory.migrations[0] as { checksum: string }).checksum = "b".repeat(64);
     writeFileSync(join(archive, "manifest.json"), JSON.stringify(manifest));
     expect(run("restore").status).not.toBe(0);
+    // Restore a valid manifest so only the symlink guard can refuse the linked archive.
+    (manifest.inventory.migrations[0] as { checksum: string }).checksum = validChecksum;
+    writeFileSync(join(archive, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 });
+    expect(run("restore").status).toBe(0);
+    rmSync(join(scratch, "restored")); // Make the fake restore target fresh again.
     const link = join(scratch, "linked-archive");
     symlinkSync(archive, link);
     expect(run("restore", { VERA_STT_QA_ARCHIVE_DIR: link }).status).not.toBe(0);

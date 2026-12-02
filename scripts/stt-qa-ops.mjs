@@ -41,6 +41,9 @@ const sqlNames = (kind) => migrationFiles.flatMap(({ sql }) =>
     .map((match) => match[1]));
 const tableNames = ["vera_schema_migrations", ...sqlNames("TABLE")];
 const functionNames = [...new Set(sqlNames("FUNCTION"))];
+// Indexes created by the migrations themselves (e.g. ux_stt_checkpoint_name); constraint-backed
+// indexes are covered by the prefix rule in targetGuard.
+const indexNames = new Set(sqlNames("(?:UNIQUE )?INDEX"));
 const migrations = migrationFiles.map(({ name, version, sql }) => ({
   name, version, checksum: createHash("sha256").update(sql).digest("hex"),
 })).sort((a, b) => a.name.localeCompare(b.name));
@@ -77,6 +80,7 @@ function privateDirectory(env, creating) {
   refuse(!path || !isAbsolute(path) || path.includes("\0"));
   const absolute = resolve(path);
   const parent = realpathSync(dirname(absolute));
+  // Canonical destination: all later I/O uses this path, never the possibly aliased original.
   const candidate = join(parent, absolute.split("/").at(-1));
   for (const repository of [root, mainRepository]) {
     const rel = relative(realpathSync(repository), candidate);
@@ -84,14 +88,14 @@ function privateDirectory(env, creating) {
   }
   if (creating) {
     // mkdir without recursive is atomic: preexisting dir/file/symlink always fails.
-    mkdirSync(absolute, { mode: 0o700 });
+    mkdirSync(candidate, { mode: 0o700 });
   }
-  const st = lstatSync(absolute);
+  const st = lstatSync(candidate);
   refuse(!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700);
   // Compare canonical forms: the parent is already resolved (macOS /var -> /private/var),
   // and the final component was lstat-checked above to not be a symlink.
-  refuse(realpathSync(absolute) !== candidate);
-  return absolute;
+  refuse(realpathSync(candidate) !== candidate);
+  return candidate;
 }
 
 function privateFile(dir, file) {
@@ -150,7 +154,8 @@ function targetGuard(db, fresh) {
     if (kind === "r") return !tableNames.includes(name.slice(7));
     // Identity sequences are owned by the append-only build event ID column.
     if (kind === "S") return name !== "public.stt_build_events_id_seq";
-    return kind !== "i" || !/^(stt_|vera_|ix_vera_)[a-z0-9_]+$/u.test(name.slice(7));
+    return kind !== "i" || (!indexNames.has(name.slice(7)) &&
+      !/^(stt_|vera_|ix_vera_)[a-z0-9_]+$/u.test(name.slice(7)));
   }));
   refuse(query(db, "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN " +
     "('public','pg_catalog','pg_toast','information_schema') AND nspname NOT LIKE 'pg_temp_%' " +
