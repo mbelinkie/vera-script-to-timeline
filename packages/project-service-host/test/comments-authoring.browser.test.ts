@@ -13,6 +13,12 @@ const wait = { timeout: 15_000 };
 const panel = (page: Page) => page.locator("#comments-panel");
 const saved = (page: Page) => expect.poll(() => page.locator("#save-status").innerText(), wait).toBe("Saved");
 const url = (project: string) => "/authoring/projects/" + project + "/comments";
+function operationKind(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null || !("operation" in body)) return undefined;
+  const operation = body.operation;
+  return typeof operation === "object" && operation !== null && "kind" in operation &&
+    typeof operation.kind === "string" ? operation.kind : undefined;
+}
 async function view(h: Fixture, project = h.projectId): Promise<CommentView> {
   const response = await h.request(url(project));
   expect(response.status).toBe(200);
@@ -172,7 +178,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     const heldReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
     let reattachStatus: number | undefined;
     await editor.page.route(h.origin + url(h.projectId) + "/operations", async route => {
-      if (route.request().postDataJSON()?.operation?.kind !== "reattach") {
+      if (operationKind(route.request().postDataJSON()) !== "reattach") {
         await route.continue(); return;
       }
       const response = await route.fetch();
@@ -194,7 +200,7 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
       const basis = (await view(h)).commentRevision;
       const [response] = await Promise.all([
         editor.page.waitForResponse(response => response.url() === h.origin + url(h.projectId) + "/operations" &&
-          response.request().postDataJSON()?.operation?.kind === kind, wait),
+          operationKind(response.request().postDataJSON()) === kind, wait),
         panel(editor.page).getByRole("button", { name: label, exact: true }).click(),
       ]);
       expect(response.status(), await response.text()).toBe(200);
