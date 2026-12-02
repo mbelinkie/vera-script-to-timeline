@@ -6,6 +6,7 @@ import type {
   ScriptDocumentV2,
   VisualOnlyTimingV2,
 } from "./generated/contracts-v2.js";
+import type { ResearchLoggedCandidateInputV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 
 type Row = Exclude<ScriptDocumentV2["activeDraft"]["blocks"][number], { type: "section" }>;
@@ -203,4 +204,116 @@ export function indexResearchClipUsageV2(
     scriptCount: entry.scriptUses.length,
     stashCount: entry.stashUses.length,
   }));
+}
+
+export interface ResearchSourceSecondsV2 {
+  readonly numerator: number;
+  readonly denominator: number;
+}
+export interface ResearchSourceIntervalV2 {
+  readonly start: ResearchSourceSecondsV2;
+  readonly end: ResearchSourceSecondsV2;
+}
+export type VerifiedResearchTrimIntervalsV2 = ReadonlyMap<string, ResearchSourceIntervalV2>;
+
+export interface ResearchOverlapSurfaceV2 {
+  count: number | null;
+  confirmedUses: ResearchClipUseLocationV2[];
+}
+export interface ResearchClipOverlapUsageV2 {
+  script: ResearchOverlapSurfaceV2;
+  stash: ResearchOverlapSurfaceV2;
+}
+
+/** Scope verified source-clock evidence to the exact saved owner and head. */
+export function savedResearchTrimEvidenceKeyV2(
+  document: ScriptDocumentV2, occurrence: SavedResearchClipOccurrenceV2,
+): string {
+  const { surface, location: l, snapshot: s, payloadId, pictureKind,
+    mediaReferenceId, frameBinding: b, selectedSourceRange: r } = occurrence;
+  return JSON.stringify([
+    document.id, document.projectId, document.liveHeadSequence, document.liveContentHash,
+    document.rowEditRevision ?? 0,
+    surface, l.rowId, l.placementId, l.kind, payloadId, pictureKind,
+    s.researchProjectId, s.clipId, s.clipVersion, s.catalogVideoId, s.video.youtubeVideoId,
+    s.loggedSelection.exportStartMs, s.loggedSelection.exportEndMs,
+    mediaReferenceId, b?.clipId, b?.clipVersion, b?.mediaReferenceId,
+    b?.loggedStartFrame, b?.loggedEndFrame, r?.startFrame, r?.durationFrames,
+  ]);
+}
+
+function validTime(t: ResearchSourceSecondsV2 | undefined): t is ResearchSourceSecondsV2 {
+  return !!t && Number.isSafeInteger(t.numerator) && t.numerator >= 0 &&
+    Number.isSafeInteger(t.denominator) && t.denominator > 0;
+}
+
+function before(a: ResearchSourceSecondsV2, b: ResearchSourceSecondsV2): boolean {
+  return BigInt(a.numerator) * BigInt(b.denominator) <
+    BigInt(b.numerator) * BigInt(a.denominator);
+}
+
+function validInterval(i: ResearchSourceIntervalV2 | undefined): i is ResearchSourceIntervalV2 {
+  return !!i && validTime(i.start) && validTime(i.end) && before(i.start, i.end);
+}
+
+function millis(start: number, end: number): ResearchSourceIntervalV2 {
+  return { start: { numerator: start, denominator: 1000 },
+    end: { numerator: end, denominator: 1000 } };
+}
+
+function rangeKind(o: SavedResearchClipOccurrenceV2): "full" | "trim" | "invalid" {
+  const r = o.selectedSourceRange;
+  const b = o.frameBinding;
+  if (!r) return r === undefined && b === undefined && o.pictureKind === "unresolved_visual"
+    ? "full" : "invalid";
+  const end = r.startFrame + r.durationFrames;
+  if (!b || o.pictureKind !== "clip" || !o.mediaReferenceId ||
+      b.mediaReferenceId !== o.mediaReferenceId || b.clipId !== o.snapshot.clipId ||
+      b.clipVersion !== o.snapshot.clipVersion ||
+      !Number.isSafeInteger(b.loggedStartFrame) || b.loggedStartFrame < 0 ||
+      !Number.isSafeInteger(b.loggedEndFrame) || b.loggedEndFrame <= b.loggedStartFrame ||
+      !Number.isSafeInteger(r.startFrame) || r.startFrame < b.loggedStartFrame ||
+      !Number.isSafeInteger(r.durationFrames) || r.durationFrames <= 0 ||
+      !Number.isSafeInteger(end) || end > b.loggedEndFrame) return "invalid";
+  return r.startFrame === b.loggedStartFrame && end === b.loggedEndFrame ? "full" : "trim";
+}
+
+type CurrentFootage = Pick<ResearchLoggedCandidateInputV2,
+  "id" | "projectId" | "catalogVideoId" | "video" | "selection">;
+
+/** Only verified original-video intervals can establish a trimmed occurrence’s overlap. */
+export function deriveResearchClipOverlapUsageV2(
+  document: ScriptDocumentV2,
+  candidate: CurrentFootage,
+  verifiedTrimIntervals: VerifiedResearchTrimIntervalsV2 = new Map(),
+): ResearchClipOverlapUsageV2 {
+  const current = millis(candidate.selection.exportStartMs, candidate.selection.exportEndMs);
+  const ids = [candidate.id, candidate.projectId, candidate.catalogVideoId,
+    candidate.video.youtubeVideoId];
+  if (!ids.every(id => typeof id === "string" && id.length > 0) || !validInterval(current)) {
+    throw new RangeError("Invalid current Research footage interval or identity");
+  }
+  const result: ResearchClipOverlapUsageV2 = {
+    script: { count: 0, confirmedUses: [] }, stash: { count: 0, confirmedUses: [] },
+  };
+  for (const o of listSavedResearchClipOccurrencesV2(document)) {
+    const s = o.snapshot;
+    if (s.researchProjectId !== candidate.projectId || s.clipId !== candidate.id ||
+        s.catalogVideoId !== candidate.catalogVideoId ||
+        s.video.youtubeVideoId !== candidate.video.youtubeVideoId) continue;
+    const bucket = result[o.surface];
+    const kind = rangeKind(o);
+    const interval = kind === "full"
+      ? millis(s.loggedSelection.exportStartMs, s.loggedSelection.exportEndMs)
+      : kind === "trim" ? verifiedTrimIntervals.get(savedResearchTrimEvidenceKeyV2(document, o)) : undefined;
+    if (!validInterval(interval)) {
+      bucket.count = null;
+      continue;
+    }
+    if (before(interval.start, current.end) && before(current.start, interval.end)) {
+      bucket.confirmedUses.push(o.location);
+      if (bucket.count !== null) bucket.count += 1;
+    }
+  }
+  return result;
 }

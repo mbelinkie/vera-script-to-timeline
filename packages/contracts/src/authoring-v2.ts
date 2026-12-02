@@ -469,6 +469,13 @@ export {
 } from "./research-clip-browser-insert.js";
 export {
   indexResearchClipUsageV2,
+  deriveResearchClipOverlapUsageV2,
+  savedResearchTrimEvidenceKeyV2,
+  type ResearchSourceSecondsV2,
+  type ResearchSourceIntervalV2,
+  type VerifiedResearchTrimIntervalsV2,
+  type ResearchOverlapSurfaceV2,
+  type ResearchClipOverlapUsageV2,
   listSavedResearchClipOccurrencesV2,
   type SavedResearchClipOccurrenceV2,
   type SavedResearchClipSurfaceV2,
