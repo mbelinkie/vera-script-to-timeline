@@ -193,18 +193,19 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
     expect(await firstNarration(editor).innerText()).toBe(expected);
     expect(await firstNarration(owner).innerText()).toBe("ZZZ");
 
-    // #872: retain the refused draft for actual clipboard copy and discard.
+    // #872/#911: the refused draft must be selectable through actual browser input.
     await editor.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.origin });
     await editor.bringToFront();
-    await firstNarration(editor).evaluate((root) => {
-      const range = document.createRange();
-      range.selectNodeContents(root);
-      const selection = document.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-    });
+    const refused = firstNarration(editor);
+    await refused.click();
+    await editor.keyboard.press("ControlOrMeta+a");
+    await expect.poll(() => refused.evaluate((root) => {
+      const selection = document.getSelection();
+      return Boolean(selection && !selection.isCollapsed &&
+        root.contains(selection.anchorNode) && root.contains(selection.focusNode));
+    })).toBe(true);
     expect(await editor.evaluate(() => document.getSelection()!.toString())).toBe(expected);
-    await editor.keyboard.press("Control+c");
+    await editor.keyboard.press("ControlOrMeta+c");
     await expect.poll(() => editor.evaluate(() => navigator.clipboard.readText())).toBe(expected);
     await expect.poll(() => editor.locator("#discard-edit").isEnabled()).toBe(true);
     editor.once("dialog", (dialog) => dialog.accept());
