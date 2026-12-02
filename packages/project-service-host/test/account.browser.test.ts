@@ -69,7 +69,7 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
           const schedule = window.setTimeout.bind(window);
           const cancel = window.clearTimeout.bind(window);
           let pending: number | undefined;
-          window.setTimeout = (handler, delay, ...args) => {
+          window.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
             if (pending === undefined && delay === 0 && new Error().stack?.includes("scheduleRender")) {
               pending = schedule(handler, 60_000, ...args);
               document.documentElement.dataset.testPendingRender = "scheduled";
