@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from fractions import Fraction
@@ -159,3 +160,71 @@ def test_ffmpeg_analyzes_only_the_used_frames(
                 )
                 assert sample.pts_seconds < end
     assert path.read_bytes() == before
+
+
+@pytest.mark.slow
+def test_ffmpeg_bounds_decoding_to_near_the_used_range(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if ffmpeg is None or ffprobe is None:
+        pytest.skip("ffmpeg and ffprobe are required for synthetic cropdetect fixtures")
+
+    path = tmp_path / "long-letterbox.mp4"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=64x48:r=24:d=60,pad=64:64:0:8:black",
+            "-c:v",
+            "libx264",
+            "-g",
+            "24",
+            "-bf",
+            "3",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    with (
+        patch.object(cropdetect, "_run_process", wraps=cropdetect._run_process) as run,
+        patch.object(
+            cropdetect, "_run_raw_frames", wraps=cropdetect._run_raw_frames
+        ) as run_luma,
+    ):
+        detection = analyze_media(
+            path, (2.5, 6.5), timeline_size=(64, 64), ffmpeg=ffmpeg, ffprobe=ffprobe
+        )
+
+    assert detection.accepted, detection.refusal_reason
+    assert len(detection.samples) == 24
+    crop_command, _ = run.call_args.args
+    luma_command, *_ = run_luma.call_args.args
+    for analysis_pass, command in [("crop", crop_command), ("luma", luma_command)]:
+        with subtests.test(analysis_pass=analysis_pass):
+            verbose_command = command.copy()
+            verbose_command[verbose_command.index("-loglevel") + 1] = "verbose"
+            result = subprocess.run(
+                verbose_command,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+            )
+            decoded = re.search(r"\b(\d+) frames decoded\b", result.stderr)
+            assert decoded is not None, result.stderr
+            # Allow for seek preroll and the lookahead needed for reordered frames.
+            assert 96 <= int(decoded[1]) <= 144

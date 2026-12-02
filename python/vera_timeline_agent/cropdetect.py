@@ -641,9 +641,9 @@ def _read_exact(stream: IO[bytes], size: int) -> bytes:
 
 
 def _sampling_filter(end: float, stride: int) -> str:
-    # Bound both passes before sampling or logging. Output-side -to can drop
-    # a frame after cropdetect or showinfo has already logged it.
-    # trim compares against the end in the input time base and preserves PTS.
+    # trim signals EOF at the first frame at or after end, stopping upstream
+    # decoding while preserving source PTS. Output-side -to can drop a frame
+    # after cropdetect or showinfo has already logged it.
     return f"trim=end={end:.9f},select=not(mod(n\\,{stride}))"
 
 
