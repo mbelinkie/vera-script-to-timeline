@@ -204,6 +204,25 @@ describe("v2 compiler, timeline, and build report contracts", () => {
     expect(validateManifest({ ...manifest, transitions: null })).toBe(false);
   });
 
+  it("keeps readable citation text report-only: the manifest row stays closed", () => {
+    const row = { itemId: ids.block, version: 2, role: "citation", disposition: "omitted", recordRange: null, reason: null } as const;
+    const withText = { ...row, content: "x".repeat(5000) };
+    const manifest = readFixture<PackageTimelineManifestV2>("timeline-manifest-v2.json");
+    const report = readFixture<PackageBuildReportV2>("build-report-v2.json");
+
+    expectValid(validateSupportResult, row);
+    expect(validateSupportResult(withText)).toBe(false);
+    expectValid(validateManifest, { ...manifest, supportingItemResults: [row] });
+    expect(validateManifest({ ...manifest, supportingItemResults: [withText] })).toBe(false);
+
+    // A report keeps either the original row or a citation row with its exact, non-empty text.
+    expectValid(validateReport, { ...report, itemResults: [row] });
+    expectValid(validateReport, { ...report, itemResults: [withText] });
+    expect(validateReport({ ...report, itemResults: [{ ...withText, content: "" }] })).toBe(false);
+    expect(validateReport({ ...report, itemResults: [{ ...withText, role: "editor_note" }] })).toBe(false);
+    expect(validateReport({ ...report, itemResults: [{ ...withText, extra: true }] })).toBe(false);
+  });
+
   it("recognizes the typed short-handle cut diagnostic without blocking a ready build", () => {
     const report = readFixture<PackageBuildReportV2>("build-report-v2.json");
     report.status = "ready";

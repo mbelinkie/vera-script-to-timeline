@@ -600,10 +600,6 @@ export type SupportingItemResultV2 = {
   disposition: "placed" | "unplaced" | "omitted" | "blocked";
   recordRange: FrameRangeV2 | null;
   reason: string | null;
-  /**
-   * Exact frozen author-entered text of an active citation row. Present only in build reports, only for role citation.
-   */
-  content?: string;
 };
 /**
  * Versioned report for one frozen v2 build, including typed diagnostics, source sufficiency, preparation state, migration issues, readiness, and recovery actions.
@@ -623,7 +619,7 @@ export type BuildReportV2 = {
   timeline: TimelineSettingsV2;
   summary: BuildSummaryV2;
   eventResults: EventResultV2[];
-  itemResults: SupportingItemResultV2[];
+  itemResults: (SupportingItemResultV2 | CitationReportItemResultV2)[];
   diagnostics: BuildDiagnosticV2[];
   recoveryActions: (
     | {
@@ -685,6 +681,20 @@ export type BuildReportV2 = {
   migrationIssues: MigrationDiagnosticV2[];
   readiness: ReadinessV2;
   manualCompletionItems: ManualCompletionItemV2[];
+};
+export type CitationReportItemResultV2 = {
+  [k: string]: unknown;
+} & {
+  itemId: string;
+  version: number;
+  role: "citation";
+  disposition: "placed" | "unplaced" | "omitted" | "blocked";
+  recordRange: FrameRangeV2 | null;
+  reason: string | null;
+  /**
+   * Exact frozen author-entered text of an active citation, with no limit beyond the saved script's own. Present only in a build report whose frozen compiler identity carries reportCitationText.
+   */
+  content: string;
 };
 export type SourceSufficiencyV2 = {
   [k: string]: unknown;

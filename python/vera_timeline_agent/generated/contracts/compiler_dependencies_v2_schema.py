@@ -443,7 +443,16 @@ class SupportingItemResultV2(TypedDict):
     disposition: Literal["placed", "unplaced", "omitted", "blocked"]
     recordRange: FrameRangeV2 | None
     reason: NonEmptyString | None
-    content: NotRequired[str]
+
+
+class CitationReportItemResultV2(TypedDict):
+    itemId: EntityId
+    version: PositiveSafeInteger
+    role: Literal["citation"]
+    disposition: Literal["placed", "unplaced", "omitted", "blocked"]
+    recordRange: FrameRangeV2 | None
+    reason: NonEmptyString | None
+    content: str
 
 
 class BoundaryTokenEvidenceV11(TypedDict):

@@ -2693,11 +2693,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     }
     const reportItemResults = supporting.items;
     // The manifest keeps its original item-result shape; readable citation text is report-only evidence.
-    const supportingItemResults = reportItemResults.map((item) => {
-      const copy = { ...item };
-      delete copy.content;
-      return copy;
-    });
+    const supportingItemResults: TimelineManifestV2["supportingItemResults"] = reportItemResults.map(({ itemId, version, role, disposition, recordRange, reason }) => ({ itemId, version, role, disposition, recordRange, reason }));
     const blockedMarkerItemIds = new Set(supportingItemResults.filter((item) => item.role === "editor_note" && item.disposition === "blocked").map((item) => item.itemId));
     const firstNarration = resolved.timedRows.find((item): item is TimedRow => item.kind === "narration");
     const onlyVisualOnly = resolved.timedRows.length === 1 && resolved.timedRows[0]?.kind === "visual_only" ? resolved.timedRows[0] : null;
