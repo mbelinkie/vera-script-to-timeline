@@ -38,3 +38,8 @@
 @media (min-width: 1000px) {
   .authoring-view:has(#comments-sidebar:not([hidden])) .script-stage { margin-right: 22rem; }
 }
+
+/* The Comments button joins an already full toolbar. Tighten the gaps so Sort
+   rows (and Retry) stay inside the viewport without wrapping a second row under
+   the fixed comments sidebar. */
+.app-bar:has(#open-comments:not([hidden])) .toolbar-controls { gap: .4rem; }
