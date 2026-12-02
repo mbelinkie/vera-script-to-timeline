@@ -66,7 +66,8 @@ describe("#800 / #961 logged clip audio intent", () => {
       const preparation = await post("prepare");
       expect(preparation?.status).toBe(200);
       const prepared = await preparation!.json() as { ok: boolean; preparedReceipt: string };
-      expect(prepared).toEqual({ ok: true, preparedReceipt: expect.any(String) });
+      expect(prepared).toEqual({ ok: true, preparedReceipt: prepared.preparedReceipt });
+      expect(typeof prepared.preparedReceipt).toBe("string");
       expect(preparation?.headers.get("cache-control")).toContain("no-store");
       const { preparedReceipt } = prepared;
       const place = (patch = {}) => post("insert", { preparedReceipt, ...patch });
