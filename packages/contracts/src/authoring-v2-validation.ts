@@ -1024,6 +1024,18 @@ function validateSequence(
   }
 }
 
+/** Use the same exact placement checks during edits, before final document validation. */
+export function isSupportingPlacementCurrentV2(
+  item: SupportingItemV2,
+  document: ScriptDocumentV2,
+): boolean {
+  const diagnostics: AuthoringDiagnosticV2[] = [];
+  const overlayIds = new Set(document.activeDraft.blocks.flatMap((block) =>
+    block.type === "narration" ? block.overlayEvents.map((event) => event.id) : []));
+  validateSupportingItem(item, document, "", diagnostics, overlayIds);
+  return !diagnostics.some((diagnostic) => diagnostic.severity !== "warning");
+}
+
 function validateSupportingItem(
   item: SupportingItemV2,
   document: ScriptDocumentV2,
