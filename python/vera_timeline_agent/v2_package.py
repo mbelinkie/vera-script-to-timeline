@@ -739,6 +739,53 @@ def _validate_inputs(
     _validate_report_semantics(
         manifest, report, dependencies, temporary_presenter_events
     )
+    _validate_citation_rows(document, manifest, report)
+
+
+def _validate_citation_rows(
+    document: JsonObject, manifest: JsonObject, report: JsonObject
+) -> None:
+    """Require readable citation rows to come from the report's own frozen document.
+
+    Reports written before citation text was retained carry no ``content`` and
+    verify under their original rules. Once any report row carries text, the set
+    of citation rows must be exactly the document's active citations.
+    """
+    report_rows = cast(list[JsonObject], report.get("itemResults", []))
+    manifest_rows = cast(list[JsonObject], manifest.get("supportingItemResults", []))
+    if any("content" in row for row in manifest_rows):
+        raise _error("citation text is report-only evidence, not manifest content")
+    if any("content" in row and row.get("role") != "citation" for row in report_rows):
+        raise _error("only a citation row may carry readable citation text")
+    citation_rows = [row for row in report_rows if row.get("role") == "citation"]
+    if not any("content" in row for row in citation_rows):
+        return
+    frozen = {
+        cast(str, item["id"]): item
+        for item in document["activeDraft"]["supportingItems"]
+        if item.get("role") == "citation"
+    }
+    seen: set[str] = set()
+    manifest_by_id = {cast(str, row["itemId"]): row for row in manifest_rows}
+    for row in citation_rows:
+        item_id = cast(str, row["itemId"])
+        frozen_item = frozen.get(item_id)
+        if (
+            frozen_item is None
+            or item_id in seen
+            or row.get("version") != frozen_item["version"]
+            or row.get("content") != frozen_item["content"]
+            or {key: value for key, value in row.items() if key != "content"}
+            != manifest_by_id.get(item_id)
+        ):
+            raise _error(
+                f"citation row {item_id} differs from its frozen document item"
+            )
+        seen.add(item_id)
+    if seen != set(frozen):
+        raise _error(
+            "citation rows do not cover the frozen document's active citations"
+        )
 
 
 def _validate_temporary_presenter_report(
