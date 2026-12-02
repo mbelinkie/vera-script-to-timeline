@@ -34,7 +34,7 @@ import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
-import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
+import { makeResearchBindingProofMedia, writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 import { pasteParagraphBlocks } from "../browser/narration-editor.js";
 
 const execFile = promisify(execFileCallback);
@@ -3188,10 +3188,14 @@ describe("browser authoring over the local project service", () => {
         const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
         const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const before = await read();
-        const open = async (title: string) => {
+        const open = async (title: string, useSelectionAction = false) => {
           await selectText(editor, 0, 10);
-          await page.keyboard.press("Control+Shift+F");
-          await page.getByRole("button", { name: "Audio", exact: true }).click();
+          if (useSelectionAction) {
+            await page.getByRole("button", { name: "Place audio…", exact: true }).click();
+          } else {
+            await page.keyboard.press("Control+Shift+F");
+            await page.getByRole("button", { name: "Audio", exact: true }).click();
+          }
           await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
           await page.getByRole("button", { name: `Inspect audio ${title}`, exact: true }).click();
           return page.getByRole("button", { name: "Place audio", exact: true });
@@ -3222,12 +3226,47 @@ describe("browser authoring over the local project service", () => {
         await (await open("Unsorted audio")).click();
         await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
-        expect((await read()).document.rowAudioSpans?.at(-1)?.role).toBe("effects");
+        const removed = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(removed.role).toBe("effects");
         await page.getByRole("button", { name: "Undo Place Research audio" }).click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(3);
         await page.reload();
         await editor.waitFor();
         expect((await read()).document.rowAudioSpans).toEqual(prior.document.rowAudioSpans);
+        await (await open("Unsorted audio", true)).press("Enter");
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+        expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+          role: removed.role, source: removed.source, timing: removed.timing,
+        });
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        const openClipAudio = async () => {
+          await selectText(editor, 11, 22);
+          await page.keyboard.press("Control+Shift+F");
+          return page.getByRole("button", { name: /^Place audio only:/u });
+        };
+        const beforeClip = await read();
+        const cancelClip = await openClipAudio();
+        page.once("dialog", dialog => void dialog.dismiss());
+        await cancelClip.press("Enter");
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(beforeClip);
+        const addClip = await openClipAudio();
+        const confirmation = page.waitForEvent("dialog");
+        const click = addClip.press("Enter");
+        const prompt = await confirmation;
+        const message = prompt.message();
+        await prompt.accept();
+        await click;
+        expect(message).toContain("over the selected narration");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+          role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
+        });
         expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
       } finally {
         audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;

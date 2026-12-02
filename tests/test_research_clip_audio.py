@@ -76,8 +76,9 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         package_path=export / CLIP_ID,
         package_source=generated,
     )
-    media = tmp_path / "Media"
-    media.mkdir()
+    project_root = tmp_path / "project"
+    media = project_root / "Media"
+    media.mkdir(parents=True)
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "synthetic-test-bearer")
     with _serve(state) as origin:
         prepared = prepare_clip_audio(
@@ -156,7 +157,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         prepare_project(
             bad_inputs / "script.json",
             bad_inputs,
-            tmp_path,
+            project_root,
             acquire=lambda _: None,
             narration=lambda *_: None,
             report=lambda _: None,
@@ -248,7 +249,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     handoff = prepare_project(
         case.document_path,
         inputs,
-        tmp_path,
+        project_root,
         acquire=lambda _: None,
         narration=lambda *_: None,
         report=lambda _: None,
