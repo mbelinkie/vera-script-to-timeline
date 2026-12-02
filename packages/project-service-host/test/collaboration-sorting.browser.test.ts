@@ -18,8 +18,8 @@ function words(text: string) {
   }));
 }
 
-/** A disposable three-row script owned by the fixture owner and shared with its editor. */
-async function seedProject(h: Fixture, title: string) {
+/** A disposable script owned by the fixture owner and shared with its editor. */
+async function seedProject(h: Fixture, title: string, extraTexts: readonly string[] = []) {
   const projectId = randomUUID();
   const document = structuredClone(h.document);
   document.projectId = projectId;
@@ -27,7 +27,7 @@ async function seedProject(h: Fixture, title: string) {
   document.title = title;
   const [first] = document.activeDraft.blocks;
   if (first?.type !== "narration") throw new Error("The account fixture has no narration row");
-  const rows = TEXTS.map((text, index) => {
+  const rows = [...TEXTS, ...extraTexts].map((text, index) => {
     const row = structuredClone(first);
     row.id = randomUUID();
     row.orderKey = `row-${index}`;
@@ -44,7 +44,7 @@ async function seedProject(h: Fixture, title: string) {
   document.activeDraft.blocks = rows;
   await h.documents.createProject(h.actors.owner!, { projectId, title, clientRequestId: randomUUID(), document });
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
-  return { projectId, rowIds: rows.map((row) => row.id) as [string, string, string] };
+  return { projectId, rowIds: rows.map((row) => row.id) as [string, string, string, ...string[]] };
 }
 
 async function actorPage(browser: Browser, h: Fixture, who: string, projectId: string) {
@@ -80,6 +80,7 @@ const savedBlocks = async (h: Fixture, projectId: string) =>
 async function withActors(
   run: (h: Fixture, owner: Page, editor: Page, project: Awaited<ReturnType<typeof seedProject>>) => Promise<void>,
   title: string,
+  extraTexts: readonly string[] = [],
 ) {
   const h = await accountFixture();
   let ownerBrowser: Browser | undefined;
@@ -88,7 +89,7 @@ async function withActors(
     // Independent Chromium processes keep both real editing surfaces visible.
     ownerBrowser = await chromium.launch();
     editorBrowser = await chromium.launch();
-    const project = await seedProject(h, title);
+    const project = await seedProject(h, title, extraTexts);
     const owner = await actorPage(ownerBrowser, h, "owner", project.projectId);
     const editor = await actorPage(editorBrowser, h, "editor", project.projectId);
     await run(h, owner.page, editor.page, project);
@@ -182,28 +183,75 @@ it("#829 keeps the Sorting trial when a collaborator deletes a row the move depe
   }, "Sorting conflict on a deleted row");
 }, 120_000);
 
-it("#829 reports a conflict when a collaborator moves the same row elsewhere", async () => {
+it.each([
+  { ownerDirection: "up", peerDirection: "down" },
+  { ownerDirection: "down", peerDirection: "up" },
+])("#955 reports a persistent conflict for opposite moves ($ownerDirection vs $peerDirection)", async ({ ownerDirection, peerDirection }) => {
   await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    const orderFor = (direction: string) => direction === "up" ? [middle, first, last] : [first, last, middle];
+    const trial = orderFor(ownerDirection);
+    const peer = orderFor(peerDirection);
     await owner.locator("#open-sorting").click();
-    await owner.getByRole("button", { name: "Move Middle words up" }).click();
-    await expect.poll(() => trialOrder(owner)).toEqual([middle, first, last]);
+    await owner.getByRole("button", { name: `Move Middle words ${ownerDirection}` }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual(trial);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
 
     // The peer sorts the same row to the other end and accepts it first.
     await editor.locator("#open-sorting").click();
-    await editor.getByRole("button", { name: "Move Middle words down" }).click();
-    await expect.poll(() => trialOrder(editor)).toEqual([first, last, middle]);
+    await editor.getByRole("button", { name: `Move Middle words ${peerDirection}` }).click();
+    await expect.poll(() => trialOrder(editor)).toEqual(peer);
     await editor.locator("#sorting-accept").click();
     await expect.poll(async () => (await savedBlocks(h, projectId)).map((item) => item.id), { timeout: 15_000 })
-      .toEqual([first, last, middle]);
+      .toEqual(peer);
 
     await expect.poll(() => owner.locator("#sorting-conflict").innerText(), { timeout: 15_000 }).toMatch(/^Conflict:/u);
     expect(await owner.locator("#sorting-view").isVisible()).toBe(true);
-    expect(await trialOrder(owner)).toEqual([middle, first, last]);
+    expect(await trialOrder(owner)).toEqual(trial);
     expect(await owner.locator("#sorting-conflict").innerText()).toContain("“Middle words”");
     expect(await owner.locator("#sorting-accept").isDisabled()).toBe(true);
-    expect((await savedBlocks(h, projectId)).map((item) => item.id)).toEqual([first, last, middle]);
+    await expect.poll(() => owner.locator("#sorting-discard").isEnabled()).toBe(true);
+    // A later peer save must not silently clear the unresolved move conflict.
+    await expect.poll(() => draftOrder(editor)).toEqual(peer);
+    await appendText(editor, peer.indexOf(last), " plus peer text");
+    await expect.poll(async () => (await savedBlocks(h, projectId)).find((item) => item.id === last), { timeout: 15_000 })
+      .toMatchObject({ text: "Closing words plus peer text" });
+    await expect.poll(() => owner.evaluate<string>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().document.activeDraft.blocks.find(row => row.id === ${JSON.stringify(last)}).text)`),
+    { timeout: 15_000 }).toBe("Closing words plus peer text");
+    await saved(owner);
+    await expect.poll(() => owner.locator("#sorting-discard").isEnabled()).toBe(true);
+    expect(await owner.locator("#sorting-conflict").isVisible()).toBe(true);
+    expect(await trialOrder(owner)).toEqual(trial);
+    expect(await owner.locator("#sorting-accept").isDisabled()).toBe(true);
+    expect((await savedBlocks(h, projectId)).map((item) => item.id)).toEqual(peer);
     owner.once("dialog", async (dialog) => await dialog.accept());
     await owner.locator("#sorting-discard").click();
-    await expect.poll(() => draftOrder(owner)).toEqual([first, last, middle]);
-  }, "Sorting conflict on the same row");
+    await expect.poll(() => owner.locator("#sorting-view").isVisible()).toBe(false);
+    await expect.poll(() => draftOrder(owner)).toEqual(peer);
+    await expect.poll(() => owner.locator(`[data-row-id="${last}"] [data-narration-editor]`).innerText())
+      .toBe("Closing words plus peer text");
+    expect((await savedBlocks(h, projectId)).map((item) => item.id)).toEqual(peer);
+  }, `Sorting conflict on the same row (${ownerDirection})`);
+}, 120_000);
+
+it("#955 rebases genuinely disjoint adjacent swaps and saves both orders", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last, extra] }) => {
+    await owner.locator("#open-sorting").click();
+    await owner.getByRole("button", { name: "Move Middle words up" }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual([middle, first, last, extra]);
+    await editor.locator("#open-sorting").click();
+    await editor.getByRole("button", { name: "Move Extra words up" }).click();
+    await expect.poll(() => trialOrder(editor)).toEqual([first, middle, extra, last]);
+    await editor.locator("#sorting-accept").click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).map((item) => item.id), { timeout: 15_000 })
+      .toEqual([first, middle, extra, last]);
+    await expect.poll(() => trialOrder(owner), { timeout: 15_000 }).toEqual([middle, first, extra, last]);
+    expect(await owner.locator("#sorting-conflict").isHidden()).toBe(true);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+    await owner.locator("#sorting-accept").click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).map((item) => item.id), { timeout: 15_000 })
+      .toEqual([middle, first, extra, last]);
+    await expect.poll(() => draftOrder(owner)).toEqual([middle, first, extra, last]);
+    await expect.poll(() => draftOrder(editor)).toEqual([middle, first, extra, last]);
+  }, "Sorting disjoint adjacent swaps", ["Extra words"]);
 }, 120_000);
