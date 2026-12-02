@@ -187,29 +187,6 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
   };
 }
 
-/** The text between consecutive words, keyed by the words that bound it (null at an edge). */
-function gapsOf(text: ContributionText) {
-  const gaps: { left: string | null; right: string | null; value: string }[] = [];
-  let previousEnd = 0, previous: string | null = null;
-  for (const token of text.tokens) {
-    const word = tokenValue(text, token);
-    gaps.push({ left: previous, right: word, value: text.value.slice(previousEnd, token.startOffset) });
-    previousEnd = token.endOffset; previous = word;
-  }
-  gaps.push({ left: previous, right: null, value: text.value.slice(previousEnd) });
-  return gaps;
-}
-/**
- * A punctuation or spacing edit moves no word token. It is still current only
- * while that exact gap, between the same words, is in the current text.
- */
-function neutralEditSurvives(before: ContributionText, after: ContributionText, current: ContributionText): boolean {
-  const old = gapsOf(before), next = gapsOf(after), now = gapsOf(current);
-  if (old.length !== next.length) return true;
-  return next.every((gap, index) => gap.value === old[index]!.value ||
-    now.some(actual => actual.left === gap.left && actual.right === gap.right && actual.value === gap.value));
-}
-
 interface WorkPart {
   record: ContributionRecord;
   target: string;
@@ -219,7 +196,10 @@ interface WorkPart {
   historical: boolean;
   /** The word occurrence this part inserted (or, when historical, ended). */
   occ?: Occurrence;
+  /** A gap part: the occurrences on each side (null at an edge) and the token IDs they carry in the edit's text. */
+  gap?: { left: GapEnd | null; right: GapEnd | null };
 }
+interface GapEnd { occ: Occurrence; tokenId: string }
 /**
  * One word as inserted by one record. A token ID is not an occurrence: the ID of
  * an edited or reinserted word can repeat. A word present before the first
@@ -267,12 +247,61 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
   if (after) {
     lineages.set(key, { signature: signature(after), byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });
   } else lineages.delete(key);
-  return { ended: (token: Token) => beforeOccurrence.get(token)!, started };
+  return { ended: (token: Token) => beforeOccurrence.get(token)!, started, before: beforeOccurrence, after: afterOccurrence };
 }
 interface Unit {
   id: string;
   records: ContributionRecord[];
   parts: WorkPart[];
+}
+
+interface Gap { ends: { left: GapEnd | null; right: GapEnd | null }; value: string }
+/** The text between adjacent occurrences, keyed by them (`^` and `$` at the edges). */
+function gapsOf(text: ContributionText, occurrenceOf: (token: Token) => Occurrence): Map<string, Gap> {
+  const gaps = new Map<string, Gap>();
+  let end = 0, left: GapEnd | null = null;
+  const add = (right: GapEnd | null, value: string) => gaps.set((left?.occ.id ?? "^") + "|" + (right?.occ.id ?? "$"),
+    { ends: { left, right }, value });
+  for (const token of text.tokens) {
+    const right = { occ: occurrenceOf(token), tokenId: token.id };
+    add(right, text.value.slice(end, token.startOffset));
+    end = token.endOffset; left = right;
+  }
+  add(null, text.value.slice(end));
+  return gaps;
+}
+/** One gap per changed spacing or punctuation run whose two bounding occurrences survive the edit. */
+function changedGaps(before: ContributionText | null, after: ContributionText | null,
+  trace: { before: Map<Token, Occurrence>; after: Map<Token, Occurrence> }): Gap[] {
+  if (!before || !after || before.value === after.value) return [];
+  const old = gapsOf(before, token => trace.before.get(token)!);
+  return [...gapsOf(after, token => trace.after.get(token)!)].filter(([key, gap]) => {
+    const prior = old.get(key);
+    return prior !== undefined && prior.value !== gap.value;
+  }).map(([, gap]) => gap);
+}
+/**
+ * A gap is current only while both bounding words and the exact text between
+ * them are in the current text. A bounding ID that is missing may be a rekey,
+ * so it is unknown. A retained ID with another word, or other text between the
+ * two, replaced it.
+ */
+function gapState(gap: Gap, current: CurrentContributionTarget | undefined, located: PartState): PartState {
+  if (current?.state === "absent") return "overwritten";
+  const text = current?.text;
+  if (current?.state !== "present" || !text) return "unknown";
+  const now = new Map(text.tokens.map(token => [token.id, token]));
+  const bound = (end: GapEnd | null) => {
+    if (!end) return "edge" as const;
+    const actual = now.get(end.tokenId);
+    return actual === undefined ? "missing" as const
+      : tokenValue(text, actual) === end.occ.value ? actual : "changed" as const;
+  };
+  const left = bound(gap.ends.left), right = bound(gap.ends.right);
+  if (left === "changed" || right === "changed") return "overwritten";
+  if (left === "missing" || right === "missing") return "unknown";
+  const from = left === "edge" ? 0 : left.endOffset, to = right === "edge" ? text.value.length : right.startOffset;
+  return to >= from && text.value.slice(from, to) === gap.value ? located : "overwritten";
 }
 
 function entityParts(record: ContributionRecord, current: CurrentContributionTarget | undefined,
@@ -286,9 +315,10 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const historicalLocation = evidence.before;
   const parts: WorkPart[] = [];
   function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false,
-    occ?: Occurrence) {
-    parts.push({ record, target, key: JSON.stringify(occ ? [target, "occ", occ.id] : [target, part]), historical,
-      ...occ === undefined ? {} : { occ },
+    occ?: Occurrence, gap?: WorkPart["gap"]) {
+    parts.push({ record, target, historical, ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
+      key: JSON.stringify(gap ? [target, "gap", gap.left?.occ.id ?? "^", gap.right?.occ.id ?? "$"] :
+        occ ? [target, "occ", occ.id] : [target, part]),
       view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
   }
   const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
@@ -314,15 +344,22 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
     : state;
   const { removed, added } = diff;
   if (replacement) add("payload", contentState);
+  let gapsDone = false, emitted = false;
   for (const field of evidence.fields) {
     if (field === "order" || (replacement && field.startsWith("payload."))) continue;
-    // Word parts carry a located text edit. When the token diff is empty
-    // (punctuation or spacing only), keep the field itself so it stays located.
-    if ((field === "text" || field === "title") && (evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length) &&
-        (removed.length || added.length)) continue;
-    const neutral = (field === "text" || field === "title") && evidence.beforeText !== null && evidence.afterText !== null &&
-      state === "current" && current?.text != null && !neutralEditSurvives(evidence.beforeText, evidence.afterText, current.text);
-    add("field:" + field, neutral ? "overwritten" : field.startsWith("payload.") ? contentState : state);
+    if (field === "text" || field === "title") {
+      // A text edit is its words plus every changed gap whose two bounding
+      // occurrences survive it. Only when neither exists is the field itself kept.
+      if (!gapsDone) {
+        gapsDone = true;
+        for (const gap of changedGaps(evidence.beforeText, evidence.afterText, trace)) {
+          add("field:" + field, gapState(gap, current, state), null, false, undefined, gap.ends);
+          emitted = true;
+        }
+      }
+      if (emitted || ((evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length) && (removed.length || added.length))) continue;
+    }
+    add("field:" + field, field.startsWith("payload.") ? contentState : state);
   }
 
   if (record.changeKind !== "added") {
@@ -448,6 +485,16 @@ function resolveLatest(units: Unit[]): void {
           part.view.state === "unknown" && ended.some(removal => removal.occ!.tokenId === part.occ!.tokenId &&
             removal.occ!.value === part.occ!.value && removal.record.sourceCursor.stream !== part.record.sourceCursor.stream &&
             before(part.record, removal.record))) overwrite(part);
+    }
+    // A gap is also overwritten once either bounding occurrence was removed or
+    // replaced. A saved removal counts across streams only when proven later and
+    // only while the current text does not verify the word is still there.
+    for (const part of parts) {
+      if (!part.gap || part.view.state === "overwritten") continue;
+      const gone = (end: GapEnd | null) => end !== null && ended.some(removal => removal.occ === end.occ ||
+        part.view.state === "unknown" && removal.occ!.tokenId === end.occ.tokenId && removal.occ!.value === end.occ.value &&
+        removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record));
+      if (gone(part.gap.left) || gone(part.gap.right)) overwrite(part);
     }
     // Unordered claims on one ID are not settled by stream order or time.
     for (const part of inserted) {

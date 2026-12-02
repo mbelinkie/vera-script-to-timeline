@@ -133,7 +133,7 @@ describe("trusted contribution projection", () => {
     const result = project(records, [target("row", script(), { text: after })]);
     expect(result.coverage).toBe("complete");
     expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.location])))
-      .toEqual([[["field:text", "current", script()]]]);
+      .toEqual([[["field:text", "current", script()], ["field:text", "current", script()]]]);
   });
 
   it("does not keep a punctuation-only text part current after a later word edit removes the punctuation", () => {
@@ -152,7 +152,8 @@ describe("trusted contribution projection", () => {
       .toEqual([["Jonah", [["word:b", "removed"], ["word:n", "current"]]]]);
     // While the punctuation is still in the current text, Dana's part stays current.
     const kept = project(records.slice(0, 1), [target("row", script(), { text: bracketed })]);
-    expect(kept.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state]))).toEqual([[["field:text", "current"]]]);
+    expect(kept.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state])))
+      .toEqual([[["field:text", "current"], ["field:text", "current"]]]);
     expect(kept.overwrittenSummaries).toEqual([]);
   });
 
@@ -363,6 +364,61 @@ describe("trusted contribution projection", () => {
       expect(unordered.overwrittenSummaries).toEqual([]);
       expect(unordered.visibleReferences.map(ref => [ref.actorId, ref.parts.map(part => part.state)]))
         .toEqual([["Dana", ["unknown"]], ["Jonah", ["unknown"]]]);
+    });
+  });
+
+  describe("a gap is the text between two occurrences", () => {
+    const text = (value: string, ...ids: string[]): ContributionText => {
+      const tokens = [...value.matchAll(/[a-z]+/gu)].map((match, at) => ({ id: ids[at]!, startOffset: match.index, endOffset: match.index + match[0].length }));
+      return { value, tokens };
+    };
+    const edit = (position: number, actorId: string, before: ContributionText, after: ContributionText) =>
+      event(position, actorId, "row", "modified", { fields: ["text"], beforeText: before, afterText: after });
+    const states = (result: ReturnType<typeof project>, actorId: string) =>
+      result.visibleReferences.filter(ref => ref.actorId === actorId).map(ref => ref.parts.map(part => [part.part, part.state]));
+
+    it("does not credit an untouched or restored spacing gap to a different occurrence of the same words", () => {
+      const original = text("go go  go", "a", "b", "c");
+      const dana = text("go  go  go", "a", "b", "c");
+      const jonah = text("go go  go home", "a", "b", "c", "h");
+      const result = project([edit(1, "Dana", original, dana), edit(2, "Jonah", dana, jonah)],
+        [target("row", script(), { text: jonah })]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"], ["word:h", "current"]]]);
+    });
+
+    it("tracks independent token-neutral edits separately", () => {
+      const original = text("please go now today", "a", "b", "c", "d");
+      const dana = text("please [go] now today", "a", "b", "c", "d");
+      const jonah = text("please [go] now  today", "a", "b", "c", "d");
+      const result = project([edit(1, "Dana", original, dana), edit(2, "Jonah", dana, jonah)],
+        [target("row", script(), { text: jonah })]);
+      expect(result.overwrittenSummaries).toEqual([]);
+      expect(states(result, "Dana")).toEqual([[["field:text", "current"], ["field:text", "current"]]]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"]]]);
+    });
+
+    it("overwrites a gap that was reverted with the words intact", () => {
+      const original = text("please go now", "a", "b", "c");
+      const dana = text("please [go] now", "a", "b", "c");
+      const result = project([edit(1, "Dana", original, dana), edit(2, "Jonah", dana, original)],
+        [target("row", script(), { text: original })]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      // The reverted gap is not current even before the reverting edit is applied.
+      const stale = project([edit(1, "Dana", original, dana)], [target("row", script(), { text: original })]);
+      expect(stale.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    });
+
+    it("overwrites the same brackets around a different word", () => {
+      const original = text("please go now", "a", "b", "c");
+      const dana = text("please [go] now", "a", "b", "c");
+      const stop = text("please [stop] now", "a", "n", "c");
+      const result = project([edit(1, "Dana", original, dana), edit(2, "Jonah", dana, stop)],
+        [target("row", script(), { text: stop })]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      // Only the word is checked when the current text happens to repeat the brackets with another word.
+      const other = project([edit(1, "Dana", original, dana)], [target("row", script(), { text: text("please [stop] now", "a", "b", "c") })]);
+      expect(other.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
     });
   });
 
