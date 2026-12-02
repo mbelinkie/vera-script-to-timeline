@@ -1,3 +1,5 @@
+const recentEditMs = 5000;
+
 /** One browser collaboration client for one project and account access epoch. */
 export async function openLiveAuthoring(access, generation, { signal, onAccessEnded }) {
   const module = await import("/collaboration-client.js");
@@ -17,15 +19,33 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   let replaying = false;
   const extrasUndo = [];
   const extrasRedo = [];
+  const recentEdits = new Map();
+  let lastAcceptedEdit;
   const manager = client.undoManager;
   const actionKey = Symbol("authoring action");
 
+  const clearRecentEdits = () => {
+    for (const edit of recentEdits.values()) clearTimeout(edit.timer);
+    recentEdits.clear();
+  };
   const notify = () => {
     if (replaying) return;
     if (client.status?.restoreRevision !== restoreRevision) {
       restoreRevision = client.status?.restoreRevision;
       extrasUndo.length = extrasRedo.length = 0;
+      clearRecentEdits();
     }
+    if (client.state === "offline") clearRecentEdits();
+    const edit = client.acceptedEdit;
+    if (edit && edit !== lastAcceptedEdit && edit.actorId !== access.actorId) {
+      clearTimeout(recentEdits.get(edit.actorId)?.timer);
+      const timer = setTimeout(() => {
+        recentEdits.delete(edit.actorId);
+        notify();
+      }, recentEditMs);
+      recentEdits.set(edit.actorId, { rowId: edit.rowId, timer });
+    }
+    lastAcceptedEdit = edit;
     for (const listener of subscribers) listener();
   };
   const history = (direction) => {
@@ -52,6 +72,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
         // Prefer an editing cursor over a card or row when an actor has several tabs.
         if (rank(activity) >= rank(activities.get(member.actorId))) activities.set(member.actorId, activity);
       }
+    }
+    for (const [actorId, edit] of recentEdits) {
+      activities.set(actorId, { actorId, selectedRowId: edit.rowId, recentEdit: true });
     }
     return [...activities.values()];
   }
@@ -118,6 +141,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     if (closed) return;
     closed = true;
     clearTimeout(reconnect);
+    clearRecentEdits();
     lifetime.abort();
     signal.removeEventListener("abort", close);
     unsubscribe();

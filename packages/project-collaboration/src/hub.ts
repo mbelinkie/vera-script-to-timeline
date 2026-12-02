@@ -6,7 +6,7 @@ import * as Y from "yjs";
 
 import { CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "./browser-socket.js";
 import { awarenessClientIds, decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
-import { CollaborationError, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
+import { CollaborationError, type AcceptedEdit, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
 
 /** Whatever carries bytes to one client: a WebSocket in production, a function pair in tests. */
 export interface ConnectionTransport {
@@ -60,8 +60,9 @@ export class CollaborationConnection {
     try { this.transport.send(encodeMessage(message)); } catch { this.close(1013, "send_unavailable"); }
   }
 
-  sendStatus(status: LiveStatus): void {
-    this.send({ type: "status", body: { status, actorId: this.actorId, canEdit: this.canEdit, ackedSeq: this.ackedSeq } });
+  sendStatus(status: LiveStatus, acceptedEdit?: AcceptedEdit): void {
+    this.send({ type: "status", body: { status, actorId: this.actorId, canEdit: this.canEdit, ackedSeq: this.ackedSeq,
+      ...(acceptedEdit ? { acceptedEdit } : {}) } });
   }
 
   /** Feed one incoming binary message. Messages are handled strictly in order. */
@@ -260,7 +261,7 @@ export class CollaborationHub {
         // The sender already has their own change, but not a save folded in beside it.
         if (connection !== event.source || update !== event.sourceUpdate) connection.send({ type: "update", update });
       }
-      connection.sendStatus(event.status);
+      connection.sendStatus(event.status, event.acceptedEdit);
     }
   }
 
