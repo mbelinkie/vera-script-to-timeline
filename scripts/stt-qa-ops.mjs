@@ -6,7 +6,7 @@ import {
   closeSync, constants, createReadStream, fstatSync, lstatSync,
   mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -40,7 +40,11 @@ const sqlNames = (kind) => migrationFiles.flatMap(({ sql }) =>
   [...sql.toString("utf8").matchAll(new RegExp(`^\\s*CREATE (?:OR REPLACE )?${kind} (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`, "gimu"))]
     .map((match) => match[1]));
 const tableNames = ["vera_schema_migrations", ...sqlNames("TABLE")];
-const functionNames = [...new Set(sqlNames("FUNCTION"))];
+// Allowed functions are matched by full signature (name plus argument list), so an extra
+// overload of an allowed name is refused. Migration-defined signatures are written as e.g. "name()".
+const functionSignatures = [...new Set(migrationFiles.flatMap(({ sql }) =>
+  [...sql.toString("utf8").matchAll(/^\s*CREATE (?:OR REPLACE )?FUNCTION ([a-z_][a-z0-9_]*)\s*\(([^)]*)\)/gimu)]
+    .map((match) => `${match[1]}(${match[2].trim().replace(/\s+/gu, " ")})`)))];
 // Indexes created by the migrations themselves (e.g. ux_stt_checkpoint_name); constraint-backed
 // indexes are covered by the prefix rule in targetGuard.
 const indexNames = new Set(sqlNames("(?:UNIQUE )?INDEX"));
@@ -78,10 +82,14 @@ function parseDb(value, restore) {
 function privateDirectory(env, creating) {
   const path = env.VERA_STT_QA_ARCHIVE_DIR;
   refuse(!path || !isAbsolute(path) || path.includes("\0"));
-  const absolute = resolve(path);
-  const parent = realpathSync(dirname(absolute));
+  const leaf = basename(path);
+  refuse(leaf === "" || leaf === "." || leaf === "..");
+  // Resolve symlinks in the ORIGINAL parent first (kernel realpath semantics), then normalize:
+  // lexically collapsing ".." before resolving would pick a different directory when an earlier
+  // component is a symlink (e.g. /var/../x on macOS).
+  const parent = realpathSync.native(dirname(path));
   // Canonical destination: all later I/O uses this path, never the possibly aliased original.
-  const candidate = join(parent, absolute.split("/").at(-1));
+  const candidate = join(parent, leaf);
   for (const repository of [root, mainRepository]) {
     const rel = relative(realpathSync(repository), candidate);
     refuse(rel === "" || (!rel.startsWith("../") && rel !== ".." && !isAbsolute(rel)));
@@ -94,7 +102,7 @@ function privateDirectory(env, creating) {
   refuse(!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700);
   // Compare canonical forms: the parent is already resolved (macOS /var -> /private/var),
   // and the final component was lstat-checked above to not be a symlink.
-  refuse(realpathSync(candidate) !== candidate);
+  refuse(realpathSync.native(candidate) !== candidate);
   return candidate;
 }
 
@@ -168,8 +176,8 @@ function targetGuard(db, fresh) {
   } else {
     refuse(tableNames.some((name) => !entries.includes(`public.${name}|r`)));
     refuse(query(db, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
-      "WHERE n.nspname='public' AND p.proname NOT IN " +
-      `(${functionNames.map((name) => `'${name}'`).join(",")})`) !== "0");
+      "WHERE n.nspname='public' AND p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' NOT IN " +
+      `(${functionSignatures.map((signature) => `'${signature}'`).join(",")})`) !== "0");
   }
   // The operator must stop the HTTP host and all other clients first.
   refuse(query(db, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() " +

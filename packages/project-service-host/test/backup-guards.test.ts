@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ALLOWED_TABLES, EXPECTED_MIGRATIONS } from "../src/migrate.js";
@@ -32,7 +32,11 @@ const migrationSql = [
 const migrated = (kind: string): string[] => [
   ...migrationSql.matchAll(new RegExp(`^\\s*CREATE (?:OR REPLACE )?${kind} (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`, "gimu")),
 ].map((match) => match[1]!);
-const functionNames = [...new Set(migrated("FUNCTION"))];
+// Signatures as the migrations define them, e.g. "stt_revision_immutable()".
+const functionSignatures = [...new Set(
+  [...migrationSql.matchAll(/^\s*CREATE (?:OR REPLACE )?FUNCTION ([a-z_][a-z0-9_]*)\s*\(([^)]*)\)/gimu)]
+    .map((match) => `${match[1]!}(${match[2]!.trim().replace(/\s+/gu, " ")})`),
+)];
 const indexNames = [...new Set(migrated("(?:UNIQUE )?INDEX"))];
 const receipts = EXPECTED_MIGRATIONS
   .map((m) => `${m.name}|${m.version}|${m.checksum}`)
@@ -60,6 +64,20 @@ describe("private development-QA backup/restore command guards", () => {
     });
     expect(result.error).toBeUndefined();
     return result;
+  }
+
+  // A dump built from the source database's actual table contents (optionally losing one table).
+  function fakeDump(omit?: string): string {
+    return `#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do if [[ "$arg" == '--file=-' || "$arg" == '-f' ]]; then exit 8; fi; done
+for f in '${join(scratch, "source-db")}'/*; do
+  table="$(basename "$f")"
+  ${omit ? `if [[ "$table" == '${omit}' ]]; then continue; fi` : ""}
+  printf '@@TABLE %s\\n' "$table"
+  cat "$f"
+done
+`;
   }
 
   beforeEach(() => {
@@ -91,12 +109,16 @@ case "$sql" in
     fi;;
   *'FROM vera_schema_migrations'*)
     printf '%s\\n' ${receipts.map((r) => `'${r}'`).join(" ")};;
-  *'COPY (SELECT row_to_json'*) :;;
+  *'COPY (SELECT row_to_json'*)
+    if [[ "$db" == *restore* ]]; then data='${join(scratch, "restore-db")}'; else data='${join(scratch, "source-db")}'; fi
+    if [[ "$sql" =~ public\\.([a-z_0-9]+)\\ t ]] && [[ -f "$data/\${BASH_REMATCH[1]}" ]]; then cat "$data/\${BASH_REMATCH[1]}"; fi;;
   *'SELECT count(*)'*)
-    if [[ "$sql" == *'proname NOT IN'* ]]; then
+    if [[ "$sql" == *'pg_get_function_identity_arguments'* ]]; then
       # Evaluate the tool's function filter against the functions the migrations create.
       unlisted=0
-      for fn in ${functionNames.join(" ")}; do
+      installed=(${functionSignatures.map((f) => `'${f}'`).join(" ")})
+      if [[ "$db" == *overload* ]]; then installed+=('stt_subtitle_copy_head_guard(text)'); fi
+      for fn in "\${installed[@]}"; do
         if [[ "$sql" != *"'$fn'"* ]]; then unlisted=$((unlisted + 1)); fi
       done
       if [[ "$db" == *rogue* ]]; then unlisted=$((unlisted + 1)); fi
@@ -105,16 +127,25 @@ case "$sql" in
   *) exit 9;;
 esac
 `;
-    const fakeDump = `#!/usr/bin/env bash
-set -euo pipefail
-for arg in "$@"; do if [[ "$arg" == '--file=-' || "$arg" == '-f' ]]; then exit 8; fi; done
-printf 'PRIVATE_FAKE_DUMP_159'`;
     const fakeRestore = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == '--list' ]]; then echo 'mock archive list'; exit 0; fi
+dump="\${@: -1}"
+rm -rf '${join(scratch, "restore-db")}'
+mkdir '${join(scratch, "restore-db")}'
+table=''
+while IFS= read -r line || [[ -n "$line" ]]; do
+  if [[ "$line" == '@@TABLE '* ]]; then table="\${line#@@TABLE }"; : > '${join(scratch, "restore-db")}'/"$table";
+  else printf '%s\\n' "$line" >> '${join(scratch, "restore-db")}'/"$table"; fi
+done < "$dump"
 touch '${join(scratch, "restored")}'`;
-    for (const [name, script] of [["psql", fakePsql], ["pg_dump", fakeDump], ["pg_restore", fakeRestore]]) {
+    for (const [name, script] of [["psql", fakePsql], ["pg_dump", fakeDump()], ["pg_restore", fakeRestore]]) {
       writeFileSync(join(fakeTools, name!), script!, { mode: 0o700 });
+    }
+    // Populate every table of the source database with one row, so rows can be lost.
+    mkdirSync(join(scratch, "source-db"));
+    for (const table of names) {
+      writeFileSync(join(scratch, "source-db", table), `{"id":"row-in-${table}"}\n`);
     }
     environment = {
       ...process.env, PATH: `${fakeTools}:${process.env.PATH}`,
@@ -132,11 +163,42 @@ touch '${join(scratch, "restored")}'`;
     const backup = run("backup");
     expect(backup.status, backup.stderr).toBe(0);
     const manifest = readManifest(join(archive, "manifest.json"));
-    expect(manifest.archiveSha256).toBe(createHash("sha256").update("PRIVATE_FAKE_DUMP_159").digest("hex"));
+    const dump = readFileSync(join(archive, "qa.dump"));
+    expect(manifest.archiveSha256).toBe(createHash("sha256").update(dump).digest("hex"));
+    for (const table of names) expect(dump.toString("utf8")).toContain(`row-in-${table}`);
     expect(manifest.inventory.migrations).toHaveLength(receipts.length);
     expect(Object.keys(manifest.inventory.tables).sort()).toEqual(names);
-    expect(manifest.inventory.tables.stt_document_heads).toEqual({ rows: 0, sha256: emptySha });
+    const seeded = createHash("sha256").update('{"id":"row-in-stt_live_updates"}\n').digest("hex");
+    expect(manifest.inventory.tables.stt_live_updates).toEqual({ rows: 1, sha256: seeded });
+    expect(manifest.inventory.tables.stt_live_updates!.sha256).not.toBe(emptySha);
     expect(run("restore").status).toBe(0);
+    // Restored database content must equal what was archived, table by table.
+    for (const table of names) {
+      expect(readFileSync(join(scratch, "restore-db", table), "utf8")).toBe(`{"id":"row-in-${table}"}\n`);
+    }
+  }, testTimeout);
+
+  it("fails restore verification when the archive is missing rows of any covered table", () => {
+    writeFileSync(join(fakeTools, "pg_dump"), fakeDump("stt_live_updates"), { mode: 0o700 });
+    expect(run("backup").status).toBe(0);
+    expect(run("restore").status).not.toBe(0);
+  }, testTimeout);
+
+  it("refuses a database with an extra overload of an allowed function name", () => {
+    const url = "postgres://qaowner:[REDACTED]@127.0.0.1/vera_stt_qa_overload";
+    expect(run("backup", { VERA_STT_QA_DATABASE_URL: url }).status).not.toBe(0);
+  }, testTimeout);
+
+  it("resolves symlinks in the archive parent before normalizing '..'", () => {
+    const real = join(scratch, "real-parent");
+    mkdirSync(join(real, "sub"), { recursive: true });
+    symlinkSync(join(real, "sub"), join(scratch, "linked-sub"));
+    // Kernel semantics: linked-sub/.. is real-parent, not scratch.
+    const viaDotDot = `${join(scratch, "linked-sub")}/../private-dotdot`;
+    expect(run("backup", { VERA_STT_QA_ARCHIVE_DIR: viaDotDot }).status).toBe(0);
+    expect(readManifest(join(real, "private-dotdot", "manifest.json")).archiveSha256).toMatch(/^[0-9a-f]{64}$/u);
+    expect(() => readFileSync(join(scratch, "private-dotdot", "manifest.json"))).toThrow();
+    expect(run("restore", { VERA_STT_QA_ARCHIVE_DIR: viaDotDot }).status).toBe(0);
   }, testTimeout);
 
   it("accepts an archive path whose parent is reached through a symlink (macOS /var -> /private/var)", () => {
@@ -157,6 +219,7 @@ touch '${join(scratch, "restored")}'`;
     symlinkSync(real, join(scratch, "linked-parent"));
     // Once validated, redirect the alias while pg_dump runs; later I/O must not follow it.
     writeFileSync(join(fakeTools, "pg_dump"), `#!/usr/bin/env bash
+set -euo pipefail
 ln -sfn '${evil}' '${join(scratch, "linked-parent")}'
 printf 'PRIVATE_FAKE_DUMP_159'
 `, { mode: 0o700 });
@@ -164,6 +227,8 @@ printf 'PRIVATE_FAKE_DUMP_159'
     expect(run("backup", { VERA_STT_QA_ARCHIVE_DIR: viaLink }).status).toBe(0);
     expect(readManifest(join(real, "private-backup", "manifest.json")).archiveSha256).toMatch(/^[0-9a-f]{64}$/u);
     expect(() => readFileSync(join(evil, "private-backup", "manifest.json"))).toThrow();
+    // The alias really was retargeted while the dump ran, so the assertions above are meaningful.
+    expect(readlinkSync(join(scratch, "linked-parent"))).toBe(evil);
   }, testTimeout);
 
   it("refuses wrong DB names, loopback bypass, elevated role, source-as-destination and existing backups", () => {
