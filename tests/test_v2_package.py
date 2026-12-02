@@ -18,6 +18,7 @@ from issue177_package_fixture import (
     _refresh_document_closure,
     _stable_id,
     make_package_case,
+    set_editor_note,
 )
 from vera_timeline_agent import native_image_motion, v2_package, workflow_v2
 from vera_timeline_agent.build_timeline_once import (
@@ -2376,6 +2377,126 @@ def test_build_round_trips_accepted_24000_over_1001_timeline(tmp_path: Path) -> 
     assert view["timeline"]["frameRate"] == {"numerator": 24000, "denominator": 1001}
 
 
+def test_authored_marker_title_and_note_round_trip(tmp_path: Path) -> None:
+    previous_origin: str | None = None
+    previous_event: str | None = None
+    for version, text, title in (
+        (
+            1,
+            "\r\n\t\u2003\r\n  Café — 第一章\u00a0\r\nSecond line\r\n",
+            "Café — 第一章",
+        ),
+        (2, "\u2003\n\t Revised — café \n\nMore detail ", "Revised — café"),
+    ):
+        case = make_package_case(
+            tmp_path / f"version-{version}", scenario="editor-note-marker"
+        )
+        origin = set_editor_note(case, text, version=version)
+        built = case.build()
+        verified = verify_v2_package(case.project_root)
+        root = case.project_root / BUILD_DIRECTORY / built.build_id
+        manifest = json.loads(case.manifest_path.read_text())
+        event = next(e for e in manifest["events"] if e["kind"] == "script_marker")
+        view = json.loads((root / "delivery-view.json").read_text())
+        timeline = otio.adapters.read_from_file(str(root / OTIO_FILENAME))
+        assert verified.marker_count == 1
+        assert event["marker"] == {"supportingItemId": origin, "text": text}
+        expected = {
+            "id": event["eventId"],
+            "frame": event["recordRange"]["startFrame"],
+            "color": "YELLOW",
+            "name": title,
+            "note": text,
+            "provenance": event,
+        }
+        assert view["markers"] == [expected]
+        (marker,) = timeline.tracks.markers
+        assert marker.name == title
+        assert marker.metadata["vera"] == expected
+        assert marker.marked_range.start_time.to_frames() == expected["frame"]
+        assert marker.marked_range.duration.to_frames() == 0
+        if previous_origin is not None:
+            assert origin == previous_origin
+            assert event["eventId"] != previous_event
+        previous_origin, previous_event = origin, event["eventId"]
+
+
+def test_authored_marker_whitespace_only_refuses_new_package(tmp_path: Path) -> None:
+    case = make_package_case(tmp_path, scenario="editor-note-marker")
+    origin = set_editor_note(case, " \r\n\t\u2003\n")
+    with pytest.raises(
+        V2PackageError, match=f"authored marker {origin} has no nonblank title line"
+    ):
+        case.build()
+    assert not case.project_root.exists()
+
+
+@pytest.mark.parametrize("mismatch", ["manifest-version", "report-version"])
+def test_authored_marker_requires_exact_frozen_item_version(
+    tmp_path: Path, mismatch: str
+) -> None:
+    case = make_package_case(tmp_path, scenario="editor-note-marker")
+    origin = set_editor_note(case, "Title\nDetails", version=2)
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    results = (
+        manifest["supportingItemResults"]
+        if mismatch == "manifest-version"
+        else report["itemResults"]
+    )
+    next(result for result in results if result["itemId"] == origin)["version"] = 1
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.manifest_path.write_bytes(canonical_json_bytes(manifest))
+    case.report_path.write_bytes(canonical_json_bytes(report))
+    with pytest.raises(
+        V2PackageError,
+        match=f"authored marker {origin} differs from its frozen placed note",
+    ):
+        case.build()
+    assert not case.project_root.exists()
+
+
+def test_music_warning_marker_keeps_existing_projection() -> None:
+    origin = "synthetic-music-span"
+    text = "Music source ended early.\r\nRemaining audio is silent."
+    event = {
+        "eventId": _stable_id(f"music-warning:doc:{origin}:MUSIC_SOURCE_SHORTER"),
+        "kind": "script_marker",
+        "recordRange": {"startFrame": 24, "endFrame": 25},
+        "provenance": {"documentId": "doc"},
+        "marker": {"supportingItemId": origin, "text": text},
+    }
+    manifest = {
+        "document": {"documentId": "doc"},
+        "timeline": {"frameRate": {"numerator": 24, "denominator": 1}},
+        "events": [event],
+        "tracks": [],
+        "sources": [],
+        "composition": {},
+    }
+    view = _delivery_view(
+        manifest,
+        {},
+        {},
+        {},
+        document={"id": "doc", "activeDraft": {"supportingItems": []}},
+        report={"itemResults": []},
+        validate=False,
+    )
+    assert view["markers"] == [
+        {
+            "id": event["eventId"],
+            "frame": 24,
+            "color": "YELLOW",
+            "name": "Music warning",
+            "note": text,
+            "provenance": event,
+        }
+    ]
+
+
 def test_named_section_markers_round_trip_without_frame_drift(tmp_path: Path) -> None:
     case = make_package_case(tmp_path, scenario="named-section-markers")
     document = json.loads(case.document_path.read_text())
@@ -2718,6 +2839,8 @@ def test_delivery_view_maps_44100_source_samples_to_verified_wav(
         {},
         {preparation.requirement_key: preparation},
         {artifact.key: artifact},
+        document={},
+        report={},
         validate=False,
     )
 
