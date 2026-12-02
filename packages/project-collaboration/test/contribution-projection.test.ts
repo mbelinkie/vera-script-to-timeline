@@ -135,6 +135,38 @@ describe("trusted contribution projection", () => {
     expect([seen.size, pages]).toEqual([501, 2]);
   });
 
+  it("pages overwrite-only units and a visible reference one at a time, each exactly once", () => {
+    const base = words(["a", "Hello"]);
+    const mid = words(["a", "Hello"], ["b", "wet"]);
+    const last = words(["a", "Hello"], ["c", "dry"]);
+    const records: ContributionRecord[] = [];
+    const current: CurrentContributionTarget[] = [];
+    for (const [index, row] of ["r1", "r2", "r3"].entries()) {
+      // Dana's pending word is replaced by the reviewer (self), so only a summary remains.
+      records.push(event(index === 0 ? 1 : index + 2, "Dana", row, "modified", { fields: ["text"], beforeText: base, afterText: mid }));
+      records.push(event(10 + index, "me", row, "modified", { fields: ["text"], beforeText: mid, afterText: last }));
+      current.push(target(row, script(), { text: last }));
+    }
+    records.push(event(2, "Jonah", "v", "modified", { fields: ["text"], beforeText: base, afterText: mid }));
+    current.push(target("v", script(), { text: mid }));
+    const pages: [string[], string[]][] = [];
+    let cursor: string | undefined;
+    do {
+      const result = project(records, current, cursor === undefined ? { limit: 1 } : { limit: 1, afterReferenceId: cursor });
+      expect(result.pendingCount).toBe(4);
+      pages.push([result.overwrittenSummaries.map(summary => summary.actorId + summary.referenceId),
+        result.visibleReferences.map(ref => ref.actorId + ref.referenceId)]);
+      cursor = result.nextReferenceId ?? undefined;
+    } while (cursor !== undefined && pages.length < 10);
+    expect(pages.map(([summaries, refs]) => [summaries.length, refs.length])).toEqual([[1, 0], [0, 1], [1, 0], [1, 0]]);
+    const summaryIds = pages.flatMap(([summaries]) => summaries);
+    expect(new Set(summaryIds).size).toBe(3);
+    expect(new Set(pages.flatMap(([, refs]) => refs)).size).toBe(1);
+    // A single large page returns all of them once.
+    const all = project(records, current, { limit: 500 });
+    expect([all.overwrittenSummaries.length, all.visibleReferences.length, all.nextReferenceId]).toEqual([3, 1, null]);
+  });
+
   it("links a saved-revision token removal to the earlier live insertion it overwrote", () => {
     const base = words(["a", "Hello"]);
     const wet = words(["a", "Hello"], ["d", "wet"]);
