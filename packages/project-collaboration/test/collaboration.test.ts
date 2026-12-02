@@ -235,6 +235,31 @@ describe("live collaboration", () => {
     expect((saved.document.activeDraft.blocks[1] as NarrationBlockV2).text).toBe("2 three four");
   });
 
+  it("#979 keeps token IDs when the same person undoes and redoes typed text", async () => {
+    const h = await harness(["hello world"]);
+    const [row] = h.rowIds as [string];
+    const a = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    await settle(la);
+    const tokens = () => (documentOf(a).activeDraft.blocks.find((block) => block.id === row) as NarrationBlockV2).tokens;
+    const original = tokens();
+    editRow(a, row, (text) => text + " Auditword.");
+    await settle(la);
+    const typed = tokens();
+    expect(typed.map((token) => token.value)).toEqual(["hello", "world", "Auditword."]);
+    expect(typed.slice(0, 2)).toEqual(original);
+
+    a.undo();
+    await settle(la);
+    expect(tokens()).toEqual(original);
+    a.redo();
+    await settle(la);
+    expect(tokens()).toEqual(typed);
+    a.undo();
+    a.redo();
+    expect(tokens()).toEqual(typed);
+  });
+
   it("undoes only the person's own change", async () => {
     const h = await harness(["hello world"]);
     const [row] = h.rowIds as [string];
