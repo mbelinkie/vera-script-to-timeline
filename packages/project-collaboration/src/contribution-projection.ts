@@ -198,6 +198,11 @@ interface WorkPart {
   occ?: Occurrence;
   /** A gap part: the occurrences on each side (null at an edge) and the token IDs they carry in the edit's text. */
   gap?: { left: GapEnd | null; right: GapEnd | null };
+  /**
+   * The current text verifiably holds this exact word (or gap), independent of
+   * whether the target has a location. No inference can overwrite such a part.
+   */
+  verified?: boolean;
 }
 interface GapEnd { occ: Occurrence; tokenId: string }
 /**
@@ -286,10 +291,11 @@ function changedGaps(before: ContributionText | null, after: ContributionText | 
  * so it is unknown. A retained ID with another word, or other text between the
  * two, replaced it.
  */
-function gapState(gap: Gap, current: CurrentContributionTarget | undefined, located: PartState): PartState {
-  if (current?.state === "absent") return "overwritten";
+function gapState(gap: Gap, current: CurrentContributionTarget | undefined, located: PartState): { state: PartState; verified: boolean } {
+  const result = (state: PartState, verified = false) => ({ state, verified });
+  if (current?.state === "absent") return result("overwritten");
   const text = current?.text;
-  if (current?.state !== "present" || !text) return "unknown";
+  if (current?.state !== "present" || !text) return result("unknown");
   const now = new Map(text.tokens.map(token => [token.id, token]));
   const bound = (end: GapEnd | null) => {
     if (!end) return "edge" as const;
@@ -298,10 +304,10 @@ function gapState(gap: Gap, current: CurrentContributionTarget | undefined, loca
       : tokenValue(text, actual) === end.occ.value ? actual : "changed" as const;
   };
   const left = bound(gap.ends.left), right = bound(gap.ends.right);
-  if (left === "changed" || right === "changed") return "overwritten";
-  if (left === "missing" || right === "missing") return "unknown";
+  if (left === "changed" || right === "changed") return result("overwritten");
+  if (left === "missing" || right === "missing") return result("unknown");
   const from = left === "edge" ? 0 : left.endOffset, to = right === "edge" ? text.value.length : right.startOffset;
-  return to >= from && text.value.slice(from, to) === gap.value ? located : "overwritten";
+  return to >= from && text.value.slice(from, to) === gap.value ? result(located, true) : result("overwritten");
 }
 
 function entityParts(record: ContributionRecord, current: CurrentContributionTarget | undefined,
@@ -315,8 +321,8 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const historicalLocation = evidence.before;
   const parts: WorkPart[] = [];
   function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false,
-    occ?: Occurrence, gap?: WorkPart["gap"]) {
-    parts.push({ record, target, historical, ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
+    occ?: Occurrence, gap?: WorkPart["gap"], verified = false) {
+    parts.push({ record, target, historical, verified, ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
       key: JSON.stringify(gap ? [target, "gap", gap.left?.occ.id ?? "^", gap.right?.occ.id ?? "$"] :
         occ ? [target, "occ", occ.id] : [target, part]),
       view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
@@ -353,7 +359,8 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
       if (!gapsDone) {
         gapsDone = true;
         for (const gap of changedGaps(evidence.beforeText, evidence.afterText, trace)) {
-          add("field:" + field, gapState(gap, current, state), null, false, undefined, gap.ends);
+          const found = gapState(gap, current, state);
+          add("field:" + field, found.state, null, false, undefined, gap.ends, found.verified);
           emitted = true;
         }
       }
@@ -379,7 +386,7 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
       ? "overwritten" : "unknown";
     add("word:" + token.id, wordState,
       matches && location ? { startOffset: actual.startOffset, endOffset: actual.endOffset } : null,
-      false, trace.started.get(token));
+      false, trace.started.get(token), undefined, matches && present);
   }
   // A non-text entity edit may carry no field evidence in a legacy record.
   if (!parts.length) add("entity", "unknown");
@@ -482,7 +489,7 @@ function resolveLatest(units: Unit[]): void {
       if (part.view.state === "overwritten") continue;
       const others = inserted.filter(other => operation(other.record) !== operation(part.record) && other.occ!.tokenId === part.occ!.tokenId);
       if (others.some(other => before(part.record, other.record)) ||
-          part.view.state === "unknown" && ended.some(removal => removal.occ!.tokenId === part.occ!.tokenId &&
+          !part.verified && ended.some(removal => removal.occ!.tokenId === part.occ!.tokenId &&
             removal.occ!.value === part.occ!.value && removal.record.sourceCursor.stream !== part.record.sourceCursor.stream &&
             before(part.record, removal.record))) overwrite(part);
     }
@@ -492,7 +499,7 @@ function resolveLatest(units: Unit[]): void {
     for (const part of parts) {
       if (!part.gap || part.view.state === "overwritten") continue;
       const gone = (end: GapEnd | null) => end !== null && ended.some(removal => removal.occ === end.occ ||
-        part.view.state === "unknown" && removal.occ!.tokenId === end.occ.tokenId && removal.occ!.value === end.occ.value &&
+        !part.verified && removal.occ!.tokenId === end.occ.tokenId && removal.occ!.value === end.occ.value &&
         removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record));
       if (gone(part.gap.left) || gone(part.gap.right)) overwrite(part);
     }

@@ -422,6 +422,36 @@ describe("trusted contribution projection", () => {
     });
   });
 
+  it("keeps a word the current text still holds unknown, not overwritten, when its target has no location", () => {
+    const base = words(["a", "Hello"]);
+    const wet = words(["a", "Hello"], ["d", "wet"]);
+    const dry = words(["a", "Hello"], ["n", "dry"]);
+    const records = [
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet }),
+      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry },
+        { sourceCursor: { stream: "document", position: 2, ordinal: 0 }, liveBasis: 1 }),
+    ];
+    const hidden = project(records, [target("row", script(), { text: wet, location: null })]);
+    expect(hidden.overwrittenSummaries).toEqual([]);
+    expect(hidden.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.map(part => [part.part, part.state, part.location]))
+      .toEqual([["word:d", "unknown", null]]);
+    // The same removal still overwrites it once the current text no longer holds the word.
+    const gone = project(records, [target("row", script(), { text: dry, location: null })]);
+    expect(gone.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    // A verified gap is protected the same way.
+    const original = { value: "please go now", tokens: [{ id: "a", startOffset: 0, endOffset: 6 }, { id: "b", startOffset: 7, endOffset: 9 },
+      { id: "c", startOffset: 10, endOffset: 13 }] };
+    const bracketed = { value: "please [go] now", tokens: [{ id: "a", startOffset: 0, endOffset: 6 }, { id: "b", startOffset: 8, endOffset: 10 },
+      { id: "c", startOffset: 12, endOffset: 15 }] };
+    const gap = project([
+      event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: original, afterText: bracketed }),
+      event(2, "Jonah", "row", "modified", { fields: ["text"], beforeText: bracketed, afterText: words(["a", "please"], ["c", "now"]) },
+        { sourceCursor: { stream: "document", position: 2, ordinal: 0 }, liveBasis: 1 }),
+    ], [target("row", script(), { text: bracketed, location: null })]);
+    expect(gap.overwrittenSummaries).toEqual([]);
+    expect(gap.visibleReferences.find(ref => ref.actorId === "Dana")?.parts.map(part => part.state)).toEqual(["unknown", "unknown"]);
+  });
+
   it("treats regenerated unchanged edge IDs as unchanged, but a retained ID with different text as an edit", () => {
     const before = words(["a", "Hello"], ["b", "world"]);
     const regenerated = words(["x", "Hello"], ["y", "brave"], ["z", "world"]);
