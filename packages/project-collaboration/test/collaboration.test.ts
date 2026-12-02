@@ -28,6 +28,52 @@ function content(document: unknown): JsonObject {
 const documentOf = (item: CollaborationClient) => (item.read() as unknown as { document: ScriptDocumentV2 }).document;
 
 describe("live collaboration", () => {
+  it("#957 tracks an applied handshake per transport, independently of pending edits", () => {
+    const item = client();
+    const transport = { send: () => undefined, close: () => undefined };
+    const remote = new Y.Doc();
+    const observed: boolean[] = [];
+    item.onChange(() => observed.push(item.hasCompletedHandshake));
+    try {
+      remote.getMap("fixture").set("seed", "initial document");
+      const update = encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) });
+      const vector = encodeMessage({ type: "stateVector", stateVector: Y.encodeStateVector(remote) });
+      const roster = encodeMessage({ type: "roster", body: [] });
+      expect(item.hasCompletedHandshake).toBe(false);
+      item.attach(transport);
+      expect(item.state).toBe("syncing");
+      expect(item.hasCompletedHandshake).toBe(false);
+      item.receive(vector);
+      item.receive(roster);
+      item.receive(Uint8Array.of(255)); // malformed varuint, not a successful update
+      expect(item.hasCompletedHandshake).toBe(false);
+      item.receive(update);
+      expect(item.hasCompletedHandshake).toBe(true);
+      expect(observed.at(-1)).toBe(true);
+      expect(item.doc.getMap("fixture").get("seed")).toBe("initial document");
+      item.detached();
+      expect(item.hasCompletedHandshake).toBe(false);
+      expect(observed.at(-1)).toBe(false);
+      expect(item.doc.getMap("fixture").get("seed")).toBe("initial document");
+      // A local offline edit keeps the new handshake syncing even after a valid update.
+      item.doc.getMap("fixture").set("offline", "pending");
+      expect(item.hasUnsyncedChanges).toBe(true);
+      item.attach(transport);
+      expect(item.hasCompletedHandshake).toBe(false);
+      item.receive(vector);
+      expect(item.hasCompletedHandshake).toBe(false);
+      // A valid no-op diff is sufficient on an already-loaded reconnect.
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote, Y.encodeStateVector(remote)) }));
+      expect(item.hasCompletedHandshake).toBe(true);
+      expect(item.state).toBe("syncing");
+      expect(item.hasAcknowledgedDocument).toBe(false);
+      expect(item.doc.getMap("fixture").get("offline")).toBe("pending");
+      item.detached();
+      expect(item.hasCompletedHandshake).toBe(false);
+      expect(observed.at(-1)).toBe(false);
+    } finally { remote.destroy(); }
+  });
+
   it("#871 releases only the disconnected write lease after the database recovers", async () => {
     const h = await harness();
     const transport = { send: () => undefined, close: () => undefined };

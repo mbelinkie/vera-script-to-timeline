@@ -98,6 +98,11 @@ export class CollaborationClient {
     return this.ackedSeq >= this.localSeq ? "synced" : "syncing";
   }
 
+  /** The current transport has successfully applied its first document update. */
+  get hasCompletedHandshake(): boolean {
+    return this.transport !== undefined && this.handshaken;
+  }
+
   /** True when the visible tree agrees with its accepted collaboration status. */
   get hasAcknowledgedDocument(): boolean {
     return this.state === "synced" && !this.awaitingRemoteStatus && this.status !== undefined &&
