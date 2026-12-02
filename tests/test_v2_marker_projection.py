@@ -6,10 +6,10 @@ import copy
 from typing import Any
 
 import pytest
+from vera_timeline_agent.presenter_warning_validation import _stable_compiler_id
 from vera_timeline_agent.v2_package import (
     V2PackageError,
     _delivery_view,
-    _stable_compiler_id,
     _validate_delivery_view,
 )
 
