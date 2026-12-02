@@ -185,7 +185,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
                 "sourceInFrame": 0,
                 "timelineIn": anchor(start // 24, "before"),
             }
-            if role != "effects":
+            if role in {"ambience", "dialogue"}:
                 timing["timelineOut"] = anchor(end // 24 - 1, "after")
             if role != "ambience":
                 timing["sourceOutFrame"] = end - start
