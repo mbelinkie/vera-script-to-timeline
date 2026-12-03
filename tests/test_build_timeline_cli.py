@@ -1464,7 +1464,8 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
             )
             if observed is facts
             and scripting_library
-            == studio_spike.DEFAULT_APP_PATH / "Contents/Libraries/Fusion/fusionscript.so"
+            == studio_spike.DEFAULT_APP_PATH
+            / "Contents/Libraries/Fusion/fusionscript.so"
             else None
         ),
     )
