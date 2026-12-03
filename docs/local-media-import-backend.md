@@ -189,14 +189,22 @@ In the project document, a clip becomes relinkable only when the import is
 placed: `ProjectDocumentService.placeLocalImport` binds the receipt's
 media-reference ID to a script or Stash visual. Order of a relink: (1) Python
 `relink_local_file` restores or reuses the verified project copy; (2) the host
-calls `ProjectDocumentService.relinkLocalFile` with the receipt's identity
-(`mediaReferenceId`, hash, size) and **no caller-measured candidate**: the
-service's `LocalCopyVerifier` measures the published project copy and commits
-only if it matches, else `content_mismatch` and nothing is saved. A stale
+calls `ProjectDocumentService.relinkLocalFile` with only the clip target and
+`mediaReferenceId`: no caller-supplied hash, size or candidate. The service's
+`LocalCopyVerifier` reads the expected SHA-256 and size from the private
+receipt and measures the copy published at the receipt's locator (no links
+followed; the locator is re-resolved after hashing and must still name the same
+device/inode; the file must be the worker's own recorded or journaled
+publication). It commits only if they match, else `content_mismatch` and
+nothing is saved. A stale
 revision after step 1 leaves a verified copy that the retry reuses. One revision
 is one Undo entry; its stored request digest is its provenance, so Undo must
-present the original relink request and refuses any other revision, including an
-ordinary save that only bumps a row version. Research clips (#84) are excluded.
+present the original relink request. The head must be exactly that relink's
+saved result (the revision itself, or a later one back at the same bytes), so
+relink A, relink B, undo B, undo A works; any other head, including an
+ordinary save that only bumps a row version, is refused. Waiting visuals
+(`unattachedVisuals`) are found like any other; placing an import on an attached
+note clip updates the clip and regenerates its primary-slot mirror. Research clips (#84) are excluded.
 
 ## Repeatable focused checks
 

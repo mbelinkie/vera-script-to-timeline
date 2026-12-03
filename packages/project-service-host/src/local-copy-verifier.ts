@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats, type Stats } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -84,9 +84,9 @@ async function receiptFacts(path: string, projectId: string, mediaReferenceId: s
 }
 
 /** Walk the locator below the project root one segment at a time, refusing any link on the way. */
-async function resolveWithoutLinks(root: string, locator: string): Promise<{ dev: bigint; ino: bigint } | null> {
+async function resolveWithoutLinks(root: string, locator: string): Promise<{ dev: number | bigint; ino: number | bigint } | null> {
   let current = root;
-  let last: Awaited<ReturnType<typeof lstat>> | undefined;
+  let last: Stats | BigIntStats | undefined;
   for (const segment of locator.split("/")) {
     current = join(current, segment);
     last = await lstat(current, { bigint: true });

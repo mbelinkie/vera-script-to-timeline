@@ -1800,7 +1800,7 @@ export class ProjectDocumentService {
 
   /** The digest stored with a relink revision: its provenance. Covers the original revision, its digest and the whole request. */
   private localRelinkDigest(projectId: string, mutationId: string, expectedRevision: number,
-    expectedDigest: string, relink: Omit<LocalFileRelinkV2, "candidate">): string {
+    expectedDigest: string, relink: LocalFileRelinkRequest): string {
     return fingerprint({ operation: "local_file_relink", projectId, clientMutationId: mutationId,
       expectedRevision, expectedDigest, relink });
   }
