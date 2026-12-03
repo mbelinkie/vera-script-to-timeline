@@ -159,7 +159,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     from .media_preparation import (
         MediaPreparationError,
         MediaTools,
-        inspect_media,
+        inspect_logged_cut_audio,
     )
     from .music_input import inspect_music
     from .research_cut_binding import (
@@ -187,9 +187,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         )
         video, digest = verify_cut(cut, snapshot, require_revision=True)
         try:
-            media = inspect_media(
-                video, video_stream_index=0, audio_stream_index=1, tools=tools
-            )
+            media = inspect_logged_cut_audio(video, tools=tools)
         except MediaPreparationError as error:
             raise ResearchCutError(
                 "Logged clip audio is unavailable or cannot be verified."

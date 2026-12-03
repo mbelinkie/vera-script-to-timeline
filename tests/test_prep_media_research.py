@@ -175,7 +175,12 @@ def _byte_cut(folder: Path, snapshot: dict[str, Any], *, content: bytes) -> Path
 
 
 def _generated_audio_cut(
-    folder: Path, snapshot: dict[str, Any], *, audio_seconds: float | None = 3.25
+    folder: Path,
+    snapshot: dict[str, Any],
+    *,
+    audio_seconds: float | None = 3.25,
+    tagged_video: bool = True,
+    sample_rate: int = 48000,
 ) -> Path:
     from vera_timeline_agent.research_cut_binding import cut_identity
 
@@ -196,7 +201,7 @@ def _generated_audio_cut(
             "-f",
             "lavfi",
             "-i",
-            f"sine=frequency=440:sample_rate=48000:duration={audio_seconds}",
+            f"sine=frequency=440:sample_rate={sample_rate}:duration={audio_seconds}",
         ]
     args += [
         "-vf",
@@ -205,17 +210,20 @@ def _generated_audio_cut(
         "libx264",
         "-pix_fmt",
         "yuv420p",
-        "-colorspace",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_range",
-        "tv",
-        "-x264-params",
-        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
     ]
+    if tagged_video:
+        args += [
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-x264-params",
+            "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        ]
     if audio_seconds is not None:
         args += ["-c:a", "aac"]
     subprocess.run([*args, str(video)], check=True)
@@ -267,11 +275,14 @@ def _generated_audio_cut(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("tagged_video", [True, False], ids=["tagged", "untagged"])
 def test_authorized_logged_cut_audio_exact_nonzero_source_window(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tagged_video: bool
 ) -> None:
     snapshot = _snapshot()
-    generated = _generated_audio_cut(tmp_path / "generated", snapshot)
+    generated = _generated_audio_cut(
+        tmp_path / "generated", snapshot, tagged_video=tagged_video
+    )
     root = tmp_path / "exports"
     root.mkdir()
     state = _ServerState(
@@ -335,20 +346,82 @@ def test_authorized_logged_cut_audio_exact_nonzero_source_window(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("tagged_video", [True, False], ids=["tagged", "untagged"])
 @pytest.mark.parametrize(
     ("audio_seconds", "message"),
     [(None, "audio is unavailable"), (2.0, "does not cover")],
 )
 def test_logged_cut_refuses_missing_or_short_audio(
-    tmp_path: Path, audio_seconds: float | None, message: str
+    tmp_path: Path, audio_seconds: float | None, message: str, tagged_video: bool
 ) -> None:
     snapshot = _snapshot()
     cut = _generated_audio_cut(
-        tmp_path / "generated", snapshot, audio_seconds=audio_seconds
+        tmp_path / "generated",
+        snapshot,
+        audio_seconds=audio_seconds,
+        tagged_video=tagged_video,
     )
     output = tmp_path / "selection.wav"
-    with pytest.raises(adapter.ResearchCutError, match=message):
+    with pytest.raises(adapter.ResearchCutError, match=message) as error:
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    if audio_seconds is None:
+        from vera_timeline_agent.media_preparation import MediaPreparationError
+
+        cause = error.value.__cause__
+        assert isinstance(cause, MediaPreparationError)
+        assert cause.code == "ambiguous_streams"
+    assert not output.exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tagged_video", [True, False], ids=["tagged", "untagged"])
+def test_visual_binding_still_requires_tagged_logged_cut(
+    tmp_path: Path, tagged_video: bool
+) -> None:
+    from vera_timeline_agent.media_preparation import MediaPreparationError, MediaTools
+    from vera_timeline_agent.research_cut_binding import bind_research_cut
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, tagged_video=tagged_video
+    )
+    row: dict[str, Any] = {
+        "id": "00000000-0000-4000-8000-000000000021",
+        "researchClip": snapshot,
+        "payload": {"payloadId": "00000000-0000-4000-8000-000000000022"},
+        "visualOnlyTiming": {"kind": "visual_only"},
+    }
+    if tagged_video:
+        _, media, descriptor = bind_research_cut(row, cut, MediaTools())
+        assert media.video["color_space"] == "bt709"
+        assert descriptor["logicalSourceBounds"]["endFrame"] == 78
+    else:
+        with pytest.raises(
+            MediaPreparationError, match="decoded SDR metadata missing or changes"
+        ) as error:
+            bind_research_cut(row, cut, MediaTools())
+        assert error.value.code == "unsupported_profile"
+        assert "frameBinding" not in row
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tagged_video", [True, False], ids=["tagged", "untagged"])
+def test_logged_cut_refuses_unsupported_audio_sample_rate(
+    tmp_path: Path, tagged_video: bool
+) -> None:
+    from vera_timeline_agent.media_preparation import MediaPreparationError
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, tagged_video=tagged_video, sample_rate=32000
+    )
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="audio is unavailable") as error:
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    cause = error.value.__cause__
+    assert isinstance(cause, MediaPreparationError)
+    assert cause.code == "unsupported_profile"
+    assert "selected AAC/PCM mono/stereo 44.1/48k required" in str(cause)
     assert not output.exists()
 
 
