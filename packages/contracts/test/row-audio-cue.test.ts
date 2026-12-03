@@ -42,15 +42,45 @@ describe("#1035 single audio cue contract", () => {
     expect(ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT).toBe(-15);
     expect(rowAudioLevelOffsetV2("full")).toEqual({ ok: true, offsetDb: 0 });
     expect(rowAudioLevelOffsetV2("low")).toEqual({ ok: true, offsetDb: -15 });
-    expect(rowAudioLevelOffsetV2("off")).toEqual({ ok: true, offsetDb: null });
+    expect(rowAudioLevelOffsetV2("off", undefined, "footage")).toEqual({ ok: true, offsetDb: null });
+    expect(rowAudioLevelOffsetV2("off")).toMatchObject({ ok: false });
     expect(rowAudioLevelOffsetV2("low", -20)).toEqual({ ok: true, offsetDb: -20 });
     const base = { id: id(5), startRowId: id(6), endRowId: id(6) };
     expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: {} }, "low")).toEqual({ ok: true, offsetDb: -27 });
     expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source: clip, settings: {} }, "low")).toEqual({ ok: true, offsetDb: -21 });
-    expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source: clip, settings: {} }, "off")).toEqual({ ok: true, offsetDb: null });
+    // A ♪ cue is never Off, whatever its source.
+    for (const source of [file, clip]) expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source, settings: {} }, "off")).toMatchObject({ ok: false });
+    // Low may not push a cue below the saved -60 dB floor.
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: {} }, "low", -60)).toMatchObject({ ok: false });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -45 } }, "low", -15)).toEqual({ ok: true, offsetDb: -60 });
     // A saved gain is Full for that record and loads unchanged.
     expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -9 } }, "full")).toEqual({ ok: true, offsetDb: -9 });
     expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -9 } }, "low", -10)).toEqual({ ok: true, offsetDb: -19 });
+  });
+
+  it("plans the r10 three-pin default without a Source Out, and keeps the four-pin path", () => {
+    const { request } = setup();
+    const { sourceOutFrame: _out, ...three } = request({ kind: "writer_acknowledged" });
+    void _out;
+    const plan = planDirectClipAudioV2(clip, three);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.span.timing).not.toHaveProperty("sourceOutFrame");
+    expect(plan.command).toBeNull();
+    const four = planDirectClipAudioV2(clip, request({ kind: "writer_acknowledged" }));
+    expect(four.ok && four.command).not.toBeNull();
+  });
+
+  it("refuses malformed endpoints and trims instead of throwing", () => {
+    const { request } = setup();
+    const base = request({ kind: "allow_overlap" });
+    const bad: Partial<PlaceDirectClipAudioV2>[] = [
+      { endPoint: { kind: "frame", frame: 0 } as never }, { point: { kind: "frame", frame: 0 } as never },
+      { point: { ...base.point, anchor: { ...base.point.anchor, affinity: "after" } } },
+      { endPoint: { ...base.endPoint, anchor: { ...base.endPoint.anchor, affinity: "before" } } },
+      { sourceInFrame: -1 }, { sourceInFrame: 1.5 }, { sourceOutFrame: 0 }, { sourceOutFrame: 24.5 },
+    ];
+    for (const change of bad) expect(planDirectClipAudioV2(clip, { ...base, ...change }), JSON.stringify(change)).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
   });
 
   it("validates the Low setting to -60..0 dB and refuses rather than clamps", () => {

@@ -34,8 +34,12 @@ field, `-60..0` dB (`ROW_AUDIO_LOW_ATTENUATION_DB_*`,
 `validateRowAudioLowAttenuationDb`); out-of-range values are refused, not
 clamped. `rowAudioLevelOffsetV2` gives Full = 0, Low = the setting, Off = none
 (footage only); `rowAudioLevelGainDbV2` applies it to a cue's own Full. Audio
-cues offer Full / Low; footage offers Full / Low / Off and defaults to Off
-under narration. Where the setting is stored (a user preference, not a saved
+cues offer Full / Low only (`rowAudioLevelOffsetV2` refuses Off for a ♪ cue,
+whatever its source); pictured Footage offers Full / Low / Off and defaults to
+Off under narration. A cue's Low is refused when it would fall below the saved
+-60 dB floor (for example nominal Music at Low -60 dB). Pictured-Footage Low is
+not delivered by this setting: today it is the fixed Quiet source-audio policy
+(-18 dB), so an adjustable Low needs package 2b below. Where the setting is stored (a user preference, not a saved
 cue field) is for package 2.
 
 ## Timing and fades
@@ -45,10 +49,21 @@ Source Out, Script In, Script Out; VERA calculates the fourth
 (`planAnchoredMusicFrames`). Script points are saved as word anchors. Footage
 uses the same model as intended behaviour, not built.
 
+The default direct placement is three pins: Source In plus the two Script
+pins, with Source Out calculated at build, so a nine-second excerpt over a
+two-second selection plays two seconds. `planDirectClipAudioV2` omits
+`sourceOutFrame` for it. The legacy four-pin fixed window (all of Source In,
+Source Out and both Script pins) stays for the existing acknowledged Dialogue
+command. The compiler requires a saved Source Out for Dialogue today, so a
+three-pin record is not compiled yet (package 3).
+
 Fades are off by default (r8), independent per cue (fade in, fade out). Today
 the compiler applies a fixed ramp (Music/Ambience 6 f, Dialogue 2 f, Effects
 1 f), and delivers a saved `fadeOutMs` for Music only
-(`ROW_AUDIO_FADE_SUPPORT`). A fade-in duration is not saved anywhere. The
+(`ROW_AUDIO_FADE_SUPPORT`). A fade-in duration is not saved anywhere. The r10 limits are separate from
+that legacy delivery: 0 means Off, and each fade is at most half the cue or
+eight seconds, whichever is shorter (a five-second fade on a six-second cue is
+refused). The shipped Music compiler only bounds a fade by the cue length. The
 audio-file and footage-audio cases share this table; a Footage picture's own
 audio has no fade fields in 5a.
 
@@ -76,6 +91,11 @@ yet.
    proof that the saved duration, quantised to frames, is delivered.
 3. **Footage-audio extraction** of logged clips in a real build (#646).
 
+4. **Delivery gates besides the compiler.** Signed-package verification
+   refuses `allow_overlap` records, intersecting A8 cues still collide, and
+   even compiler-ready A6-A8 events are refused before Resolve opens. The
+   native guard stays until #646's mixed-role save/reopen proof.
+
 #646 keeps the real-application qualification. #961 queue protection and
 accepted mixer proofs are untouched (no command, host or compiler change).
 
@@ -88,10 +108,17 @@ accepted mixer proofs are untouched (no command, host or compiler change).
    Undo per use, cancel places nothing.
 2. **Browser: level and fades fields.** Full/Low (Off for footage) and fade
    fields, each edit one Undo. Unblocked by the Low decision (-15 dB, gear-menu setting); fade fields still wait on package 4.
-3. **Compiler: `allow_overlap` policy.** Accept `overlapPolicy` for Dialogue,
-   keep the acknowledgment rule for old records, add `place_direct_clip_audio`
-   to `RowEditCommandV2`. Test: golden unchanged for old records.
+2b. **Footage Low delivery.** Replace the fixed -18 dB Quiet policy with the
+   adjustable Low for pictured Footage and test the -60..0 limits through
+   build.
+3. **Compiler: `allow_overlap` and three-pin Dialogue.** Accept `overlapPolicy`
+   and a missing Source Out for Dialogue, keep the acknowledgment rule for
+   old records, add `place_direct_clip_audio` to `RowEditCommandV2`. Test:
+   golden unchanged for old records.
+3b. **Signed verification and lanes.** Teach signed-package verification the
+   policy, define A8 collision handling, keep the native guard.
 4. **Compiler: per-role fade-in/out.** Save and deliver `fadeInMs`/`fadeOutMs`
-   for all roles, quantised to whole frames. Test: ramp frames per role.
+   for all roles, quantised to whole frames, with r10's 0 = Off and half-cue /
+   eight-second cap. Test: boundary cases (5 s fade on a 6 s cue refused).
 5. **Resolve proof (#646 session).** Overlap and mix, custom fades, footage-audio
    extraction, Full/Low/Off at build, via #520's short save/reopen loop.

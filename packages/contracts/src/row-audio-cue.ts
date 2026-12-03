@@ -34,7 +34,7 @@ export function nominalRowAudioGainDb(role: RowAudioRoleV2, kind: RowAudioSource
   return ROW_AUDIO_NOMINAL_GAIN_DB[role];
 }
 
-/** Writer-facing level. Off only applies to footage audio. */
+/** Writer-facing level. Off applies only to pictured Footage, never to a ♪ cue. */
 export type RowAudioLevelV2 = "full" | "low" | "off";
 
 /**
@@ -65,9 +65,13 @@ export type RowAudioLevelOffsetV2 =
  * (default -15 dB), Off = null (silent, footage only). An invalid setting is
  * refused, never clamped.
  */
-export function rowAudioLevelOffsetV2(level: RowAudioLevelV2, lowAttenuationDb: number = ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT): RowAudioLevelOffsetV2 {
+export function rowAudioLevelOffsetV2(level: RowAudioLevelV2, lowAttenuationDb: number = ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT,
+  surface: "cue" | "footage" = "cue"): RowAudioLevelOffsetV2 {
   if (level === "full") return { ok: true, offsetDb: 0 };
-  if (level === "off") return { ok: true, offsetDb: null };
+  if (level === "off") {
+    // r10: a ♪ cue offers Full / Low only. Off belongs to pictured Footage.
+    return surface === "footage" ? { ok: true, offsetDb: null } : { ok: false, message: "An audio cue is Full or Low. Remove the cue to silence it." };
+  }
   if (level !== "low") return { ok: false, message: "Level must be Full, Low or Off." };
   const problem = validateRowAudioLowAttenuationDb(lowAttenuationDb);
   return problem ? { ok: false, message: problem } : { ok: true, offsetDb: lowAttenuationDb };
@@ -76,14 +80,20 @@ export function rowAudioLevelOffsetV2(level: RowAudioLevelV2, lowAttenuationDb: 
 /**
  * Effective gain for a level, relative to a cue's own Full: a saved `gainDb`
  * if the record carries one (it loads unchanged), otherwise the role nominal.
- * Null means Off.
+ * An audio cue is never Off. A result outside the saved -60..0 dB range is
+ * refused, not clamped. Pictured Footage Low is delivered by its own fixed
+ * Quiet policy today, not by this function (see the doc, package 2).
  */
 export function rowAudioLevelGainDbV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">, level: RowAudioLevelV2,
   lowAttenuationDb: number = ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT): RowAudioLevelOffsetV2 {
-  const offset = rowAudioLevelOffsetV2(level, lowAttenuationDb);
+  const offset = rowAudioLevelOffsetV2(level, lowAttenuationDb, "cue");
   if (!offset.ok || offset.offsetDb === null) return offset;
   const full = span.settings.gainDb ?? nominalRowAudioGainDb(rowAudioRoleV2(span), rowAudioSourceKindV2(span.source));
-  return { ok: true, offsetDb: full + offset.offsetDb };
+  const gain = full + offset.offsetDb;
+  if (gain < ROW_AUDIO_LOW_ATTENUATION_DB_MIN) {
+    return { ok: false, message: `Low would play at ${gain} dB, below the ${ROW_AUDIO_LOW_ATTENUATION_DB_MIN} dB floor. Raise this cue's level or the Low setting.` };
+  }
+  return { ok: true, offsetDb: gain };
 }
 
 /**
@@ -126,7 +136,11 @@ export interface PlaceDirectClipAudioV2 {
   point: Extract<NonNullable<MusicCueTimingV2["timelineIn"]>, { kind: "word" }>;
   endPoint: Extract<NonNullable<MusicCueTimingV2["timelineOut"]>, { kind: "word" }>;
   sourceInFrame: number;
-  sourceOutFrame: number;
+  /**
+   * Omit for the r10 default: Source In plus the two Script pins, with Source
+   * Out calculated at build. Give it for the legacy four-pin fixed window.
+   */
+  sourceOutFrame?: number;
   overlap: DirectClipAudioOverlapV2;
 }
 
@@ -140,7 +154,7 @@ const refuse = (code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP", messag
  * Plan a new audio-only use of a logged clip. The source is the trusted
  * host's verified pin and must be a logged clip's cut audio. The span is the
  * record a save would write. `command` is the existing `place_row_audio` only
- * for a writer-acknowledged overlap; an `allow_overlap` policy has no saved
+ * for a writer-acknowledged four-pin overlap; a three-pin use and an `allow_overlap` policy has no saved
  * command yet (see row-audio-single-cue.md).
  */
 export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceDirectClipAudioV2): DirectClipAudioPlanV2 {
@@ -150,23 +164,24 @@ export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceD
     return refuse("ROW_COMMAND_INVALID", "Choose how this audio overlaps the narration.");
   }
   if (overlap === "refuse") return refuse("SPEECH_NARRATION_OVERLAP", "This audio will play over the existing narration. Confirm the overlap to place it without changing narration.");
-  if (request.point?.anchor.affinity !== "before" || request.endPoint?.anchor.affinity !== "after" ||
-      !Number.isSafeInteger(request.sourceInFrame) || request.sourceInFrame < 0 ||
-      !Number.isSafeInteger(request.sourceOutFrame) || request.sourceOutFrame <= request.sourceInFrame) {
-    return refuse("ROW_COMMAND_INVALID", "Choose a spoken-word start, an audible word end and a fixed source window.");
+  const { point, endPoint, sourceInFrame: from, sourceOutFrame: out } = request;
+  if (point?.kind !== "word" || point.anchor?.affinity !== "before" || endPoint?.kind !== "word" || endPoint.anchor?.affinity !== "after" ||
+      !Number.isSafeInteger(from) || from < 0 || (out !== undefined && (!Number.isSafeInteger(out) || out <= from))) {
+    return refuse("ROW_COMMAND_INVALID", "Choose a spoken-word start, an audible word end and a whole-frame source start, with an optional later source end.");
   }
   const span: RowAudioSpanIntentV2 = {
     id: request.cueId, role: "dialogue",
     startRowId: request.point.anchor.blockId, endRowId: request.endPoint.anchor.blockId,
     source: structuredClone(trusted),
     settings: overlap === "writer_acknowledged" ? { gainDb: ROW_AUDIO_NOMINAL_GAIN_DB.dialogue, narrationOverlapAcknowledged: true } : { overlapPolicy: "allow_overlap" },
-    timing: { sourceInFrame: request.sourceInFrame, sourceOutFrame: request.sourceOutFrame,
+    timing: { sourceInFrame: request.sourceInFrame, ...(out === undefined ? {} : { sourceOutFrame: out }),
       timelineIn: structuredClone(request.point), timelineOut: structuredClone(request.endPoint) },
   };
-  const command: PlaceRowAudioV2 | null = overlap === "writer_acknowledged" ? {
+  // The unchanged command needs the four-pin window; a three-pin use has no command yet.
+  const command: PlaceRowAudioV2 | null = overlap === "writer_acknowledged" && out !== undefined ? {
     kind: "place_row_audio", role: "dialogue", cueId: request.cueId, expectedRevision: request.expectedRevision,
     point: request.point, endPoint: request.endPoint, sourceInFrame: request.sourceInFrame,
-    sourceOutFrame: request.sourceOutFrame, acknowledgeNarrationOverlap: true,
+    sourceOutFrame: out, acknowledgeNarrationOverlap: true,
   } : null;
   return { ok: true, span, command };
 }
