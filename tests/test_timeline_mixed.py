@@ -88,9 +88,7 @@ def test_choosing_nothing_gives_the_earlier_timeline() -> None:
 
 
 def test_a_chosen_row_that_keeps_its_length_moves_nothing() -> None:
-    bm, bv, cm, cv = _pair(
-        {"row-2": ("new-picture", 10), "row-3": ("clip-row-3", 14)}
-    )
+    bm, bv, cm, cv = _pair({"row-2": ("new-picture", 10), "row-3": ("clip-row-3", 14)})
     manifest, view = project_mixed(bm, bv, cm, cv, {"row-2"}, ROWS)
     assert _spans(manifest) == {
         "row-1": (0, 10),
@@ -167,15 +165,28 @@ def test_a_short_bed_keeps_its_length_and_moves_with_its_row() -> None:
     assert music["recordRange"] == {"startFrame": 24, "endFrame": 30}
 
 
-def test_a_transition_travels_with_its_cut_and_is_rewritten_only_for_both_rows() -> None:
+def test_a_transition_travels_with_its_cut_and_is_rewritten_only_for_both_rows() -> (
+    None
+):
     plan = {**_transition(), "boundaryFrame": 10, "startFrame": 8, "endFrame": 12}
-    current_plan = {**plan, "requestedDurationFrames": 6, "startFrame": 7, "endFrame": 13}
+    current_plan = {
+        **plan,
+        "requestedDurationFrames": 6,
+        "startFrame": 7,
+        "endFrame": 13,
+    }
     bm, bv, cm, cv = _pair({"row-1": ("clip-row-1", 14)}, transitions=[plan])
-    cm["transitions"] = [{**current_plan, "boundaryFrame": 14, "startFrame": 11, "endFrame": 17}]
+    cm["transitions"] = [
+        {**current_plan, "boundaryFrame": 14, "startFrame": 11, "endFrame": 17}
+    ]
     manifest, _ = project_mixed(bm, bv, cm, cv, {"row-1"}, ROWS)
     (moved,) = manifest["transitions"]
     # Row 2 is not chosen, so the cut keeps the earlier dissolve and only moves.
-    assert (moved["boundaryFrame"], moved["startFrame"], moved["endFrame"]) == (14, 12, 16)
+    assert (moved["boundaryFrame"], moved["startFrame"], moved["endFrame"]) == (
+        14,
+        12,
+        16,
+    )
     assert moved["requestedDurationFrames"] == 4
     both, _ = project_mixed(bm, bv, cm, cv, {"row-1", "row-2"}, ROWS)
     assert both["transitions"][0]["requestedDurationFrames"] == 6

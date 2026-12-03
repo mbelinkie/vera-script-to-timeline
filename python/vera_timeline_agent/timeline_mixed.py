@@ -101,8 +101,8 @@ def _check_gaps(
     before = [row for row in order if row in both]
     after = [row for row in current_order if row in both]
     for row in selected:
-        if row not in both:
-            continue
+        if row not in both or new[row][1] - new[row][0] == old[row][1] - old[row][0]:
+            continue  # Only a chosen row that changes length moves what follows.
         index, other = before.index(row), after.index(row)
         following = before[index + 1] if index + 1 < len(before) else None
         later = after[other + 1] if other + 1 < len(after) else None
@@ -164,7 +164,11 @@ def _place(
     ideal = music["requestedEndFrame"] - record["startFrame"]
     actual = record["endFrame"] - record["startFrame"]
     # A bed that already ended short of its rows stays as long as its file.
-    return start, start + (length if actual >= ideal else min(actual, length)), requested
+    return (
+        start,
+        start + (length if actual >= ideal else min(actual, length)),
+        requested,
+    )
 
 
 def project_mixed(
@@ -207,7 +211,9 @@ def project_mixed(
             "so a change of length is applied with every changed row together"
         )
 
-    def from_build(manifest: Mapping[str, Any], origin: Extents, mine: bool) -> list:
+    def from_build(
+        manifest: Mapping[str, Any], origin: Extents, mine: bool
+    ) -> list[dict[str, Any]]:
         return [
             _retarget(event, *_place(event, origin, starts, ends))
             for event in manifest["events"]
@@ -246,7 +252,10 @@ def project_mixed(
             if original["kind"] == SPANNING_KIND and isinstance(
                 view_event.get("sourceRange"), Mapping
             ):
-                value["sourceRange"] = {**view_event["sourceRange"], "durationFrames": length}
+                value["sourceRange"] = {
+                    **view_event["sourceRange"],
+                    "durationFrames": length,
+                }
             value["v2Event"] = target
             view_events.append(value)
     view_events += [
@@ -259,14 +268,21 @@ def project_mixed(
         raise MixedLayoutError("the mixed timeline's clip lists disagree")
     tracks = {track["id"] for track in base_view["tracks"]}
     if any(event["trackId"] not in tracks for event in view_events):
-        raise MixedLayoutError("an updated clip is on a track the timeline does not have")
+        raise MixedLayoutError(
+            "an updated clip is on a track the timeline does not have"
+        )
 
     window = dict(base_view["timeline"])
     if changed_length:
         last = rows[-1]
         reference, origin = (current_view, new) if last in chosen else (base_view, old)
-        edge = reference["timeline"]["startFrame"] + reference["timeline"]["durationFrames"]
-        window["durationFrames"] = edge + ends[last] - origin[last][1] - window["startFrame"]
+        edge = (
+            reference["timeline"]["startFrame"]
+            + reference["timeline"]["durationFrames"]
+        )
+        window["durationFrames"] = (
+            edge + ends[last] - origin[last][1] - window["startFrame"]
+        )
 
     sources = {source["id"]: source for source in base_view["sources"]}
     sources.update({source["id"]: source for source in current_view["sources"]})

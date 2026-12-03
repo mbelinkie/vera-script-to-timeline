@@ -177,7 +177,9 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
                 _document_rows(earlier.document),
             )
         except (MixedLayoutError, KeyError) as error:
-            raise ValueError(f"the mixed update record does not fit: {error}") from error
+            raise ValueError(
+                f"the mixed update record does not fit: {error}"
+            ) from error
     else:
         manifest, view = compose(
             earlier.manifest,
