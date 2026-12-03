@@ -151,6 +151,18 @@ describe("saved compact Research Stash", () => {
     expect(refused.ok).toBe(false);
     expect(withItems).toEqual(before);
 
+    // A current request whose quote edge also holds an unrelated reference passes the Stash capture
+    // but is then refused by edit_row; the returned document must be the original, with no private occurrence.
+    const withReference = structuredClone(withItems);
+    withReference.activeDraft.supportingItems.push(item(910205, "reference"));
+    const referenceBefore = structuredClone(withReference);
+    const rolledBack = captureResearchQuoteBoxV2(withReference, request, { sectionId: null, noteRowId: note.id },
+      id(910206), q.quote.spokenText, null);
+    expect(rolledBack.ok).toBe(false);
+    expect(rolledBack.document).toBe(withReference);
+    expect(rolledBack.document).toEqual(referenceBefore);
+    expect(JSON.stringify(rolledBack.document)).not.toContain(id(910206));
+
     const captured = captureResearchQuoteBoxV2(withItems, request, { sectionId: null, noteRowId: note.id },
       id(910204), q.quote.spokenText, null);
     expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
