@@ -991,3 +991,15 @@ def test_unjournaled_present_copy_is_still_a_publication_conflict(
         _relink(found, state)
     assert refused.value.code == "publication_conflict"
     assert _tree(project) == before
+
+
+def test_retried_relink_reuses_its_record_and_stages_nothing(fixture: Fixture) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "again.png", DATA)
+    assert _relink(found, state) == "relinked"
+    records = {p.name: p.read_bytes() for p in (state / "relinks").iterdir()}
+    assert records and not any(name.endswith(".partial") for name in records)
+    assert _relink(found, state) == "relinked"  # an idempotent retry
+    assert {p.name: p.read_bytes() for p in (state / "relinks").iterdir()} == records

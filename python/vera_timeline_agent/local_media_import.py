@@ -933,19 +933,19 @@ def _write_relink_record(
     relinks: int, import_id: str, receipt_fingerprint: object, identity: list[int]
 ) -> None:
     name = _relink_name(import_id, identity)
+    record = {
+        "importId": import_id,
+        "receiptFingerprint": receipt_fingerprint,
+        "destinationIdentity": identity,
+    }
+    # A completed record from an earlier run is reused: a retry stages nothing.
+    if _read_record(relinks, name) == record:
+        return
     try:
-        _write_once(
-            relinks,
-            name,
-            {
-                "importId": import_id,
-                "receiptFingerprint": receipt_fingerprint,
-                "destinationIdentity": identity,
-            },
-        )
+        _write_once(relinks, name, record)
     except ImportModelError as error:
-        # An identical record from an earlier, interrupted run is success.
-        if error.code != "publication_conflict" or _read_record(relinks, name) is None:
+        # An identical record from a concurrent, interrupted run is success.
+        if error.code != "publication_conflict" or _read_record(relinks, name) != record:
             raise
 
 
