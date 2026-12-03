@@ -1175,6 +1175,11 @@ def build_report(
                 else "In conflict and not named."
                 if plan["conflict"]
                 else "Not chosen for this update."
+                + (
+                    " It moved to make room for the rows that were."
+                    if row in moved_along and status == "updated"
+                    else ""
+                )
             )
             out_of_sync.append({**entry, "reason": reason})
     return {
