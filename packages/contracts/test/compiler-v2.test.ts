@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -1930,6 +1930,39 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
 }
 
 describe("#88 frozen row-to-row transition compilation", () => {
+  it("refuses to plan a wall countdown over a clip whose opening fade has no delivered lead-in", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const first = doc.activeDraft.blocks[0]!;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    doc.rowTransitions = authored.document.rowTransitions!;
+    expect(compileTimelineV2(doc, deps).ok).toBe(false);
+    doc.activeDraft.blocks.push({
+      type: "visual_only", id: id(320), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(321), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    const plan = planWallCountdownsV2(doc, deps, 72);
+    expect(plan.ok, JSON.stringify(plan)).toBe(false);
+  });
+
+  it("plans a wall countdown after a delivered transition using the frozen handles", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    doc.activeDraft.blocks.push({
+      type: "visual_only", id: id(300), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(301), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    const plan = planWallCountdownsV2(doc, deps, 72);
+    expect(plan.ok, JSON.stringify(plan)).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.entries).toHaveLength(1);
+    expect(plan.entries[0]).toMatchObject({ wallRowId: id(300) });
+  });
+
   it("compiles the browser-authored standard preset and returns to a cut after removal", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     delete doc.rowTransitions;
@@ -3501,6 +3534,15 @@ describe("pure v2 compiler", () => {
       readGolden("undefined-preview-forced.manifest", forced.manifestJson);
       readGolden("undefined-preview-forced.report", forced.reportJson);
     }
+
+    // #971: a forced-preview slate is a non-clip predecessor, not a planner refusal.
+    const walled = structuredClone(previewDoc);
+    walled.activeDraft.blocks.push({
+      type: "visual_only", id: id(310), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(311), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    expect(planWallCountdownsV2(walled, previewDeps, 72)).toEqual({ ok: true, entries: [] });
 
     const releaseDeps = structuredClone(previewDeps);
     releaseDeps.build.buildClass = "release";
