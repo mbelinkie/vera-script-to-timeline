@@ -253,7 +253,6 @@ export function readPageHistory(value: unknown): PageHistory {
   const revisions = value.revisions.map(readPageRevision);
   const captures = new Map<string, PageCaptureRef>();
   const everSeen = new Map<string, "group" | "region">();
-  const tombstones = new Set<string>();
   revisions.forEach((rev, i) => {
     const prev = revisions[i - 1];
     if (rev.revision !== i + 1) fail("Revisions must be numbered 1..n without gaps.");
@@ -273,7 +272,8 @@ export function readPageHistory(value: unknown): PageHistory {
       }
       const old = everSeen.get(id);
       if (old !== undefined) {
-        if (!tombstones.has(id) || old !== info.kind || !rev.restores.includes(id)) {
+        // Not in the parent but seen before means it was removed: only an explicit same-kind restore brings it back.
+        if (old !== info.kind || !rev.restores.includes(id)) {
           fail("A removed id can return only through an explicit restore of the same kind.");
         }
       } else if (rev.restores.includes(id)) fail("Only a previously removed id can be restored.");
@@ -292,10 +292,8 @@ export function readPageHistory(value: unknown): PageHistory {
         ? removedGroups.has(id)
         : removedGroups.has(info.groupId) || rev.removals.some((r) => r.regionId === id && r.groupId === info.groupId);
       if (!covered) fail("A group or region may disappear only through an explicit removal.");
-      tombstones.add(id);
     }
     if (!rev.restores.every((id) => now.has(id) && !before.has(id))) fail("Only a previously removed id can be restored.");
-    for (const id of rev.restores) tombstones.delete(id);
     for (const [id, info] of now) everSeen.set(id, info.kind);
     for (const id of before.keys()) if (!everSeen.has(id)) everSeen.set(id, before.get(id)!.kind);
   });

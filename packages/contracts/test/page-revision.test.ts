@@ -560,3 +560,70 @@ describe("old records and versioning", () => {
     expect(() => readPagePlacementPin({ ...pin, pageId: "nope" })).toThrow(PageRevisionError);
   });
 });
+
+describe("guards proven by mutation (round 4)", () => {
+  const history = buildBaseHistory();
+  const head = pageHead(history);
+  const edit = (e: Parameters<typeof applyPageEdit>[2], h: PageHistory = history) => applyPageEdit(h, pageHead(h), e, T);
+  const rehash = (rev: PageRevision): PageRevision => ({ ...rev, revisionHash: pageRevisionHash(rev) });
+
+  it("the review's own base hash is checked independently of the commit's", () => {
+    const review = { ...reviewFor(history), baseHead: { ...head, revisionHash: digest("1") } };
+    expect(commitRefresh(history, review, commitFor(review, goodDecisions, { expected: head }), T)).toMatchObject({ reason: "stale_head" });
+  });
+
+  it("a review with an extra or duplicated outcome is refused", () => {
+    const review = reviewFor(history);
+    const extra = { ...review, regions: [...review.regions, { regionId: ids.cap3, outcome: "missing" as const }] };
+    expect(commitRefresh(history, extra, commitFor(extra), T)).toMatchObject({ ok: false, reason: "invalid_review" });
+    const dup = { ...review, regions: [...review.regions, review.regions[3]!] };
+    expect(commitRefresh(history, dup, commitFor(dup), T)).toMatchObject({ ok: false, reason: "invalid_review" });
+  });
+
+  it("region edits refuse geometry that does not fit the region's kind", () => {
+    expect(edit({ kind: "set_region_shape", groupId: ids.revenue, regionId: ids.rRevenueBox, shape: "lines" })).toMatchObject({ reason: "invalid_edit" });
+    const box = { x: 1, y: 1, width: 5, height: 5 };
+    const lines = [{ x: 100, y: 300, width: 500, height: 30 }];
+    expect(edit({ kind: "set_region_geometry", groupId: ids.revenue, regionId: ids.rRevenueBox, box, lineBoxes: lines })).toMatchObject({ reason: "invalid_edit" });
+    expect(edit({ kind: "set_region_geometry", groupId: ids.revenue, regionId: ids.rRevenueBox, box, wordRange: { start: 0, end: 1 } })).toMatchObject({ reason: "invalid_edit" });
+    expect(edit({ kind: "set_region_geometry", groupId: ids.revenue, regionId: ids.rRevenueText, box, lineBoxes: lines })).toMatchObject({ reason: "invalid_edit" });
+  });
+
+  it("a geometry edit drops the carried-over marker (the geometry is no longer the remap's)", () => {
+    const { refreshed } = refreshedHistory();
+    expect(refreshed.revisions[8]!.groups[1]!.regions[0]!.remap).toBeDefined();
+    const result = edit({ kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines }, refreshed);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.revision.groups[1]!.regions[0]!.remap).toBeUndefined();
+  });
+
+  it("move_region refuses an index outside the target group", () => {
+    for (const index of [99, -1, 0.5]) {
+      expect(edit({ kind: "move_region", groupId: ids.revenue, regionId: ids.rRevenueBox, toGroupId: ids.qualification, index })).toMatchObject({ ok: false, reason: "invalid_edit" });
+    }
+  });
+
+  it("reorder refuses duplicates and unknown ids even at the right length", () => {
+    expect(edit({ kind: "reorder_groups", order: [ids.revenue, ids.revenue, ids.qualification] })).toMatchObject({ reason: "invalid_edit" });
+    expect(edit({ kind: "reorder_groups", order: [ids.revenue, ids.qualification, ids.cap3] })).toMatchObject({ reason: "invalid_edit" });
+  });
+
+  it("history refuses a restore of a brand-new id and a removal of an id the parent never held", () => {
+    expect(() => readPageHistory(tamper((r) => { r.restores = [ids.qualification]; }, 3))).toThrow(/previously removed/u);
+    expect(() => readPageHistory(tamper((r) => { r.removals = [{ groupId: ids.cap3, reason: "author" }]; }))).toThrow(/exact parent group/u);
+  });
+
+  it("a single revision refuses absent restores, a wrong parent, duplicate ids and a drawn box with lines", () => {
+    const rev = json(history.revisions[7]!);
+    expect(() => readPageRevision(rehash({ ...rev, restores: [ids.cap3] }))).toThrow(/restored id must be present/u);
+    expect(() => readPageRevision(rehash({ ...rev, parentRevision: 5 }))).toThrow(/parent must be the previous/u);
+    const first = json(history.revisions[0]!);
+    expect(() => readPageRevision(rehash({ ...first, parentRevision: 0 }))).toThrow(/parent must be the previous/u);
+    const dupId = json(rev);
+    dupId.groups[1]!.regions[0]!.id = ids.rRevenueText;
+    expect(() => readPageRevision(rehash(dupId))).toThrow(/unique/u);
+    const boxLines = json(rev);
+    boxLines.groups[0]!.regions[1]!.lineBoxes = [{ x: 800, y: 200, width: 10, height: 10 }];
+    expect(() => readPageRevision(rehash(boxLines))).toThrow(/drawn box/u);
+  });
+});
