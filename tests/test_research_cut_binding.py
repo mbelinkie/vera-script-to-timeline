@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable, Iterable
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from vera_timeline_agent.media_preparation import MediaTools
@@ -729,3 +731,76 @@ def test_cut_commits_transcript_clock_refuses_unreadable_or_symlink(
         cut_commits_transcript_clock(link)
     with pytest.raises(OSError):
         cut_commits_transcript_clock(tmp_path)
+
+
+def test_cut_commits_transcript_clock_refuses_declared_size_past_eof(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    # A top-level uuid box that declares 57 bytes with only 56 available.
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(
+        _HEAD
+        + (57).to_bytes(4, "big")
+        + b"uuid"
+        + bytes.fromhex(_CLOCK_UUID)
+        + bytes(32)
+    )
+    assert cut_commits_transcript_clock(video) is False
+
+
+@pytest.mark.parametrize("changed_call", [2, 3, 4])
+def test_cut_commits_transcript_clock_refuses_identity_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_call: int
+) -> None:
+    from vera_timeline_agent import research_cut_binding as binding
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + _tail_box(_CLOCK_UUID))
+    real = binding._file_identity
+    calls = {"n": 0}
+
+    def fake(info: os.stat_result) -> tuple[int, int, int, int, int]:
+        calls["n"] += 1
+        identity = real(info)
+        if calls["n"] == changed_call:
+            return (identity[0], identity[1], identity[2] + 1, *identity[3:])
+        return identity
+
+    monkeypatch.setattr(binding, "_file_identity", fake)
+    with pytest.raises(ValueError):
+        binding.cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_refuses_short_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import research_cut_binding as binding
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + _tail_box(_CLOCK_UUID))
+    real_fdopen = os.fdopen
+
+    class Short:
+        def __init__(self, stream: Any) -> None:
+            self._stream = stream
+
+        def __enter__(self) -> Short:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            self._stream.close()
+
+        def fileno(self) -> int:
+            return int(self._stream.fileno())
+
+        def seek(self, *args: Any) -> int:
+            return int(self._stream.seek(*args))
+
+        def read(self, size: int) -> bytes:
+            return bytes(self._stream.read(size))[:-1]
+
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: Short(real_fdopen(*a, **k)))
+    with pytest.raises(ValueError):
+        binding.cut_commits_transcript_clock(video)

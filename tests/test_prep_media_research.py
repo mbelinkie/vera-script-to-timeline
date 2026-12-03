@@ -1045,8 +1045,8 @@ def test_logged_cut_accepts_window_ending_exactly_at_audio_timestamp_end(
         assert stream.getnframes() == 144000
 
 
-def _append_trailing_empty_edit(video: Path) -> None:
-    """Add a 5 ms empty edit after the audio track's last edit (test fixture)."""
+def _add_empty_audio_edit(video: Path, *, leading: bool, milliseconds: int) -> None:
+    """Add an empty edit before/after the audio track's media edit (fixture)."""
     import struct
 
     data = bytearray(video.read_bytes())
@@ -1061,16 +1061,16 @@ def _append_trailing_empty_edit(video: Path) -> None:
         return out
 
     moov = next(k for k in kids(0, len(data)) if k[0] == b"moov")
-    traks = [k for k in kids(moov[1] + 8, moov[2]) if k[0] == b"trak"]
-    trak = traks[1]
+    trak = [k for k in kids(moov[1] + 8, moov[2]) if k[0] == b"trak"][1]
     edts = next(k for k in kids(trak[1] + 8, trak[2]) if k[0] == b"edts")
     elst = next(k for k in kids(edts[1] + 8, edts[2]) if k[0] == b"elst")
     assert data[elst[1] + 8] == 0
     count = struct.unpack(">I", data[elst[1] + 12 : elst[1] + 16])[0]
     mvhd = next(k for k in kids(moov[1] + 8, moov[2]) if k[0] == b"mvhd")
     timescale = struct.unpack(">I", data[mvhd[1] + 20 : mvhd[1] + 24])[0]
-    empty = struct.pack(">iiI", timescale // 200, -1, 0x10000)
-    data[elst[2] : elst[2]] = empty
+    empty = struct.pack(">iiI", timescale * milliseconds // 1000, -1, 0x10000)
+    at = elst[1] + 16 if leading else elst[2]
+    data[at:at] = empty
     for box in (elst, edts, trak, moov):
         start = box[1]
         data[start : start + 4] = struct.pack(
@@ -1080,23 +1080,9 @@ def _append_trailing_empty_edit(video: Path) -> None:
     video.write_bytes(data)
 
 
-@pytest.mark.slow
-def test_logged_cut_refuses_trailing_empty_audio_edit(tmp_path: Path) -> None:
-    from vera_timeline_agent.media_preparation import audio_track_ends_in_empty_edit
-
-    snapshot = _snapshot()
-    cut = _generated_audio_cut(
-        tmp_path / "generated",
-        snapshot,
-        audio_seconds=3.2,
-        committed_clock=False,
-    )
-    _drop_manifest_clock(cut)
+def _recommit_media(cut: Path) -> None:
+    """Refresh artifact hashes after intentionally changing the MP4 bytes."""
     video = cut / f"{CLIP_ID}.mp4"
-    assert audio_track_ends_in_empty_edit(video) is False
-    _append_trailing_empty_edit(video)
-    assert audio_track_ends_in_empty_edit(video) is True
-    # Re-commit artifact hashes for the intentionally changed MP4 bytes.
     manifest = cut / f"{CLIP_ID}.json"
     record = json.loads(manifest.read_text())
     for artifact in record["artifacts"]:
@@ -1104,7 +1090,236 @@ def test_logged_cut_refuses_trailing_empty_audio_edit(tmp_path: Path) -> None:
             artifact["byteSize"] = video.stat().st_size
             artifact["sha256"] = hashlib.sha256(video.read_bytes()).hexdigest()
     manifest.write_text(json.dumps(record))
+
+
+def _legacy_cut(tmp_path: Path, audio_seconds: float) -> tuple[dict[str, Any], Path]:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated",
+        snapshot,
+        audio_seconds=audio_seconds,
+        committed_clock=False,
+    )
+    _drop_manifest_clock(cut)
+    return snapshot, cut
+
+
+@pytest.mark.slow
+def test_logged_cut_window_before_trailing_empty_edit_is_accepted(
+    tmp_path: Path,
+) -> None:
+    from fractions import Fraction
+
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        audio_track_playable_end,
+        inspect_logged_cut_audio,
+        logged_audio_timestamp_end,
+    )
+
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+    video = cut / f"{CLIP_ID}.mp4"
+    _add_empty_audio_edit(video, leading=False, milliseconds=5)
+    _recommit_media(cut)
+    media = inspect_logged_cut_audio(video, tools=MediaTools())
+    assert media.audio is not None
+    # Timestamps run through the trailing silence; playable audio ends before it.
+    assert audio_track_playable_end(video) == Fraction(16, 5)
+    assert logged_audio_timestamp_end(media.audio, media.audio_frames) > Fraction(16, 5)
+    result = adapter.prepare_logged_clip_audio(snapshot, cut, tmp_path / "out.wav")
+    assert (result["firstSample"], result["endSample"]) == (0, 144000)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("playable_ms", "accepted"), [(2999, False), (3000, True)])
+def test_logged_cut_playable_end_caps_coverage_exactly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    playable_ms: int,
+    accepted: bool,
+) -> None:
+    from fractions import Fraction
+
+    from vera_timeline_agent import media_preparation
+
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+    monkeypatch.setattr(
+        media_preparation,
+        "audio_track_playable_end",
+        lambda _path: Fraction(playable_ms, 1000),
+    )
     output = tmp_path / "selection.wav"
-    with pytest.raises(adapter.ResearchCutError, match="empty edit"):
+    if accepted:
+        result = adapter.prepare_logged_clip_audio(snapshot, cut, output)
+        assert result["endSample"] == 144000
+    else:
+        with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+            adapter.prepare_logged_clip_audio(snapshot, cut, output)
+        assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_leading_empty_edit_shifts_origin_not_end(tmp_path: Path) -> None:
+    # 10 ms of leading silence moves the audio origin to 0.01 s, so 2.995 s of
+    # audio presents until 3.005 s: a 3.0 s window needs file time 3.01 s.
+    # Decoded padding alone would cover the request.
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        inspect_logged_cut_audio,
+    )
+
+    snapshot, cut = _legacy_cut(tmp_path, 2.995)
+    video = cut / f"{CLIP_ID}.mp4"
+    _add_empty_audio_edit(video, leading=True, milliseconds=10)
+    _recommit_media(cut)
+    media = inspect_logged_cut_audio(video, tools=MediaTools())
+    assert media.audio_origin is not None and media.audio_origin > 0
+    rate = int(media.audio["sample_rate"]) if media.audio else 0
+    assert media.audio_samples / rate >= 3.0
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_truncated_or_unsupported_edit_list(tmp_path: Path) -> None:
+    import struct
+
+    from vera_timeline_agent.media_preparation import (
+        MediaPreparationError,
+        audio_track_playable_end,
+    )
+
+    _, cut = _legacy_cut(tmp_path, 3.2)
+    video = cut / f"{CLIP_ID}.mp4"
+    data = bytearray(video.read_bytes())
+    # Locate the audio elst by its type tag (second occurrence: audio track).
+    first = data.index(b"elst")
+    second = data.index(b"elst", first + 4)
+    count_at = second + 4 + 4  # type + version/flags
+    declared = struct.unpack(">I", data[count_at : count_at + 4])[0]
+    data[count_at : count_at + 4] = struct.pack(">I", declared + 1)
+    video.write_bytes(data)
+    with pytest.raises(MediaPreparationError):
+        audio_track_playable_end(video)
+    # Non-unit edit rate is unsupported.
+    data[count_at : count_at + 4] = struct.pack(">I", declared)
+    rate_at = count_at + 4 + 8
+    data[rate_at : rate_at + 4] = b"\x00\x02\x00\x00"
+    video.write_bytes(data)
+    with pytest.raises(MediaPreparationError):
+        audio_track_playable_end(video)
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_clock_marker_hidden_inside_free_box(
+    tmp_path: Path,
+) -> None:
+    # Valid digest-bearing bytes exist at EOF, but inside a final free box
+    # payload rather than as a top-level uuid box: not a commitment.
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    video = cut / f"{CLIP_ID}.mp4"
+    data = video.read_bytes()
+    marker = data[-56:]
+    video.write_bytes(data[:-56] + (8 + 56).to_bytes(4, "big") + b"free" + marker)
+    # Recompute media binding for the changed bytes, keep the clock evidence.
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["transcriptClock"]["mediaSha256"] = hashlib.sha256(
+        video.read_bytes()
+    ).hexdigest()
+    manifest.write_text(json.dumps(record))
+    _recommit_media(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_audio_starting_after_window_start(tmp_path: Path) -> None:
+    # Ample audio, but a 10 ms leading empty edit puts the first sample after
+    # the saved start: only the lower bound can refuse this.
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+    _add_empty_audio_edit(cut / f"{CLIP_ID}.mp4", leading=True, milliseconds=10)
+    _recommit_media(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_when_decoded_samples_fall_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    from vera_timeline_agent import media_preparation
+
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+    real = media_preparation.inspect_logged_cut_audio
+
+    def short(path: Path, *, tools: Any) -> Any:
+        media = real(path, tools=tools)
+        return dataclasses.replace(media, audio_samples=100_000)
+
+    monkeypatch.setattr(media_preparation, "inspect_logged_cut_audio", short)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_short_wav_before_publishing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import music_input
+
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+    monkeypatch.setattr(music_input, "inspect_music", lambda *_args: 143_999)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="exact saved window"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_delayed_audio_origin_counts_toward_coverage_end(
+    tmp_path: Path,
+) -> None:
+    # Committed clock: the lower bound is fine (105 ms of lead-in remains), but
+    # 20 ms of leading silence means 3.10 s of audio presents until file time
+    # 3.12 s, short of the 3.125 s the window needs. Decoded padding alone
+    # would still cover the request.
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        inspect_logged_cut_audio,
+    )
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, audio_seconds=3.10)
+    video = cut / f"{CLIP_ID}.mp4"
+    data = video.read_bytes()
+    tail = data[-56:]
+    video.write_bytes(data[:-56])
+    _add_empty_audio_edit(video, leading=True, milliseconds=20)
+    video.write_bytes(video.read_bytes() + tail)
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["transcriptClock"]["mediaSha256"] = hashlib.sha256(
+        video.read_bytes()
+    ).hexdigest()
+    manifest.write_text(json.dumps(record))
+    _recommit_media(cut)
+    media = inspect_logged_cut_audio(video, tools=MediaTools())
+    assert media.audio is not None and media.audio_origin is not None
+    assert media.audio_origin > 0
+    assert media.audio_samples / int(media.audio["sample_rate"]) >= 3.105
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()

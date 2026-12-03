@@ -159,7 +159,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     from .media_preparation import (
         MediaPreparationError,
         MediaTools,
-        audio_track_ends_in_empty_edit,
+        audio_track_playable_end,
         inspect_logged_cut_audio,
         logged_audio_timestamp_end,
     )
@@ -239,17 +239,6 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         offset_start = start - source_at_audio_origin
         offset_end = end - source_at_audio_origin
         try:
-            trailing_silence = audio_track_ends_in_empty_edit(video)
-        except MediaPreparationError as error:
-            raise ResearchCutError(
-                "Logged clip audio edit list could not be verified."
-            ) from error
-        if trailing_silence:
-            raise ResearchCutError(
-                "Logged clip audio ends in an empty edit and does not cover "
-                "the exact saved window."
-            )
-        try:
             timestamped_end = logged_audio_timestamp_end(
                 media.audio, media.audio_frames
             )
@@ -257,6 +246,15 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
             raise ResearchCutError(
                 "Logged clip timestamped audio end could not be verified."
             ) from error
+        try:
+            playable_end = audio_track_playable_end(video)
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip audio edit list could not be verified."
+            ) from error
+        if playable_end is not None:
+            # Leading/trailing empty edits and padding are not playable audio.
+            timestamped_end = min(timestamped_end, playable_end)
         if (
             offset_start < 0
             or media.audio_origin + offset_end > timestamped_end

@@ -451,12 +451,15 @@ def _mp4_children(buf: bytes, start: int, end: int) -> list[tuple[bytes, int, in
     return out
 
 
-def audio_track_ends_in_empty_edit(path: Path) -> bool:
-    """Whether the sole audio track's edit list ends with an empty edit.
+def audio_track_playable_end(path: Path) -> Fraction | None:
+    """Exclusive presentation end of the sole audio track's media edit.
 
-    An empty edit after the last media edit is silence, not audio; decoded and
-    timestamped ends can still include it, so coverage must be refused. Reads
-    only moov (bounded) and fails closed on anything malformed.
+    Reads only moov (bounded) and the audio track's edit list. Supported shape:
+    an optional leading empty edit, exactly one media edit, an optional trailing
+    empty edit, all at normal rate. Returns None when the track has no edit
+    list; fails closed (MediaPreparationError) on any other structure. Timestamps
+    and decoded counts may include trailing silence or edit padding, so this is
+    the independent cap on what is truly playable.
     """
     try:
         with path.open("rb") as stream:
@@ -480,10 +483,17 @@ def audio_track_ends_in_empty_edit(path: Path) -> bool:
                         raise ValueError("moov too large")
                     stream.seek(offset + body)
                     moov = stream.read(box - body)
+                    if len(moov) != box - body:
+                        raise ValueError("truncated moov")
                     break
                 offset += box
         if moov is None:
             raise ValueError("no moov box")
+        top = {k: (a, b) for k, a, b in _mp4_children(moov, 0, len(moov))}
+        mvhd = moov[top[b"mvhd"][0] : top[b"mvhd"][1]]
+        timescale = int.from_bytes(mvhd[12:16] if mvhd[0] == 0 else mvhd[20:24], "big")
+        if timescale <= 0:
+            raise ValueError("invalid movie timescale")
         audio: list[bytes] = []
         for kind, start, end in _mp4_children(moov, 0, len(moov)):
             if kind != b"trak":
@@ -506,17 +516,36 @@ def audio_track_ends_in_empty_edit(path: Path) -> bool:
             raise ValueError("expected exactly one audio track")
         edits = audio[0]
         if not edits:
-            return False
+            return None
         version = edits[0]
         count = int.from_bytes(edits[4:8], "big")
         width = {0: 12, 1: 20}[version]
-        if count == 0 or len(edits) != 8 + count * width:
-            raise ValueError("malformed edit list")
-        last = edits[8 + (count - 1) * width : 8 + count * width]
-        media_time = int.from_bytes(
-            last[4:8] if version == 0 else last[8:16], "big", signed=True
-        )
-        return media_time == -1
+        if not 1 <= count <= 3 or len(edits) != 8 + count * width:
+            raise ValueError("malformed or unsupported edit list")
+        entries: list[tuple[int, int]] = []
+        for index in range(count):
+            raw = edits[8 + index * width : 8 + (index + 1) * width]
+            if version == 0:
+                duration = int.from_bytes(raw[0:4], "big")
+                media_time = int.from_bytes(raw[4:8], "big", signed=True)
+                rate = raw[8:12]
+            else:
+                duration = int.from_bytes(raw[0:8], "big")
+                media_time = int.from_bytes(raw[8:16], "big", signed=True)
+                rate = raw[16:20]
+            if rate != b"\x00\x01\x00\x00":
+                raise ValueError("unsupported edit rate")
+            entries.append((duration, media_time))
+        media_positions = [
+            index for index, (_, media_time) in enumerate(entries) if media_time != -1
+        ]
+        if len(media_positions) != 1:
+            raise ValueError("unsupported edit list shape")
+        media_index = media_positions[0]
+        if media_index > 1 or count - 1 - media_index > 1:
+            raise ValueError("unsupported edit list shape")
+        total = sum(duration for duration, _ in entries[: media_index + 1])
+        return Fraction(total, timescale)
     except (OSError, ValueError, KeyError, IndexError) as error:
         raise MediaPreparationError(
             "unsupported_audio_offset", "audio edit list could not be verified"

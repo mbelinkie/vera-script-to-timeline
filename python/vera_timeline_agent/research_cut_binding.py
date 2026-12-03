@@ -202,7 +202,14 @@ def verified_transcript_clock(
                 or _file_identity(os.fstat(stream.fileno())) != initial
             ):
                 return None
-    except OSError:
+            # The commitment must be a real top-level box, not payload bytes
+            # inside another box (for example a trailing free box).
+            if (
+                not _is_top_level_box_start(stream, initial[2] - len(expected))
+                or _file_identity(os.fstat(stream.fileno())) != initial
+            ):
+                return None
+    except (OSError, ValueError):
         return None
     return clock
 
