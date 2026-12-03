@@ -845,7 +845,8 @@ describe("round 5: remap markers (F4)", () => {
     expect(same.history).toBe(history);
     const moved = { ...json(stored), regions: [{ ...json(stored.regions[0]!), lineBoxes: changed, box: oneBoxFromLines(changed, capture(ids.cap2, "b")) }] };
     expect(applyPageEdit(history, pageHead(history), { kind: "restore_group", group: moved }, T)).toMatchObject({ ok: false, reason: "invalid_edit" });
-    const { remap: _drop, ...plain } = json(stored.regions[0]!);
+    const plain = json(stored.regions[0]!);
+    delete plain.remap;
     const ok = applyPageEdit(history, pageHead(history), { kind: "restore_group", group: { ...json(stored), regions: [plain] } }, T);
     expect(ok.ok).toBe(true);
   });
@@ -858,7 +859,7 @@ describe("round 5: remap markers (F4)", () => {
     if (!restored.ok) throw new Error(restored.reason);
     const forged = json(restored.history);
     const last = forged.revisions[10]!;
-    last.groups[2]!.regions[0]!.remap = remap;
+    last.groups[2]!.regions[0]!.remap = remap!;
     last.revisionHash = pageRevisionHash(last);
     expect(() => readPageHistory(forged)).toThrow(/reviewed remap/u);
     // The same marker on the geometry it was reviewed with still reads (same-capture Undo keeps it).
