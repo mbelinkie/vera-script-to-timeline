@@ -3974,16 +3974,33 @@ def _issue769_opening(
 
 
 class _Issue769Adapter(_FakeAdapter):
-    def __init__(self, version: str, build: str) -> None:
+    """Strict fake: a placement is accepted only for real, distinct endpoints."""
+
+    def __init__(self, version: str, build: str, event_ids: tuple[str, ...]) -> None:
         super().__init__()
         self.identity = (version, build)
+        self.event_ids = event_ids
+        self.placed: list[tuple[str | None, str]] = []
 
     def connected_facts(self) -> Any:
         self._call("connected_facts")
         return _Connected(version=self.identity[0], build=self.identity[1])
 
-    def apply_v2_transition(self, _plan: Any) -> None:
+    def apply_v2_transition(self, plan: Any) -> None:
         self._call("apply_v2_transition")
+        outgoing, incoming = plan.get("outgoingEventId"), plan.get("incomingEventId")
+        assert incoming in self.event_ids
+        assert outgoing is None or (outgoing in self.event_ids and outgoing != incoming)
+        assert (outgoing, incoming) not in self.placed
+        self.placed.append((outgoing, incoming))
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
 
 
 def _issue769_run(
@@ -3996,12 +4013,32 @@ def _issue769_run(
     action: str = "build",
     existing_project: str | None = None,
     external_scripting: str | None = "Local",
+    qualified_route: bool = True,
 ) -> tuple[dict[str, Any], _Issue769Adapter]:
-    attestation, digest, _ = _make_package(tmp_path, frame_rate=rate)
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=rate, visual_event_count=4
+    )
     package = workflow_v2.load_verified_package_v2(attestation, digest)
-    package.manifest["transitions"] = plans
+    visual_ids = tuple(
+        event["eventId"]
+        for event in package.manifest["events"]
+        if event["kind"] == "primary_visual"
+    )
+    # Bind each plan to distinct real endpoints of the verified package.
+    bound: list[dict[str, Any]] = []
+    for plan in plans:
+        plan = dict(plan)
+        index = len(bound)
+        if "outgoingEventId" in plan:
+            plan["outgoingEventId"] = visual_ids[index]
+            plan["incomingEventId"] = visual_ids[index + 1]
+        else:
+            plan["incomingEventId"] = visual_ids[0]
+        bound.append(plan)
+    package.manifest["transitions"] = bound
     monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
-    adapter = _Issue769Adapter(*identity)
+    adapter = _Issue769Adapter(*identity, visual_ids)
+    before = _tree_digest(tmp_path / "package")
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
         attestation,
@@ -4012,7 +4049,15 @@ def _issue769_run(
         existing_project=existing_project,
         adapter_factory=lambda _: adapter,
         allow_fractional_native=existing_project is None,
+        **(
+            {"qualified_route": workflow_v2.QUALIFIED_CLI_ROUTE}
+            if qualified_route
+            else {}
+        ),
     )
+    if result["status"] != "verified":
+        # Saved intent (the signed package on disk) is untouched by a refusal.
+        assert _tree_digest(tmp_path / "package") == before
     return result, adapter
 
 
@@ -4087,6 +4132,18 @@ _ISSUE769_21_2_REFUSALS = [
         [_issue769_two_sided()],
         "Local external scripting",
         id="scripting-none",
+    ),
+    pytest.param(
+        {"qualified_route": False},
+        [_issue769_two_sided()],
+        "qualified CLI route",
+        id="local-string-without-cli-route",
+    ),
+    pytest.param(
+        {"qualified_route": False},
+        [_issue769_opening(), _issue769_two_sided()],
+        "qualified CLI route",
+        id="local-string-without-cli-route-opening",
     ),
     pytest.param(
         {},
@@ -4167,6 +4224,26 @@ def test_issue769_other_builds_carry_the_fixed_refusal_to_the_cli(
     assert result["status"] == "stopped_safely"
     assert result["refusal"] == text
     assert adapter.calls == ["connected_facts"]
+    with pytest.raises(NeedsAction) as raised:
+        build_timeline_once._require_workflow_status(result, "verified")
+    assert str(raised.value) == text
+
+
+@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+def test_issue769_otio_incompatibility_text_reaches_the_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: tuple[str, str]
+) -> None:
+    # An opening fade next to a whole-timeline OTIO input (e.g. music) is refused
+    # by an early guard; its fixed text must survive to the CLI, not collapse to
+    # "package validation refused".
+    monkeypatch.setattr(workflow_v2, "_requires_native_otio", lambda _view: True)
+    text = "direct native transitions cannot mix with whole-timeline OTIO import"
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, identity, [_issue769_opening()]
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == text
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
     with pytest.raises(NeedsAction) as raised:
         build_timeline_once._require_workflow_status(result, "verified")
     assert str(raised.value) == text

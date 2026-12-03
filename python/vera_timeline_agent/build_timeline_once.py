@@ -41,6 +41,7 @@ from .still_credit import freeze_still_credit_inputs
 from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
+    QUALIFIED_CLI_ROUTE,
     VerifiedPackageV2,
     load_verified_package_v2,
     run_workflow_delivery_v2,
@@ -740,6 +741,7 @@ def deliver_compiled(
                 attestation,
                 digest,
                 external_scripting="Local",
+                qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
             ),
@@ -754,6 +756,7 @@ def deliver_compiled(
             action="build",
             authorize_new_nonproduction=True,
             external_scripting="Local",
+            qualified_route=QUALIFIED_CLI_ROUTE,
             existing_project=existing_project,
             allow_fractional_native=existing_project is None,
             stage_observer=lambda label, elapsed, passed: timings.record(

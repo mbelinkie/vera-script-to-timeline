@@ -3958,6 +3958,12 @@ def _fractional_source_range_matches(
 _MEASURED_212_TRANSITION_FRAMES = 24
 
 
+# Opaque token only the qualified external-CLI caller (build_timeline_once) passes.
+# The request's "Local" string is also forwarded by the in-Resolve integration, so
+# it cannot prove the measured route.
+QUALIFIED_CLI_ROUTE = object()
+
+
 def _require_native_transition_build(
     identity: tuple[object, object],
     plans: Sequence[Mapping[str, Any]],
@@ -3965,6 +3971,7 @@ def _require_native_transition_build(
     timeline: Mapping[str, Any],
     existing_project: str | None,
     external_scripting: str | None,
+    qualified_route: object | None = None,
 ) -> None:
     """Refuse native Cross Dissolve outside the exactly measured envelope.
 
@@ -3999,10 +4006,10 @@ def _require_native_transition_build(
             "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
             "only in a new project"
         )
-    if external_scripting != "Local":
+    if external_scripting != "Local" or qualified_route is not QUALIFIED_CLI_ROUTE:
         raise WorkflowV2Error(
             "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
-            "only with Local external scripting"
+            "only with Local external scripting from the qualified CLI route"
         )
     frames = _MEASURED_212_TRANSITION_FRAMES
     for plan in applied:
@@ -4031,6 +4038,21 @@ def _require_native_transition_build(
             )
 
 
+# Fixed, locally authored texts of the pre-write package guards; the CLI relays
+# them instead of a generic "package validation refused".
+_FIXED_GUARD_REFUSALS = frozenset(
+    {
+        "a picture treatment lacks a qualified native mapping",
+        "direct native transitions cannot mix with whole-timeline OTIO import",
+        "native OTIO mixed plain-still composition is unqualified",
+        "native music requires measured 24 fps Studio qualification",
+        "this image motion profile requires the measured Studio 21.2 build",
+        "72-frame image motion requires the measured Studio 21.2 build",
+        "native OTIO treatment lacks qualification on this Studio build",
+    }
+)
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -4043,6 +4065,7 @@ def run_workflow_delivery_v2(
     allow_fractional_native: bool = False,
     stage_observer: Callable[[str, float, bool], None] | None = None,
     existing_project: str | None = None,
+    qualified_route: object | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4327,6 +4350,7 @@ def run_workflow_delivery_v2(
                     timeline=timeline,
                     existing_project=existing_project,
                     external_scripting=external_scripting,
+                    qualified_route=qualified_route,
                 )
             except WorkflowV2Error as error:
                 # Fixed, locally authored text; the CLI relays it to the writer.
@@ -4614,6 +4638,8 @@ def run_workflow_delivery_v2(
             # Only fixed, locally authored errors reach output, never SDK data.
             if str(error) in safe_refusals:
                 result["refusal"] = str(error)
+        if not mutation_started and str(error) in _FIXED_GUARD_REFUSALS:
+            result.setdefault("refusal", str(error))
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
         result["failureType"] = type(error).__name__
