@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
 import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
 import {
-  nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioOverlapProvenanceV2, rowAudioSourceKindV2, validateRowAudioCueV2,
+  nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
+  ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioSourceKindV2, validateRowAudioCueV2,
   type PlaceDirectClipAudioV2,
 } from "../src/row-audio-cue.js";
 import { researchCandidate, researchId as id, researchNote, researchStashFixture } from "./issue-367-fixture.js";
@@ -33,7 +34,31 @@ describe("#1035 single audio cue contract", () => {
     expect(rowAudioSourceKindV2(clip)).toBe("footage_audio");
     expect([nominalRowAudioGainDb("music", "audio_file"), nominalRowAudioGainDb("ambience", "audio_file"),
       nominalRowAudioGainDb("effects", "audio_file"), nominalRowAudioGainDb("dialogue", "audio_file")]).toEqual([-12, -18, -12, -6]);
-    expect(nominalRowAudioGainDb("dialogue", "footage_audio")).toBe(-6);
+    // Footage has no target of its own: it reads its routed role's normal level.
+    expect(nominalRowAudioGainDb("dialogue", "footage_audio")).toBe(nominalRowAudioGainDb("dialogue", "audio_file"));
+  });
+
+  it("Low defaults to -15 dB below Full for audio cues and footage audio alike", () => {
+    expect(ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT).toBe(-15);
+    expect(rowAudioLevelOffsetV2("full")).toEqual({ ok: true, offsetDb: 0 });
+    expect(rowAudioLevelOffsetV2("low")).toEqual({ ok: true, offsetDb: -15 });
+    expect(rowAudioLevelOffsetV2("off")).toEqual({ ok: true, offsetDb: null });
+    expect(rowAudioLevelOffsetV2("low", -20)).toEqual({ ok: true, offsetDb: -20 });
+    const base = { id: id(5), startRowId: id(6), endRowId: id(6) };
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: {} }, "low")).toEqual({ ok: true, offsetDb: -27 });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source: clip, settings: {} }, "low")).toEqual({ ok: true, offsetDb: -21 });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source: clip, settings: {} }, "off")).toEqual({ ok: true, offsetDb: null });
+    // A saved gain is Full for that record and loads unchanged.
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -9 } }, "full")).toEqual({ ok: true, offsetDb: -9 });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -9 } }, "low", -10)).toEqual({ ok: true, offsetDb: -19 });
+  });
+
+  it("validates the Low setting to -60..0 dB and refuses rather than clamps", () => {
+    for (const ok of [-60, -15, -0.5, 0]) expect(validateRowAudioLowAttenuationDb(ok)).toBeNull();
+    for (const bad of [-60.1, 0.1, 6, Number.NaN, Number.POSITIVE_INFINITY, "-15", null, undefined]) expect(validateRowAudioLowAttenuationDb(bad)).not.toBeNull();
+    expect(rowAudioLevelOffsetV2("low", -61)).toMatchObject({ ok: false });
+    expect(rowAudioLevelOffsetV2("low", 3)).toMatchObject({ ok: false });
+    expect(rowAudioLevelOffsetV2("full", 3)).toEqual({ ok: true, offsetDb: 0 });
   });
 
   it("plans a direct logged-clip use with the trusted source, placement and nominal level", () => {
@@ -63,7 +88,9 @@ describe("#1035 single audio cue contract", () => {
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     expect(plan.command).toBeNull();
-    expect(plan.span.settings).toEqual({ gainDb: -6, overlapPolicy: "allow_overlap" });
+    // Footage alone plays at Full: no saved gain, so the normal level applies.
+    expect(plan.span.settings).toEqual({ overlapPolicy: "allow_overlap" });
+    expect(rowAudioLevelGainDbV2(plan.span, "full")).toEqual({ ok: true, offsetDb: nominalRowAudioGainDb("dialogue", "footage_audio") });
     expect(Object.hasOwn(plan.span.settings, "narrationOverlapAcknowledged")).toBe(false);
     expect(rowAudioOverlapProvenanceV2(plan.span)).toEqual({ kind: "policy_allow_overlap" });
     expect(validateRowAudioCueV2(plan.span)).toEqual([]);

@@ -21,11 +21,69 @@ export function rowAudioSourceKindV2(source: RowAudioSourceV2): RowAudioSourceKi
 
 /** Nominal (Full) gain the compiler already applies when `gainDb` is absent. */
 export const ROW_AUDIO_NOMINAL_GAIN_DB = { music: -12, effects: -12, ambience: -18, dialogue: -6 } as const;
-/** S17 r7: footage audio starts at -6 dB. It routes as Dialogue, so the two agree. */
-export const FOOTAGE_AUDIO_NOMINAL_GAIN_DB = -6;
 
+/**
+ * Footage audio has no target of its own. Full is the normal mix level, which
+ * is whatever the compiler already applies to its routed role (Dialogue). A
+ * new `allow_overlap` use saves no `gainDb`; the writer-acknowledged use saves
+ * exactly what the unchanged `place_row_audio` saves (its role nominal). `kind` is kept so callers state what they
+ * mean; both kinds read the same role table.
+ */
 export function nominalRowAudioGainDb(role: RowAudioRoleV2, kind: RowAudioSourceKindV2): number {
-  return kind === "footage_audio" ? FOOTAGE_AUDIO_NOMINAL_GAIN_DB : ROW_AUDIO_NOMINAL_GAIN_DB[role];
+  void kind;
+  return ROW_AUDIO_NOMINAL_GAIN_DB[role];
+}
+
+/** Writer-facing level. Off only applies to footage audio. */
+export type RowAudioLevelV2 = "full" | "low" | "off";
+
+/**
+ * Low is a relative attenuation below Full, in dB, the same for audio cues and
+ * footage audio. Producer decision (#1035, 2026-12-03): -15 dB by default; the
+ * user changes it in the gear (settings) menu. Allowed range -60..0 dB, which
+ * matches the saved `gainDb` bounds; 0 makes Low equal to Full.
+ */
+export const ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT = -15;
+export const ROW_AUDIO_LOW_ATTENUATION_DB_MIN = -60;
+export const ROW_AUDIO_LOW_ATTENUATION_DB_MAX = 0;
+
+/** A problem message for an invalid Low setting, or null when it is valid. */
+export function validateRowAudioLowAttenuationDb(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) ||
+      value < ROW_AUDIO_LOW_ATTENUATION_DB_MIN || value > ROW_AUDIO_LOW_ATTENUATION_DB_MAX) {
+    return `The Low level must be a number of dB between ${ROW_AUDIO_LOW_ATTENUATION_DB_MIN} and ${ROW_AUDIO_LOW_ATTENUATION_DB_MAX}.`;
+  }
+  return null;
+}
+
+export type RowAudioLevelOffsetV2 =
+  | { ok: true; offsetDb: number | null }
+  | { ok: false; message: string };
+
+/**
+ * Offset from the normal (Full) level: Full = 0 dB, Low = the setting
+ * (default -15 dB), Off = null (silent, footage only). An invalid setting is
+ * refused, never clamped.
+ */
+export function rowAudioLevelOffsetV2(level: RowAudioLevelV2, lowAttenuationDb: number = ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT): RowAudioLevelOffsetV2 {
+  if (level === "full") return { ok: true, offsetDb: 0 };
+  if (level === "off") return { ok: true, offsetDb: null };
+  if (level !== "low") return { ok: false, message: "Level must be Full, Low or Off." };
+  const problem = validateRowAudioLowAttenuationDb(lowAttenuationDb);
+  return problem ? { ok: false, message: problem } : { ok: true, offsetDb: lowAttenuationDb };
+}
+
+/**
+ * Effective gain for a level, relative to a cue's own Full: a saved `gainDb`
+ * if the record carries one (it loads unchanged), otherwise the role nominal.
+ * Null means Off.
+ */
+export function rowAudioLevelGainDbV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">, level: RowAudioLevelV2,
+  lowAttenuationDb: number = ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT): RowAudioLevelOffsetV2 {
+  const offset = rowAudioLevelOffsetV2(level, lowAttenuationDb);
+  if (!offset.ok || offset.offsetDb === null) return offset;
+  const full = span.settings.gainDb ?? nominalRowAudioGainDb(rowAudioRoleV2(span), rowAudioSourceKindV2(span.source));
+  return { ok: true, offsetDb: full + offset.offsetDb };
 }
 
 /**
@@ -97,12 +155,11 @@ export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceD
       !Number.isSafeInteger(request.sourceOutFrame) || request.sourceOutFrame <= request.sourceInFrame) {
     return refuse("ROW_COMMAND_INVALID", "Choose a spoken-word start, an audible word end and a fixed source window.");
   }
-  const gainDb = nominalRowAudioGainDb("dialogue", "footage_audio");
   const span: RowAudioSpanIntentV2 = {
     id: request.cueId, role: "dialogue",
     startRowId: request.point.anchor.blockId, endRowId: request.endPoint.anchor.blockId,
     source: structuredClone(trusted),
-    settings: overlap === "writer_acknowledged" ? { gainDb, narrationOverlapAcknowledged: true } : { gainDb, overlapPolicy: "allow_overlap" },
+    settings: overlap === "writer_acknowledged" ? { gainDb: ROW_AUDIO_NOMINAL_GAIN_DB.dialogue, narrationOverlapAcknowledged: true } : { overlapPolicy: "allow_overlap" },
     timing: { sourceInFrame: request.sourceInFrame, sourceOutFrame: request.sourceOutFrame,
       timelineIn: structuredClone(request.point), timelineOut: structuredClone(request.endPoint) },
   };
