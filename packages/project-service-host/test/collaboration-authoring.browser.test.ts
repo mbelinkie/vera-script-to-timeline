@@ -284,6 +284,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
       expect(await narration(owner.page).innerText()).toBe(original);
       expect(await retry(editor.page).isVisible()).toBe(true);
       expect(await editor.page.locator("#retry-save").isHidden()).toBe(true);
+      expect(await editor.page.locator("#save-status").innerText()).not.toBe("Saved");
     } finally { refuse.mockRestore(); }
     for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
       await editor.page.setViewportSize(viewport);
@@ -438,3 +439,87 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     await h.stop();
   }
 }, 180_000);
+
+it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffered text after recovery", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await actorPage(browser, h, "owner");
+    const editor = await actorPage(browser, h, "editor");
+    const first = narration(editor.page);
+    const original = await first.innerText();
+    const expected = original + " Buffered before reconnect.";
+    const toolbar = editor.page.locator("#retry-save");
+    const header = editor.page.locator("#save-status");
+    let refused = 0;
+    let allowed = 0;
+    // Release the outage only when the actual toolbar click starts a ticket
+    // request. An automatic retry after an inert click must not pass.
+    await editor.page.evaluate(() => {
+      Math.random = () => 0.99;
+      let clicking = false;
+      const button = document.querySelector("#retry-save")!;
+      button.addEventListener("click", () => { clicking = true; }, { capture: true });
+      button.addEventListener("click", () => { clicking = false; });
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (clicking && typeof input === "string" && input.endsWith("/collaboration-ticket")) {
+          performance.mark("test-toolbar-retry-request");
+        }
+        return nativeFetch(input, init);
+      };
+    });
+    await editor.page.route("**/authoring/projects/*/collaboration-ticket", async route => {
+      const clicked = await editor.page.evaluate(() =>
+        performance.getEntriesByName("test-toolbar-retry-request").length > 0);
+      if (!clicked) {
+        refused++;
+        await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
+      } else {
+        allowed++;
+        await route.continue();
+      }
+    });
+    await editor.page.evaluate(() => window.dispatchEvent(new Event("test-panel-disconnect")));
+    await status(editor.page, "Sync failed");
+    expect(refused).toBeGreaterThan(0);
+    expect(allowed).toBe(0);
+    expect(await header.innerText()).toBe("sync failed");
+    expect(await toolbar.isVisible()).toBe(true);
+    expect(await retry(editor.page).isHidden()).toBe(true);
+    await insertAt(editor.page, original.length, " Buffered before reconnect.");
+    await expect.poll(() => first.innerText()).toBe(expected);
+    await status(editor.page, "Sync failed");
+    expect(await header.innerText()).toBe("sync failed");
+    expect(await toolbar.isVisible()).toBe(true);
+    expect(await retry(editor.page).isHidden()).toBe(true);
+    expect(await narration(owner.page).innerText()).toBe(original);
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks[0]).toMatchObject({ text: original });
+    expect(editor.opened()).toBe(1);
+    const clicked = () => editor.page.evaluate(() =>
+      performance.getEntriesByName("test-toolbar-retry-request").length > 0);
+    // An automatic attempt may already be in flight. Keep the outage closed
+    // until a real toolbar click starts a request, rather than racing its completion.
+    await expect.poll(async () => {
+      if (await clicked()) return true;
+      await toolbar.click();
+      return clicked();
+    }, { timeout: 15_000 }).toBe(true);
+    await status(editor.page, "Synced");
+    await saved(editor.page);
+    expect(allowed).toBe(1);
+    expect(editor.opened()).toBe(2);
+    expect(await toolbar.isHidden()).toBe(true);
+    expect(await retry(editor.page).isHidden()).toBe(true);
+    await expect.poll(() => narration(owner.page).innerText()).toBe(expected);
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!))
+      .document.activeDraft.blocks[0]).toMatchObject({ text: expected });
+    expect(await first.innerText()).toBe(expected);
+    expect([...owner.errors, ...editor.errors]).toEqual([]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);

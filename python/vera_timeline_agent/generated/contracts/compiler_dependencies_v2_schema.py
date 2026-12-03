@@ -232,6 +232,7 @@ class CompilerIdentityV2(TypedDict):
     version: NonEmptyString
     sourceHash: ContentHash
     profileHash: ContentHash
+    reportCitationText: NotRequired[Literal["report-citation-text/v1"]]
 
 
 class NarrationAudioBindingV2(TypedDict):
@@ -442,6 +443,16 @@ class SupportingItemResultV2(TypedDict):
     disposition: Literal["placed", "unplaced", "omitted", "blocked"]
     recordRange: FrameRangeV2 | None
     reason: NonEmptyString | None
+
+
+class CitationReportItemResultV2(TypedDict):
+    itemId: EntityId
+    version: PositiveSafeInteger
+    role: Literal["citation"]
+    disposition: Literal["placed", "unplaced", "omitted", "blocked"]
+    recordRange: FrameRangeV2 | None
+    reason: NonEmptyString | None
+    content: str
 
 
 class BoundaryTokenEvidenceV11(TypedDict):

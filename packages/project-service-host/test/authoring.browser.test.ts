@@ -34,7 +34,7 @@ import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
-import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
+import { makeResearchBindingProofMedia, writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 import { pasteParagraphBlocks } from "../browser/narration-editor.js";
 
 const execFile = promisify(execFileCallback);
@@ -607,10 +607,11 @@ describe("browser authoring over the local project service", () => {
     audioCandidate("Door closing", "sound_effect"), audioCandidate("Theme music", "music"),
     { status: "relink_required", selection: { ...audioPin, itemId: randomUUID(), title: "Local original", role: "music" } },
     { status: "unavailable", selection: { ...audioPin, itemId: randomUUID(), title: "Missing original", role: "speech" } },
-    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio" } },
+    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio", sourceVersion: 2 } },
   ];
   let audioEnabled = false;
   let audioStale = false;
+  let audioPlacementWav: Buffer<ArrayBuffer> | undefined;
   const audioOffsets: number[] = [];
   let researchVisible = true;
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
@@ -666,6 +667,7 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve({ status: "candidate" as const, selection, mimeType: "audio/wav", playbackHash: selection.playbackHash });
         },
         musicPlayback: () => {
+          if (audioPlacementWav) return Promise.resolve(audioPlacementWav);
           if (!musicFixture) return Promise.reject(new ResearchReadError(404, "Music unavailable."));
           return Promise.resolve(musicFixture.wav);
         },
@@ -675,11 +677,28 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
             { audio: structuredClone(audioFixtures), nextOffset: null });
         },
-        audioSelection: (projectId, itemId, expectedVersion) => {
+        audioSelection: (projectId, itemId, expectedVersion, options) => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
           if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          if (choice.status === "unassigned" && options?.verifyUnassignedPlayback && audioPlacementWav) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection,
+              playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } });
+          }
           return Promise.resolve(structuredClone(choice));
+        },
+        audioPreparationSelection: (projectId, itemId, expectedVersion) => {
+          const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
+            selection.itemId === itemId && selection.itemVersion === expectedVersion);
+          if (audioStale || !choice || !audioPlacementWav ||
+              !["candidate", "unassigned"].includes(choice.status)) {
+            return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          }
+          const { researchProjectId, sourceId, itemVersion, title, startMs, endMs, role } = choice.selection;
+          return Promise.resolve({ role, mimeType: "audio/wav", selection: {
+            researchProjectId, sourceId, itemId, itemVersion, title, startMs, endMs, sourceVersion: 2,
+            playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex"),
+          } });
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
         stills: (projectId) => {
@@ -3102,7 +3121,7 @@ describe("browser authoring over the local project service", () => {
         await page.keyboard.press("Enter");
         await expect.poll(() => details.textContent()).toContain("Speech · 0.100s – 2.450s · Available");
         expect(await details.textContent()).toContain("The saved harbor interview");
-        expect(await details.textContent()).toContain("Placement and playback from the Library are not available yet.");
+        expect(await details.textContent()).toContain("Place on current spoken words.");
         await page.keyboard.press("Escape");
         expect(await details.isVisible()).toBe(false);
         expect(await card("Named interview").evaluate((el) => el === document.activeElement)).toBe(true);
@@ -3142,6 +3161,134 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#804 places named and per-use audio with keyboard and selection, and undoes one use at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        audioEnabled = true;
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Mixed Audio placement");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+        }));
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        audioPlacementWav = wav;
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(`${origin}/?project=${projectId}`);
+        const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+        const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const before = await read();
+        const open = async (title: string, useLibraryButton = false) => {
+          await selectText(editor, 0, 10);
+          if (useLibraryButton) {
+            await page.getByRole("button", { name: "Library", exact: true }).click();
+          } else {
+            await page.keyboard.press("Control+Shift+F");
+          }
+          await page.getByRole("button", { name: "Audio", exact: true }).click();
+          await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+          await page.getByRole("button", { name: `Inspect audio ${title}`, exact: true }).click();
+          return page.getByRole("button", { name: "Place audio", exact: true });
+        };
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"]] as const) {
+          const count = (await read()).document.rowAudioSpans?.length ?? 0;
+          const place = await open(title);
+          if (role === "dialogue") page.once("dialog", dialog => void dialog.accept());
+          await place.press("Enter");
+          await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
+          const saved = await read();
+          expect(saved.document.rowAudioSpans?.at(-1)?.role).toBe(role);
+          expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
+        }
+        const prior = await read();
+        await (await open("Unsorted audio")).click();
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Cancel" }).click();
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(prior);
+        const stale = await open("Unsorted audio");
+        await stale.waitFor();
+        audioStale = true;
+        await stale.click();
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(prior);
+        audioStale = false;
+        await (await open("Unsorted audio")).click();
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+        const removed = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(removed.role).toBe("effects");
+        await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(3);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document.rowAudioSpans).toEqual(prior.document.rowAudioSpans);
+        await (await open("Unsorted audio", true)).press("Enter");
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+        const restored = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(restored).toMatchObject({
+          role: removed.role, source: removed.source, timing: removed.timing,
+        });
+        await page.locator(`[data-audio-cue="${restored.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const gain = page.locator(`[data-audio-occurrence="${restored.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.gainDb).toBe(-24);
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        const openClipAudio = async () => {
+          await selectText(editor, 11, 22);
+          await page.keyboard.press("Control+Shift+F");
+          return page.getByRole("button", { name: /^Place audio only:/u });
+        };
+        const beforeClip = await read();
+        const cancelClip = await openClipAudio();
+        page.once("dialog", dialog => void dialog.dismiss());
+        await cancelClip.press("Enter");
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(beforeClip);
+        await writeLoggedClipAudioWorker(worker, 4);
+        const unavailable = await openClipAudio();
+        page.once("dialog", dialog => void dialog.accept());
+        await unavailable.press("Enter");
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        expect(await read()).toEqual(beforeClip);
+        await writeLoggedClipAudioWorker(worker);
+        const addClip = await openClipAudio();
+        let message = "";
+        page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
+        await addClip.press("Enter");
+        expect(message).toContain("over the selected narration");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+          role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
+        });
+        expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
+      } finally {
+        audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 120_000);
 
   it("places kept stills from mixed Library search, quick picker and row drag without changing narration", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
