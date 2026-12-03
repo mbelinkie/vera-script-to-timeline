@@ -305,6 +305,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     },
     openThread,
     closeThread,
+    creatingAnchor: () => creating && !selected ? structuredClone(creating) : null,
     reset() { selected = creating = null; drafts.clear(); groups.orphaned = groups.resolved = false; render(); },
     beginCreate(anchor) {
       if (!canCompose() || anchor.kind === "between_blocks" || !currentLabel(anchor)) return false;

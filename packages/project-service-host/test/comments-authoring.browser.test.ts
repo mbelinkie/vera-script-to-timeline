@@ -574,15 +574,54 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
   });
 }, 180_000);
 
-it("#786 round 3: a late create receipt for comment A leaves the draft B being typed alone", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
-    const { page, errors } = await open("editor");
+it("#786 round 4: narration typed while a collaborator rebase is pending survives the rebase and a refused edit", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const editor = await open("editor");
+    const owner = await open("owner");
+    const { page, errors } = editor;
+    await page.locator("#open-sorting").click();
+    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    // Hold the rebase preview (no trial operations yet); refuse every typed edit.
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    await page.route("**/comments", async route => {
-      if (route.request().method() === "POST") await gate;
-      await route.continue();
+    await page.route("**/sorting-trial", async route => {
+      if ((route.request().postDataJSON() as { operations?: unknown[] } | null)?.operations?.length === 0) {
+        await gate;
+        await route.continue();
+      } else {
+        await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale" }) });
+      }
     });
+    const rebase = page.waitForRequest(request => request.url().endsWith("/sorting-trial") &&
+      (request.postDataJSON() as { operations?: unknown[] } | null)?.operations?.length === 0);
+    const gone = rowOf(owner.page, ids[5]!);
+    await gone.hover();
+    await gone.locator("[data-row-action-trigger]").click();
+    owner.page.once("dialog", dialog => void dialog.accept());
+    await gone.getByRole("menuitem", { name: "Delete row" }).click();
+    await rebase;
+    await editable.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" kept");
+    const typed = await editable.innerText();
+    expect(typed).toMatch(/kept$/u);
+    release();
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    await page.waitForTimeout(500);
+    expect(await rowOf(page, ids[0]!).locator("[data-narration-editor]").innerText()).toBe(typed);
+    await page.unroute("**/sorting-trial");
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator("#discard-edit").click();
+    await expect.poll(() => rowOf(page, ids[5]!).count(), wait).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#786 round 4: a confirmed receipt for comment A does not pull the panel off draft B when the follow-up read lands", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
     const startOnRow = async (id: string) => {
       const row = rowOf(page, id);
       await row.hover();
@@ -591,12 +630,42 @@ it("#786 round 3: a late create receipt for comment A leaves the draft B being t
     };
     await startOnRow(ids[0]!);
     await panel(page).getByRole("textbox").fill("Comment A");
+    // Gate 1 holds A's real operation response; gate 2 holds every comment
+    // read from before the post, so neither the poll nor the composer's
+    // follow-up read can show thread A until the test releases it.
+    let releaseOperation!: () => void;
+    const operationGate = new Promise<void>(resolve => { releaseOperation = resolve; });
+    let releaseReads!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseReads = resolve; });
+    let heldReads = 0;
+    await page.route("**/comments/operations", async route => {
+      // route.fetch omits Fetch Metadata, which the host requires; the browser sent it.
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      await operationGate;
+      await route.fulfill({ response });
+    });
+    await page.route(/\/comments(\?.*)?$/u, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      heldReads++;
+      await readGate;
+      await route.continue();
+    });
+    const operation = page.waitForResponse("**/comments/operations");
     await panel(page).getByRole("button", { name: "Post", exact: true }).click();
+    await expect.poll(async () => (await view(h, projectId)).threads.length, wait).toBe(1);
+    // A's receipt arrives while A's composer is still the open panel.
+    const readsBefore = heldReads;
+    releaseOperation();
+    expect((await operation).status()).toBe(200);
+    await expect.poll(() => heldReads, wait).toBeGreaterThan(readsBefore);
+    expect(await panel(page).locator(".comments-panel__messages").count()).toBe(0);
     await openList(page);
     await startOnRow(ids[1]!);
     await panel(page).getByRole("textbox").fill("Draft B");
-    release();
-    await expect.poll(async () => (await view(h, projectId)).threads.length, wait).toBe(1);
+    const landed = page.waitForResponse(response => /\/comments(\?.*)?$/u.test(response.url()) &&
+      response.request().method() === "GET");
+    releaseReads();
+    expect((await landed).status()).toBe(200);
     await page.waitForTimeout(1500);
     expect(await panel(page).getByRole("textbox").inputValue()).toBe("Draft B");
     expect(await panel(page).getByRole("textbox").evaluate(el => el === document.activeElement)).toBe(true);

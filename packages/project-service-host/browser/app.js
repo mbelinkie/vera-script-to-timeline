@@ -3050,7 +3050,7 @@ export function beginSortingTrial() {
     projectId: activeProjectId, revision: documentRevision, digest: documentDigest,
     baseline: scriptDocument, document: scriptDocument, projection: visualProjection,
     operations: [], history: [], movedRowIds: [], expanded: new Set(), busy: false, pending: 0, queue: Promise.resolve(),
-    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null,
+    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null, narrationPending: 0,
   };
   typingGroup = null;
   clearPreparedPrompter();
@@ -3160,8 +3160,11 @@ async function rebaseSortingTrial(trial) {
   // A redraw would unmount a narration editor that is mid-composition and lose
   // its input. The composition's end requests the forced redraw instead.
   // Refused text is the only copy; discarding it redraws from the merged trial.
+  // Typed narration queued behind this merge exists only in the editor until
+  // it settles: defer the redraw (the scheduler waits for pending commands and
+  // never redraws refused text), so a refusal still finds the person's words.
   if (editRefused) updateSortingControls();
-  else if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
+  else if (composingRows.size || trial.narrationPending) { updateSortingControls(); scheduleRender(true); }
   else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }
@@ -3216,6 +3219,8 @@ function queueSortingCommand(command, label, options) {
   const trial = sortingTrial;
   if (editRefused || trial.preview || trial.busy || trial.acceptance || options.structural && composingRows.size) return Promise.resolve(false);
   trial.pending++;
+  const typed = Boolean(options.expectedRow);
+  if (typed) trial.narrationPending++;
   updateSortingControls();
   trial.queue = trial.queue.then(async () => {
     // Follow a merged collaborator change before this edit, so it applies to the live head.
@@ -3300,6 +3305,7 @@ function queueSortingCommand(command, label, options) {
     return false;
   }).finally(() => {
     trial.pending--;
+    if (typed) trial.narrationPending--;
     if (sortingTrial === trial) {
       if (editRefused) element("discard-edit").disabled = trial.pending > 0;
       updateSortingControls();

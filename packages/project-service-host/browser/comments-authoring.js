@@ -118,7 +118,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       onAccepted(accepted, receipt) {
         // Open the posted discussion only if its composer is still showing;
         // a late receipt must not pull the panel off a draft being typed.
-        if (accepted.kind === "create" && root.contains(entry.root)) pendingOpen = accepted.threadId;
+        if (accepted.kind === "create" && root.contains(entry.root)) pendingOpen = { threadId: accepted.threadId, entry };
         // A durable write may be visible to other readers before its receipt
         // and refreshed CAS basis reach this panel. Keep the action slot
         // owned until the accepted revision has actually been observed here.
@@ -159,8 +159,13 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     const active = doc.activeElement;
     const caret = active?.matches("textarea") ? [active.selectionStart, active.selectionEnd] : null;
     panel.update({ view, error: failure, canComment: !!context.canComment, canEdit: !!context.canEdit });
-    if (pendingOpen && view?.threads.some(thread => thread.id === pendingOpen)) {
-      const id = pendingOpen; pendingOpen = null; panel.openThread(id);
+    if (pendingOpen && view?.threads.some(thread => thread.id === pendingOpen.threadId)) {
+      // The follow-up read can land long after the receipt. Switch only if
+      // the posted composer is still the visible, selected, empty create
+      // panel; otherwise the person has moved on (e.g. is typing draft B).
+      const { threadId, entry } = pendingOpen; pendingOpen = null;
+      if (!sidebar.hidden && root.contains(entry.root) && !entry.controller.snapshot().draft &&
+          same(panel.creatingAnchor(), entry.intent.anchor)) panel.openThread(threadId);
     }
     if (caret && active.isConnected && doc.activeElement !== active) {
       active.focus({ preventScroll: true }); active.setSelectionRange(...caret);
