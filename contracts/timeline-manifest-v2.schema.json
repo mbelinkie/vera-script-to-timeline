@@ -144,7 +144,7 @@
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonEmptyString"
         },
         "route": {
-          "const": "direct_add_transition"
+          "enum": ["direct_add_transition", "seeded_native_otio"]
         }
       }
     },
@@ -196,6 +196,7 @@
         "effectIdentity": {
           "$ref": "#/$defs/TransitionEffectIdentityV2"
         },
+        "angle": { "enum": [90, 180] },
         "requestedDurationFrames": {
           "type": "integer",
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger",

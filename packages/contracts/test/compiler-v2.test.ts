@@ -1855,6 +1855,50 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
   expect(actual).toBe(readFileSync(path, "utf8"));
 }
 
+describe("#1034 native Edge Wipe compilation", () => {
+  it.each([90, 180])("signs the exact requested Angle %i for a centered 24-frame wipe", (angle) => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const pair = doc.rowTransitions![0]!;
+    pair.effect = "Edge Wipe";
+    pair.settings = { durationFrames: 24, alignment: "center", angle };
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.transitions).toMatchObject([{
+      angle, requestedDurationFrames: 24, alignment: "center", boundaryFrame: 96,
+      startFrame: 84, endFrame: 108, disposition: "apply",
+      effectIdentity: { name: "Edge Wipe", category: "simple", route: "seeded_native_otio", resolveBuild: "21.2.0.6" },
+    }]);
+    expect(result.manifest.events.filter((item) => item.kind === "narration").map((item) => item.recordRange))
+      .toEqual([{ startFrame: 0, endFrame: 96 }, { startFrame: 96, endFrame: 192 }]);
+  });
+
+  it("retains a named Edge Wipe cut when the verified handles are short", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    const pair = doc.rowTransitions![0]!;
+    pair.effect = "Edge Wipe";
+    pair.settings = { durationFrames: 24, alignment: "center", angle: 180 };
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.transitions).toMatchObject([{
+      angle: 180, disposition: "cut_insufficient_handles", effectIdentity: { name: "Edge Wipe" },
+    }]);
+    expect(result.report.diagnostics.find((item) => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")?.message)
+      .toContain("Edge Wipe");
+  });
+
+  it("names the unavailable Edge Wipe setting instead of substituting a transition", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const pair = doc.rowTransitions![0]!;
+    pair.effect = "Edge Wipe";
+    pair.settings = { durationFrames: 24, alignment: "center", angle: 45 };
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(/Edge Wipe.*unavailable/i);
+  });
+});
+
 describe("#88 frozen row-to-row transition compilation", () => {
   it("compiles the browser-authored standard preset and returns to a cut after removal", () => {
     const { doc, deps } = transitionRowsFixture("apply");

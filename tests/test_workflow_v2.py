@@ -21,8 +21,10 @@ from vera_timeline_agent.studio_spike import (
     _still_source_frame_duration,
 )
 from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EFFECT,
     TransitionRefusal,
     apply_guarded_transition,
+    verify_edge_wipe_otio,
 )
 from vera_timeline_agent.v2_package import verify_v2_package
 from vera_timeline_agent.workflow_package import SOURCE_PINS, sha256
@@ -35,6 +37,7 @@ def _issue88_live_boundary(
     """Small mutable live adapter; adding a transition never changes audio/markers."""
     plan: dict[str, Any] = {
         "id": "transition-88",
+        "effectIdentity": QUALIFIED_EFFECT,
         "outgoingEventId": "out-88",
         "incomingEventId": "in-88",
         "boundaryFrame": 96,
@@ -4253,3 +4256,98 @@ def test_issue769_otio_incompatibility_text_reaches_the_cli(
     with pytest.raises(NeedsAction) as raised:
         build_timeline_once._require_workflow_status(result, "verified")
     assert str(raised.value) == text
+
+
+@pytest.mark.parametrize(
+    ("identity", "qualified_route"),
+    [(("21.1.1", "10"), True), (("21.2.0", "6"), False), (("21.2.0", "7"), True)],
+)
+def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    qualified_route: bool,
+) -> None:
+    plan = _issue769_two_sided(boundary=72)
+    plan["effectIdentity"] = {
+        "category": "simple",
+        "name": "Edge Wipe",
+        "sourceIdentity": "resolve/native/simple/13",
+        "fingerprint": "issue-1034/studio-21.2.0.6/native-simple-edge-wipe",
+        "resolveBuild": "21.2.0.6",
+        "route": "seeded_native_otio",
+    }
+    plan["angle"] = 180
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, identity, [plan], qualified_route=qualified_route
+    )
+    assert result["status"] == "stopped_safely"
+    assert "Edge Wipe is unavailable" in result["refusal"]
+    assert "create_project" not in adapter.calls
+    assert "import_verified_otio" not in adapter.calls
+    assert "apply_v2_transition" not in adapter.calls
+
+
+@pytest.mark.parametrize(
+    ("drift", "expected_error"),
+    [
+        (None, None),
+        ("angle", "boundary or Angle"),
+        ("type", "identity"),
+        ("span", "duration"),
+        ("cut", "boundary or Angle"),
+    ],
+)
+def test_issue1034_export_checks_exact_effect_angle_and_span(
+    drift: str | None, expected_error: str | None
+) -> None:
+    clip = {
+        "OTIO_SCHEMA": "Clip.2",
+        "source_range": {"duration": {"value": 72, "rate": 24}},
+    }
+    wipe: dict[str, Any] = {
+        "OTIO_SCHEMA": "Transition.1",
+        "name": "Edge Wipe",
+        "transition_type": "Custom_Transition",
+        "in_offset": {"value": 12, "rate": 24},
+        "out_offset": {"value": 12, "rate": 24},
+        "metadata": {
+            "Resolve_OTIO": {
+                "Transition Type": "Edge Wipe",
+                "Effects": {
+                    "Type": 13,
+                    "Name": "Edge Wipe",
+                    "Effect Name": "Edge Wipe",
+                    "Enabled": True,
+                    "Parameters": [
+                        {
+                            "Parameter ID": "angle",
+                            "Variant Type": "Int",
+                            "Parameter Value": 180,
+                        }
+                    ],
+                },
+            }
+        },
+    }
+    document = {
+        "global_start_time": {"value": 0, "rate": 24},
+        "tracks": {
+            "children": [
+                {"kind": "Video", "children": [clip, wipe, clip]},
+            ]
+        },
+    }
+    plan = {"boundaryFrame": 73 if drift == "cut" else 72, "angle": 180}
+    effect = wipe["metadata"]["Resolve_OTIO"]["Effects"]
+    if drift == "angle":
+        effect["Parameters"][0]["Parameter Value"] = 90
+    elif drift == "type":
+        effect["Type"] = 12
+    elif drift == "span":
+        wipe["out_offset"]["value"] = 11
+    if expected_error is None:
+        verify_edge_wipe_otio(document, [plan], 1)
+    else:
+        with pytest.raises(TransitionRefusal, match=expected_error):
+            verify_edge_wipe_otio(document, [plan], 1)

@@ -999,14 +999,21 @@ interface FrozenTransitionPair {
   durationFrames: number;
   alignment: "left" | "center" | "right";
   disposition: "apply" | "cut_insufficient_handles";
+  angle?: 90 | 180;
   reason?: string;
 }
 
-/** Only the #292-proved native/simple route is admitted; Fusion has the same display name. */
+/** Bind the native Cross Dissolve explicitly because Fusion has the same display name. */
 const qualifiedCrossDissolve: TransitionPlanV2["effectIdentity"] = {
   category: "simple", name: "Cross Dissolve", sourceIdentity: "resolve/native/simple/Cross Dissolve",
   fingerprint: "issue-292/studio-21.1.1.10/native-simple-cross-dissolve",
   resolveBuild: "21.1.1.10", route: "direct_add_transition",
+};
+
+const qualifiedEdgeWipe: TransitionPlanV2["effectIdentity"] = {
+  category: "simple", name: "Edge Wipe", sourceIdentity: "resolve/native/simple/13",
+  fingerprint: "issue-1034/studio-21.2.0.6/native-simple-edge-wipe",
+  resolveBuild: "21.2.0.6", route: "seeded_native_otio",
 };
 
 function freezeRowTransitions(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requireVerifiedMusicBinding = true): {
@@ -1054,7 +1061,14 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
 
   for (const pair of activePairs) {
     const { fromRowId } = pair;
-    if (pair.effect !== "Cross Dissolve") throw new RangeError(`Unsupported or ambiguous transition effect ${pair.effect} on ${pair.id}; only verified native/simple Cross Dissolve is qualified`);
+    const edgeWipe = pair.effect === "Edge Wipe";
+    if (!edgeWipe && pair.effect !== "Cross Dissolve") throw new RangeError(`Unsupported or ambiguous transition effect ${pair.effect} on ${pair.id}`);
+    const angle = edgeWipe && (pair.settings.angle === 90 || pair.settings.angle === 180) ? pair.settings.angle : undefined;
+    const wipeUnavailable = `Edge Wipe on ${pair.id} is unavailable for this request. Use a centered 24-frame wipe at 24 fps with Angle 90° or 180° at an adjacent picture cut, or change to Cut.`;
+    if (edgeWipe && (angle === undefined || fromRowId === undefined ||
+      Object.keys(pair.settings).some((key) => !["durationFrames", "durationSeconds", "alignment", "angle"].includes(key)))) {
+      throw new RangeError(wipeUnavailable);
+    }
     if (usedIds.has(pair.id)) throw new RangeError(`Duplicate transition identity ${pair.id}`);
     usedIds.add(pair.id);
     if (fromRowId === undefined) {
@@ -1082,8 +1096,13 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     const boundaryFrame = outgoing.endFrame;
     if (boundaryFrame !== incoming.startFrame || claimedBoundaries.has(boundaryFrame)) throw new RangeError(`Transition ${pair.id} has an ambiguous or non-adjacent video cut`);
     claimedBoundaries.add(boundaryFrame);
-    const durationFrames = requestedTransitionFrames(pair.settings, rate);
+    const durationSettings = { ...pair.settings };
+    if (edgeWipe) delete durationSettings.angle;
+    const durationFrames = requestedTransitionFrames(durationSettings, rate);
     const alignment = pair.settings.alignment === undefined ? "center" : pair.settings.alignment as FrozenTransitionPair["alignment"];
+    if (edgeWipe && (rate.numerator !== 24 || rate.denominator !== 1 || alignment !== "center" || durationFrames !== 24)) {
+      throw new RangeError(wipeUnavailable);
+    }
     const left = alignment === "left" ? durationFrames : alignment === "center" ? durationFrames / 2 : 0;
     const right = durationFrames - left;
     const sourceFrames = (frames: number, descriptor: OccurrenceMediaResolutionV2): number => {
@@ -1096,7 +1115,8 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       outgoingDurationFrames: outgoing.endFrame - outgoing.startFrame, incomingDurationFrames: incoming.endFrame - incoming.startFrame,
       outgoingRightHandleFrames: enoughOutgoing ? right : 0, incomingLeftHandleFrames: enoughIncoming ? left : 0 }, durationFrames, alignment);
     const frozen: FrozenTransitionPair = { pair: { ...pair, fromRowId }, fromPayloadId: outgoing.payloadId, toPayloadId: incoming.payloadId, boundaryFrame, durationFrames, alignment, disposition: decision.kind,
-      ...(decision.kind === "cut_insufficient_handles" ? { reason: `Transition ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
+      ...(angle === undefined ? {} : { angle }),
+      ...(decision.kind === "cut_insufficient_handles" ? { reason: `${edgeWipe ? "Edge Wipe" : "Transition"} ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
     pairs.push(frozen);
     if (decision.kind === "apply") {
       if (handles.has(outgoing.payloadId) || handles.has(incoming.payloadId) || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
@@ -1149,7 +1169,9 @@ function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: Resolve
       }
     }
     return { id: pair.id, fromRowId: pair.fromRowId!, toRowId: pair.toRowId, trackId: dependencies.roles.primaryRootTrackId, boundaryFrame,
-      outgoingEventId: outgoing.eventId, incomingEventId: incoming.eventId, effectIdentity: qualifiedCrossDissolve, requestedDurationFrames: durationFrames, alignment,
+      outgoingEventId: outgoing.eventId, incomingEventId: incoming.eventId,
+      ...(frozen.angle === undefined ? { effectIdentity: qualifiedCrossDissolve } : { effectIdentity: qualifiedEdgeWipe, angle: frozen.angle }),
+      requestedDurationFrames: durationFrames, alignment,
       // Only a named cut may describe a requested span clipped at frame zero.
       startFrame: frozen.disposition === "cut_insufficient_handles" ? Math.max(0, boundaryFrame - left) : boundaryFrame - left,
       endFrame: safe(BigInt(boundaryFrame) + BigInt(right), "transition endpoint"),

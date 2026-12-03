@@ -1006,6 +1006,22 @@ alignments) refuses before any native write with a fixed message the CLI shows.
 Studio 21.1.1 build 10 keeps its previous behavior; other builds, other effects,
 21.2 browser controls and finished-timeline updates stay unproven and refused.
 
+**#1034 Edge Wipe.** On Studio **21.2.0 build 6** with Local scripting,
+`AddTransition` places native/simple Edge Wipe but direct property calls
+refuse Angle. The qualified fresh Build uses the host-local OTIO import with
+absolute package source bindings. Resolve identifies the effect as
+`Resolve_OTIO.Effects.Type = 13`, with integer parameter `angle`.
+A fresh export reads the exact Angle back after save, close and reopen.
+The measured route uses 24 fps, centered 24-frame wipes, and 12 source frames
+on each side of an exact adjacent cut. The fixture uses 90° at an unmarked
+cut and 180° at the section divider. S18 specifies 180° for the chooser.
+
+The import restamps VERA events and timeline markers. Its narration transport
+carries stereo track metadata and the one-channel source mapping explicitly.
+Resolve supplied a second, empty input channel and mono empty tracks when
+these fields were omitted. Short handles yield a named Cut. Other Build
+routes, mixed effects and in-place Update require separate qualification.
+
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
 **Proved domain mechanisms and six bounded native music probes.** The #100
