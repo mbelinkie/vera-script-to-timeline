@@ -655,6 +655,9 @@ async function showScript(projectId) {
     lifetime.signal.throwIfAborted();
     liveAuthoring = binding;
     liveSavedHead = { projectId, revision: savedScript.revision, digest: savedScript.digest };
+  } else {
+    // Local commands can supersede the initial projection while it loads.
+    scriptDocument = savedScript.document;
   }
   lastQuoteTarget = null;
   projectVisualHoldMs = milliseconds;
@@ -676,7 +679,7 @@ async function showScript(projectId) {
   }
   lifetime.signal.throwIfAborted();
   if (generation !== projectionGeneration) return;
-  scriptDocument = savedScript.document;
+  if (liveAuthoring) scriptDocument = savedScript.document;
   visualProjection = projection;
   undoStack.length = 0;
   typingGroup = null;
