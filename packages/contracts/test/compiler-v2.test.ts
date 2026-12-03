@@ -4655,6 +4655,8 @@ describe("#1035 saved audio compatibility", () => {
     return result.manifest.events.filter((event) => event.kind === "row_audio" || event.kind === "music");
   };
 
+  const MUSIC_RANGE = { startFrame: 0, endFrame: 192 }, MUSIC_SOURCE = { startFrame: 0, endFrame: 192 };
+  const AMBIENCE_RANGE = { startFrame: 0, endFrame: 138 }, AMBIENCE_SOURCE = { startFrame: 0, endFrame: 138 };
   it("loads and compiles every role with saved gain, timing, route and acknowledgment unchanged", () => {
     const { doc, deps, spans } = legacyAudioFixture();
     const saved = JSON.stringify(doc);
@@ -4665,8 +4667,10 @@ describe("#1035 saved audio compatibility", () => {
     const events = audioEvents(built);
     const byRole = (role: string) => events.find((event) => event.trackRole === role);
     expect(events.map((event) => event.trackRole).sort()).toEqual(["ambience", "dialogue", "effects", "music"]);
-    expect(byRole("music")).toMatchObject({ trackId: "music-a5", music: { gainDb: -12 } });
-    expect(byRole("ambience")).toMatchObject({ trackId: "ambience-a6", music: { gainDb: -21, fadeInFrames: 6, fadeOutFrames: 6 } });
+    expect(byRole("music")).toMatchObject({ trackId: "music-a5", music: { gainDb: -12, fadeOutFrames: 12 },
+      recordRange: MUSIC_RANGE, sourceRange: MUSIC_SOURCE });
+    expect(byRole("ambience")).toMatchObject({ trackId: "ambience-a6", music: { gainDb: -21, fadeInFrames: 6, fadeOutFrames: 6 },
+      recordRange: AMBIENCE_RANGE, sourceRange: AMBIENCE_SOURCE });
     expect(byRole("effects")).toMatchObject({ trackId: "effects-a7", music: { gainDb: -24, fadeInFrames: 1, fadeOutFrames: 1 },
       recordRange: { startFrame: 0, endFrame: 24 }, sourceRange: { startFrame: 0, endFrame: 24 } });
     expect(byRole("dialogue")).toMatchObject({ trackId: "dialogue-a8", music: { gainDb: -6, fadeInFrames: 2, fadeOutFrames: 2 },
@@ -4698,6 +4702,16 @@ describe("#1035 saved audio compatibility", () => {
     expect(policy.ok && policy.report.status).toBe("blocked");
     expect(policy.ok && policy.report.diagnostics.some((item) => item.message.includes("narration overlap acknowledgement"))).toBe(true);
     expect(audioEvents(policy).map((event) => event.trackRole)).not.toContain("dialogue");
+  });
+
+  it("refuses a three-pin Dialogue cue with no Source Out at the saved schema, even with a writer acknowledgment", () => {
+    const { doc, deps } = legacyAudioFixture();
+    const speech = doc.rowAudioSpans![3]!;
+    delete speech.timing!.sourceOutFrame;
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "SCHEMA_INVALID" })]));
+    expect(validateScriptDocumentV2(doc).valid).toBe(false);
   });
 
   it("delivers a fade-out duration only for Music; other roles stay blocked until proved", () => {

@@ -44,18 +44,29 @@ cue field) is for package 2.
 
 ## Timing and fades
 
-All cues use the shared three-of-four model: pin exactly three of Source In,
-Source Out, Script In, Script Out; VERA calculates the fourth
-(`planAnchoredMusicFrames`). Script points are saved as word anchors. Footage
-uses the same model as intended behaviour, not built.
+S17 r10's model for every cue is three-of-four: pin exactly three of Source
+In, Source Out, Script In, Script Out; VERA calculates the fourth. Script
+points are saved as word anchors. Footage uses it as intended behaviour, not
+built. **Shipped today, per role** (compiler-v2):
+
+| Role | Saved pins the compiler accepts |
+| --- | --- |
+| Music | any three of four (`planAnchoredMusicFrames`), or no timing (whole rows) |
+| Effects | Source In, Source Out, Script In (fixed length); no Script Out |
+| Ambience | Source In, Script In, Script Out (play across a range); no Source Out |
+| Dialogue | all four: both source bounds and both word bounds (the saved schema requires four timing properties) |
+
+The other combinations per role (for example Effects as Source In plus a
+Script range, or Ambience as fixed length) are refused and belong to package 3.
 
 The default direct placement is three pins: Source In plus the two Script
 pins, with Source Out calculated at build, so a nine-second excerpt over a
 two-second selection plays two seconds. `planDirectClipAudioV2` omits
 `sourceOutFrame` for it. The legacy four-pin fixed window (all of Source In,
 Source Out and both Script pins) stays for the existing acknowledged Dialogue
-command. The compiler requires a saved Source Out for Dialogue today, so a
-three-pin record is not compiled yet (package 3).
+command. The saved schema requires all four Dialogue timing properties, so a
+three-pin Dialogue record is refused with `SCHEMA_INVALID` (tested) before it
+reaches the compiler. Package 3 includes that schema change.
 
 Fades are off by default (r8), independent per cue (fade in, fade out). Today
 the compiler applies a fixed ramp (Music/Ambience 6 f, Dialogue 2 f, Effects
@@ -101,7 +112,10 @@ accepted mixer proofs are untouched (no command, host or compiler change).
 
 ## Downstream work packages (Zodex-sized)
 
-1. **Browser: one ♪ cue.** Show every role as one cue; place Audio file and
+1. **Browser: one ♪ cue.** Depends on package 3 for the saved command: until
+   `place_direct_clip_audio` exists, the default three-pin `allow_overlap`
+   request returns `command: null` and cannot be saved or Undone. Show every
+   role as one cue; place Audio file and
    Place audio only (logged clip) at once and open Trim and timing. Role
    chooser only for an unassigned item. Calls `planDirectClipAudioV2` through
    the host, keeping #961's acquire-outside-queue. Test: both viewports, one

@@ -71,6 +71,41 @@ describe("#1035 single audio cue contract", () => {
     expect(four.ok && four.command).not.toBeNull();
   });
 
+  it("plans the default three-pin allow_overlap use with exact timing, source and policy-only settings", () => {
+    const { request } = setup();
+    const { sourceOutFrame: _out, ...three } = request({ kind: "allow_overlap" });
+    void _out;
+    const plan = planDirectClipAudioV2(clip, three);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.command).toBeNull();
+    expect(plan.span).toEqual({ id: three.cueId, role: "dialogue", startRowId: three.point.anchor.blockId, endRowId: three.endPoint.anchor.blockId,
+      source: clip, settings: { overlapPolicy: "allow_overlap" },
+      timing: { sourceInFrame: 0, timelineIn: three.point, timelineOut: three.endPoint } });
+  });
+
+  it("reports a record with both overlap fields as a conflict, not an acknowledgment", () => {
+    const span = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip,
+      settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: true } };
+    expect(rowAudioOverlapProvenanceV2(span)).toEqual({ kind: "conflict" });
+    expect(validateRowAudioCueV2(span)).not.toEqual([]);
+  });
+
+  it("rejects each otherwise-valid saved record with one bad field", () => {
+    const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: { gainDb: -6 } };
+    expect(validateRowAudioCueV2(good)).toEqual([]);
+    const bad: [string, Parameters<typeof validateRowAudioCueV2>[0]][] = [
+      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } }],
+      ["policy on Music", { ...good, role: "music", settings: { overlapPolicy: "allow_overlap" } }],
+      ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }],
+      ["false acknowledgment", { ...good, settings: { narrationOverlapAcknowledged: false } }],
+      ["gain above 0", { ...good, settings: { gainDb: 3 } }],
+      ["gain below -60", { ...good, settings: { gainDb: -61 } }],
+      ["non-finite gain", { ...good, settings: { gainDb: Number.NaN } }],
+    ];
+    for (const [name, span] of bad) expect(validateRowAudioCueV2(span), name).not.toEqual([]);
+  });
+
   it("refuses malformed endpoints and trims instead of throwing", () => {
     const { request } = setup();
     const base = request({ kind: "allow_overlap" });

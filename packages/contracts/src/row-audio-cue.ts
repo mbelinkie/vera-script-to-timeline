@@ -112,9 +112,12 @@ export const ROW_AUDIO_FADE_SUPPORT: Readonly<Record<RowAudioRoleV2, { fixedFram
 export type RowAudioOverlapProvenanceV2 =
   | { kind: "writer_acknowledged" }
   | { kind: "policy_allow_overlap" }
+  /** Both fields are saved, so neither can be trusted. */
+  | { kind: "conflict" }
   | { kind: "none" };
 
 export function rowAudioOverlapProvenanceV2(span: Pick<RowAudioSpanIntentV2, "settings">): RowAudioOverlapProvenanceV2 {
+  if (span.settings.narrationOverlapAcknowledged === true && span.settings.overlapPolicy !== undefined) return { kind: "conflict" };
   if (span.settings.narrationOverlapAcknowledged === true) return { kind: "writer_acknowledged" };
   if (span.settings.overlapPolicy === "allow_overlap") return { kind: "policy_allow_overlap" };
   return { kind: "none" };
