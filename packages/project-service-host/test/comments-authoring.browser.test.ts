@@ -452,7 +452,7 @@ it("#786 review: Undo keys typed into a comment reply never undo a Sorting move"
     await reply.fill("Check both Undo shortcuts");
     await page.keyboard.press("Control+z");
     await page.keyboard.press("Meta+z");
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(1500);
     expect(await sortOrder(page)).toEqual(moved);
     expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
     await reply.fill("Discard this reply");
@@ -571,6 +571,37 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
     page.once("dialog", dialog => void dialog.accept());
     await page.locator("#discard-edit").click();
     await expect.poll(() => rowOf(page, ids[5]!).count(), wait).toBe(0);
+  });
+}, 180_000);
+
+it("#786 round 3: a late create receipt for comment A leaves the draft B being typed alone", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/comments", async route => {
+      if (route.request().method() === "POST") await gate;
+      await route.continue();
+    });
+    const startOnRow = async (id: string) => {
+      const row = rowOf(page, id);
+      await row.hover();
+      await row.locator("[data-row-action-trigger]").click();
+      await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    };
+    await startOnRow(ids[0]!);
+    await panel(page).getByRole("textbox").fill("Comment A");
+    await panel(page).getByRole("button", { name: "Post", exact: true }).click();
+    await openList(page);
+    await startOnRow(ids[1]!);
+    await panel(page).getByRole("textbox").fill("Draft B");
+    release();
+    await expect.poll(async () => (await view(h, projectId)).threads.length, wait).toBe(1);
+    await page.waitForTimeout(1500);
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe("Draft B");
+    expect(await panel(page).getByRole("textbox").evaluate(el => el === document.activeElement)).toBe(true);
+    expect(await panel(page).locator(".comments-panel__messages").count()).toBe(0);
+    expect(errors).toEqual([]);
   });
 }, 180_000);
 

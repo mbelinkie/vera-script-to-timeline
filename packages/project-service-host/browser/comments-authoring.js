@@ -116,7 +116,9 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
         if (intent.kind === "reply" && state.status === "idle" && root.contains(entry.root)) schedulePublish();
       },
       onAccepted(accepted, receipt) {
-        if (accepted.kind === "create") pendingOpen = accepted.threadId;
+        // Open the posted discussion only if its composer is still showing;
+        // a late receipt must not pull the panel off a draft being typed.
+        if (accepted.kind === "create" && root.contains(entry.root)) pendingOpen = accepted.threadId;
         // A durable write may be visible to other readers before its receipt
         // and refreshed CAS basis reach this panel. Keep the action slot
         // owned until the accepted revision has actually been observed here.
