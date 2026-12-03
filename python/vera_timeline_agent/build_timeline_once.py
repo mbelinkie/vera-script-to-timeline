@@ -493,6 +493,31 @@ def exclusive_resolve_build(
         os.close(descriptor)
 
 
+# Resolve persists the Preferences > System > General > External scripting using
+# choice here. 1 is Local (the value of the measured, working Local host);
+# anything else (None, Network, a missing or garbled value) is never accepted.
+RESOLVE_PREFERENCES_FILE = (
+    Path.home() / "Library/Preferences/Blackmagic Design/DaVinci Resolve/config.dat"
+)
+_SCRIPTING_MODE_LINE = re.compile(r"^System\.Scripting\.Mode\s*=\s*(\S+)\s*$")
+_SCRIPTING_MODE_LOCAL = "1"
+_STUDIO_212_BUNDLE_IDENTITY = (21, 2, 0, 6, "")
+
+
+def _resolve_scripting_mode_is_local() -> bool:
+    """True only when the saved Resolve preference says External scripting = Local."""
+    try:
+        text = RESOLVE_PREFERENCES_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    values = {
+        match.group(1)
+        for line in text.splitlines()
+        if (match := _SCRIPTING_MODE_LINE.match(line.strip()))
+    }
+    return values == {_SCRIPTING_MODE_LOCAL}
+
+
 def _external_resolve(resolve_app: Path | None = None) -> Any:
     """Connect to the selected app, refusing a different running Resolve build."""
     selected = resolve_app or studio_spike.DEFAULT_APP_PATH
@@ -547,6 +572,15 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
         raise NeedsAction(
             "connected Resolve Studio version/build does not match selected app; "
             "no project was modified"
+        )
+    if (
+        expected == _STUDIO_212_BUNDLE_IDENTITY
+        and not _resolve_scripting_mode_is_local()
+    ):
+        raise NeedsAction(
+            "Studio 21.2.0 build 6 transitions are measured only with External "
+            "scripting set to Local; set it to Local in Resolve Preferences "
+            "(or it could not be verified); no project was modified"
         )
     return cast(Any, adapter).resolve
 

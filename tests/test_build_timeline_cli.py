@@ -1479,6 +1479,78 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
         build_timeline_once._external_resolve()
 
 
+def _set_scripting_preference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str | None
+) -> Path:
+    preferences = tmp_path / "resolve-config.dat"
+    if mode is not None:
+        preferences.write_text(
+            f"Local.GPU.Scopes = 1\nSystem.Scripting.Mode = {mode}\n"
+        )
+    monkeypatch.setattr(build_timeline_once, "RESOLVE_PREFERENCES_FILE", preferences)
+    return preferences
+
+
+@pytest.mark.parametrize(
+    ("version", "bundle_build", "runtime_version", "runtime_build", "mode", "allowed"),
+    [
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False),  # Network
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False),  # unreadable
+        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True),  # 21.1.1 unchanged
+        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True),
+    ],
+)
+def test_studio_212_requires_local_scripting_preference_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    bundle_build: str,
+    runtime_version: str,
+    runtime_build: str,
+    mode: str | None,
+    allowed: bool,
+) -> None:
+    resolve = object()
+    facts = SimpleNamespace(
+        app_installed=True,
+        scripting_module_installed=True,
+        bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
+        bundle_version=version,
+        bundle_build=bundle_build,
+        mas_receipt=False,
+    )
+    monkeypatch.setattr(
+        studio_spike, "detect_local_capabilities", lambda **_kwargs: facts
+    )
+    monkeypatch.setattr(
+        studio_spike,
+        "load_resolve_adapter",
+        lambda _facts, **_kwargs: SimpleNamespace(
+            resolve=resolve,
+            connected_facts=lambda: studio_spike.ConnectedFacts(
+                "DaVinci Resolve Studio", "studio", runtime_version, runtime_build, True
+            ),
+        ),
+    )
+    _set_scripting_preference(monkeypatch, tmp_path, mode)
+    if allowed:
+        assert build_timeline_once._external_resolve() is resolve
+    else:
+        with pytest.raises(NeedsAction, match="External scripting set to Local"):
+            build_timeline_once._external_resolve()
+
+
+def test_scripting_preference_conflicting_values_are_not_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preferences = _set_scripting_preference(monkeypatch, tmp_path, "1")
+    preferences.write_text("System.Scripting.Mode = 1\nSystem.Scripting.Mode = 2\n")
+    assert build_timeline_once._resolve_scripting_mode_is_local() is False
+
+
 @pytest.mark.parametrize(
     ("version", "bundle_build", "runtime_version", "runtime_build", "allowed"),
     [
@@ -1534,6 +1606,7 @@ def test_explicit_resolve_app_routes_matching_library_and_refuses_mismatch(
         )
 
     monkeypatch.setattr(studio_spike, "load_resolve_adapter", load)
+    _set_scripting_preference(monkeypatch, tmp_path, "1")
     if allowed:
         assert build_timeline_once._external_resolve(app) is resolve
     else:

@@ -4049,11 +4049,7 @@ def _issue769_run(
         existing_project=existing_project,
         adapter_factory=lambda _: adapter,
         allow_fractional_native=existing_project is None,
-        **(
-            {"qualified_route": workflow_v2.QUALIFIED_CLI_ROUTE}
-            if qualified_route
-            else {}
-        ),
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE if qualified_route else None,
     )
     if result["status"] != "verified":
         # Saved intent (the signed package on disk) is untouched by a refusal.
