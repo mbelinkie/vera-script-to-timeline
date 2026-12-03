@@ -1305,12 +1305,14 @@ export function createAuthoringHandler(
       const bytes = Buffer.byteLength(text);
       try { raw = JSON.parse(text); body = researchStashRequest(raw); } catch { body = null; }
       // The HTTP bridge admits one sealed receipt beyond the document budget on these
-      // routes; any other request over the plain budget is still too large.
+      // routes; any other request over the plain budget is still too large. The whole
+      // `,"preparedReceipt":"…"` member is excluded, so a prepare request at the budget
+      // still fits once the receipt is added for verify and commit.
       if (bytes > MAX_PROJECT_API_BODY_BYTES) {
         const receipt = (raw as { preparedReceipt?: unknown } | null)?.preparedReceipt;
         const codec = isResearchStashAudioVerify ? stashAudioReceipts : verifiedStashAudioReceipts;
         if (isResearchStashAudioPrepare || typeof receipt !== "string" || !codec.open(receipt) ||
-            bytes - Buffer.byteLength(receipt) > MAX_PROJECT_API_BODY_BYTES) {
+            bytes - Buffer.byteLength(`,"preparedReceipt":${JSON.stringify(receipt)}`) > MAX_PROJECT_API_BODY_BYTES) {
           return researchResponse(413, { error: "request_too_large" });
         }
       }

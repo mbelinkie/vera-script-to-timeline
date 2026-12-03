@@ -245,16 +245,51 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
         return f.sendRaw(path, text + " ".repeat(Math.max(0, total - Buffer.byteLength(text))));
       };
       const commit = { ...f.capture, preparedReceipt: receipt };
-      const overhead = Buffer.byteLength(JSON.stringify({ ...f.capture, preparedReceipt: "" })) ;
+      // The allowance is exactly the `,"preparedReceipt":"…"` member.
+      const overhead = Buffer.byteLength(`,"preparedReceipt":${JSON.stringify(receipt)}`);
       // The document part stays within the existing budget: accepted over the plain limit.
-      expect((await withBytes("research-stash", commit, budget + receipt.length)).status).toBe(200);
-      // One byte more than budget + receipt is refused, as is any padding without a valid receipt.
-      expect((await withBytes("research-stash", commit, budget + receipt.length + 1)).status).toBe(413);
+      expect((await withBytes("research-stash", commit, budget + overhead)).status).toBe(200);
+      // One byte more than budget + receipt member is refused, as is any padding without a valid receipt.
+      expect((await withBytes("research-stash", commit, budget + overhead + 1)).status).toBe(413);
       expect((await withBytes("research-stash", { ...commit, preparedReceipt: "forged" }, budget + 1)).status).toBe(413);
       expect((await withBytes("research-stash", f.capture, budget + 1)).status).toBe(413);
       const quote = { ...f.common, action: "capture_quote_box", location: f.capture.location };
       expect((await withBytes("research-stash", quote, budget + 1)).status).toBe(413);
-      expect(overhead).toBeGreaterThan(0);
+      expect(overhead).toBe(receipt.length + 21);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes the whole receipt field from the budget for prepare, verify and commit at the limit", async () => {
+    const f = await fixture();
+    try {
+      const budget = 512 * 1024;
+      // The browser sends the same body to each step, plus one `,"preparedReceipt":"…"` member.
+      const padded = (payload: object, total: number) => {
+        const text = JSON.stringify(payload);
+        return "{" + " ".repeat(total - Buffer.byteLength(text)) + text.slice(1);
+      };
+      const withReceipt = (text: string, receipt: string) => text.slice(0, -1) + ',"preparedReceipt":' + JSON.stringify(receipt) + "}";
+      for (const total of [budget - 1, budget]) {
+        const prepareText = padded(f.capture, total);
+        expect(Buffer.byteLength(prepareText)).toBe(total);
+        const prepared = await f.sendRaw("research-stash-audio-prepare", prepareText);
+        expect(prepared.status).toBe(200);
+        const verified = await f.sendRaw("research-stash-audio-verify", withReceipt(prepareText, prepared.body.preparedReceipt!));
+        expect(verified.status, JSON.stringify(verified.body)).toBe(200);
+        const committed = await f.sendRaw("research-stash", withReceipt(prepareText, verified.body.preparedReceipt!));
+        expect(committed.status, JSON.stringify(committed.body)).toBe(200);
+        expect(committed.body.ok).toBe(true);
+      }
+      // One byte over the plain budget is still refused at every step, receipt or not.
+      const over = padded(f.capture, budget + 1);
+      expect((await f.sendRaw("research-stash-audio-prepare", over)).status).toBe(413);
+      const prepared = await f.send("research-stash-audio-prepare", f.capture);
+      const verifyOver = await f.sendRaw("research-stash-audio-verify", withReceipt(over, prepared.body.preparedReceipt!));
+      expect(verifyOver.status).toBe(413);
+      const verified = await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepared.body.preparedReceipt });
+      expect((await f.sendRaw("research-stash", withReceipt(over, verified.body.preparedReceipt!))).status).toBe(413);
     } finally {
       await rm(f.directory, { recursive: true, force: true });
     }
