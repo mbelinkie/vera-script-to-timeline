@@ -247,6 +247,8 @@ function derivedUuid(name: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+const derivedTokenId = (key: string | null, index: number): string => derivedUuid(`vera-token:${key ?? index}`);
+
 /** The Yjs identity of the character at `index`: stable for as long as that character exists. */
 export function characterKey(text: Y.Text, index: number): string | null {
   const item = Y.createRelativePositionFromTypeIndex(text, index).item;
@@ -255,21 +257,80 @@ export function characterKey(text: Y.Text, index: number): string | null {
 
 interface Token { id: string; value: string; startOffset: number; endOffset: number; spoken?: false }
 
+/** Seed-map keys starting with this are restored-range aliases, not token IDs (see `carryRestoredTokenIds`). */
+const ALIAS = "~";
+interface AliasRange { start: number; length: number; client: number; clock: number }
+type AliasIndex = Map<number, AliasRange[]>;
+
+/** The restored-range aliases recorded in a row's seed map, by the client of the restored characters. */
+function aliasIndex(seeds: unknown): AliasIndex {
+  const index: AliasIndex = new Map();
+  if (!(seeds instanceof Y.Map)) return index;
+  for (const [name, value] of (seeds as YMap).entries()) {
+    if (!name.startsWith(ALIAS) || typeof value !== "string") continue;
+    const [client, start] = name.slice(1).split(":").map(Number);
+    const [from, clock, length] = value.split(":").map(Number);
+    if (![client, start, from, clock, length].every((part) => Number.isInteger(part))) continue;
+    const ranges = index.get(client!) ?? [];
+    ranges.push({ start: start!, length: length!, client: from!, clock: clock! });
+    index.set(client!, ranges);
+  }
+  for (const ranges of index.values()) ranges.sort((left, right) => left.start - right.start);
+  return index;
+}
+
+/** The character a restored character stands for, following restores of restores. */
+function originalKey(index: AliasIndex, key: string): string {
+  let [client, clock] = key.split(":").map(Number) as [number, number];
+  for (let hops = 0; index.size && hops < 64; hops += 1) {
+    const ranges = index.get(client);
+    let low = 0;
+    let high = (ranges?.length ?? 0) - 1;
+    let found: AliasRange | undefined;
+    while (ranges && low <= high) {
+      const middle = (low + high) >> 1;
+      const range = ranges[middle]!;
+      if (clock < range.start) high = middle - 1;
+      else if (clock >= range.start + range.length) low = middle + 1;
+      else { found = range; break; }
+    }
+    if (!found) break;
+    clock = found.clock + (clock - found.start);
+    client = found.client;
+  }
+  return `${client}:${clock}`;
+}
+
 /**
  * Words are runs of characters that are neither whitespace nor square
  * brackets. Words inside one tight `[...]` pair are a nonspoken direction. In
  * a whole-row plain direction every bracket is literal and nothing is spoken.
+ * A word starting on a restored character keeps the ID of the character it
+ * restores; if two copies of one word exist (two people restored it), the
+ * later copy in the text gets its own ID, so IDs stay unique in the row.
  */
 function deriveTokens(row: YMap, text: Y.Text): Token[] {
   const content = text.toJSON();
   const plain = row.get("plainDirection") === true;
   const seeds = row.get(TOKEN_SEEDS);
+  const aliases = aliasIndex(seeds);
+  const used = new Set<string>();
   const tokens: Token[] = [];
   for (const match of content.matchAll(plain ? /\S+/gu : /[^\s[\]]+/gu)) {
     const key = characterKey(text, match.index);
-    const seeded = key !== null && seeds instanceof Y.Map ? (seeds as YMap).get(key) : undefined;
+    const lookup = (name: string | null) => {
+      const seeded = name !== null && seeds instanceof Y.Map ? (seeds as YMap).get(name) : undefined;
+      return typeof seeded === "string" ? seeded : undefined;
+    };
+    let id = lookup(key);
+    if (id === undefined) {
+      const root = key === null ? null : originalKey(aliases, key);
+      id = lookup(root) ?? derivedTokenId(root, match.index);
+    }
+    for (let copy = 1; used.has(id); copy += 1) id = derivedUuid(`vera-token:${key ?? match.index}:copy${copy}`);
+    used.add(id);
     tokens.push({
-      id: typeof seeded === "string" ? seeded : derivedUuid(`vera-token:${key ?? match.index}`),
+      id,
       value: match[0],
       startOffset: match.index,
       endOffset: match.index + match[0].length,
@@ -416,14 +477,36 @@ export function readRoot(doc: Y.Doc): JsonObject {
   return projectRows(readFields(doc.getMap(ROOT_KEY), ROOT_SHAPE));
 }
 
-export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined {
+function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
   let node: unknown = doc.getMap(ROOT_KEY);
   for (const key of ["document", "activeDraft", "blocks", rowId]) {
     node = node instanceof Y.Map ? (node as YMap).get(key) : undefined;
   }
   if (!(node instanceof Y.Map) || node.has(STASH_BUNDLE)) return undefined;
-  const text = (node as YMap).get("text");
+  return node as YMap;
+}
+
+export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined {
+  const text = findDraftRow(doc, rowId)?.get("text");
   return text instanceof Y.Text ? text : undefined;
+}
+
+/** Observe the visible Draft row affected by the current Yjs transaction. */
+export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void): () => void {
+  const root = doc.getMap(ROOT_KEY);
+  const observe = (events: Y.YEvent<Y.AbstractType<unknown>>[]): void => {
+    for (const event of events) {
+      const [document, draft, blocks, rowId] = event.path;
+      if (document !== "document" || draft !== "activeDraft" || blocks !== "blocks") continue;
+      const candidates = typeof rowId === "string" ? [rowId] : event.changes.keys.keys();
+      for (const id of candidates) {
+        const row = findDraftRow(doc, id);
+        if (row && row.get("type") !== "section") { edited(id); return; }
+      }
+    }
+  };
+  root.observeDeep(observe);
+  return () => root.unobserveDeep(observe);
 }
 
 // ---- applying a JSON change to Yjs ------------------------------------------
@@ -633,4 +716,68 @@ export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObjec
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
     draftEdit && target ? { ...draftEdit, target } : undefined);
+}
+
+/** The part of a Yjs DeleteSet this module reads. */
+export interface RestoredItems { clients: Map<number, Array<{ clock: number; len: number }>> }
+
+/**
+ * Undo and Redo bring deleted characters back as new Yjs items, so a restored
+ * word would otherwise get a new token ID. Record, for each restored run of
+ * characters, which original characters it stands for; a word starting on a
+ * restored character then reads the ID its original had, whether or not that
+ * character was a word start when it was deleted. One short entry per run
+ * (not per word), so a large Redo stays small. Saved Stash and history
+ * entries, and anchors on the word, still match after the same person undoes
+ * and redoes. `restored` is the DeleteSet of the stack item that was just popped.
+ */
+export function carryRestoredTokenIds(doc: Y.Doc, restored: RestoredItems, origin: unknown): void {
+  const byText = new Map<Y.Text, Array<{ client: number; clock: number; from: string }>>();
+  for (const [client, ranges] of restored.clients) {
+    for (const { clock, len } of ranges) {
+      for (let at = clock; at < clock + len; at += 1) {
+        // The same walk Yjs uses to follow a redone item to its replacement.
+        let next: Y.ID | null = Y.createID(client, at);
+        let item: Y.Item | Y.AbstractStruct;
+        let diff = 0;
+        do {
+          if (diff > 0) next = Y.createID(next.client, next.clock + diff);
+          item = Y.getItem(doc.store, next);
+          diff = next.clock - item.id.clock;
+          next = item instanceof Y.Item ? item.redone : null;
+        } while (next !== null);
+        const id = Y.createID(item.id.client, item.id.clock + diff);
+        if (!(item instanceof Y.Item) || item.deleted || !(item.parent instanceof Y.Text)) continue;
+        const list = byText.get(item.parent) ?? [];
+        list.push({ client: id.client, clock: id.clock, from: `${client}:${at}` });
+        byText.set(item.parent, list);
+      }
+    }
+  }
+  if (!byText.size) return;
+  doc.transact(() => {
+    for (const [text, characters] of byText) {
+      const row = text._item?.parent;
+      if (!(row instanceof Y.Map)) continue;
+      const seeds: unknown = (row as YMap).get(TOKEN_SEEDS);
+      if (!(seeds instanceof Y.Map)) continue;
+      const index = aliasIndex(seeds);
+      let run: { client: number; clock: number; from: [number, number]; length: number } | undefined;
+      const flush = () => {
+        if (run) (seeds as YMap).set(`${ALIAS}${run.client}:${run.clock}`, `${run.from[0]}:${run.from[1]}:${run.length}`);
+        run = undefined;
+      };
+      for (const character of characters) {
+        const [fromClient, fromClock] = originalKey(index, character.from).split(":").map(Number) as [number, number];
+        if (fromClient === character.client && fromClock === character.clock) { flush(); continue; }
+        if (run && run.client === character.client && run.clock + run.length === character.clock &&
+            run.from[0] === fromClient && run.from[1] + run.length === fromClock) run.length += 1;
+        else {
+          flush();
+          run = { client: character.client, clock: character.clock, from: [fromClient, fromClock], length: 1 };
+        }
+      }
+      flush();
+    }
+  }, origin);
 }

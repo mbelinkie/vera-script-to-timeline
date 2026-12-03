@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+import { researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { createAuthoringHandler, type AuthoringResearchAccess } from "../src/authoring.js";
@@ -20,6 +21,9 @@ describe("#800 / #961 logged clip audio intent", () => {
     try {
       const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
       const document = fixture.document;
+      const stash = researchStashFixture(false);
+      document.stash = stash.doc.stash!;
+      document.stashOutline = stash.doc.stashOutline!;
       const row = document.activeDraft.blocks[0] as NarrationBlockV2;
       const candidate = {
         id: clipId, projectId: researchId, catalogVideoId: id(3), version: 7,
@@ -156,6 +160,43 @@ describe("#800 / #961 logged clip audio intent", () => {
       expect((await post("prepare", { clipVersion: 6 }))?.status).toBe(409);
       state.workerExit = 0;
       await setWorker();
+      await writeFile(join(directory, "compiler-dependencies.json"), JSON.stringify({
+        document: { projectId: document.projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+      }));
+      const send = (payload: unknown) => host.handle(new Request(origin + "/authoring/research-stash", {
+        method: "POST", headers: { ...headers, "x-vera-session": sessionProof }, body: JSON.stringify(payload),
+      }));
+      const capture = { action: "capture_clip_audio", timelineProjectId: document.projectId, document,
+        expectedDocumentRevision: body.expectedDocumentRevision, researchProjectId: researchId, clipId, clipVersion: 7,
+        authorizationConfirmed: true, location: { sectionId: null, noteRowId: stash.note.id, afterItemId: null } };
+      expect((await send({ ...capture, authorizationConfirmed: false }))?.status).toBe(400);
+      const captured = await (await send(capture))!.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(captured.ok, JSON.stringify(captured)).toBe(true);
+      const saved = captured.document.stashResearchItems![0]!;
+      expect(saved).toMatchObject({ kind: "audio", role: "dialogue", noteRowId: stash.note.id,
+        source: result.document.rowAudioSpans![0]!.source });
+      expect(captured.document.activeDraft).toEqual(document.activeDraft);
+      expect(captured.document.rowAudioSpans).toBeUndefined();
+      const stashPlace = { action: "place", timelineProjectId: document.projectId, document: captured.document,
+        expectedDocumentRevision: captured.document.rowEditRevision, itemId: saved.id, cueId: body.cueId,
+        placement: body.placement, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
+      expect((await send({ ...stashPlace, acknowledgeNarrationOverlap: false }))?.status).toBe(400);
+      expect((await send({ ...stashPlace, placement: { ...body.placement, expectedRowVersion: row.version + 1 } }))?.status).toBe(409);
+      state.visible = false;
+      expect((await send(stashPlace))?.status).toBe(403);
+      state.visible = true;
+      state.change = true;
+      state.reads = 0;
+      expect((await send(stashPlace))?.status).toBe(409);
+      state.change = false;
+      state.reads = 0;
+      const placed = await (await send(stashPlace))!.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(placed.ok, JSON.stringify(placed)).toBe(true);
+      expect(placed.document.stashResearchItems).toBeUndefined();
+      expect(placed.document.rowAudioSpans).toEqual(result.document.rowAudioSpans);
+      expect(placed.document.stash).toEqual(document.stash);
+      expect(placed.document.rowEditRevision).toBe(captured.document.rowEditRevision! + 1);
+      expect(captured.document.stashResearchItems).toEqual([saved]);
       state.change = true;
       expect((await post("prepare"))?.status).toBe(409);
       state.change = false;

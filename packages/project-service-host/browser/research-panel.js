@@ -215,7 +215,7 @@ const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(ite
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
-  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
+  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, stashAudio, dragAudio, stashClipAudio, dragClipAudio, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
   const closeButton = root.querySelector("[data-footage-close]");
@@ -590,6 +590,19 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
         }
       });
       card.append(audioOnly);
+      if (stashClipAudio) {
+        const stash = make(doc, "button", "footage-item__preview", "Add audio only to Stash");
+        stash.type = "button";
+        stash.disabled = committing;
+        stash.setAttribute("aria-label", "Add audio only to Stash: " + titleText);
+        stash.addEventListener("click", () => void stashClipAudio(clip));
+        stash.draggable = true;
+        stash.addEventListener("dragstart", (event) => {
+          dragClipAudio?.(event, clip);
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+        });
+        card.append(stash);
+      }
     }
     results.append(card);
   };
@@ -867,6 +880,12 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
         action.type = "button";
         action.addEventListener("click", () => void commitKeptAudio(current));
         audioAction.append(action);
+        if (stashAudio) {
+          const stash = make(doc, "button", "footage-item__preview", "Add audio to Stash");
+          stash.type = "button";
+          stash.addEventListener("click", () => void stashAudio(current));
+          audioAction.append(stash);
+        }
       }
       render();
     } catch (error) {
@@ -911,6 +930,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       title.dataset.audioDrag = item.itemId;
       title.addEventListener("dragstart", (event) => {
         event.dataTransfer?.setData("application/x-vera-research-audio", item.itemId);
+        dragAudio?.(event, item);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       });
     }
@@ -1218,7 +1238,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       if (visible && quotesNextOffset !== null) void loadMoreQuotes({ auto: true, searchRequest: quoteSearchGeneration });
     }, 180);
   };
-  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, seed = "", from = openButton, onClose = null } = {}) => {
+  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, seed = "", kind = null, from = openButton, onClose = null } = {}) => {
     onOpen?.();
     player.hide();
     opener = from;
@@ -1232,7 +1252,8 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       setKind("footage");
       search.value = "";
       showUsed.checked = true;
-    } else if (quick) setKind("all");
+    } else if (kind) setKind(kind);
+    else if (quick) setKind("all");
     visible = true;
     root.hidden = false;
     openButton.setAttribute("aria-expanded", "true");
