@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -1856,6 +1856,20 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
 }
 
 describe("#88 frozen row-to-row transition compilation", () => {
+  it("plans a wall countdown after a delivered transition using the frozen handles", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    doc.activeDraft.blocks.push({
+      type: "visual_only", id: id(300), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(301), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    } as VisualOnlyBlockV2);
+    const plan = planWallCountdownsV2(doc, deps, 72);
+    expect(plan.ok, JSON.stringify(plan)).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.entries).toHaveLength(1);
+    expect(plan.entries[0]).toMatchObject({ wallRowId: id(300) });
+  });
+
   it("compiles the browser-authored standard preset and returns to a cut after removal", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     delete doc.rowTransitions;
