@@ -1977,7 +1977,7 @@ export function applyRowEditV2(
   // A concurrently removed cue leaves an explicit stale match. Keep the
   // document editable so the author can clear it; the compiler remains
   // fail-closed while the link is present.
-  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
+  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== (document.rowEditRevision ?? 0) || expectedRevision === Number.MAX_SAFE_INTEGER) return refused(document, "ROW_REVISION_STALE", "The row document changed before this edit, or its revision cannot advance.");
   if (isDraftSupportingCommand(command)) return editDraftSupportingItem(document, expectedRevision, command);
   if (command.kind === "save_stash_group" && command.expectedRevision !== expectedRevision) {
@@ -3331,7 +3331,7 @@ export function deserializeAuthoringDocumentV2(json: string): { ok: true; docume
   const validation = validateScriptDocumentV2(document);
   // A stale match is recoverable authoring state after concurrent cue removal;
   // retain it for an explicit clear and let the compiler refuse to guess.
-  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID"].includes(item.code));
+  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID"].includes(item.code));
   return fatal.length ? { ok: false, diagnostics: fatal } : { ok: true, document: document as ScriptDocumentV2 };
 }
 

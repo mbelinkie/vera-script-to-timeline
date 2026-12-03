@@ -289,6 +289,31 @@ describe("#677 ordinary row transitions", () => {
     expect(Object.hasOwn(removed.document, "rowTransitions")).toBe(false);
   });
 
+  it("cannot replace an eligible clip with a wall while its saved transition remains", () => {
+    const a = clipRow(10000);
+    const b = visualOnly(20000);
+    b.payload = { ...b.payload, pictureKind: "clip" };
+    b.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 108 } };
+    const initial = documentWith([a, b]);
+    const add = commandFor(a, b);
+    const added = applyRowEditV2(initial, 0, add);
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    const replacement: VisualOnlyBlockV2 = {
+      ...b,
+      payload: { kind: "visual", payloadId: b.payload.payloadId, pictureKind: "wall_of_text",
+        source: { kind: "wall_of_text", text: "copy" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    };
+    const command = { kind: "edit_row" as const, rowId: b.id, row: replacement };
+    refuse(added.document, command, "WALL_OF_TEXT_NOT_EXCLUSIVE");
+    const removed = applyRowEditV2(added.document, 1, { ...add, kind: "remove_row_transition" });
+    expect(removed.ok).toBe(true);
+    const edited = applyRowEditV2(removed.document, 2, command);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(validateScriptDocumentV2(edited.document).valid).toBe(true);
+    expect(edited.document.activeDraft.blocks[1]).toMatchObject({ payload: replacement.payload });
+  });
+
   it("refuses invalid shape, stale document and row versions, and missing or reordered neighbors", () => {
     const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
     const initial = documentWith([a, b, c]);

@@ -24,6 +24,7 @@ const fatalDocumentDiagnostics = new Set([
   "RESEARCH_CLIP_INVALID",
   "STASH_GROUP_INVALID",
   "RESEARCH_STASH_INVALID",
+  "WALL_OF_TEXT_NOT_EXCLUSIVE",
 ]);
 
 const diagnostic = (code: string, message: string): AuthoringDiagnosticV2 => ({
