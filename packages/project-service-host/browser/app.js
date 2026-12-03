@@ -158,7 +158,7 @@ async function queueResearchStashAudio(build, expected, label, clip) {
   }, label, { structural: true, researchStash: true, expectedProjectId: projectId, clipAudioCurrent: current });
 }
 
-async function captureLibraryResearch(source, location, expected = editorDocument()) {
+export async function captureLibraryResearch(source, location, expected = editorDocument()) {
   if (source.kind === "audio") {
     const role = source.role ? libraryAudioRole(source.role) : await chooseAudioRole();
     if (!role) return false;
@@ -190,7 +190,7 @@ function captureQuoteBox(request) {
     .then((ok) => { if (ok && activeProjectId === expected.projectId) stashPanel.open(); return ok; });
 }
 
-function placeSavedResearch(item, placement, expected) {
+export function placeSavedResearch(item, placement, expected) {
   if (item.kind === "audio") {
     if (placement.pointOnly && ["ambience", "dialogue"].includes(item.role)) {
       setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");

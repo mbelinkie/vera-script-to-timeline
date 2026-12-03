@@ -1321,7 +1321,7 @@ export function createAuthoringHandler(
           const kept = body.action === "place_audio" ? body.item.source.researchSelection : undefined;
           const clipPin = body.action === "place_audio" ? body.item.source.researchClipAudio?.snapshot : undefined;
           const role = body.action === "capture_audio" ? body.role : body.action === "capture_clip_audio" ? "dialogue" :
-            (body as Extract<typeof body, { action: "place_audio" }>).item.role;
+            (body).item.role;
           // Bind everything the browser chose, but not the whole-document revision:
           // unrelated edits may advance it while audio is prepared.
           let identity: string;
