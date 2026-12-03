@@ -3955,12 +3955,28 @@ def _fractional_source_range_matches(
         return False
 
 
+_MEASURED_212_TRANSITION_FRAMES = 24
+
+
 def _require_native_transition_build(
-    identity: tuple[object, object], plans: Sequence[Mapping[str, Any]]
+    identity: tuple[object, object],
+    plans: Sequence[Mapping[str, Any]],
+    *,
+    timeline: Mapping[str, Any],
+    existing_project: str | None,
+    external_scripting: str | None,
 ) -> None:
-    """Refuse native Cross Dissolve on builds without a measured placement."""
+    """Refuse native Cross Dissolve outside the exactly measured envelope.
+
+    Studio 21.1.1 build 10 keeps its qualified behavior. Studio 21.2.0 build 6
+    was measured only at 24 fps, in a fresh project, through Local scripting,
+    for a 24-frame centered two-sided dissolve and a 24-frame frame-zero
+    opening fade. Every other input refuses before any native write. The
+    messages are fixed text, never SDK data.
+    """
+    applied = [plan for plan in plans if plan.get("disposition") == "apply"]
     if (
-        any("outgoingEventId" not in plan for plan in plans)
+        any("outgoingEventId" not in plan for plan in applied)
         and identity not in NATIVE_OPENING_FADE_IDENTITIES
     ):
         raise WorkflowV2Error(
@@ -3972,6 +3988,47 @@ def _require_native_transition_build(
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
             "or 21.2.0 build 6"
         )
+    if identity != ("21.2.0", "6"):
+        return
+    if _frame_rate(timeline) != (24, 1):
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured only at 24 fps"
+        )
+    if existing_project is not None:
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            "only in a new project"
+        )
+    if external_scripting != "Local":
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            "only with Local external scripting"
+        )
+    frames = _MEASURED_212_TRANSITION_FRAMES
+    for plan in applied:
+        if "outgoingEventId" not in plan:
+            measured = (
+                plan.get("alignment") == "right"
+                and plan.get("requestedDurationFrames") == frames
+                and plan.get("boundaryFrame") == plan.get("startFrame") == 0
+                and plan.get("endFrame") == frames
+            )
+            shape = "a 24-frame frame-zero opening fade"
+        else:
+            boundary = plan.get("boundaryFrame")
+            measured = (
+                plan.get("alignment") == "center"
+                and plan.get("requestedDurationFrames") == frames
+                and _positive_int(boundary)
+                and plan.get("startFrame") == boundary - frames // 2
+                and plan.get("endFrame") == boundary + frames // 2
+            )
+            shape = "a 24-frame centered dissolve at a cut"
+        if not measured:
+            raise WorkflowV2Error(
+                "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+                f"only as {shape}"
+            )
 
 
 def run_workflow_delivery_v2(
@@ -4263,7 +4320,18 @@ def run_workflow_delivery_v2(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
         if has_native_transitions:
-            _require_native_transition_build(connected_identity, transition_plans)
+            try:
+                _require_native_transition_build(
+                    connected_identity,
+                    transition_plans,
+                    timeline=timeline,
+                    existing_project=existing_project,
+                    external_scripting=external_scripting,
+                )
+            except WorkflowV2Error as error:
+                # Fixed, locally authored text; the CLI relays it to the writer.
+                result["refusal"] = str(error)
+                raise
         result["manualCompletion"] = list(adapter.probe(settings))
         stage = "new target collision check"
         if existing_project is None:
