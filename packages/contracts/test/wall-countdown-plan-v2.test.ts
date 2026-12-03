@@ -289,15 +289,20 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
     expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
   });
 
-  it("refuses two top-track pictures ending at the wall cut", () => {
+  function twoOverlays(firstMs: number, secondStart: "same" | "gamma", secondMs: number) {
     const { document, dependencies } = fixture("root-child-overlay-return");
     const first = narration(document).overlayEvents[0]!;
-    first.timing.durationMs = 3000;
+    first.timing.durationMs = firstMs;
     const second = structuredClone(first);
     second.id = "00000000-0000-4000-8000-0000000094a1";
     second.payload.payloadId = "00000000-0000-4000-8000-0000000094a2";
     if (second.payload.source.kind !== "media_reference") throw new Error("fixture overlay needs media");
     second.payload.source.mediaReferenceId = "00000000-0000-4000-8000-0000000094a3";
+    second.timing.durationMs = secondMs;
+    if (secondStart === "gamma") {
+      if (second.timing.kind !== "timed" || second.timing.start.kind !== "word") throw new Error("fixture overlay needs a word start");
+      second.timing.start.anchor = { ...second.timing.start.anchor, tokenId: "00000000-0000-4000-8000-00000000002a", quotedWord: "gamma" };
+    }
     narration(document).overlayEvents.push(second);
     const occurrence = structuredClone(dependencies.occurrenceResolutions.find(item => item.owner.kind === "overlay_event")!);
     occurrence.payloadId = second.payload.payloadId;
@@ -306,16 +311,28 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
     occurrence.owner.overlayEventId = second.id;
     occurrence.preparedMediaRequirementKey = "prep:overlay-2";
     dependencies.occurrenceResolutions.push(occurrence);
-    const binding = structuredClone(dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!);
+    const firstBinding = dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!;
+    const binding = structuredClone(firstBinding);
+    const gcd = (a: number, b: number): number => b === 0 ? a : gcd(b, a % b);
+    const frames = (ms: number) => ({ numerator: ms / gcd(ms, 1000), denominator: 1000 / gcd(ms, 1000) });
+    firstBinding.requestedRange.duration = frames(firstMs);
+    firstBinding.verification.decodedFrameCount = Math.round(firstMs * 24 / 1000);
     binding.requirementKey = "prep:overlay-2";
     binding.originalSource.mediaReferenceId = second.payload.source.mediaReferenceId;
-    binding.requestedRange.duration = { numerator: 3, denominator: 1 };
-    binding.verification.decodedFrameCount = 72;
-    dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!.requestedRange.duration = { numerator: 3, denominator: 1 };
-    dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!.verification.decodedFrameCount = 72;
+    binding.requestedRange.duration = frames(secondMs);
+    binding.verification.decodedFrameCount = Math.round(secondMs * 24 / 1000);
     dependencies.preparedMedia.push(binding);
     document.activeDraft.blocks.push(wall());
-    const result = planWallCountdownsV2(document, dependencies, 72);
-    expect(JSON.stringify(result)).toContain("TRACK_ROLE_COLLISION");
+    return { document, dependencies };
+  }
+
+  it("refuses two top-track pictures ending at the wall cut", () => {
+    const { document, dependencies } = twoOverlays(3000, "same", 3000);
+    expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
+  });
+
+  it("refuses staggered same-track overlays that overlap inside the countdown range", () => {
+    const { document, dependencies } = twoOverlays(2500, "gamma", 2000);
+    expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
   });
 });
