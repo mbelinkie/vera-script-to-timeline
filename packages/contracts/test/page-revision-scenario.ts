@@ -22,7 +22,8 @@ export const revenueText: PageRegion = {
 };
 export const revenueBox: PageRegion = { id: ids.rRevenueBox, kind: "box", shape: "box", box: r(800, 200, 300, 200) };
 export const qualText: PageRegion = {
-  id: ids.rQual, kind: "text", shape: "lines", box: r(90, 500, 640, 70), lineBoxes: [r(100, 510, 620, 25), r(100, 538, 400, 25)],
+  id: ids.rQual, kind: "text", shape: "lines", box: r(90, 500, 640, 73), lineBoxes: [r(100, 510, 620, 25), r(100, 538, 400, 25)],
+  wordRange: { start: 70, end: 88 },
 };
 export const topCommentBox: PageRegion = { id: ids.rTop, kind: "box", shape: "box", box: r(100, 900, 700, 120) };
 

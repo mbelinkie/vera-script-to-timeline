@@ -38,14 +38,15 @@ pins is opt-in, per placement.
 
 ## Behaviour
 
-- **Immutability.** Histories and revisions are deeply frozen when read or saved; pin resolution returns
+- **Immutability.** Histories and revisions are deeply frozen when read or saved; pin resolution (which also checks the pin's capture id) returns
   the frozen stored revision, so a later Build read cannot see changed pixels under the same hash.
 - **Stable ids.** An id leaves a revision only through a removal naming its exact parent group. A removed
   id is reserved for the whole history: it can return only in a revision that lists it in `restores`
   (explicit Undo) as the same kind of thing, so a deleted group id cannot be reused by an unrelated group.
+- **One box.** A text region's box must equal its line boxes plus 10 px padding, clamped to the capture, so the stored geometry is validated, not trusted.
 - **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit: add/rename/
   reorder/remove, `set_region_shape`, `set_region_geometry` and `move_region` (both keep the region id),
-  and `restore_snapshot` (one-step Undo of an ordered snapshot). It needs the head the editor saw; if
+  `move_region` into an existing or new group (one edit), `restore_revision` (one-step Undo: groups come from a stored revision named by number and hash, same capture only, never from the caller) and `restore_group` (cue repair: re-create a removed group under its original id with geometry on the current capture). It needs the head the editor saw; if
   Research moved on it returns `stale_head` and the same history object. Undo is a new revision.
 - **Reviewed refresh.** `commitRefresh` takes the review (each saved text region `carried_over`,
   `remapped`, `missing` or `ambiguous` on the new capture, per #41, with new-capture line boxes and
@@ -55,7 +56,7 @@ pins is opt-in, per placement.
   box is derived from the new lines), `remove`d or `redraw`n; a missing/ambiguous region and every drawn
   box (no evidence exists on a new capture) must be `remove`d or `redraw`n (a manual box, same id). The new
   capture, geometry and version land in one revision or not at all. Cancel, a moved head, a different
-  capture or digest, a reused capture id with another raster, an unchanged capture, a changed review or
+  capture or digest, a capture id reused with a different digest or size, an unknown decision value, an unchanged capture, a changed review or
   decision set, an undecided or disallowed decision, or invalid geometry all return the previous
   history. OCR/remap never auto-confirms.
 - **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.

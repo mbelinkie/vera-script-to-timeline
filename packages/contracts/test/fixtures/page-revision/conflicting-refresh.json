@@ -214,7 +214,7 @@
                   "x": 90,
                   "y": 500,
                   "width": 640,
-                  "height": 70
+                  "height": 73
                 },
                 "lineBoxes": [
                   {
@@ -229,7 +229,11 @@
                     "width": 400,
                     "height": 25
                   }
-                ]
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
               }
             ]
           }
@@ -237,7 +241,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:03:00.000Z",
-        "revisionHash": "sha256:448e6d3822a26c64d6eb6182856dd471f4e64099749a5cf3a3f2b423aefbaadf"
+        "revisionHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -245,7 +249,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 5,
         "parentRevision": 4,
-        "parentHash": "sha256:448e6d3822a26c64d6eb6182856dd471f4e64099749a5cf3a3f2b423aefbaadf",
+        "parentHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -311,7 +315,7 @@
                   "x": 90,
                   "y": 500,
                   "width": 640,
-                  "height": 70
+                  "height": 73
                 },
                 "lineBoxes": [
                   {
@@ -326,7 +330,11 @@
                     "width": 400,
                     "height": 25
                   }
-                ]
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
               }
             ]
           },
@@ -351,7 +359,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:04:00.000Z",
-        "revisionHash": "sha256:54bd876dc8276e792abb1370335810c2528bdb022ec275c80f6f1ae1f44a64df"
+        "revisionHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -359,7 +367,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 6,
         "parentRevision": 5,
-        "parentHash": "sha256:54bd876dc8276e792abb1370335810c2528bdb022ec275c80f6f1ae1f44a64df",
+        "parentHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -425,7 +433,7 @@
                   "x": 90,
                   "y": 500,
                   "width": 640,
-                  "height": 70
+                  "height": 73
                 },
                 "lineBoxes": [
                   {
@@ -440,7 +448,11 @@
                     "width": 400,
                     "height": 25
                   }
-                ]
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
               }
             ]
           },
@@ -465,7 +477,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:05:00.000Z",
-        "revisionHash": "sha256:e043fb27b530d9c5b7a547b52373dd8ce9020540965b04ac421a9fc0bdf1893b"
+        "revisionHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -473,7 +485,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 7,
         "parentRevision": 6,
-        "parentHash": "sha256:e043fb27b530d9c5b7a547b52373dd8ce9020540965b04ac421a9fc0bdf1893b",
+        "parentHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -556,7 +568,7 @@
                   "x": 90,
                   "y": 500,
                   "width": 640,
-                  "height": 70
+                  "height": 73
                 },
                 "lineBoxes": [
                   {
@@ -571,7 +583,11 @@
                     "width": 400,
                     "height": 25
                   }
-                ]
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
               }
             ]
           }
@@ -579,7 +595,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:06:00.000Z",
-        "revisionHash": "sha256:54d3fd147d7113c6ca501b7c87cc827f3d35af452db22300cb0edf831661ef92"
+        "revisionHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -587,7 +603,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 8,
         "parentRevision": 7,
-        "parentHash": "sha256:54d3fd147d7113c6ca501b7c87cc827f3d35af452db22300cb0edf831661ef92",
+        "parentHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -653,7 +669,7 @@
                   "x": 90,
                   "y": 500,
                   "width": 640,
-                  "height": 70
+                  "height": 73
                 },
                 "lineBoxes": [
                   {
@@ -668,7 +684,11 @@
                     "width": 400,
                     "height": 25
                   }
-                ]
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
               }
             ]
           },
@@ -693,14 +713,14 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:07:00.000Z",
-        "revisionHash": "sha256:fd4a7431bfa431a4541aebc156804597c8d514fe9ef7c8d954525f2dfd8d36d0"
+        "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
       }
     ]
   },
   "review": {
     "baseHead": {
       "revision": 8,
-      "revisionHash": "sha256:fd4a7431bfa431a4541aebc156804597c8d514fe9ef7c8d954525f2dfd8d36d0"
+      "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
     },
     "capture": {
       "captureId": "00000000-0000-4000-8000-000000000011",
@@ -764,7 +784,7 @@
     "action": "save",
     "expected": {
       "revision": 8,
-      "revisionHash": "sha256:fd4a7431bfa431a4541aebc156804597c8d514fe9ef7c8d954525f2dfd8d36d0"
+      "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
     },
     "capture": {
       "captureId": "00000000-0000-4000-8000-000000000011",
@@ -772,7 +792,7 @@
       "width": 1920,
       "height": 1200
     },
-    "confirmationDigest": "sha256:c5027d192ae8c0b7f2ef5dcf3d56a2016c0b10c63a409b16d1441d976b47fc5e",
+    "confirmationDigest": "sha256:56a1264fe5c6149df7c5ff9d6df209ccc88e6b4e1e703266b177bc1917dc4734",
     "decisions": [
       {
         "regionId": "00000000-0000-4000-8000-000000000200",
