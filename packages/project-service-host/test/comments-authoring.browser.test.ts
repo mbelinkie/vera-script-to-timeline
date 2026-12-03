@@ -550,7 +550,7 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
     await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
     const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
     await expect.poll(() => editable.count(), wait).toBe(1);
-    await page.route("**/sorting-trial", route => route.request().postDataJSON()?.operations?.length === 0 ?
+    await page.route("**/sorting-trial", route => (route.request().postDataJSON() as { operations?: unknown[] } | null)?.operations?.length === 0 ?
       route.continue() : route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale" }) }));
     await editable.click();
     await page.keyboard.press("End");
