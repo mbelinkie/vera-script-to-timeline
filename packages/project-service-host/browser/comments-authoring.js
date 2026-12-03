@@ -94,6 +94,8 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     entry.controller = mountCommentComposer({
       root: container, client, directory: () => directory, selection: () => currentCapture,
       captureSelection: apply => void captureCurrent(entry, apply),
+      recaptureLabel: intent.anchor?.kind === "block" ? "Use original row" :
+        intent.anchor?.kind === "card" ? "Use original visual" : "Use current selection",
       onCancel() {
         if (entry.intent.kind === "reply") entry.controller.begin(entry.intent);
       },
@@ -256,7 +258,9 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     return result;
   }
   async function captureCurrent(entry, apply) {
-    const selection = selectionAtDOM();
+    const anchor = entry.intent.anchor;
+    const selection = anchor?.kind === "block" || anchor?.kind === "card"
+      ? { anchor, model: getModel() } : selectionAtDOM();
     if (!selection) { feedback.textContent = "Select new words in the script first."; return; }
     const result = await takeCapture(selection.anchor, selection.model);
     if (!result || !root.contains(entry.root)) return;
@@ -315,6 +319,8 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
   function openThread(id) { open(); panel.openThread(id); }
   function marker(parent, label, handler) {
     const el = button(label, handler); el.className = "comment-marker"; el.dataset.commentMarker = "";
+    // Blurring narration hides its focus hint and can move the marker before click.
+    el.addEventListener("mousedown", event => event.preventDefault());
     parent.append(el);
     return el;
   }
@@ -373,7 +379,8 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     updateSelection();
   }
   rows.addEventListener("click", event => {
-    if (event.target.closest("button, a") || !event.target.closest(".narration-text") ||
+    const text = event.target.closest(".narration-text");
+    if (text?.isContentEditable || !text || event.target.closest("button, a") ||
         !doc.getSelection()?.isCollapsed) return;
     const hit = painted.find(item => [...item.range.getClientRects()].some(rect =>
       event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom));

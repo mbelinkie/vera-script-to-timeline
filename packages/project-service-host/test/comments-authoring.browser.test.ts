@@ -149,6 +149,27 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     expect(compileTimelineV2(after.document, dependencies)).toEqual(compiled);
 
     const narration = editor.page.locator("[data-narration-editor]").first();
+    const marker = editor.page.getByRole("button", { name: /^Discussion: /u }).first();
+    await marker.waitFor();
+    await narration.scrollIntoViewIfNeeded();
+    const word = await narration.evaluate(el => {
+      const range = [...CSS.highlights.get("vera-comments")!].find(range => el.contains(range.startContainer));
+      if (!(range instanceof Range)) throw new Error("Expected a live comment highlight");
+      const rect = range.getClientRects()[0]!;
+      const editor = el.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2 - editor.left, y: rect.top + rect.height / 2 - editor.top };
+    });
+    await narration.click({ position: word });
+    expect(await narration.evaluate(el => ({
+      editorFocused: el === document.activeElement,
+      caretCollapsed: document.getSelection()?.isCollapsed,
+    }))).toEqual({ editorFocused: true, caretCollapsed: true });
+    expect(await editor.page.locator("#comments-sidebar").isVisible()).toBe(false);
+    await marker.click();
+    await expect.poll(() => panel(editor.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Generated Viewer discussion");
+    await openList(editor.page);
+    await editor.page.locator("#close-comments").click();
     // C74-A's evidence hashes every original CRDT character. A whole-word
     // replacement deletes those characters; Yjs Undo recreates them with new
     // identities, which must remain stale. Insert inside the original word
@@ -310,7 +331,7 @@ const REVIEW_ROWS = 10;
 const reviewWords = (text: string) => [...text.matchAll(/[^\s[\]]+/gu)].map(match => ({
   id: randomUUID(), value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
 }));
-/** A ten-row project (long enough to scroll) shared by an editor and the owner. */
+/** A ten-row project (long enough to scroll) shared by test collaborators. */
 async function reviewProject(h: Fixture) {
   const projectId = randomUUID();
   const document = structuredClone(h.document);
@@ -332,6 +353,7 @@ async function reviewProject(h: Fixture) {
   document.activeDraft.blocks = blocks;
   await h.documents.createProject(h.actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+  await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
   return { projectId, ids: blocks.map(block => block.id) };
 }
 async function withReview(run: (h: Fixture, project: Awaited<ReturnType<typeof reviewProject>>, open: (who: string) => ReturnType<typeof actor>) => Promise<void>) {
@@ -544,14 +566,13 @@ it("#786 review: an unposted discussion stays listed and reopens after a collabo
 
 it("#786 review: a recaptured draft moves to the new target and requires confirmation", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
-    const { page } = await open("editor");
-    const row = rowOf(page, ids[0]!);
-    await row.hover();
-    await row.locator("[data-row-action-trigger]").click();
-    await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    const { page } = await open("viewer");
+    const editor = await open("editor");
+    await selectWords(rowOf(page, ids[0]!).locator(".narration-text"));
+    await page.locator("[data-comment-selection]:visible").click();
     await panel(page).getByRole("textbox").fill("Retained note");
-    await selectWords(rowOf(page, ids[2]!).locator(".narration-text"), "Updated row");
-    await saved(page);
+    await selectWords(rowOf(editor.page, ids[2]!).locator(".narration-text"), "Updated row");
+    await saved(editor.page);
     await expect.poll(() => rowOf(page, ids[2]!).locator(".narration-text").innerText(), wait).toBe("Updated row");
     await panel(page).getByRole("button", { name: "Post", exact: true }).click();
     const recapture = panel(page).getByRole("button", { name: "Use current selection" });
@@ -569,6 +590,30 @@ it("#786 review: a recaptured draft moves to the new target and requires confirm
     await panel(page).getByRole("button", { name: "Confirm submission" }).click();
     await expect.poll(async () => (await view(h, projectId)).threads[0]?.attachment.anchor, wait)
       .toMatchObject({ kind: "text", blockId: ids[1] });
+  });
+}, 180_000);
+
+it.each(["block", "card"] as const)("#786 review: a stale %s draft recaptures its original target", async kind => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page } = await open("viewer");
+    const editor = await open("editor");
+    const row = rowOf(page, ids[0]!);
+    const card = row.locator(".visual-card").first();
+    const cardId = await card.getAttribute("data-slot-id") || await card.getAttribute("data-payload-id");
+    const anchor = kind === "block" ? { kind, blockId: ids[0] } : { kind, blockId: ids[0], cardId };
+    if (kind === "block") await row.getByRole("button", { name: "Comment on row" }).click();
+    else await commentOnCard(page, ids[0]!);
+    await panel(page).getByRole("textbox").fill("Retained anchored note");
+    await selectWords(rowOf(editor.page, ids[2]!).locator(".narration-text"), "Updated row");
+    await saved(editor.page);
+    await expect.poll(() => rowOf(page, ids[2]!).locator(".narration-text").innerText(), wait).toBe("Updated row");
+    await panel(page).getByRole("button", { name: "Post", exact: true }).click();
+    await selectWords(rowOf(page, ids[1]!).locator(".narration-text"));
+    await panel(page).getByRole("button", { name: kind === "block" ? "Use original row" : "Use original visual" }).click();
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe("Retained anchored note");
+    expect((await view(h, projectId)).threads).toHaveLength(0);
+    await panel(page).getByRole("button", { name: "Confirm submission" }).click();
+    await expect.poll(async () => (await view(h, projectId)).threads[0]?.attachment.anchor, wait).toEqual(anchor);
   });
 }, 180_000);
 
