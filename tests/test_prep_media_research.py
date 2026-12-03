@@ -873,3 +873,34 @@ def test_timeout_is_a_transport_error_not_a_typed_download_failure(
 def test_non_loopback_origins_are_refused() -> None:
     with pytest.raises(adapter.ResearchCutError, match="loopback origin"):
         adapter._loopback_origin("http://example.com:43110", "Research origin")
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_timestamp_shortfall_despite_aac_padding(
+    tmp_path: Path,
+) -> None:
+    from fractions import Fraction
+
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        inspect_logged_cut_audio,
+    )
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, audio_seconds=3.12)
+    media = inspect_logged_cut_audio(cut / f"{CLIP_ID}.mp4", tools=MediaTools())
+    assert media.audio is not None and media.audio_origin is not None
+    rate = int(media.audio["sample_rate"])
+    base = Fraction(media.audio["time_base"])
+    stream_end = (int(media.audio["start_pts"]) + int(media.audio["duration_ts"])) * base
+    # Saved window ends 3 s after a 125 ms committed lead-in.
+    wanted_end = Fraction(25, 8)
+    timestamped = stream_end - media.audio_origin
+    # Timestamps fall short of the saved end by less than one AAC packet while
+    # the decoded count (which includes padding) alone would cover it.
+    assert 0 < wanted_end - timestamped < Fraction(1024, rate)
+    assert Fraction(media.audio_samples, rate) >= wanted_end
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
