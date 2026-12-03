@@ -237,9 +237,9 @@ function snapshotEntities(document: ScriptDocumentV2, retainedSections: Readonly
   return result;
 }
 
-function collectionKey({ surface, location }: LocatedEntity): string {
-  // Draft rows share an order across headings. Their section context is checked separately.
-  const parentId = location.collection === "rows" ? null : location.parentId;
+function collectionKey({ surface, location, retainedSectionId }: LocatedEntity): string {
+  // Draft rows are ordered within their retained section; headings are ordered separately.
+  const parentId = location.collection === "rows" ? retainedSectionId ?? null : location.parentId;
   return JSON.stringify([surface, parentId, location.collection]);
 }
 
@@ -261,6 +261,28 @@ function entityKey({ surface, id }: Pick<LocatedEntity, "surface" | "id">): stri
 
 function changeSide(entity: LocatedEntity): ChangeSide {
   return { location: entity.location, value: entity.value };
+}
+
+/** A retained heading moved when the retained rows above it are no longer the same.
+ * Inserted and removed headings and rows are context only.
+ */
+function headingsMovedAcrossRows(before: ScriptDocumentV2, after: ScriptDocumentV2): Set<string> {
+  const rowIds = (document: ScriptDocumentV2) =>
+    new Set(document.activeDraft.blocks.filter(({ type }) => type !== "section").map(({ id }) => id));
+  const oldRows = rowIds(before);
+  const newRows = rowIds(after);
+  const above = (document: ScriptDocumentV2, retained: ReadonlySet<string>, other: ReadonlySet<string>) => {
+    const result = new Map<string, string>();
+    const seen: string[] = [];
+    for (const { type, id } of document.activeDraft.blocks) {
+      if (type === "section") result.set(id, JSON.stringify([...seen].sort(byCodeUnit)));
+      else if (retained.has(id) && other.has(id)) seen.push(id);
+    }
+    return result;
+  };
+  const oldAbove = above(before, oldRows, newRows);
+  const newAbove = above(after, newRows, oldRows);
+  return new Set([...oldAbove].filter(([id, rows]) => newAbove.has(id) && newAbove.get(id) !== rows).map(([id]) => id));
 }
 
 /** Anchors without their own ID (such as a visual boundary) keep their owning
@@ -291,6 +313,7 @@ export function compareStructuredDocuments(before: ScriptDocumentV2, after: Scri
       movedKeys.add(entityKey({ surface: group[0]!.surface, id }));
     }
   }
+  for (const id of headingsMovedAcrossRows(before, after)) movedKeys.add(entityKey({ surface: "draft_block", id }));
   const changes: StructuredChange[] = [];
   for (const key of [...new Set([...oldById.keys(), ...newById.keys()])].sort(byCodeUnit)) {
     const old = oldById.get(key)?.item;

@@ -176,7 +176,10 @@ it("preserves stable locations and values across mixed checkpoint edits", () => 
   after.activeDraft.supportingItems = [];
 
   const changes = compareStructuredDocuments(before, after);
-  expect(changes).toHaveLength(5);
+  // The row crossed the second heading, so that heading is reported as moved too.
+  expect(changes).toHaveLength(6);
+  expect(changes.find((change) => change.entityId === secondSection.id)).toMatchObject(
+    { surface: "draft_block", kind: "reordered", moved: true, fields: [] });
   expect(changes.find((change) => change.entityId === row.id)).toMatchObject({
     surface: "draft_block", kind: "modified", moved: true, fields: ["text", "tokens"],
     before: { location: { parentId: firstSection.id }, value: { text: "Hello" } },
@@ -307,4 +310,52 @@ it("follows a Stash round trip by row and supporting item identity", () => {
       before: { location: { parentId: row.id }, value: { value: "Read softly" } },
       after: { location: { parentId: row.id }, value: { value: "Read firmly" } } },
   ]);
+});
+
+describe("structured heading and cue comparison", () => {
+  const heading = (title: string) =>
+    ({ type: "section" as const, id: randomUUID(), title, orderKey: "a", version: 1 });
+  const withBlocks = (document: ScriptDocumentV2, blocks: ScriptDocumentV2["activeDraft"]["blocks"]) =>
+    ({ ...document, activeDraft: { ...document.activeDraft, blocks } });
+  const moves = (before: ScriptDocumentV2, after: ScriptDocumentV2) =>
+    compareStructuredDocuments(before, after).filter((change) => change.moved).map((change) => change.entityId);
+
+  it("reports a retained heading dragged across rows", () => {
+    const before = documentFor(randomUUID());
+    const [a, b, c] = [narration(), narration(), narration()] as const;
+    const s = heading("S");
+    const start = withBlocks(before, [a, s, b, c]);
+    expect(moves(start, withBlocks(before, [a, b, s, c]))).toContain(s.id);
+    const front = withBlocks(before, [s, a]);
+    expect(moves(front, withBlocks(before, [a, s]))).toContain(s.id);
+  });
+
+  it("keeps rows in their section when whole sections swap", () => {
+    const before = documentFor(randomUUID());
+    const [a, b, c] = [narration(), narration(), narration()] as const;
+    const [s1, s2] = [heading("One"), heading("Two")] as const;
+    const changes = compareStructuredDocuments(withBlocks(before, [s1, a, s2, b, c]),
+      withBlocks(before, [s2, b, c, s1, a]));
+    expect(changes.filter(({ surface, moved }) => surface === "draft_block" && moved)
+      .map(({ entityId }) => entityId).filter((id) => [a.id, b.id, c.id].some((row) => row === id))).toEqual([]);
+    expect(changes.some(({ entityId, moved }) => moved && (entityId === s1.id || entityId === s2.id))).toBe(true);
+  });
+
+  it("reports a retimed and a removed audio cue by stable identity", () => {
+    const before = documentFor(randomUUID());
+    const [a, b] = [narration(), narration()] as const;
+    const source = { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+      contentHash: `sha256:${"a".repeat(64)}` };
+    const kept = { id: randomUUID(), startRowId: a.id, endRowId: a.id, source, settings: {} };
+    const dropped = { id: randomUUID(), startRowId: a.id, endRowId: b.id, source, settings: {} };
+    const start = { ...withBlocks(before, [a, b]), rowAudioSpans: [kept, dropped] };
+    const after = { ...start, rowAudioSpans: [{ ...kept, endRowId: b.id }] };
+    expect(compareStructuredDocuments(start, after).filter(({ surface }) => surface === "audio_cue"))
+      .toMatchObject([
+        { entityId: kept.id, kind: "modified", moved: false, fields: ["endRowId"],
+          before: { location: { collection: "rowAudioSpans", index: 0 } },
+          after: { value: { endRowId: b.id } } },
+        { entityId: dropped.id, kind: "removed", moved: false, after: null },
+      ].sort((x, y) => (x.entityId < y.entityId ? -1 : 1)));
+  });
 });
