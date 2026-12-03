@@ -615,9 +615,32 @@ def _read_and_validate_receipt(
         raise ImportModelError("needs_inspection") from error
 
 
+def _require_original_project(
+    private: int, project_id: tuple[int, int], approval: LocalImportApproval
+) -> None:
+    """Refuse a relink destination that is not the import's recorded project.
+
+    Receipts written before the project root identity was recorded are never
+    trusted: the writer is asked to import the file again.
+    """
+    with ExitStack() as stack:
+        try:
+            receipts = _child_dir(private, "receipts", stack, create=False)
+        except FileNotFoundError as error:
+            raise ImportModelError("incomplete_attempt") from error
+        record = _read_record(receipts, approval.import_id + ".json")
+    if record is None:
+        raise ImportModelError("incomplete_attempt")
+    if record.get("projectRootIdentity") != list(project_id):
+        raise ImportModelError("wrong_project")
+
+
 @contextmanager
 def _guarded_roots(
-    approval: LocalImportApproval, state_root: Path
+    approval: LocalImportApproval,
+    state_root: Path,
+    *,
+    expect_project: bool = False,
 ) -> Iterator[tuple[int, int, int, int, int]]:
     if not isinstance(approval, LocalImportApproval):
         raise ImportModelError("approval_required")
@@ -640,6 +663,10 @@ def _guarded_roots(
         p = os.fstat(private)
         if p.st_mode & 0o077 or p.st_uid != os.getuid():
             raise ImportModelError("permission_denied")
+        if expect_project:
+            # Before anything is created in the project root (even the lock
+            # file): it must be the project this import was made into.
+            _require_original_project(private, project_id, approval)
         # A project-level OS lock is shared even if two workers supply
         # different private-state paths. It never authorizes the operation.
         # macOS can return ENOENT for racing non-exclusive creates.
@@ -825,6 +852,7 @@ def _run(
                     "fingerprint": approval.request_fingerprint(),
                     "result": result.to_portable_dict(),
                     "destinationIdentity": list(_identity(recorded_fd)),
+                    "projectRootIdentity": list(_identity(project)[:2]),
                 },
             )
             return ImportExecution(
@@ -945,7 +973,10 @@ def _write_relink_record(
         _write_once(relinks, name, record)
     except ImportModelError as error:
         # An identical record from a concurrent, interrupted run is success.
-        if error.code != "publication_conflict" or _read_record(relinks, name) != record:
+        if (
+            error.code != "publication_conflict"
+            or _read_record(relinks, name) != record
+        ):
             raise
 
 
@@ -1016,7 +1047,7 @@ def relink_local_file(
         raise ImportModelError("permission_denied")
     try:
         with (
-            _guarded_roots(approval, state_root) as (
+            _guarded_roots(approval, state_root, expect_project=True) as (
                 source_root,
                 project,
                 attempts,

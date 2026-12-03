@@ -1003,3 +1003,68 @@ def test_retried_relink_reuses_its_record_and_stages_nothing(fixture: Fixture) -
     assert records and not any(name.endswith(".partial") for name in records)
     assert _relink(found, state) == "relinked"  # an idempotent retry
     assert {p.name: p.read_bytes() for p in (state / "relinks").iterdir()} == records
+
+
+def _root_identity(path: Path) -> list[int]:
+    info = os.stat(path)
+    return [info.st_dev, info.st_ino]
+
+
+def test_fresh_import_records_the_project_root_identity(fixture: Fixture) -> None:
+    approval, state, _source, project = fixture
+    _run(approval, state)
+    receipt = json.loads(
+        (state / "receipts" / f"{approval.import_id}.json").read_text()
+    )
+    assert receipt["projectRootIdentity"] == _root_identity(project)
+
+
+def test_relink_into_the_original_project_root_still_works(fixture: Fixture) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    assert _relink(found, state) == "relinked"
+    assert _dest(approval, project).read_bytes() == DATA
+
+
+def test_relink_into_an_adjacent_workspace_is_refused(fixture: Fixture) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    other = project.parent / "adjacent_workspace"
+    other.mkdir()
+    found = dataclasses.replace(
+        _found_again(approval, source.parents[2], "still.png", DATA),
+        project_root=other,
+    )
+    project_before, other_before, state_before = (
+        _tree(project),
+        _tree(other),
+        _tree(state),
+    )
+    _refuse("wrong_project", _relink, found, state)
+    assert _tree(other) == other_before == {}
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+    assert not list(other.rglob("*"))
+
+
+def test_legacy_receipt_without_identity_is_refused_for_relink(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    path = state / "receipts" / f"{approval.import_id}.json"
+    legacy = json.loads(path.read_text())
+    del legacy["projectRootIdentity"]
+    path.write_text(json.dumps(legacy))
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    state_before = _tree(state)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(found, state)
+    assert refused.value.code == "wrong_project"
+    assert "import the file again" in str(refused.value).lower()
+    assert _tree(state) == state_before
+    assert not _dest(approval, project).exists()
