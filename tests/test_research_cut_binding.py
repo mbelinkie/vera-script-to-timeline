@@ -690,8 +690,8 @@ _OFFSET_UUID = "c30e9fa558be458a9873487a4c1824c6"
             ),
             False,
         ),
-        # A marker earlier in the file is not an EOF commitment.
-        (_HEAD + _tail_box(_CLOCK_UUID) + _box(b"free", b"y" * 80), False),
+        # A valid commitment followed by another top-level box is still a commitment.
+        (_HEAD + _tail_box(_CLOCK_UUID) + _box(b"free", b"y" * 80), True),
     ],
 )
 def test_cut_commits_transcript_clock_detects_eof_marker(
@@ -747,10 +747,11 @@ def test_cut_commits_transcript_clock_refuses_declared_size_past_eof(
         + bytes.fromhex(_CLOCK_UUID)
         + bytes(32)
     )
-    assert cut_commits_transcript_clock(video) is False
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
 
 
-@pytest.mark.parametrize("changed_call", [2, 3, 4])
+@pytest.mark.parametrize("changed_call", [2, 3])
 def test_cut_commits_transcript_clock_refuses_identity_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_call: int
 ) -> None:

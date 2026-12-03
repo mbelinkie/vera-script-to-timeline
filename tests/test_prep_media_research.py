@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -1124,7 +1125,7 @@ def test_logged_cut_window_before_trailing_empty_edit_is_accepted(
     media = inspect_logged_cut_audio(video, tools=MediaTools())
     assert media.audio is not None
     # Timestamps run through the trailing silence; playable audio ends before it.
-    assert audio_track_playable_end(video) == Fraction(16, 5)
+    assert audio_track_playable_end(video, 1) == Fraction(16, 5)
     assert logged_audio_timestamp_end(media.audio, media.audio_frames) > Fraction(16, 5)
     result = adapter.prepare_logged_clip_audio(snapshot, cut, tmp_path / "out.wav")
     assert (result["firstSample"], result["endSample"]) == (0, 144000)
@@ -1146,7 +1147,7 @@ def test_logged_cut_playable_end_caps_coverage_exactly(
     monkeypatch.setattr(
         media_preparation,
         "audio_track_playable_end",
-        lambda _path: Fraction(playable_ms, 1000),
+        lambda _path, _index: Fraction(playable_ms, 1000),
     )
     output = tmp_path / "selection.wav"
     if accepted:
@@ -1183,33 +1184,128 @@ def test_logged_cut_leading_empty_edit_shifts_origin_not_end(tmp_path: Path) -> 
 
 
 @pytest.mark.slow
-def test_logged_cut_refuses_truncated_or_unsupported_edit_list(tmp_path: Path) -> None:
+def test_playable_end_is_best_effort_for_unsupported_edit_lists(tmp_path: Path) -> None:
     import struct
 
-    from vera_timeline_agent.media_preparation import (
-        MediaPreparationError,
-        audio_track_playable_end,
-    )
+    from vera_timeline_agent.media_preparation import audio_track_playable_end
 
     _, cut = _legacy_cut(tmp_path, 3.2)
     video = cut / f"{CLIP_ID}.mp4"
+    assert audio_track_playable_end(video, 1) is not None
     data = bytearray(video.read_bytes())
-    # Locate the audio elst by its type tag (second occurrence: audio track).
     first = data.index(b"elst")
     second = data.index(b"elst", first + 4)
-    count_at = second + 4 + 4  # type + version/flags
+    count_at = second + 4 + 4
     declared = struct.unpack(">I", data[count_at : count_at + 4])[0]
+    # A truncated list and a non-unit rate add no cap; they never refuse a cut.
     data[count_at : count_at + 4] = struct.pack(">I", declared + 1)
     video.write_bytes(data)
-    with pytest.raises(MediaPreparationError):
-        audio_track_playable_end(video)
-    # Non-unit edit rate is unsupported.
+    assert audio_track_playable_end(video, 1) is None
     data[count_at : count_at + 4] = struct.pack(">I", declared)
     rate_at = count_at + 4 + 8
     data[rate_at : rate_at + 4] = b"\x00\x02\x00\x00"
     video.write_bytes(data)
-    with pytest.raises(MediaPreparationError):
-        audio_track_playable_end(video)
+    assert audio_track_playable_end(video, 1) is None
+    # A video track (index 0) is never read as audio.
+    assert audio_track_playable_end(video, 0) is None
+
+
+@pytest.mark.slow
+def test_playable_end_uses_probed_track_and_tolerates_fragments(
+    tmp_path: Path,
+) -> None:
+    from fractions import Fraction
+
+    from vera_timeline_agent.media_preparation import audio_track_playable_end
+
+    def mux(name: str, flags: list[str], second_audio: bool) -> Path:
+        out = tmp_path / name
+        args = [
+            "ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+            "color=c=blue:s=64x64:r=24:d=3.25", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3.2",
+        ]  # fmt: skip
+        if second_audio:
+            args += ["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1.0"]
+        args += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]
+        for index in range(1, 3 if second_audio else 2):
+            args += ["-map", "0:v"] if index == 1 else []
+            args += ["-map", f"{index}:a"]
+        subprocess.run([*args, *flags, str(out)], check=True)
+        return out
+
+    two = mux("two.mp4", [], True)
+    # The second audio track (index 2) is shorter; index 1 stays the 3.2 s one.
+    assert audio_track_playable_end(two, 1) == Fraction(16, 5)
+    ended = audio_track_playable_end(two, 2)
+    assert ended is None or ended < Fraction(16, 5)
+    fragmented = mux("frag.mp4", ["-movflags", "+delay_moov+frag_keyframe"], False)
+    # Zero-duration initialization edits must not become a zero cap.
+    assert audio_track_playable_end(fragmented, 1) != Fraction(0)
+
+
+@pytest.mark.slow
+def test_logged_cut_timestamp_bound_alone_refuses_padded_shortfall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without the edit-list cap, the timestamped end alone must still refuse
+    # while decoded padding covers the window.
+    from vera_timeline_agent import media_preparation
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, audio_seconds=3.12)
+    monkeypatch.setattr(
+        media_preparation, "audio_track_playable_end", lambda _path, _index: None
+    )
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_missing_clock_when_commitment_is_followed_by_a_box(
+    tmp_path: Path,
+) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    video = cut / f"{CLIP_ID}.mp4"
+    with video.open("ab") as stream:
+        stream.write((8 + 24).to_bytes(4, "big") + b"free" + bytes(24))
+    _drop_manifest_clock(cut)
+    _recommit_media(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(
+        adapter.ResearchCutError, match="manifest has no transcriptClock"
+    ):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_verifier_refuses_identity_change_after_box_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import research_cut_binding as binding
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    real = binding._is_top_level_box_start
+    calls = {"n": 0}
+
+    def touching(stream: Any, target: int) -> bool:
+        result = real(stream, target)
+        calls["n"] += 1
+        # Only the verifier uses this helper: change the file under it.
+        os.utime(stream.fileno(), ns=(1, 1))
+        return result
+
+    monkeypatch.setattr(binding, "_is_top_level_box_start", touching)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert calls["n"] >= 1
+    assert not output.exists()
 
 
 @pytest.mark.slow

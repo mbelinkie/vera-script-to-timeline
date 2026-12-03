@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -215,12 +216,14 @@ def verified_transcript_clock(
 
 
 def cut_commits_transcript_clock(video: Path) -> bool:
-    """Whether the cut's EOF carries a producer clock commitment (presence only).
+    """Whether the cut carries a producer clock commitment (presence only).
 
-    Bounded to the producer's fixed 56-byte EOF box; the digest is never
-    trusted here, `verified_transcript_clock` remains the authority. A known
-    audio-offset box at EOF counts as incomplete committed-clock evidence.
-    Raises OSError/ValueError on any read problem: failure is not absence.
+    Walks the top-level MP4 boxes (bounded) looking for a 56-byte producer
+    uuid box, so a commitment followed by another box is still seen. The digest
+    is never trusted here: `verified_transcript_clock` remains the authority. A
+    known audio-offset box counts as incomplete committed-clock evidence.
+    Raises OSError/ValueError on any read or structure problem: failure is not
+    absence.
     """
     import stat
 
@@ -231,53 +234,55 @@ def cut_commits_transcript_clock(video: Path) -> bool:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
             raise ValueError("Research cut changed during clock inspection")
-        tail_size = min(info.st_size, _CLOCK_BOX_SIZE)
-        stream.seek(-tail_size, os.SEEK_END)
-        tail = stream.read(tail_size)
-        if (
-            len(tail) != tail_size
-            or _file_identity(os.fstat(stream.fileno())) != initial
-        ):
-            raise ValueError("Research cut changed during clock inspection")
-        if not (
-            len(tail) == _CLOCK_BOX_SIZE
-            and tail[:8] == _CLOCK_BOX_SIZE.to_bytes(4, "big") + b"uuid"
-            and tail[8:24] in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID)
-        ):
-            return False
-        # The bytes could also sit inside another box's payload (for example a
-        # trailing free box); only a top-level box boundary is a commitment.
-        boundary = _is_top_level_box_start(stream, info.st_size - _CLOCK_BOX_SIZE)
+        found = False
+        for offset, size, kind in _top_level_boxes(stream, info.st_size):
+            if size == _CLOCK_BOX_SIZE and kind == b"uuid":
+                stream.seek(offset + 8)
+                marker = stream.read(16)
+                if len(marker) != 16:
+                    raise ValueError("Research cut changed during clock inspection")
+                if marker in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID):
+                    found = True
+                    break
         if _file_identity(os.fstat(stream.fileno())) != initial:
             raise ValueError("Research cut changed during clock inspection")
-        return boundary
+        return found
 
 
 _MAX_TOP_LEVEL_BOXES = 100_000
 
 
-def _is_top_level_box_start(stream: Any, target: int) -> bool:
-    """Walk top-level MP4 box headers; raise ValueError on malformed structure."""
-    end = os.fstat(stream.fileno()).st_size
+def _top_level_boxes(stream: Any, end: int) -> Iterator[tuple[int, int, bytes]]:
+    """Yield (offset, size, type) of top-level MP4 boxes; ValueError if malformed."""
     offset = 0
     for _ in range(_MAX_TOP_LEVEL_BOXES):
-        if offset == target:
-            return True
-        if offset > target or offset + 8 > end:
-            return False
+        if offset == end:
+            return
+        if offset + 8 > end:
+            raise ValueError("Malformed MP4 box header")
         stream.seek(offset)
         header = stream.read(16)
+        if len(header) < 8:
+            raise ValueError("Malformed MP4 box header")
         size = int.from_bytes(header[:4], "big")
         if size == 1:
             if len(header) < 16:
                 raise ValueError("Malformed MP4 box header")
             size = int.from_bytes(header[8:16], "big")
         elif size == 0:
-            return False  # box extends to EOF; cannot start at the target
+            size = end - offset
         if size < 8 or offset + size > end:
             raise ValueError("Malformed MP4 box header")
+        yield offset, size, bytes(header[4:8])
         offset += size
     raise ValueError("Too many top-level MP4 boxes")
+
+
+def _is_top_level_box_start(stream: Any, target: int) -> bool:
+    end = os.fstat(stream.fileno()).st_size
+    return any(
+        offset == target for offset, _size, _kind in _top_level_boxes(stream, end)
+    )
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:

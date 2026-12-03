@@ -451,15 +451,15 @@ def _mp4_children(buf: bytes, start: int, end: int) -> list[tuple[bytes, int, in
     return out
 
 
-def audio_track_playable_end(path: Path) -> Fraction | None:
-    """Exclusive presentation end of the sole audio track's media edit.
+def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
+    """Best-effort exclusive presentation end of the probed audio track's media edit.
 
-    Reads only moov (bounded) and the audio track's edit list. Supported shape:
-    an optional leading empty edit, exactly one media edit, an optional trailing
-    empty edit, all at normal rate. Returns None when the track has no edit
-    list; fails closed (MediaPreparationError) on any other structure. Timestamps
-    and decoded counts may include trailing silence or edit padding, so this is
-    the independent cap on what is truly playable.
+    An additional upper bound only: it can never make an otherwise valid cut
+    fail. Returns None (no extra cap) when the track has no usable edit list,
+    for fragmented or unusual structures, and for any shape other than an
+    optional leading empty edit, one media edit and an optional trailing empty
+    edit at normal rate. The track is the stream_index-th trak, the same order
+    ffprobe uses for MP4, and must be a sound track.
     """
     try:
         with path.open("rb") as stream:
@@ -477,51 +477,41 @@ def audio_track_playable_end(path: Path) -> Fraction | None:
                 elif box == 0:
                     box = size - offset
                 if box < body or offset + box > size:
-                    raise ValueError("malformed MP4 box")
+                    return None
                 if header[4:8] == b"moov":
                     if box > _MAX_MOOV_BYTES:
-                        raise ValueError("moov too large")
+                        return None
                     stream.seek(offset + body)
                     moov = stream.read(box - body)
                     if len(moov) != box - body:
-                        raise ValueError("truncated moov")
+                        return None
                     break
                 offset += box
-        if moov is None:
-            raise ValueError("no moov box")
-        top = {k: (a, b) for k, a, b in _mp4_children(moov, 0, len(moov))}
+    except OSError as error:
+        raise MediaPreparationError(
+            "unsupported_audio_offset", "audio edit list could not be read"
+        ) from error
+    if moov is None:
+        return None
+    try:
+        children = _mp4_children(moov, 0, len(moov))
+        top = {k: (a, b) for k, a, b in children}
         mvhd = moov[top[b"mvhd"][0] : top[b"mvhd"][1]]
         timescale = int.from_bytes(mvhd[12:16] if mvhd[0] == 0 else mvhd[20:24], "big")
-        if timescale <= 0:
-            raise ValueError("invalid movie timescale")
-        audio: list[bytes] = []
-        for kind, start, end in _mp4_children(moov, 0, len(moov)):
-            if kind != b"trak":
-                continue
-            trak = {k: (a, b) for k, a, b in _mp4_children(moov, start, end)}
-            mdia = trak.get(b"mdia")
-            if mdia is None:
-                continue
-            handler = {k: (a, b) for k, a, b in _mp4_children(moov, *mdia)}.get(b"hdlr")
-            if handler is None or moov[handler[0] + 8 : handler[0] + 12] != b"soun":
-                continue
-            edts = trak.get(b"edts")
-            elst = (
-                {k: (a, b) for k, a, b in _mp4_children(moov, *edts)}.get(b"elst")
-                if edts
-                else None
-            )
-            audio.append(moov[elst[0] : elst[1]] if elst else b"")
-        if len(audio) != 1:
-            raise ValueError("expected exactly one audio track")
-        edits = audio[0]
-        if not edits:
+        traks = [(a, b) for k, a, b in children if k == b"trak"]
+        start, end = traks[stream_index]
+        trak = {k: (a, b) for k, a, b in _mp4_children(moov, start, end)}
+        mdia = {k: (a, b) for k, a, b in _mp4_children(moov, *trak[b"mdia"])}
+        handler = mdia[b"hdlr"][0]
+        if timescale <= 0 or moov[handler + 8 : handler + 12] != b"soun":
             return None
+        edts = {k: (a, b) for k, a, b in _mp4_children(moov, *trak[b"edts"])}
+        edits = moov[edts[b"elst"][0] : edts[b"elst"][1]]
         version = edits[0]
         count = int.from_bytes(edits[4:8], "big")
         width = {0: 12, 1: 20}[version]
         if not 1 <= count <= 3 or len(edits) != 8 + count * width:
-            raise ValueError("malformed or unsupported edit list")
+            return None
         entries: list[tuple[int, int]] = []
         for index in range(count):
             raw = edits[8 + index * width : 8 + (index + 1) * width]
@@ -533,23 +523,21 @@ def audio_track_playable_end(path: Path) -> Fraction | None:
                 duration = int.from_bytes(raw[0:8], "big")
                 media_time = int.from_bytes(raw[8:16], "big", signed=True)
                 rate = raw[16:20]
-            if rate != b"\x00\x01\x00\x00":
-                raise ValueError("unsupported edit rate")
+            if rate != b"\x00\x01\x00\x00" or duration <= 0:
+                return None
             entries.append((duration, media_time))
         media_positions = [
             index for index, (_, media_time) in enumerate(entries) if media_time != -1
         ]
         if len(media_positions) != 1:
-            raise ValueError("unsupported edit list shape")
+            return None
         media_index = media_positions[0]
         if media_index > 1 or count - 1 - media_index > 1:
-            raise ValueError("unsupported edit list shape")
+            return None
         total = sum(duration for duration, _ in entries[: media_index + 1])
         return Fraction(total, timescale)
-    except (OSError, ValueError, KeyError, IndexError) as error:
-        raise MediaPreparationError(
-            "unsupported_audio_offset", "audio edit list could not be verified"
-        ) from error
+    except (ValueError, KeyError, IndexError):
+        return None
 
 
 def _audio_tick(value: Any) -> int:

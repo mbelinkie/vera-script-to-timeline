@@ -247,7 +247,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
                 "Logged clip timestamped audio end could not be verified."
             ) from error
         try:
-            playable_end = audio_track_playable_end(video)
+            playable_end = audio_track_playable_end(video, int(media.audio["index"]))
         except MediaPreparationError as error:
             raise ResearchCutError(
                 "Logged clip audio edit list could not be verified."
