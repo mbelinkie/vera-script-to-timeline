@@ -8994,8 +8994,28 @@ describe("browser authoring over the local project service", () => {
         const newMember = dialog.locator(`.script-row:not([data-row-id="${first}"], [data-row-id="${second}"]) [data-narration-editor]`);
         await newMember.press("N");
         await newMember.press("e");
-        await newMember.press("w");
-        await dialog.locator(`[data-row-id="${second}"]`).getByRole("button", { name: /^Remove .* from group$/u }).click();
+        let releaseLastEdit!: () => void;
+        const lastEditGate = new Promise<void>((resolve) => { releaseLastEdit = resolve; });
+        let noteLastEditRequested!: () => void;
+        const lastEditRequested = new Promise<void>((resolve) => { noteLastEditRequested = resolve; });
+        await page.route("**/authoring/command", async (route) => {
+          const body = route.request().postDataJSON() as {
+            command?: { kind?: string; insertedText?: string };
+          } | null;
+          const command = body?.command;
+          if (command?.kind === "edit_narration_text" && command.insertedText === "w") {
+            noteLastEditRequested();
+            await lastEditGate;
+          }
+          await route.continue();
+        });
+        try {
+          await newMember.press("w");
+          await lastEditRequested;
+          await dialog.locator(`[data-row-id="${second}"]`).getByRole("button", { name: /^Remove .* from group$/u }).click();
+        } finally {
+          releaseLastEdit();
+        }
         await expect.poll(() => dialog.locator("[data-narration-editor]").count()).toBe(2);
         await dialog.getByRole("button", { name: "Save", exact: true }).click();
         await expect.poll(async () => ({
@@ -9007,6 +9027,10 @@ describe("browser authoring over the local project service", () => {
         const edited = await saved();
         expect(edited.document.stashGroups?.[0]?.rowIds[0]).toBe(first);
         expect(edited.document.stashGroups?.[0]?.rowIds).not.toContain(second);
+        expect(edited.document.stashGroups?.[0]?.rowIds).toHaveLength(2);
+        const addedId = edited.document.stashGroups?.[0]?.rowIds[1];
+        expect(edited.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === addedId))
+          .toMatchObject({ text: "New" });
         expect(edited.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === first))
           .toMatchObject({ text: "Group opening!" });
         await page.getByRole("button", { name: "Undo Save Stash group" }).click();
