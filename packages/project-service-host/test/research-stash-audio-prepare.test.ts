@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { researchId as id, researchNote, researchStashFixture, researchCandidate } from "../../contracts/test/issue-367-fixture.js";
+import { ProjectAuthError } from "@vera/project-authorization";
 import { createAuthoringHandler, type AuthoringResearchAccess } from "../src/authoring.js";
 
 const origin = "http://127.0.0.1:42117";
@@ -72,7 +73,7 @@ console.log(JSON.stringify({ durationSamples: (selection.endMs - selection.start
     role: "effects", location: { sectionId: null, noteRowId: note.id, afterItemId: null } };
   const placement = { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
     expectedSequenceVersion: row.primaryVisualSequence!.version, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[1]!.id };
-  return { directory, document, note, row, state, send, sendRaw, common, capture, placement };
+  return { directory, document, note, row, state, send, sendRaw, common, capture, placement, authorizeTimelineProject };
 }
 
 describe("#1024 Stash audio prepares apart from its commit", () => {
@@ -290,6 +291,56 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
       expect(verifyOver.status).toBe(413);
       const verified = await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepared.body.preparedReceipt });
       expect((await f.sendRaw("research-stash", withReceipt(over, verified.body.preparedReceipt!))).status).toBe(413);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("binds a placement receipt to the saved item, not a same-source sibling at the same location", async () => {
+    const f = await fixture();
+    try {
+      const first = await f.send("research-stash", f.capture);
+      const second = await f.send("research-stash", { ...f.capture, document: first.body.document,
+        expectedDocumentRevision: first.body.document.rowEditRevision,
+        location: { ...f.capture.location, afterItemId: first.body.document.stashResearchItems![0]!.id } });
+      expect(second.body.ok).toBe(true);
+      const document = second.body.document;
+      const [a, b] = document.stashResearchItems!;
+      expect(a!.id).not.toBe(b!.id);
+      if (a?.kind !== "audio" || b?.kind !== "audio") throw new Error("Expected two saved audio items");
+      // Same source, role and location: only the saved item's ID tells them apart.
+      expect(b.source).toEqual(a.source);
+      expect([b.role, b.sectionId, b.noteRowId]).toEqual([a.role, a.sectionId, a.noteRowId]);
+      const placeA = { ...f.common, action: "place", document, expectedDocumentRevision: document.rowEditRevision,
+        itemId: a.id, cueId: id(940040), placement: f.placement, acknowledgeNarrationOverlap: true };
+      const prepared = await f.send("research-stash-audio-prepare", placeA);
+      const verified = await f.send("research-stash-audio-verify", { ...placeA, preparedReceipt: prepared.body.preparedReceipt });
+      expect(verified.status).toBe(200);
+      const substituted = await f.send("research-stash", { ...placeA, itemId: b.id, preparedReceipt: verified.body.preparedReceipt });
+      expect(substituted.status).toBe(422);
+      // Verify refuses the substitution too.
+      expect((await f.send("research-stash-audio-verify", { ...placeA, itemId: b.id,
+        preparedReceipt: prepared.body.preparedReceipt })).status).toBe(422);
+      const placed = await f.send("research-stash", { ...placeA, preparedReceipt: verified.body.preparedReceipt });
+      expect(placed.body.ok).toBe(true);
+      expect(placed.body.document.stashResearchItems!.map(item => item.id)).toEqual([b.id]);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("checks edit access again at the verified commit", async () => {
+    const f = await fixture();
+    try {
+      const prepared = await f.send("research-stash-audio-prepare", f.capture);
+      const verified = await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepared.body.preparedReceipt });
+      expect(verified.status).toBe(200);
+      // Edit access revoked after verification: the sealed receipt is not authority to commit.
+      f.authorizeTimelineProject.mockImplementation(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+      const refused = await f.send("research-stash", { ...f.capture, preparedReceipt: verified.body.preparedReceipt });
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toBe("action_not_allowed");
+      expect(f.authorizeTimelineProject).toHaveBeenLastCalledWith(f.document.projectId, "edit_document");
     } finally {
       await rm(f.directory, { recursive: true, force: true });
     }
