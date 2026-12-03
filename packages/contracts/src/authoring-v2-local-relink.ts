@@ -72,8 +72,19 @@ function refuse(code: LocalFileRelinkRefusalCodeV2): LocalFileRelinkResultV2 {
   return { ok: false, code, message: code === "content_mismatch" ? LOCAL_FILE_MISMATCH_MESSAGE : MESSAGES[code] };
 }
 
-/** Every visual payload a row owns, including an attached footage clip and extra wordless visuals. */
-function* rowVisuals(row: Row): Generator<{ payload: Visual; research: boolean }> {
+/** True when the single base slot is the exact mirror of an attached clip (the clip row stays authoritative). */
+function isAttachedMirror(row: Row, slotPayload: unknown): boolean {
+  if (row.type !== "narration" || !row.attachedFootage) return false;
+  const slots = row.primaryVisualSequence?.slots ?? [];
+  const only = slots.length === 1 ? slots[0] : undefined;
+  if (!only || only.kind !== "content" || only.payload !== slotPayload) return false;
+  const clip = row.attachedFootage.clip.payload;
+  return only.payload.kind === "visual" && JSON.stringify(only.payload.source) === JSON.stringify(clip.source) &&
+    only.payload.pictureKind === clip.pictureKind;
+}
+
+/** Every visual payload a row owns: attached clip, primary slots, overlays, extra wordless visuals and visuals waiting for Attach to words. */
+function* rowVisuals(row: Row): Generator<{ payload: Visual; research: boolean; attachedClip?: true }> {
   if (row.type === "visual_only") {
     yield { payload: row.payload, research: Boolean(row.researchClip || row.frameBinding) };
     for (const extra of row.additionalVisuals ?? []) {
@@ -83,15 +94,43 @@ function* rowVisuals(row: Row): Generator<{ payload: Visual; research: boolean }
   }
   if (row.type !== "narration") return;
   const clip = row.attachedFootage?.clip;
-  if (clip) yield* rowVisuals(clip);
+  if (clip) {
+    yield { payload: clip.payload, research: Boolean(clip.researchClip || clip.frameBinding), attachedClip: true };
+    for (const extra of clip.additionalVisuals ?? []) {
+      yield { payload: extra.payload, research: Boolean(extra.researchClip || extra.frameBinding) };
+    }
+  }
   for (const slot of row.primaryVisualSequence?.slots ?? []) {
-    if (slot.kind === "content" && slot.payload.kind === "visual") {
+    if (slot.kind === "content" && slot.payload.kind === "visual" && !isAttachedMirror(row, slot.payload)) {
       yield { payload: slot.payload, research: Boolean(slot.payload.researchClip || slot.payload.frameBinding) };
     }
+  }
+  for (const waiting of row.unattachedVisuals ?? []) {
+    yield { payload: waiting.payload, research: Boolean(waiting.payload.researchClip || waiting.payload.frameBinding) };
   }
   for (const overlay of row.overlayEvents) {
     yield { payload: overlay.payload, research: Boolean(overlay.payload.researchClip || overlay.payload.frameBinding) };
   }
+}
+
+/** Regenerate the primary-slot mirror of an attached clip from the authoritative clip row. */
+function syncAttachedMirror(row: Row): void {
+  if (row.type !== "narration" || !row.attachedFootage) return;
+  const slots = row.primaryVisualSequence?.slots ?? [];
+  const slot = slots.length === 1 ? slots[0] : undefined;
+  if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") return;
+  const clip = row.attachedFootage.clip;
+  const selected = clip.visualOnlyTiming.selectedSourceRange;
+  const mirror = slot.payload as Record<string, unknown>;
+  mirror.pictureKind = clip.payload.pictureKind;
+  mirror.source = structuredClone(clip.payload.source);
+  mirror.framingPolicy = clip.payload.framingPolicy;
+  mirror.audioPolicy = clip.payload.audioPolicy === "quiet" ? "quiet" : "mute";
+  for (const [key, value] of [["researchClip", clip.researchClip], ["frameBinding", clip.frameBinding]] as const) {
+    if (value === undefined) delete mirror[key]; else mirror[key] = structuredClone(value);
+  }
+  if (selected) mirror.selectedSourceRange = structuredClone(selected); else delete mirror.selectedSourceRange;
+  mirror.sourceUsage = selected ? { sourceInFrame: selected.startFrame } : null;
 }
 
 function findRow(document: ScriptDocumentV2, rowId: string): { row: Row; location: "script" | "stash" } | null {
@@ -173,8 +212,11 @@ export function placeLocalImportV2(
   const found = findRow(document, target.rowId);
   const owned = found && [...rowVisuals(found.row)].find((item) => item.payload.payloadId === target.payloadId);
   if (!found || !owned) return refuse("clip_not_found") as LocalImportPlacementResultV2;
-  const placeable = ["unresolved_visual", "intentional_placeholder", "clip", "image"];
-  if (owned.research || !placeable.includes(owned.payload.pictureKind)) {
+  // Only a footage clip can occupy an explicit note attachment.
+  const placeable = owned.attachedClip
+    ? ["unresolved_visual", "clip"] : ["unresolved_visual", "intentional_placeholder", "clip", "image"];
+  if (owned.research || !placeable.includes(owned.payload.pictureKind) ||
+      (owned.attachedClip && receipt.kind !== "clip")) {
     return refuse("not_a_local_file") as LocalImportPlacementResultV2;
   }
   if (found.row.version !== target.rowVersion || !Number.isSafeInteger(found.row.version + 1)) {
@@ -188,6 +230,7 @@ export function placeLocalImportV2(
   // A placeholder has no trim yet; a clip starts at the beginning of its file.
   const usage = payload as { sourceUsage?: { sourceInFrame: number } | null };
   if (receipt.kind === "clip" && "sourceUsage" in usage && !usage.sourceUsage) usage.sourceUsage = { sourceInFrame: 0 };
+  syncAttachedMirror(row);
   row.version++;
   return { ok: true, document: updated, location: found.location };
 }

@@ -9,7 +9,7 @@ import {
 import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
-import { researchStashFixture } from "./issue-367-fixture.js";
+import { boundPrimaryFixture, researchMirroredNote, researchStashFixture } from "./issue-367-fixture.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const id = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -171,5 +171,58 @@ describe("#945 relink a moved local file by content hash", () => {
     expect(relinkLocalFileV2(doc, request(note.id, note.version, clip.payload.payloadId,
       clip.payload.source.mediaReferenceId))).toMatchObject({ ok: false, code: "not_a_local_file" });
     expect(doc).toEqual(before);
+  });
+
+  it("places and relinks an import on a clip attached to an active note, regenerating its mirror", () => {
+    const importedId = id(94610);
+    const { doc } = researchStashFixture();
+    const note = researchMirroredNote(94620);
+    const clip = note.attachedFootage!.clip;
+    // A plain attached local clip bound to an earlier import: not Research.
+    delete clip.researchClip; delete clip.frameBinding;
+    const oldSource = { kind: "media_reference" as const, mediaReferenceId: id(94611) };
+    clip.payload.pictureKind = "clip";
+    clip.payload.source = oldSource;
+    const slot = note.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a mirror");
+    delete slot.payload.researchClip; delete slot.payload.frameBinding;
+    slot.payload.pictureKind = "clip";
+    slot.payload.source = structuredClone(oldSource);
+    doc.stash = []; doc.stashOutline = [];
+    doc.activeDraft.blocks = [note];
+    const first = validateScriptDocumentV2(doc);
+    expect(first.valid, JSON.stringify(first.diagnostics.slice(0, 3))).toBe(true);
+
+    const target = { rowId: note.id, rowVersion: note.version, payloadId: clip.payload.payloadId };
+    const placed = placeLocalImportV2(doc, { target, receipt: { mediaReferenceId: importedId, kind: "clip" } });
+    expect(placed.ok, JSON.stringify(placed)).toBe(true);
+    if (!placed.ok) return;
+    const after = placed.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(after.attachedFootage!.clip.payload.source).toEqual({ kind: "media_reference", mediaReferenceId: importedId });
+    const mirror = after.primaryVisualSequence!.slots[0]!;
+    expect(mirror.kind === "content" && mirror.payload).toMatchObject({
+      pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId: importedId },
+    });
+    expect(validateScriptDocumentV2(placed.document)).toMatchObject({ valid: true });
+    // The mirror is no relink target of its own; the owning clip is.
+    const relinked = relinkLocalFileV2(placed.document, request(note.id, note.version + 1, clip.payload.payloadId, importedId));
+    expect(relinked.ok, JSON.stringify(relinked)).toBe(true);
+    if (relinked.ok) expect(validateScriptDocumentV2(relinked.document).valid).toBe(true);
+    // A still cannot occupy a note attachment.
+    expect(placeLocalImportV2(doc, { target, receipt: { mediaReferenceId: importedId, kind: "image" } }))
+      .toMatchObject({ ok: false, code: "not_a_local_file" });
+  });
+
+  it("finds a bound clip that waits for Attach to words", () => {
+    const { doc, row } = boundPrimaryFixture();
+    const waiting = row.unattachedVisuals![0]!;
+    const importedId = id(94630);
+    waiting.payload = { ...waiting.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId: importedId } };
+    delete waiting.payload.researchClip; delete waiting.payload.frameBinding;
+    const found = relinkLocalFileV2(doc, request(row.id, row.version, waiting.payload.payloadId, importedId));
+    expect(found.ok, JSON.stringify(found)).toBe(true);
+    const unbound = placeLocalImportV2(doc, { target: { rowId: row.id, rowVersion: row.version, payloadId: waiting.payload.payloadId },
+      receipt: { mediaReferenceId: id(94631), kind: "clip" } });
+    expect(unbound.ok, JSON.stringify(unbound)).toBe(true);
   });
 });
