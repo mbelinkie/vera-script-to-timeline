@@ -45,6 +45,9 @@ VIEW_SCHEMA_V2 = "resolve-native-view/v2"
 RECEIPT_SCHEMA_V2 = "v2-package-verification/v1"
 DELIVERY_VERSION = "2"
 SUPPORTED_V2_IDENTITIES = SUPPORTED_IDENTITIES | {("21.2.0", "6")}
+# Qualified native/simple Cross Dissolve builds (#292, #590, #769).
+NATIVE_CROSS_DISSOLVE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
+NATIVE_OPENING_FADE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
 BUILD_FILE_NAMES = (
     "timeline-manifest.json",
     "build-report.json",
@@ -3952,6 +3955,105 @@ def _fractional_source_range_matches(
         return False
 
 
+_MEASURED_212_TRANSITION_FRAMES = 24
+
+
+# Opaque token only the qualified external-CLI caller (build_timeline_once) passes.
+# The request's "Local" string is also forwarded by the in-Resolve integration, so
+# it cannot prove the measured route.
+QUALIFIED_CLI_ROUTE = object()
+
+
+def _require_native_transition_build(
+    identity: tuple[object, object],
+    plans: Sequence[Mapping[str, Any]],
+    *,
+    timeline: Mapping[str, Any],
+    existing_project: str | None,
+    external_scripting: str | None,
+    qualified_route: object | None = None,
+) -> None:
+    """Refuse native Cross Dissolve outside the exactly measured envelope.
+
+    Studio 21.1.1 build 10 keeps its qualified behavior. Studio 21.2.0 build 6
+    was measured only at 24 fps, in a fresh project, through Local scripting,
+    for a 24-frame centered two-sided dissolve and a 24-frame frame-zero
+    opening fade. Every other input refuses before any native write. The
+    messages are fixed text, never SDK data.
+    """
+    applied = [plan for plan in plans if plan.get("disposition") == "apply"]
+    if (
+        any("outgoingEventId" not in plan for plan in applied)
+        and identity not in NATIVE_OPENING_FADE_IDENTITIES
+    ):
+        raise WorkflowV2Error(
+            "Opening fades at frame zero require "
+            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
+        )
+    if identity not in NATIVE_CROSS_DISSOLVE_IDENTITIES:
+        raise WorkflowV2Error(
+            "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
+            "or 21.2.0 build 6"
+        )
+    if identity != ("21.2.0", "6"):
+        return
+    if _frame_rate(timeline) != (24, 1):
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured only at 24 fps"
+        )
+    if existing_project is not None:
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            "only in a new project"
+        )
+    if external_scripting != "Local" or qualified_route is not QUALIFIED_CLI_ROUTE:
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            "only with Local external scripting from the qualified CLI route"
+        )
+    frames = _MEASURED_212_TRANSITION_FRAMES
+    for plan in applied:
+        if "outgoingEventId" not in plan:
+            measured = (
+                plan.get("alignment") == "right"
+                and plan.get("requestedDurationFrames") == frames
+                and plan.get("boundaryFrame") == plan.get("startFrame") == 0
+                and plan.get("endFrame") == frames
+            )
+            shape = "a 24-frame frame-zero opening fade"
+        else:
+            boundary = plan.get("boundaryFrame")
+            measured = (
+                plan.get("alignment") == "center"
+                and plan.get("requestedDurationFrames") == frames
+                and _positive_int(boundary)
+                and plan.get("startFrame") == boundary - frames // 2
+                and plan.get("endFrame") == boundary + frames // 2
+            )
+            shape = "a 24-frame centered dissolve at a cut"
+        if not measured:
+            raise WorkflowV2Error(
+                "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+                f"only as {shape}"
+            )
+
+
+# Fixed, locally authored texts of the pre-write package guards; the CLI relays
+# them instead of a generic "package validation refused".
+_FIXED_GUARD_REFUSALS = frozenset(
+    {
+        "a picture treatment lacks a qualified native mapping",
+        "direct native transitions cannot mix with whole-timeline OTIO import",
+        "native OTIO mixed plain-still composition is unqualified",
+        "native music requires measured 24 fps Studio qualification",
+        "this image motion profile requires the measured Studio 21.2 build",
+        "72-frame image motion requires the measured Studio 21.2 build",
+        "native OTIO treatment lacks qualification on this Studio build",
+        "unsupported connected Resolve edition or build",
+    }
+)
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -3964,6 +4066,7 @@ def run_workflow_delivery_v2(
     allow_fractional_native: bool = False,
     stage_observer: Callable[[str, float, bool], None] | None = None,
     existing_project: str | None = None,
+    qualified_route: object | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4240,15 +4343,20 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
-        if has_native_transitions and connected_identity != ("21.1.1", "10"):
-            if any("outgoingEventId" not in plan for plan in transition_plans):
-                raise WorkflowV2Error(
-                    "Opening fades at frame zero require "
-                    "Resolve Studio 21.1.1 build 10."
+        if has_native_transitions:
+            try:
+                _require_native_transition_build(
+                    connected_identity,
+                    transition_plans,
+                    timeline=timeline,
+                    existing_project=existing_project,
+                    external_scripting=external_scripting,
+                    qualified_route=qualified_route,
                 )
-            raise WorkflowV2Error(
-                "native Cross Dissolve requires measured Studio 21.1.1 build 10"
-            )
+            except WorkflowV2Error as error:
+                # Fixed, locally authored text; the CLI relays it to the writer.
+                result["refusal"] = str(error)
+                raise
         result["manualCompletion"] = list(adapter.probe(settings))
         stage = "new target collision check"
         if existing_project is None:
@@ -4531,6 +4639,8 @@ def run_workflow_delivery_v2(
             # Only fixed, locally authored errors reach output, never SDK data.
             if str(error) in safe_refusals:
                 result["refusal"] = str(error)
+        if not mutation_started and str(error) in _FIXED_GUARD_REFUSALS:
+            result.setdefault("refusal", str(error))
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
         result["failureType"] = type(error).__name__
