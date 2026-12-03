@@ -21,11 +21,16 @@ type MountPanel = (ports: {
   insert: () => Promise<boolean>;
 }) => { open: () => Promise<void>; close: () => void; update: () => void };
 
+declare global {
+  interface Window { mountStillPanel?: MountPanel }
+}
+
 async function exercisePanel() {
   const root = document.querySelector<HTMLElement>("#panel")!;
   const projects = root.querySelector<HTMLSelectElement>("[data-research-still-project]")!;
   const more = root.querySelector<HTMLButtonElement>("[data-research-still-load-more]")!;
-  const mount = (window as Window & { mountStillPanel: MountPanel }).mountStillPanel;
+  const mount = window.mountStillPanel;
+  if (!mount) throw new Error("Still panel fixture is not mounted");
   const a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const first: StillFixture = { itemId: "11111111-1111-4111-8111-111111111111", itemVersion: 1, title: "First" };
