@@ -6027,6 +6027,54 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("breaks before an intact word on mid-word Return and preserves its IDs (#977)", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Mid-word paragraph project");
+    const text = "alpha beta gamma";
+    const broken = "alpha \nbeta gamma";
+    const seeded = editableDocumentFixture(projectId, text);
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    const initial = seeded.document.activeDraft.blocks.find((row) => row.id === seeded.rowId);
+    if (initial?.type !== "narration") throw new Error("missing narration fixture");
+    const words = initial.tokens.map(({ id, value }) => ({ id, value }));
+    const checkBreak = async () => {
+      await waitForNarrationText(page, projectId, seeded.rowId, broken);
+      const rows = await narrationRowsFromApi(page, projectId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.tokens.map(({ id, value }) => ({ id, value }))).toEqual(words);
+      await expect.poll(() => editorText(editor)).toBe(broken);
+    };
+    try {
+      await placeCaret(editor, 8);
+      await editor.press("Enter");
+      await checkBreak();
+      await expect.poll(() => page.locator("#undo-history li").allTextContents()).toEqual(["New paragraph"]);
+      await page.getByRole("button", { name: "Undo New paragraph" }).click();
+      await waitForNarrationText(page, projectId, seeded.rowId, text);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.tokens).toEqual(initial.tokens);
+      await expect.poll(() => editorText(editor)).toBe(text);
+
+      await placeCaret(editor, 2);
+      await editor.press("Enter");
+      expect(await editorText(editor)).toBe(text);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(text);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+
+      await placeCaret(editor, 8);
+      await editor.evaluate((element) => element.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "insertParagraph", bubbles: true, cancelable: true,
+      })));
+      await checkBreak();
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      await page.reload();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      await checkBreak();
+    } finally { await page.close(); }
+  }, 90_000);
+
   it("Tab splits and focuses the new row; immediate Backspace restores exact clipped visuals", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -6062,6 +6110,7 @@ describe("browser authoring over the local project service", () => {
   it.each([
     { keys: ["Backspace"], expected: ["alpha beta gamma"], undoLabel: "Join rows", requests: 2 },
     { keys: ["x"], expected: ["alpha", "xbeta gamma"], undoLabel: "Edit narration", requests: 2 },
+    { keys: ["x", "Enter"], expected: ["alpha", "xbeta gamma"], undoLabel: "Edit narration", requests: 2 },
     { keys: ["x", "y"], expected: ["alpha", "xybeta gamma"], undoLabel: "Edit narration", requests: 3 },
     { keys: ["x", "Control+z"], expected: ["alpha", "beta gamma"], undoLabel: "Split row", requests: 2 },
     { keys: ["paste"], expected: ["alpha", "pasted beta gamma"], undoLabel: "Paste text", requests: 2 },

@@ -1543,11 +1543,19 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     });
   }
 
+  function paragraphBreakOffset(row, offset) {
+    return row.tokens.find((token) => token.startOffset < offset && offset < token.endOffset)?.startOffset ?? offset;
+  }
+
   function paragraphBreak(range) {
     if (!range || editingBlocked) return;
-    // At the first character Return only offers the Tab hint (S03 D114).
-    if (range.startOffset === 0 && range.endOffset === 0) return;
-    void replaceText(range.startOffset, range.endOffset, "\n", "New paragraph");
+    let { startOffset, endOffset } = range;
+    if (startOffset === endOffset) {
+      startOffset = endOffset = paragraphBreakOffset(localRow, startOffset);
+      // At the first character Return only offers the Tab hint (S03 D114).
+      if (startOffset === 0) return;
+    }
+    void replaceText(startOffset, endOffset, "\n", "New paragraph");
   }
 
   function pastePlainText(text) {
@@ -1635,7 +1643,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       if (offset === before.text.length) return null;
       end += Array.from(before.text.slice(offset))[0].length;
     } else if (input.kind === "paragraph") {
-      if (!offset) return null;
+      start = end = paragraphBreakOffset(before, offset);
+      if (!start) return null;
       text = "\n";
     } else if (input.kind === "paste") {
       text = pasteParagraphBlocks(text).join("\n\n");
