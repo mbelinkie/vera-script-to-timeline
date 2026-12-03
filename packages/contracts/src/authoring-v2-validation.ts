@@ -14,6 +14,7 @@ import type {
   ResearchClipSnapshotV2,
   ResearchFrameBindingV2,
   QuoteBoxV2,
+  TableV2,
   VisualOnlyBlockV2,
 } from "./generated/contracts-v2.js";
 import type {
@@ -22,6 +23,7 @@ import type {
   AuthoringValidationResultV2,
 } from "./authoring-v2.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { ev24TableProblems } from "./ev24-table.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
@@ -257,6 +259,7 @@ export function validateScriptDocumentV2(
           });
         }
       }
+      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
     });
   }
@@ -1221,6 +1224,44 @@ function validateQuoteBox(
       blockId,
       entityId: eventId,
     });
+  }
+}
+
+function validateTable(
+  table: TableV2,
+  timing: TimedPlacement,
+  document: ScriptDocumentV2,
+  block: NarrationBlockV2,
+  path: string,
+  eventId: string,
+  diagnostics: AuthoringDiagnosticV2[],
+): void {
+  const { values } = table;
+  const at = (jsonPath: string, code: string, message: string) => diagnostics.push({
+    code, message, jsonPath: `${path}/values${jsonPath}`, blockId: block.id, entityId: eventId,
+  });
+  if (hasUnpairedSurrogate(values.title)) {
+    at("/title", "TABLE_TEXT_INVALID", "The table title must contain complete UTF-16 surrogate pairs.");
+  }
+  values.tableData.forEach((row, rowIndex) => row.forEach((cell, cellIndex) => {
+    if (hasUnpairedSurrogate(cell)) at(`/tableData/${rowIndex}/${cellIndex}`, "TABLE_TEXT_INVALID",
+      `Table cell ${cellIndex + 1} of row ${rowIndex + 1} must contain complete UTF-16 surrogate pairs.`);
+  }));
+  for (const problem of ev24TableProblems(values)) at(problem.path, problem.code, problem.message);
+  const word = values.highlightWord;
+  if (!word) return;
+  // The word must be a current spoken token of this row between the overlay's own start and end words.
+  const tokens = block.tokens;
+  const index = tokens.findIndex((token) => token.id === word.tokenId);
+  const edge = (point: PointAnchor | undefined): number | null =>
+    point && (point.kind === "word" || point.kind === "audible_word_end") && point.anchor.blockId === block.id
+      ? tokens.findIndex((token) => token.id === point.anchor.tokenId) : null;
+  const start = edge(timing.start);
+  const end = edge(timing.end);
+  const inRange = index >= 0 && (start === null || start >= 0 && index >= start) && (end === null || end >= 0 && index <= end);
+  if (!isWordAnchorCurrentV2(word, block) || word.blockId !== block.id || !inRange || (start === null && end === null)) {
+    at("/highlightWord", "TABLE_HIGHLIGHT_WORD_INVALID",
+      "The highlight word must be a word of this narration row that sits inside the table's own range. Choose another word or clear it.");
   }
 }
 

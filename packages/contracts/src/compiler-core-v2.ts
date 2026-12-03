@@ -714,6 +714,19 @@ function lowerThirdTemplateDiagnostics(document: ScriptDocumentV2, dependencies:
   return diagnostics;
 }
 
+/** The Resolve build for the EV24 Table is a later ticket (#1055-#1057); a saved Table blocks the build visibly until then. */
+function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+  const diagnostics: BuildDiagnosticV2[] = [];
+  for (const block of document.activeDraft.blocks) {
+    if (block.type !== "narration" || block.state !== "active") continue;
+    for (const { id, table } of block.overlayEvents) {
+      if (!table) continue;
+      diagnostics.push(diagnostic("TABLE_BUILD_UNAVAILABLE", "Table graphics are not available in the build yet. Remove the Table or wait for the Table build to be added, then build again.", entity("overlay_event", id, "table"), undefined, ["repair_document"]));
+    }
+  }
+  return diagnostics;
+}
+
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
   const wellFormed = (text: string): boolean => Buffer.from(text, "utf8").toString("utf8") === text;
   for (const block of document.activeDraft.blocks) {
@@ -1743,7 +1756,8 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       return result;
     };
     // Resolve picture overlays first for background checks and V4 collisions.
-    const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird);
+    // A saved Table is reported by tableBuildDiagnostics until the Resolve build lands; it is never a picture.
+    const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird && !overlay.table);
     const titleOverlays = block.overlayEvents.filter((overlay) => overlay.quoteBox || overlay.lowerThird);
     const overlays = [...pictureOverlays, ...titleOverlays];
     for (const overlay of overlays) {
@@ -1911,7 +1925,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
     }
     if (block.type === "narration" && block.state === "active") {
       for (const slot of block.primaryVisualSequence?.slots ?? []) if (slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.pictureKind !== "intentional_placeholder" && slot.payload.pictureKind !== "unresolved_visual") expectedPayloadIds.add(slot.payload.payloadId);
-      for (const overlay of block.overlayEvents) if (!overlay.quoteBox && !overlay.lowerThird && overlay.payload.source.kind !== "intentional_placeholder" && overlay.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(overlay.payload.payloadId);
+      for (const overlay of block.overlayEvents) if (!overlay.quoteBox && !overlay.lowerThird && !overlay.table && overlay.payload.source.kind !== "intentional_placeholder" && overlay.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(overlay.payload.payloadId);
     }
   }
   const actual = new Set(dependencies.occurrenceResolutions.map((item) => item.payloadId));
@@ -2767,7 +2781,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return fail({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
