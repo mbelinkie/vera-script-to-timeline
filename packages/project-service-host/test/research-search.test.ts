@@ -61,9 +61,11 @@ describe("Research footage usage mirrors", () => {
 
   it("ignores clip audio with no Draft start row and leaves other audio out of footage usage", () => {
     const { doc, span } = researchClipAudioFixture(970300);
+    const nonClipSource = { ...span.source };
+    delete nonClipSource.researchClipAudio;
     const saved = { ...doc, rowAudioSpans: [
       { ...span, startRowId: "missing" },
-      { ...span, source: { ...span.source, researchClipAudio: undefined } },
+      { ...span, source: nonClipSource },
     ] };
     expect(footageUsage(saved)).toEqual([]);
     expect(indexResearchClipUsageV2(saved)).toEqual([]);
