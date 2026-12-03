@@ -439,77 +439,10 @@ def _audio_tick(value: Any) -> int:
     raise ValueError("missing or invalid integer audio timestamp")
 
 
-def mp4_track_edit_end(path: Path, track_ordinal: int) -> Fraction | None:
-    """Presentation end of an MP4 track's edit list, in seconds from file time 0.
-
-    Sums every edit (leading empty edits included). None when the track has no
-    edit list. Raises ValueError on a malformed or unreadable movie header.
-    """
-    import struct
-
-    def children(stream: Any, start: int, end: int) -> Any:
-        position = start
-        while position + 8 <= end:
-            stream.seek(position)
-            size, kind = struct.unpack(">I4s", stream.read(8))
-            header = 8
-            if size == 1:
-                size = struct.unpack(">Q", stream.read(8))[0]
-                header = 16
-            elif size == 0:
-                size = end - position
-            if size < header or position + size > end:
-                raise ValueError("malformed MP4 box")
-            yield kind, position + header, position + size
-            position += size
-
-    def find(stream: Any, start: int, end: int, kind: bytes) -> list[Any]:
-        return [box for box in children(stream, start, end) if box[0] == kind]
-
-    with path.open("rb") as stream:
-        size = path.stat().st_size
-        moovs = find(stream, 0, size, b"moov")
-        if not moovs:
-            raise ValueError("no movie box")
-        moov = moovs[0]
-        mvhds = find(stream, moov[1], moov[2], b"mvhd")
-        if not mvhds:
-            raise ValueError("no movie header")
-        mvhd = mvhds[0]
-        stream.seek(mvhd[1])
-        version = stream.read(1)[0]
-        stream.seek(mvhd[1] + (20 if version == 1 else 12))
-        timescale = struct.unpack(">I", stream.read(4))[0]
-        traks = find(stream, moov[1], moov[2], b"trak")
-        if timescale <= 0 or not 0 <= track_ordinal < len(traks):
-            raise ValueError("unresolved MP4 track")
-        trak = traks[track_ordinal]
-        edts = find(stream, trak[1], trak[2], b"edts")
-        elst = find(stream, edts[0][1], edts[0][2], b"elst") if edts else []
-        if not elst:
-            return None
-        stream.seek(elst[0][1])
-        version = stream.read(1)[0]
-        stream.read(3)
-        count = struct.unpack(">I", stream.read(4))[0]
-        width = 20 if version == 1 else 12
-        if count > 64 or elst[0][1] + 8 + count * width > elst[0][2]:
-            raise ValueError("malformed edit list")
-        total = 0
-        for _ in range(count):
-            span = 8 if version == 1 else 4
-            total += int.from_bytes(stream.read(width)[:span], "big")
-        return Fraction(total, timescale)
-
-
-def logged_audio_timestamp_end(
-    audio: Json, frames: list[Json], edit_end: Fraction | None = None
-) -> Fraction:
+def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
     """Exclusive file-PTS end of the selected timestamped MP4 audio stream.
 
     Never derived from decoded sample counts: AAC output may include padding.
-    A track's own edit-list presentation end (leading empty edits included)
-    caps the bound: stream duration may already count an empty edit.
     """
     try:
         base = Fraction(audio["time_base"])
@@ -521,7 +454,9 @@ def logged_audio_timestamp_end(
         last_pts = _audio_tick(frames[-1]["pts"])
         if duration <= 0 or last_pts < first_pts:
             raise ValueError("invalid audio extent")
-        end_tick = start + duration
+        # MOV/MP4 stream duration is measured from time zero and already includes
+        # any leading empty edit, so start_pts must not be added again.
+        end_tick = min(duration, start + duration)
         if end_tick <= last_pts:
             raise ValueError("stream ends before terminal decoded frame")
         last = frames[-1]
@@ -533,8 +468,7 @@ def logged_audio_timestamp_end(
             if ticks <= 0:
                 raise ValueError("invalid terminal audio duration")
             end_tick = min(end_tick, last_pts + ticks)
-        end = end_tick * base
-        return end if edit_end is None else min(end, edit_end)
+        return end_tick * base
     except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
         raise MediaPreparationError(
             "unsupported_audio_offset", "timestamped audio end could not be verified"

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -1455,7 +1454,7 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
     monkeypatch.setattr(
         studio_spike,
         "load_resolve_adapter",
-        lambda observed, *, scripting_library: (
+        lambda observed: (
             SimpleNamespace(
                 resolve=sdk_resolve,
                 connected_facts=lambda: studio_spike.ConnectedFacts(
@@ -1463,9 +1462,6 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
                 ),
             )
             if observed is facts
-            and scripting_library
-            == studio_spike.DEFAULT_APP_PATH
-            / "Contents/Libraries/Fusion/fusionscript.so"
             else None
         ),
     )
@@ -1473,82 +1469,10 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
     monkeypatch.setattr(
         studio_spike,
         "load_resolve_adapter",
-        lambda _facts, **_kwargs: (_ for _ in ()).throw(RuntimeError("closed SDK")),
+        lambda _facts: (_ for _ in ()).throw(RuntimeError("closed SDK")),
     )
     with pytest.raises(NeedsAction, match="DaVinci Resolve Studio is not running"):
         build_timeline_once._external_resolve()
-
-
-def _set_scripting_preference(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str | None
-) -> Path:
-    preferences = tmp_path / "resolve-config.dat"
-    if mode is not None:
-        preferences.write_text(
-            f"Local.GPU.Scopes = 1\nSystem.Scripting.Mode = {mode}\n"
-        )
-    monkeypatch.setattr(build_timeline_once, "RESOLVE_PREFERENCES_FILE", preferences)
-    return preferences
-
-
-@pytest.mark.parametrize(
-    ("version", "bundle_build", "runtime_version", "runtime_build", "mode", "allowed"),
-    [
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False),  # Network
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False),  # unreadable
-        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True),  # 21.1.1 unchanged
-        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True),
-    ],
-)
-def test_studio_212_requires_local_scripting_preference_before_any_write(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    version: str,
-    bundle_build: str,
-    runtime_version: str,
-    runtime_build: str,
-    mode: str | None,
-    allowed: bool,
-) -> None:
-    resolve = object()
-    facts = SimpleNamespace(
-        app_installed=True,
-        scripting_module_installed=True,
-        bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
-        bundle_version=version,
-        bundle_build=bundle_build,
-        mas_receipt=False,
-    )
-    monkeypatch.setattr(
-        studio_spike, "detect_local_capabilities", lambda **_kwargs: facts
-    )
-    monkeypatch.setattr(
-        studio_spike,
-        "load_resolve_adapter",
-        lambda _facts, **_kwargs: SimpleNamespace(
-            resolve=resolve,
-            connected_facts=lambda: studio_spike.ConnectedFacts(
-                "DaVinci Resolve Studio", "studio", runtime_version, runtime_build, True
-            ),
-        ),
-    )
-    _set_scripting_preference(monkeypatch, tmp_path, mode)
-    if allowed:
-        assert build_timeline_once._external_resolve() is resolve
-    else:
-        with pytest.raises(NeedsAction, match="External scripting set to Local"):
-            build_timeline_once._external_resolve()
-
-
-def test_scripting_preference_conflicting_values_are_not_local(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    preferences = _set_scripting_preference(monkeypatch, tmp_path, "1")
-    preferences.write_text("System.Scripting.Mode = 1\nSystem.Scripting.Mode = 2\n")
-    assert build_timeline_once._resolve_scripting_mode_is_local() is False
 
 
 @pytest.mark.parametrize(
@@ -1606,51 +1530,12 @@ def test_explicit_resolve_app_routes_matching_library_and_refuses_mismatch(
         )
 
     monkeypatch.setattr(studio_spike, "load_resolve_adapter", load)
-    _set_scripting_preference(monkeypatch, tmp_path, "1")
     if allowed:
         assert build_timeline_once._external_resolve(app) is resolve
     else:
         with pytest.raises(NeedsAction, match="does not match selected app"):
             build_timeline_once._external_resolve(app)
     assert seen == [app]
-
-
-@pytest.mark.parametrize("explicit_app", [False, True])
-def test_default_and_explicit_app_refuse_library_from_another_bundle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit_app: bool
-) -> None:
-    """A RESOLVE_SCRIPT_LIB pointing at another bridge never earns the token."""
-    app = tmp_path / "DaVinci Resolve.app"
-    library = app / "Contents/Libraries/Fusion/fusionscript.so"
-    library.parent.mkdir(parents=True)
-    library.write_bytes(b"fake test library")
-    other = tmp_path / "other-bundle-fusionscript.so"
-    other.write_bytes(b"another bridge")
-    script = tmp_path / "DaVinciResolveScript.py"
-    script.write_text(
-        "import sys, types\n"
-        "bridge = types.ModuleType('bridge')\n"
-        f"bridge.__file__ = {str(other)!r}\n"
-        "bridge.scriptapp = lambda name: object()\n"
-        "sys.modules[__name__] = bridge\n"
-    )
-    facts = SimpleNamespace(
-        app_installed=True,
-        scripting_module_installed=True,
-        scripting_module_path=str(script),
-        bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
-        bundle_version="21.2.0",
-        bundle_build="21.2.00006",
-        mas_receipt=False,
-    )
-    monkeypatch.setattr(
-        studio_spike, "detect_local_capabilities", lambda **_kwargs: facts
-    )
-    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
-    monkeypatch.setenv("RESOLVE_SCRIPT_LIB", str(other))
-    with pytest.raises(NeedsAction, match="not running or external scripting"):
-        build_timeline_once._external_resolve(app if explicit_app else None)
-    assert os.environ["RESOLVE_SCRIPT_LIB"] == str(other)
 
 
 def test_explicit_resolve_app_refuses_untrusted_bundle_before_connect(

@@ -21,7 +21,6 @@ Json = dict[str, Any]
 _TRANSCRIPT_CLOCK_UUID = bytes.fromhex("8a4266a98b524776bd451c894db33d53")
 _AUDIO_OFFSET_UUID = bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
 _CLOCK_BOX_SIZE = 56
-_CLOCK_BOX_HEADER = _CLOCK_BOX_SIZE.to_bytes(4, "big") + b"uuid"
 
 
 def cut_identity(snapshot: Json) -> Json:
@@ -235,12 +234,8 @@ def cut_commits_transcript_clock(video: Path) -> bool:
             raise ValueError("Research cut changed during clock inspection")
     return (
         len(tail) == _CLOCK_BOX_SIZE
-        and tail[:8] == _CLOCK_BOX_HEADER
-        and tail[8:24]
-        in (
-            _TRANSCRIPT_CLOCK_UUID,
-            _AUDIO_OFFSET_UUID,
-        )
+        and tail[:8] == _CLOCK_BOX_SIZE.to_bytes(4, "big") + b"uuid"
+        and tail[8:24] in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID)
     )
 
 
