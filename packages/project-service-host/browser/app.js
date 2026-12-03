@@ -3099,7 +3099,9 @@ async function rebaseSortingTrial(trial) {
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
   // A redraw would unmount a narration editor that is mid-composition and lose
   // its input. The composition's end requests the forced redraw instead.
-  if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
+  // Refused text is the only copy; discarding it redraws from the merged trial.
+  if (editRefused) updateSortingControls();
+  else if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
   else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }

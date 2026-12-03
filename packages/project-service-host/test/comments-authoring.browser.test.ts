@@ -541,6 +541,39 @@ it("#786 review: opening a discussion never redraws refused Sorting text; it app
   });
 }, 180_000);
 
+it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it applies once the text is discarded", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const editor = await open("editor");
+    const owner = await open("owner");
+    const { page } = editor;
+    await page.locator("#open-sorting").click();
+    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    await page.route("**/sorting-trial", route => route.request().postDataJSON()?.operations?.length === 0 ?
+      route.continue() : route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale" }) }));
+    await editable.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" refused text");
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    const refusedText = await editable.innerText();
+    expect(refusedText).toMatch(/^Row 1 words \S/u);
+    await page.unroute("**/sorting-trial");
+    const gone = rowOf(owner.page, ids[5]!);
+    await gone.hover();
+    await gone.locator("[data-row-action-trigger]").click();
+    owner.page.once("dialog", dialog => void dialog.accept());
+    await gone.getByRole("menuitem", { name: "Delete row" }).click();
+    await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("collaborator's change was merged");
+    await page.waitForTimeout(500);
+    expect(await rowOf(page, ids[0]!).locator("[data-narration-editor]").innerText()).toBe(refusedText);
+    expect(await rowOf(page, ids[5]!).count()).toBe(1);
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator("#discard-edit").click();
+    await expect.poll(() => rowOf(page, ids[5]!).count(), wait).toBe(0);
+  });
+}, 180_000);
+
 it("#786 review: an unposted discussion stays listed and reopens after a collaborator removes its row", async () => {
   await withReview(async (_h, { ids }, open) => {
     const editor = await open("editor");
