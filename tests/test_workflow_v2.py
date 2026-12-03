@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 from issue177_package_fixture import make_package_case
 from test_v2_package import _music_package_case
-from vera_timeline_agent import workflow_v2
+from vera_timeline_agent import build_timeline_once, workflow_v2
+from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.studio_spike import (
     StudioSpikeError,
     _still_source_frame_duration,
@@ -3919,3 +3920,336 @@ def test_native_stage_observer_is_ordered_and_marks_uncertain_writes(
     assert seen == expected_stages
     assert result["status"] == ("verified" if failure is None else "mutation_failed")
     assert result["partialTargetRetained"] == (failure is not None)
+
+
+_ISSUE769_NATIVE_WRITES = {
+    "create_project",
+    "configure_project",
+    "create_bin",
+    "import_media",
+    "create_timeline",
+    "configure_tracks",
+    "place_event",
+    "add_marker",
+    "apply_v2_transition",
+    "save_close_reopen",
+}
+
+
+def _issue769_two_sided(
+    *, boundary: int = 72, duration: int = 24, alignment: str = "center"
+) -> dict[str, Any]:
+    left = {"left": duration, "center": duration // 2, "right": 0}[alignment]
+    return {
+        "id": f"cut-{boundary}",
+        "fromRowId": "row-a",
+        "toRowId": "row-b",
+        "disposition": "apply",
+        "trackId": "video-root",
+        "boundaryFrame": boundary,
+        "startFrame": boundary - left,
+        "endFrame": boundary - left + duration,
+        "requestedDurationFrames": duration,
+        "alignment": alignment,
+        "outgoingEventId": "out",
+        "incomingEventId": "in",
+    }
+
+
+def _issue769_opening(
+    *, duration: int = 24, alignment: str = "right"
+) -> dict[str, Any]:
+    return {
+        "id": "opening",
+        "toRowId": "row-a",
+        "disposition": "apply",
+        "trackId": "video-root",
+        "boundaryFrame": 0,
+        "startFrame": 0,
+        "endFrame": duration,
+        "requestedDurationFrames": duration,
+        "alignment": alignment,
+        "incomingEventId": "in",
+    }
+
+
+class _Issue769Adapter(_FakeAdapter):
+    """Strict fake: a placement is accepted only for real, distinct endpoints."""
+
+    def __init__(self, version: str, build: str, event_ids: tuple[str, ...]) -> None:
+        super().__init__()
+        self.identity = (version, build)
+        self.event_ids = event_ids
+        self.placed: list[tuple[str | None, str]] = []
+
+    def connected_facts(self) -> Any:
+        self._call("connected_facts")
+        return _Connected(version=self.identity[0], build=self.identity[1])
+
+    def apply_v2_transition(self, plan: Any) -> None:
+        self._call("apply_v2_transition")
+        outgoing, incoming = plan.get("outgoingEventId"), plan.get("incomingEventId")
+        assert incoming in self.event_ids
+        assert outgoing is None or (outgoing in self.event_ids and outgoing != incoming)
+        assert (outgoing, incoming) not in self.placed
+        self.placed.append((outgoing, incoming))
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _issue769_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    plans: list[dict[str, Any]],
+    *,
+    rate: tuple[int, int] = (24, 1),
+    action: str = "build",
+    existing_project: str | None = None,
+    external_scripting: str | None = "Local",
+    qualified_route: bool = True,
+) -> tuple[dict[str, Any], _Issue769Adapter]:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=rate, visual_event_count=4
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    visual_ids = tuple(
+        event["eventId"]
+        for event in package.manifest["events"]
+        if event["kind"] == "primary_visual"
+    )
+    # Bind each plan to distinct real endpoints of the verified package.
+    bound: list[dict[str, Any]] = []
+    for plan in plans:
+        plan = dict(plan)
+        index = len(bound)
+        if "outgoingEventId" in plan:
+            plan["outgoingEventId"] = visual_ids[index]
+            plan["incomingEventId"] = visual_ids[index + 1]
+        else:
+            plan["incomingEventId"] = visual_ids[0]
+        bound.append(plan)
+    package.manifest["transitions"] = bound
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    adapter = _Issue769Adapter(*identity, visual_ids)
+    before = _tree_digest(tmp_path / "package")
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action=action,
+        authorize_new_nonproduction=action == "build",
+        external_scripting=external_scripting,
+        existing_project=existing_project,
+        adapter_factory=lambda _: adapter,
+        allow_fractional_native=existing_project is None,
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE if qualified_route else None,
+    )
+    if result["status"] != "verified":
+        # Saved intent (the signed package on disk) is untouched by a refusal.
+        assert _tree_digest(tmp_path / "package") == before
+    return result, adapter
+
+
+@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+@pytest.mark.parametrize("opening", [False, True])
+def test_issue769_build_places_measured_signed_transitions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    opening: bool,
+) -> None:
+    plans = [_issue769_two_sided(boundary=72), _issue769_two_sided(boundary=144)]
+    if opening:
+        plans.insert(0, _issue769_opening())
+    result, adapter = _issue769_run(tmp_path, monkeypatch, identity, plans)
+    assert result["status"] == "verified"
+    assert "refusal" not in result
+    assert adapter.calls.count("apply_v2_transition") == len(plans)
+    # Placement follows marker writes and precedes the save/close/reopen proof.
+    assert (
+        adapter.calls.index("add_marker")
+        < adapter.calls.index("apply_v2_transition")
+        < adapter.calls.index("save_close_reopen")
+    )
+
+
+def test_issue769_studio_211_keeps_its_unmeasured_rate_behavior(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.1.1", "10"),
+        [_issue769_two_sided()],
+        rate=(25, 1),
+        external_scripting="None",
+    )
+    assert result["status"] == "verified"
+    assert adapter.calls.count("apply_v2_transition") == 1
+
+
+_ISSUE769_21_2_REFUSALS = [
+    pytest.param(
+        {"rate": (25, 1)}, [_issue769_two_sided()], "only at 24 fps", id="25fps-cut"
+    ),
+    pytest.param(
+        {"rate": (25, 1)},
+        [_issue769_opening()],
+        "only at 24 fps",
+        id="25fps-opening",
+    ),
+    pytest.param(
+        {"rate": (24000, 1001)},
+        [_issue769_two_sided()],
+        "only at 24 fps",
+        id="23.976fps-cut",
+    ),
+    pytest.param(
+        {"existing_project": "Producer Project"},
+        [_issue769_two_sided()],
+        "only in a new project",
+        id="existing-project-cut",
+    ),
+    pytest.param(
+        {"existing_project": "Producer Project"},
+        [_issue769_opening(), _issue769_two_sided()],
+        "only in a new project",
+        id="existing-project-opening",
+    ),
+    pytest.param(
+        {"external_scripting": "None"},
+        [_issue769_two_sided()],
+        "Local external scripting",
+        id="scripting-none",
+    ),
+    pytest.param(
+        {"qualified_route": False},
+        [_issue769_two_sided()],
+        "qualified CLI route",
+        id="local-string-without-cli-route",
+    ),
+    pytest.param(
+        {"qualified_route": False},
+        [_issue769_opening(), _issue769_two_sided()],
+        "qualified CLI route",
+        id="local-string-without-cli-route-opening",
+    ),
+    pytest.param(
+        {},
+        [_issue769_two_sided(duration=12)],
+        "24-frame centered",
+        id="12-frame-cut",
+    ),
+    pytest.param(
+        {},
+        [_issue769_two_sided(alignment="left")],
+        "24-frame centered",
+        id="left-aligned-cut",
+    ),
+    pytest.param(
+        {},
+        [_issue769_opening(duration=12)],
+        "24-frame frame-zero",
+        id="12-frame-opening",
+    ),
+    pytest.param(
+        {},
+        [_issue769_opening(alignment="center")],
+        "24-frame frame-zero",
+        id="centered-opening",
+    ),
+]
+
+
+@pytest.mark.parametrize(("options", "plans", "message"), _ISSUE769_21_2_REFUSALS)
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, Any],
+    plans: list[dict[str, Any]],
+    message: str,
+    action: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.0", "6"), plans, action=action, **options
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert message in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    with pytest.raises(NeedsAction, match=message):
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+
+
+@pytest.mark.parametrize(
+    ("identity", "plans", "text"),
+    [
+        (
+            ("21.1.0", "14"),
+            [_issue769_opening(), _issue769_two_sided()],
+            "Opening fades at frame zero require "
+            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6.",
+        ),
+        (
+            ("21.1.0", "14"),
+            [_issue769_two_sided()],
+            "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
+            "or 21.2.0 build 6",
+        ),
+        (
+            ("21.2.0", "7"),
+            [_issue769_opening()],
+            "unsupported connected Resolve edition or build",
+        ),
+        (
+            ("21.2.0", "7"),
+            [_issue769_two_sided()],
+            "unsupported connected Resolve edition or build",
+        ),
+    ],
+)
+def test_issue769_other_builds_carry_the_fixed_refusal_to_the_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    plans: list[dict[str, Any]],
+    text: str,
+) -> None:
+    result, adapter = _issue769_run(tmp_path, monkeypatch, identity, plans)
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == text
+    assert adapter.calls == ["connected_facts"]
+    with pytest.raises(NeedsAction) as raised:
+        build_timeline_once._require_workflow_status(result, "verified")
+    assert str(raised.value) == text
+
+
+@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+def test_issue769_otio_incompatibility_text_reaches_the_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: tuple[str, str]
+) -> None:
+    # An opening fade next to a whole-timeline OTIO input (e.g. music) is refused
+    # by an early guard; its fixed text must survive to the CLI, not collapse to
+    # "package validation refused".
+    monkeypatch.setattr(workflow_v2, "_requires_native_otio", lambda _view: True)
+    text = "direct native transitions cannot mix with whole-timeline OTIO import"
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, identity, [_issue769_opening()]
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == text
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    with pytest.raises(NeedsAction) as raised:
+        build_timeline_once._require_workflow_status(result, "verified")
+    assert str(raised.value) == text

@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { placePreparedRowAudioV2 } from "../src/authoring.js";
+import { captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 
@@ -1536,6 +1537,79 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
       await expect.poll(async () => (await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
       expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
     }
+  } finally {
+    release();
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+// #1024: a stand-in for AbortSignal.timeout lets the page "wait" past 12 s
+// without sleeping: the test aborts every signal whose budget has elapsed.
+it("#1024 lets slow Stash audio preparation finish while edits and Undo stay free", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let release = () => {};
+  try {
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    await editor.evaluate(() => {
+      const budgets: { ms: number; controller: AbortController }[] = [];
+      Object.assign(window, { simulatedBudgets: budgets, simulateElapsed: (elapsed: number) => {
+        for (const entry of budgets) if (entry.ms <= elapsed) entry.controller.abort(new DOMException("timeout", "TimeoutError"));
+      } });
+      AbortSignal.timeout = (ms: number) => {
+        const controller = new AbortController();
+        budgets.push({ ms, controller });
+        return controller.signal;
+      };
+    });
+    const rows = editor.locator("[data-narration-editor]");
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const researchProjectId = randomUUID(), itemId = randomUUID();
+    let arrived = () => {};
+    const started = new Promise<void>(resolve => { arrived = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const commits: { document: ScriptDocumentV2; expectedDocumentRevision: number; preparedReceipt?: string }[] = [];
+    await editor.route("**/authoring/research-stash-audio-prepare", async route => {
+      arrived();
+      await held;
+      await route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-stash-receipt" } });
+    });
+    await editor.route("**/authoring/research-stash", async route => {
+      const body = route.request().postDataJSON() as (typeof commits)[number];
+      commits.push(body);
+      const hash = "sha256:" + "a".repeat(64);
+      const result = captureResearchStashItemV2(body.document, body.expectedDocumentRevision, {
+        id: randomUUID(), kind: "audio", role: "effects", sectionId: null, noteRowId: null,
+        source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: hash,
+          researchSelection: { researchProjectId, sourceId: randomUUID(), sourceVersion: 1, itemId, itemVersion: 1,
+            title: "Synthetic", startMs: 0, endMs: 1000, playbackHash: hash } },
+      }, null);
+      await route.fulfill({ json: result });
+    });
+    const original = await rows.last().innerText();
+    const capture = editor.evaluate(`import('/app.js').then(app => app.captureLibraryResearch(
+      ${JSON.stringify({ kind: "audio", role: "sound_effect", researchProjectId, itemId, itemVersion: 1, sourceVersion: 1 })},
+      { sectionId: null, noteRowId: null, afterItemId: null }))`);
+    void capture.catch(() => {});
+    await Promise.race([started, capture.then(async result => { throw new Error("Capture ended early: " + JSON.stringify(result) + " " + await editor.locator("#save-status").innerText()); })]);
+    // Preparation holds past the old 12 s limit: nothing was aborted.
+    await editor.evaluate("window.simulateElapsed(13_000)");
+    await rows.last().fill(original + " changed");
+    await rows.last().blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks.at(-1)).toMatchObject({ text: original + " changed" });
+    await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks.at(-1)).toMatchObject({ text: original });
+    expect(commits).toHaveLength(0);
+    release();
+    expect(await capture).toBe(true);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.preparedReceipt).toBe("synthetic-stash-receipt");
+    await expect.poll(async () => (await saved()).document.stashResearchItems).toHaveLength(1);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await saved()).document.stashResearchItems ?? []).toHaveLength(0);
   } finally {
     release();
     await browser?.close();
