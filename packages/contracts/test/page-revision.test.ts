@@ -899,3 +899,29 @@ describe("round 5: apply approvals (F6)", () => {
     expect(() => readPagePlacementPin({ ...pin, placementVersion: 0 })).toThrow(PageRevisionError);
   });
 });
+
+describe("round 5: missing guard coverage (F7, F8)", () => {
+  const history = buildBaseHistory();
+  const review = reviewFor(history);
+
+  it("F7: a review whose outcome set names a foreign region instead of a saved one is invalid_review", () => {
+    const foreign = { ...review, regions: review.regions.map((o) => o.regionId === ids.rTop ? { regionId: ids.cap3, outcome: "missing" as const } : o) };
+    const decisions = goodDecisions.map((d) => d.regionId === ids.rTop ? { ...d, regionId: ids.cap3 } : d);
+    const result = commitRefresh(history, foreign, commitFor(foreign, decisions), T);
+    expect(result).toEqual({ ok: false, reason: "invalid_review", history });
+  });
+
+  it("F7: a retry that reorders the decisions still matches the digest the author confirmed", () => {
+    const retry = commitFor(review, goodDecisions, { decisions: [...goodDecisions].reverse() });
+    expect(retry.confirmationDigest).toBe(refreshConfirmationDigest(review, goodDecisions));
+    expect(commitRefresh(history, review, retry, T).ok).toBe(true);
+  });
+
+  it("F8: a pin naming an absent revision number resolves to nothing and cannot be applied", () => {
+    const pin = pinNewPlacement(history, { placementId: ids.placementA });
+    const absent = { ...pin, revision: 99 };
+    expect(resolvePinnedRevision(history, absent)).toBeUndefined();
+    expect(applyRevisionToPlacement(history, absent, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
+      expectedPin: { revision: 99, revisionHash: pin.revisionHash, placementVersion: 1 }, toRevision: 7 })).toEqual({ ok: false, reason: "pinned_revision_missing" });
+  });
+});
