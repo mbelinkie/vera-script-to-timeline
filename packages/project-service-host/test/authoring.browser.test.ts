@@ -1876,6 +1876,60 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 60_000);
 
+  it("authors the pinned EV24 Lower Third from selected words and revises its saved fields", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const projectId = await createProject(page, origin, "EV24 Lower Third browser proof");
+    const seeded = editableDocumentFixture(projectId, "Nemo sang The Code");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    await selectText(editor, 0, 18);
+    await page.getByRole("button", { name: "Add visual" }).click();
+    await page.getByRole("menuitem", { name: "Graphic…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Place graphic" });
+    await dialog.waitFor({ state: "visible", timeout: 5_000 });
+    await dialog.getByLabel("Graphic template").selectOption("ev24-lower-third");
+    await dialog.getByRole("button", { name: "Place" }).click();
+    await expect.poll(() => dialog.getByText("Choose a Country.").isVisible()).toBe(true);
+    await dialog.getByLabel("Country", { exact: true }).selectOption("switzerland");
+    await dialog.getByRole("button", { name: "Place" }).click();
+    await expect.poll(() => dialog.getByText("Enter a positive whole Year.").isVisible()).toBe(true);
+    await dialog.getByLabel("Year", { exact: true }).fill("2024");
+    await dialog.getByLabel("Bottom Line", { exact: true }).fill("Nemo");
+    expect(await dialog.getByRole("option", { name: "Custom badge — unavailable" }).isDisabled()).toBe(true);
+    await dialog.getByRole("button", { name: "Place" }).click();
+    const saved = () => narrationRowFromApi(page, projectId, seeded.rowId);
+    await expect.poll(async () => (await saved())?.overlayEvents[0]?.lowerThird?.values).toEqual({
+      country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+    });
+    const before = (await saved())!.overlayEvents[0]!;
+    await page.reload();
+    const card = page.locator(".visual-card").filter({ hasText: "EV24 Lower Third" });
+    await expect.poll(() => card.getByText("The Code (automatic)", { exact: false }).isVisible()).toBe(true);
+    await card.getByText("Edit graphic fields").click();
+    await card.getByLabel("Country", { exact: true }).selectOption("otis");
+    await expect.poll(() => card.getByLabel("Year", { exact: true }).isVisible()).toBe(false);
+    await card.getByRole("button", { name: "Save fields" }).click();
+    await expect.poll(async () => (await saved())?.overlayEvents[0]?.version).toBe(before.version + 1);
+    const after = (await saved())!.overlayEvents[0]!;
+    expect(after.id).toBe(before.id);
+    expect(after.lowerThird?.templateRevision).toBe(before.lowerThird?.templateRevision);
+    expect(after.lowerThird?.values).toEqual({
+      country: "otis", topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+    });
+    await selectText(editor, 0, 4);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByRole("button", { name: "Graphics", exact: true }).click();
+    await page.getByRole("button", { name: "Place on selected words" }).click();
+    await dialog.getByLabel("Country", { exact: true }).selectOption("otis");
+    await dialog.getByRole("button", { name: "Place" }).click();
+    await expect.poll(async () => (await saved())?.overlayEvents.length).toBe(2);
+    expect((await saved())?.overlayEvents[1]?.lowerThird?.templateRevision).toBe(before.lowerThird?.templateRevision);
+    await page.close();
+  }, 30_000);
+
   it("inserts selected-word and exact-gap Research footage through one Undo/save queue and survives reload", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -9852,7 +9906,7 @@ describe("browser authoring over the local project service", () => {
     await page.getByRole("button", { name: "Add visual" }).click();
     await expect.poll(() => page.getByRole("menu", { name: "Visual type" }).isVisible()).toBe(true);
     expect(await page.getByRole("menuitem").allTextContents()).toEqual([
-      "Onscreen Placeholder", "Need to Find", "Visual Undefined", "Footage…", "Saved Research still…",
+      "Onscreen Placeholder", "Need to Find", "Visual Undefined", "Footage…", "Saved Research still…", "Graphic…",
     ]);
     await page.getByRole("menuitem", { name: label }).click();
     await expect.poll(async () => (await added()).length).toBe(1);

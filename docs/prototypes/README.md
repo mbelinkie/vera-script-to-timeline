@@ -11,10 +11,12 @@ working page for #125. Before editing it, #125 must explain its goals, settled
 decisions and remaining choices in plain English. Continue the established row,
 rail and connector design rather than reconstructing an earlier pilot.
 
-- Latest located working editable page:
-  [issue-137 r6](<issue-137/Shared S03 Review Foundation - issue 137 r6.dc.html>).
-- Matching standalone preview:
-  [issue-137 r6 export](<issue-137/Shared S03 Review Foundation - issue 137 export r6.html>).
+- Selected #125 starting page (unchanged):
+  [issue-137 r6](<issue-137/Shared S03 Review Foundation - issue 137 r6.dc.html>), with its
+  [standalone export](<issue-137/Shared S03 Review Foundation - issue 137 export r6.html>).
+- Later #137 revisions r7–r11 (none accepted), exported from Claude Design on
+  December 3, 2026: see the [#137 revision record](issue-137/README.md). r11 is
+  the latest. r7–r9 have standalone exports; r10 and r11 are DC sources only.
 - Accepted ordinary authoring/connector baseline:
   [issue-140](<issue-140/S03 v3 authoring artifact - issue 140 connector lanes.dc.html>).
 - Paired scenario authority:
@@ -28,7 +30,9 @@ The working r6 source/export came byte-for-byte from the September 30 design
 archive. They are advanced but **not accepted as complete**. The old chat's r7
 correction prompt was drafted, not implemented or sent. Check the current
 Claude project for a genuinely newer page before making edits; do not invent a
-missing r7 or treat the earlier #128 pilot as the latest design.
+missing r7 or treat the earlier #128 pilot as the latest design. *(Update,
+December 3, 2026: r7–r11 were found in the Claude Design project and are now
+retained in `issue-137/`; standalone Claude Design closes December 14.)*
 
 The r6 audit and unsent correction prompt remain in the original #137
 worktree; #125's issue links their exact relative filenames and both old chat

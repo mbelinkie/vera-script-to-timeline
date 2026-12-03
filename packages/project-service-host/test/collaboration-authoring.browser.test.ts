@@ -535,3 +535,72 @@ it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffer
     await h.stop();
   }
 }, 60_000);
+
+it("keeps toolbar Retry available after a refused reconnect with a blank project name", async () => {
+  const h = await accountFixture();
+  const ownerWires = actorSockets(h, "owner");
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await actorPage(browser, h, "owner");
+    const toolbar = owner.page.locator("#retry-save");
+    const header = owner.page.locator("#save-status");
+    const title = owner.page.locator("#project-title");
+    const savedTitle = (await h.documents.getProject(h.projectId, h.actors.owner!)).title;
+    let refused = 0;
+    let allowed = 0;
+    await owner.page.evaluate(() => {
+      Math.random = () => 0.99;
+      let clicking = false;
+      const button = document.querySelector("#retry-save")!;
+      button.addEventListener("click", () => { clicking = true; }, { capture: true });
+      button.addEventListener("click", () => { clicking = false; });
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (clicking && typeof input === "string" && input.endsWith("/collaboration-ticket")) {
+          performance.mark("test-blank-name-toolbar-retry-request");
+        }
+        return nativeFetch(input, init);
+      };
+    });
+    await owner.page.route("**/authoring/projects/*/collaboration-ticket", async route => {
+      const clicked = await owner.page.evaluate(() =>
+        performance.getEntriesByName("test-blank-name-toolbar-retry-request").length > 0);
+      if (!clicked) {
+        refused++;
+        await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
+      } else {
+        allowed++;
+        await route.continue();
+      }
+    });
+    await title.fill("");
+    await expect.poll(() => header.innerText()).toBe("Project name is required. Your change is unsaved.");
+    expect(ownerWires.size).toBe(1);
+    const [ownerWire] = ownerWires;
+    ownerWire!.destroy();
+    await status(owner.page, "Sync failed");
+    expect(refused).toBeGreaterThan(0);
+    expect(allowed).toBe(0);
+    await expect.poll(() => header.innerText()).toBe("Project name is required. Your change is unsaved.");
+    expect(await toolbar.isVisible()).toBe(true);
+    expect(await retry(owner.page).isHidden()).toBe(true);
+    const clicked = () => owner.page.evaluate(() =>
+      performance.getEntriesByName("test-blank-name-toolbar-retry-request").length > 0);
+    await expect.poll(async () => {
+      if (await clicked()) return true;
+      await toolbar.click();
+      return clicked();
+    }, { timeout: 15_000 }).toBe(true);
+    await status(owner.page, "Synced");
+    await expect.poll(() => header.innerText()).toBe("Project name is required. Your change is unsaved.");
+    await expect.poll(() => owner.opened()).toBe(2);
+    expect(allowed).toBe(1);
+    expect(await title.inputValue()).toBe("");
+    expect((await h.documents.getProject(h.projectId, h.actors.owner!)).title).toBe(savedTitle);
+    expect(owner.errors).toEqual([]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
