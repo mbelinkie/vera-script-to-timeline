@@ -3029,7 +3029,10 @@ async function rebaseSortingTrial(trial) {
   Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
     document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
-  if (trial.preview) renderEditor();
+  // A redraw would unmount a narration editor that is mid-composition and lose
+  // its input. The composition's end requests the forced redraw instead.
+  if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
+  else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }
 
@@ -3065,6 +3068,18 @@ async function updateSortingDocument(trial, operations, result) {
   return true;
 }
 
+// Pin against the provisional document after earlier queued operations, not
+// the saved head. Rebase reuses the recorded command without recalculating it.
+function pinSortingJoin(document, command) {
+  if (command?.kind !== "join_rows" || Object.hasOwn(command, "destinationRowId")) return command;
+  if (command.direction !== "previous" && command.direction !== "next") return command;
+  const blocks = document.activeDraft.blocks;
+  const index = blocks.findIndex((block) => block.id === command.rowId);
+  const target = index < 0 ? undefined : blocks[index + (command.direction === "previous" ? -1 : 1)];
+  // The model supplies the existing refusal for an invalid neighbour.
+  return target?.type === "narration" ? { ...command, destinationRowId: target.id } : command;
+}
+
 function queueSortingCommand(command, label, options) {
   if (!canEditAccount()) return Promise.resolve(false);
   const trial = sortingTrial;
@@ -3072,7 +3087,15 @@ function queueSortingCommand(command, label, options) {
   trial.pending++;
   updateSortingControls();
   trial.queue = trial.queue.then(async () => {
-    if (!sortingBaselineCurrent(trial)) return false;
+    // Follow a merged collaborator change before this edit, so it applies to the live head.
+    if (sortingHeadMoved(trial) && !trial.conflict && liveHeadReady()) await rebaseSortingTrial(trial);
+    if (!sortingBaselineCurrent(trial)) {
+      // A typed edit must stay visible and recoverable, never silently dropped.
+      if (options.expectedRow && sortingTrial === trial) {
+        throw new Error(trial.conflict ? "A collaborator's change conflicts with this trial." : "The script changed while you were typing.");
+      }
+      return false;
+    }
     const before = trial.document;
     if (options.prepareSplitInput) {
       const next = options.prepareSplitInput(before);
@@ -3088,7 +3111,7 @@ function queueSortingCommand(command, label, options) {
         expected.text === "" && !expected.plainDirection;
       if (!matches && !cleared) throw new Error("The row changed while you were typing.");
     }
-    const resolved = typeof command === "function" ? command(before) : command;
+    const resolved = pinSortingJoin(before, typeof command === "function" ? command(before) : command);
     const operations = [...trial.operations];
     const apply = (operation) => {
       operations.push(operation);
@@ -3419,7 +3442,11 @@ async function runSortingAction(action, rowId, direction) {
     }
     else if (!sortingTrial) { finishSorting(true); return; }
     else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
-  } catch (error) { sortingStatus(error.message); }
+  } catch (error) {
+    sortingStatus(error.message);
+    // A refused request may have blocked a merge of a head that moved meanwhile.
+    scheduleSortingRebase();
+  }
   if (sortingTrial === trial) {
     renderSorting(rowId, direction);
     if (!rowId) element("sorting-accept").focus();
