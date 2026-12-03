@@ -122,6 +122,18 @@ export function newWordlessPlaceholderV2(payloadId: string, visualType: "onscree
   };
 }
 
+export function newWallOfTextPlacementV2(payloadId: string): WordlessPlacementV2 {
+  return {
+    payload: { kind: "visual", payloadId, pictureKind: "wall_of_text",
+      source: { kind: "wall_of_text", text: "" }, audioPolicy: "mute" },
+    visualOnlyTiming: { kind: "visual_only", durationOverrideMs: NEW_VISUAL_HOLD_MS },
+  };
+}
+
+function isWallPlacement(placement: WordlessPlacementV2): boolean {
+  return placement.payload.pictureKind === "wall_of_text" || placement.payload.source.kind === "wall_of_text";
+}
+
 /** A true empty draft row or one wordless narrated visual can be promoted in one edit. */
 export function promoteWordlessNarrationV2(
   row: NarrationBlockV2, incoming: WordlessPlacementV2, incomingSlotId: string, incomingSlotVersion = 1,
@@ -147,6 +159,9 @@ export function promoteWordlessNarrationV2(
       only.payload.kind === "undefined") {
     return { value: { ...base, ...incoming } };
   }
+  if (isWallPlacement(incoming)) {
+    return problem("WALL_OF_TEXT_NOT_EXCLUSIVE", "Add a Wall of Text only to an empty row with no other visual or chosen presenter.");
+  }
   if (only.payload.kind !== "visual") {
     return problem("WORDLESS_PROMOTION_UNSAFE", "A chosen presenter picture cannot become an independent visual.");
   }
@@ -170,6 +185,9 @@ export function promoteWordlessNarrationV2(
 export function appendWordlessV2(
   row: VisualOnlyBlockV2, placement: WordlessPlacementV2, slotId: string, slotVersion: number, projectHoldMs: number,
 ): Problem | null {
+  if (isWallPlacement(placement) || wordlessPlacementsV2(row).some(isWallPlacement)) {
+    return problem("WALL_OF_TEXT_NOT_EXCLUSIVE", "A Wall of Text must be the only visual in its own row.");
+  }
   if (row.version === Number.MAX_SAFE_INTEGER) return problem("ROW_CONTENT_INVALID", "The visual row revision cannot advance safely.");
   if (wordlessPlacementsV2(row).some((item) => item.payload.payloadId === placement.payload.payloadId)) {
     return problem("VISUAL_ID_DUPLICATE", "The target row already has this visual identity.");
@@ -195,6 +213,9 @@ export function liftWordlessV2(
   const placements = wordlessPlacementsV2(row);
   const index = placements.findIndex((item) => item.payload.payloadId === payloadId);
   if (index < 0) return problem("VISUAL_NOT_FOUND", "Choose a picture that belongs to the source row.");
+  if (isWallPlacement(placements[index]!)) {
+    return problem("WALL_OF_TEXT_NOT_EXCLUSIVE", "Move the entire Wall of Text row instead.");
+  }
   if (row.version === Number.MAX_SAFE_INTEGER || row.clearedNarration?.version === Number.MAX_SAFE_INTEGER) {
     return problem("ROW_CONTENT_INVALID", "The visual row cannot safely advance its revision.");
   }
