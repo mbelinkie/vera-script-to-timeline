@@ -124,7 +124,7 @@ function syncAttachedMirror(row: Row): void {
   const mirror = slot.payload as Record<string, unknown>;
   mirror.pictureKind = clip.payload.pictureKind;
   mirror.source = structuredClone(clip.payload.source);
-  mirror.framingPolicy = clip.payload.framingPolicy;
+  if (clip.payload.framingPolicy === undefined) delete mirror.framingPolicy; else mirror.framingPolicy = clip.payload.framingPolicy;
   mirror.audioPolicy = clip.payload.audioPolicy === "quiet" ? "quiet" : "mute";
   for (const [key, value] of [["researchClip", clip.researchClip], ["frameBinding", clip.frameBinding]] as const) {
     if (value === undefined) delete mirror[key]; else mirror[key] = structuredClone(value);

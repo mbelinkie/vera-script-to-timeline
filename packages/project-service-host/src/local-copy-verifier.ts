@@ -24,6 +24,7 @@ const IDENTITY = /"destinationIdentity":\[(\d+(?:,\d+){4})\]/u;
 
 interface ReceiptFacts {
   locator: string;
+  kind: "image" | "clip";
   importId: string;
   receiptFingerprint: unknown;
   expected: { contentHash: string; sizeBytes: number };
@@ -44,6 +45,16 @@ interface ReceiptFacts {
  */
 export function createLocalCopyVerifier(roots: LocalCopyRoots, hooks: LocalCopyVerifierHooks = {}): LocalCopyVerifier {
   return {
+    async receiptKind(projectId: string, mediaReferenceId: string): Promise<"image" | "clip" | null> {
+      const receipts = join(roots.stateRoot, "receipts");
+      let names: string[];
+      try { names = await readdir(receipts); } catch { return null; }
+      for (const name of names.filter((item) => item.endsWith(".json")).sort()) {
+        const facts = await receiptFacts(join(receipts, name), projectId, mediaReferenceId);
+        if (facts) return facts.kind;
+      }
+      return null;
+    },
     async measure(projectId: string, mediaReferenceId: string): Promise<LocalCopyMeasurement | null> {
       const receipts = join(roots.stateRoot, "receipts");
       let names: string[];
@@ -74,7 +85,8 @@ async function receiptFacts(path: string, projectId: string, mediaReferenceId: s
       if (typeof locator !== "string" || !LOCATOR.test(locator) || typeof importId !== "string" ||
           typeof contentHash !== "string" || !HASH.test(contentHash) ||
           typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) return null;
-      return { locator, importId, receiptFingerprint: record.fingerprint, expected: { contentHash, sizeBytes }, destinationIdentity: IDENTITY.exec(text)?.[1] ?? null };
+      const kind = locator.startsWith("Media/Local Images/") ? "image" : "clip";
+      return { locator, kind, importId, receiptFingerprint: record.fingerprint, expected: { contentHash, sizeBytes }, destinationIdentity: IDENTITY.exec(text)?.[1] ?? null };
     } finally {
       await handle.close();
     }

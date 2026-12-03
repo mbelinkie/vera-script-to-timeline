@@ -204,6 +204,10 @@ describe("#945 relink a moved local file by content hash", () => {
       pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId: importedId },
     });
     expect(validateScriptDocumentV2(placed.document)).toMatchObject({ valid: true });
+    // Default framing: the mirror must carry no own `framingPolicy` key, even set to undefined.
+    expect(Object.hasOwn(mirror.kind === "content" ? mirror.payload : {}, "framingPolicy")).toBe(
+      Object.hasOwn(after.attachedFootage!.clip.payload, "framingPolicy"));
+    expect(Object.values(mirror.kind === "content" ? mirror.payload : {}).includes(undefined)).toBe(false);
     // The mirror is no relink target of its own; the owning clip is.
     const relinked = relinkLocalFileV2(placed.document, request(note.id, note.version + 1, clip.payload.payloadId, importedId));
     expect(relinked.ok, JSON.stringify(relinked)).toBe(true);

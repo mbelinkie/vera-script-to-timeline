@@ -61,8 +61,9 @@ async function open(path: string, localCopies?: LocalCopyVerifier) {
  * Stands in for the host: the expected fingerprint is the receipt's (fixed here),
  * the measurement is of the real bytes published in a synthetic project folder.
  */
-function copyVerifier(file: string): LocalCopyVerifier {
+function copyVerifier(file: string, receiptKind: LocalCopyVerifier["receiptKind"] = async () => "clip"): LocalCopyVerifier {
   return {
+    receiptKind,
     async measure() {
       const bytes = await readFile(file).catch(() => null);
       return bytes && { expected: { contentHash, sizeBytes },
@@ -284,4 +285,30 @@ it("#945 refuses a stale digest and a reused mutation ID carrying a different re
       .rejects.toMatchObject({ code: "idempotency_conflict" });
     expect(await p.head()).toEqual(next);
   } finally { await p.close(); }
+}, 120_000);
+
+it("#945 places only an import whose receipt belongs to this project, with the receipt's own kind", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vera-945-relink-"));
+  const projectId = randomUUID();
+  const { document, row, payload, mediaReferenceId } = localClipDocument(projectId);
+  // Receipts exist for another project's clip and for this project's image; none for this project's clip.
+  const known: LocalCopyVerifier["receiptKind"] = async (project, reference) =>
+    project === projectId && reference === "image-ref" ? "image" : null;
+  const { db, service, owner } = await open(join(dir, "database"), copyVerifier(join(dir, "copy.bin"), known));
+  try {
+    await service.createProject(owner, { projectId, title: "Relink", clientRequestId: randomUUID(), document });
+    const draft = await service.getDocument(projectId, owner);
+    const place = (reference: string, kind: "clip" | "image") => service.placeLocalImport(projectId, owner, {
+      expectedRevision: draft.revision, expectedDigest: draft.digest, clientMutationId: randomUUID(),
+      placement: { target: { rowId: row.id, rowVersion: row.version, payloadId: payload.payloadId },
+        receipt: { mediaReferenceId: reference, kind } } });
+    // A receipt ID from another project (unknown here) is refused and nothing is saved.
+    await expect(place(mediaReferenceId, "clip")).rejects.toMatchObject({ code: "version_conflict" });
+    // This project's receipt, but the caller names the wrong kind.
+    await expect(place("image-ref", "clip")).rejects.toMatchObject({ code: "version_conflict" });
+    expect(await service.getDocument(projectId, owner)).toEqual(draft);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 }, 120_000);

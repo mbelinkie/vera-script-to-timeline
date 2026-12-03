@@ -315,6 +315,8 @@ export interface LocalCopyMeasurement {
  * The service never trusts a fingerprint or measurement the caller supplies.
  */
 export interface LocalCopyVerifier {
+  /** The kind of this project's own completed import receipt for the media reference, or null when it has none. */
+  receiptKind(projectId: string, mediaReferenceId: string): Promise<"image" | "clip" | null>;
   measure(projectId: string, mediaReferenceId: string): Promise<LocalCopyMeasurement | null>;
 }
 
@@ -1869,10 +1871,15 @@ export class ProjectDocumentService {
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const requestDigest = fingerprint({ operation: "local_import_placement", projectId, ...input });
-    return await this.localMediaEdit(projectId, principal, input, requestDigest, (_db, head) => {
+    return await this.localMediaEdit(projectId, principal, input, requestDigest, async (_db, head) => {
+      // The receipt is looked up in this project; the caller's ID and kind are only claims about it.
+      const { mediaReferenceId, kind } = input.placement.receipt;
+      if (await this.localCopies?.receiptKind(projectId, mediaReferenceId) !== kind) {
+        throw conflict({ reason: "not_a_local_file", message: "That import isn't part of this project. Nothing changed." });
+      }
       const result = placeLocalImportV2(head.document, input.placement);
       if (!result.ok) throw conflict({ reason: result.code, message: result.message });
-      return Promise.resolve(result.document);
+      return result.document;
     });
   }
 
