@@ -115,20 +115,22 @@ const lowerThirdRevision = "sha256:7abb4e07a3c6472fd93e6b752a8623855f2fa03a8591f
 function lowerThirdFixture(values: LowerThirdValuesV2) {
   const { doc, deps } = quoteBoxFixture();
   const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
-  const { quoteBox: _quote, ...overlay } = row.overlayEvents[0]!;
-  const lowerThird = { templateRevision: lowerThirdRevision, values };
-  row.overlayEvents = [{ ...overlay, ...{ lowerThird } }];
+  const overlay = row.overlayEvents[0]!;
+  delete overlay.quoteBox;
+  overlay.lowerThird = { templateRevision: lowerThirdRevision, values };
   delete deps.quoteBoxTemplateRevision;
-  Object.assign(deps, { lowerThirdTemplateRevision: lowerThirdRevision });
-  deps.narrationTimingMaps[0]!.tokens[0]!.audibleEnd = { numerator: 3, denominator: 1 };
-  return { doc, deps, lowerThird };
+  deps.lowerThirdTemplateRevision = lowerThirdRevision;
+  deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 3, denominator: 1 };
+  return { doc, deps };
 }
 
 describe("EV24 Lower Third", () => {
-  const builtIn: LowerThirdValuesV2 = { country: "switzerland", year: 2024, topLineOverride: null,
+  const withoutYear: LowerThirdValuesV2 = { country: "switzerland", topLineOverride: null,
     bottomLineOverride: "Nemo", badgeOverrideAssetId: null };
+  const builtIn: LowerThirdValuesV2 = { ...withoutYear, year: 2024 };
+  const otis: LowerThirdValuesV2 = { ...withoutYear, country: "otis" };
 
-  it.each([builtIn, { ...builtIn, country: "otis", year: undefined }])(
+  it.each([builtIn, otis])(
     "round-trips semantic values and compiles a deterministic editable V4 occurrence", (values) => {
       const { doc, deps } = lowerThirdFixture(values);
       const wire: unknown = JSON.parse(JSON.stringify(doc));
@@ -136,17 +138,31 @@ describe("EV24 Lower Third", () => {
       const compiled = compileTimelineV2(wire, deps);
       if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
       expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
-      expect(compiled.manifest.events).toContainEqual(expect.objectContaining({
-        kind: "lower_third", trackId: "quote-graphics", recordRange: { startFrame: 0, endFrame: 72 },
-        lowerThird: { templateRevision: lowerThirdRevision, values: JSON.parse(JSON.stringify(values)) },
-        sourceRange: null, provenance: expect.objectContaining({ payloadId: null, sourceId: null }),
-      }));
+      const title = compiled.manifest.events.find((event) => event.kind === "lower_third");
+      expect(title).toMatchObject({
+        trackId: "quote-graphics", recordRange: { startFrame: 0, endFrame: 72 },
+        lowerThird: { templateRevision: lowerThirdRevision, values },
+        sourceRange: null, provenance: { payloadId: null, sourceId: null },
+      });
       expect(compileTimelineV2(wire, deps)).toEqual(compiled);
     },
   );
 
+  it("blocks an overlapping V4 visual placed after the title in the row", () => {
+    const { doc, deps } = lowerThirdFixture(builtIn);
+    const other = sharedPreparationFixture();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    row.overlayEvents.push((other.doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!);
+    deps.occurrenceResolutions.push(other.deps.occurrenceResolutions[1]!);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics.find((item) => item.code === "SOURCE_MAPPING_MISMATCH")?.message)
+      .toContain("overlaps another graphic on V4");
+  });
+
   it("rejects missing Year and machine paths in badge references", () => {
-    expect(validateScriptDocumentV2(lowerThirdFixture({ ...builtIn, year: undefined }).doc).valid).toBe(false);
+    expect(validateScriptDocumentV2(lowerThirdFixture(withoutYear).doc).valid).toBe(false);
     expect(validateScriptDocumentV2(lowerThirdFixture({
       ...builtIn, badgeOverrideAssetId: "/Users/example/badge.png",
     }).doc).valid).toBe(false);
@@ -157,8 +173,8 @@ describe("EV24 Lower Third", () => {
       const { doc, deps } = lowerThirdFixture({
         ...builtIn, badgeOverrideAssetId: code.includes("BADGE") ? "asset_custom" : null,
       });
-      if (code.includes("MISSING")) Object.assign(deps, { lowerThirdTemplateRevision: null });
-      if (code.includes("SHORT")) deps.narrationTimingMaps[0]!.tokens[0]!.audibleEnd = { numerator: 1, denominator: 2 };
+      if (code.includes("MISSING")) deps.lowerThirdTemplateRevision = null;
+      if (code.includes("SHORT")) deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 1, denominator: 2 };
       const compiled = compileTimelineV2(doc, deps);
       if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
       expect(compiled.report.status).toBe("blocked");

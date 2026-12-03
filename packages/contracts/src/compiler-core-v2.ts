@@ -1727,10 +1727,10 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       overlayPlacements.set(overlay.id, result);
       return result;
     };
-    // A card can reference a background authored later in the same row.
-    const overlays = block.overlayEvents.some((overlay) => overlay.quoteBox)
-      ? [...block.overlayEvents.filter((overlay) => !overlay.quoteBox), ...block.overlayEvents.filter((overlay) => overlay.quoteBox)]
-      : block.overlayEvents;
+    // Resolve picture overlays first for background checks and V4 collisions.
+    const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird);
+    const titleOverlays = block.overlayEvents.filter((overlay) => overlay.quoteBox || overlay.lowerThird);
+    const overlays = [...pictureOverlays, ...titleOverlays];
     for (const overlay of overlays) {
       const placement = resolveOverlay(overlay, new Set([overlay.id]));
       if (placement.status !== "resolved" || !placement.interval) {
