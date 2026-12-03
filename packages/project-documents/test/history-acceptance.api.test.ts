@@ -34,12 +34,12 @@ it("proves attributed history and checkpoint invariants through the public API",
     const api = createProjectApiHandler({
       identity, authorization: h.auth, documents: h.service,
     });
-    async function send<T>(path: string, method: string, actor: Actor,
+    async function send<T>(path: string, method: string, actor: Actor | "nonmember" | null,
       status: number, payload?: unknown): Promise<T> {
       const response = await api(new Request("https://local.stt.test/v1/projects" + path, {
         method,
         headers: {
-          "X-Test-Suite-Identity": actor,
+          ...(actor === null ? {} : { "X-Test-Suite-Identity": actor }),
           ...(payload === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
@@ -224,6 +224,8 @@ it("proves attributed history and checkpoint invariants through the public API",
     const secondPath = id + "/checkpoints/" + secondCheckpointId;
     const secondSnapshot = await send<CheckpointView>(secondPath, "GET", "viewer", 200);
     const compare = path + "/compare";
+    expect(await send(compare, "GET", "nonmember", 403)).toEqual({ error: "action_not_allowed" });
+    expect(await send(compare, "GET", null, 401)).toEqual({ error: "authentication_required" });
     const comparison = await send(compare, "GET", "viewer", 200);
     expect(comparison).toMatchObject({
       from: { checkpointId, name: create.name, sourceRevision: 1, sourceDigest: first.digest },

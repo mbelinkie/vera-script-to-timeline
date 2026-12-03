@@ -56,6 +56,35 @@ function relativeOrderChanges<T extends { id: string }>(
   return reordered;
 }
 
+/** A longest increasing subsequence keeps the maximum number of retained items
+ * in place. For equal-length candidates, keep the tail with the lower old index.
+ */
+function minimumOrderChanges(before: readonly LocatedEntity[], after: readonly LocatedEntity[]): Set<string> {
+  const positions = new Map(before.map(({ id }, index) => [id, index]));
+  interface Tail {
+    id: string;
+    position: number;
+    previous: Tail | undefined;
+  }
+  const tails: Tail[] = [];
+  const moved = new Set<string>();
+  for (const { id } of after) {
+    const position = positions.get(id);
+    if (position === undefined) continue;
+    moved.add(id);
+    let start = 0;
+    let end = tails.length;
+    while (start < end) {
+      const middle = Math.floor((start + end) / 2);
+      if (tails[middle]!.position < position) start = middle + 1;
+      else end = middle;
+    }
+    tails[start] = { id, position, previous: tails[start - 1] };
+  }
+  for (let item = tails.at(-1); item; item = item.previous) moved.delete(item.id);
+  return moved;
+}
+
 function compareEntities<T extends { id: string }>(
   surface: "draft_block" | "supporting_item", before: readonly T[], after: readonly T[],
 ): SemanticChange[] {
@@ -134,20 +163,21 @@ export interface StructuredChange {
 interface LocatedEntity extends ChangeSide {
   readonly id: string;
   readonly surface: StructuredSurface;
+  readonly retainedSectionId?: string | null;
 }
 
-function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
+function snapshotEntities(document: ScriptDocumentV2, retainedSections: ReadonlySet<string>): LocatedEntity[] {
   const result: LocatedEntity[] = [];
   function add(surface: StructuredSurface, id: string, parentId: string | null,
     collection: string, index: number, value: Record<string, unknown>, slotId?: string) {
     result.push({ id, surface, location: { parentId, collection, index, ...(slotId ? { slotId } : {}) }, value });
   }
 
-  const { rowAudioSpans, ...properties } = documentFields(document);
+  const { stash, rowAudioSpans, ...properties } = documentFields(document);
   add("document", document.id, null, "document", 0, properties);
   rowAudioSpans?.forEach((cue, index) => add("audio_cue", cue.id, document.id, "rowAudioSpans", index, { ...cue }));
-  let sectionId: string | null = null;
-  for (const [index, block] of document.activeDraft.blocks.entries()) {
+  function addBlock(block: ScriptDocumentV2["activeDraft"]["blocks"][number],
+    parentId: string | null, collection: string, index: number, retainedSectionId?: string | null) {
     const value: Record<string, unknown> = { ...block };
     const rowId = block.id;
     if (block.type === "narration") {
@@ -182,22 +212,41 @@ function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
         value.attachedFootage = { ...attachedFootage, clip: clipProperties };
       }
     }
-    const isSection = block.type === "section";
-    add("draft_block", rowId, isSection ? null : sectionId, isSection ? "sections" : "rows", index, value);
-    if (isSection) sectionId = rowId;
+    result.push({ id: rowId, surface: "draft_block", location: { parentId, collection, index },
+      value, ...(retainedSectionId === undefined ? {} : { retainedSectionId }) });
+  }
+
+  let sectionId: string | null = null;
+  let retainedSectionId: string | null = null;
+  for (const [index, block] of document.activeDraft.blocks.entries()) {
+    if (block.type === "section") {
+      addBlock(block, null, "sections", index);
+      sectionId = block.id;
+      if (retainedSections.has(block.id)) retainedSectionId = block.id;
+    } else {
+      addBlock(block, sectionId, "rows", index, retainedSectionId);
+    }
   }
   document.activeDraft.supportingItems.forEach((item, index) =>
     add("supporting_item", item.id, document.id, "supportingItems", index, item));
+  for (const bundle of stash ?? []) {
+    bundle.rows.forEach((row, index) => addBlock(row, bundle.id, "stash", index));
+    bundle.supportingItems.forEach((item, index) =>
+      add("supporting_item", item.id, bundle.id, "stash", index, item));
+  }
   return result;
 }
 
 function collectionKey({ surface, location }: LocatedEntity): string {
-  return JSON.stringify([surface, location.parentId, location.collection]);
+  // Draft rows share an order across headings. Their section context is checked separately.
+  const parentId = location.collection === "rows" ? null : location.parentId;
+  return JSON.stringify([surface, parentId, location.collection]);
 }
 
-function collections(entities: LocatedEntity[]): Map<string, LocatedEntity[]> {
+function collections(entities: LocatedEntity[], relocated: ReadonlySet<string>): Map<string, LocatedEntity[]> {
   const groups = new Map<string, LocatedEntity[]>();
   for (const entity of entities) {
+    if (relocated.has(entityKey(entity))) continue;
     const key = collectionKey(entity);
     const group = groups.get(key) ?? [];
     group.push(entity);
@@ -219,17 +268,29 @@ function changeSide(entity: LocatedEntity): ChangeSide {
  */
 export function compareStructuredDocuments(before: ScriptDocumentV2, after: ScriptDocumentV2): StructuredChange[] {
   requireSameDocument(before, after);
-  const left = snapshotEntities(before);
-  const right = snapshotEntities(after);
-  const rightGroups = collections(right);
-  const reordered = new Set<string>();
-  for (const [key, group] of collections(left)) {
-    for (const id of relativeOrderChanges(group, rightGroups.get(key) ?? [])) {
-      reordered.add(entityKey({ surface: group[0]!.surface, id }));
-    }
-  }
+  const oldSections = new Set(before.activeDraft.blocks.filter(({ type }) => type === "section").map(({ id }) => id));
+  const retainedSections = new Set(after.activeDraft.blocks
+    .filter(({ type, id }) => type === "section" && oldSections.has(id)).map(({ id }) => id));
+  const left = snapshotEntities(before, retainedSections);
+  const right = snapshotEntities(after, retainedSections);
   const oldById = byId(left.map((item) => ({ id: entityKey(item), item })));
   const newById = byId(right.map((item) => ({ id: entityKey(item), item })));
+  const relocated = new Set<string>();
+  for (const [key, { item: old }] of oldById) {
+    const next = newById.get(key)?.item;
+    if (next && (collectionKey(old) !== collectionKey(next) ||
+      old.retainedSectionId !== next.retainedSectionId || old.location.slotId !== next.location.slotId)) {
+      relocated.add(key);
+    }
+  }
+
+  const rightGroups = collections(right, relocated);
+  const movedKeys = new Set(relocated);
+  for (const [key, group] of collections(left, relocated)) {
+    for (const id of minimumOrderChanges(group, rightGroups.get(key) ?? [])) {
+      movedKeys.add(entityKey({ surface: group[0]!.surface, id }));
+    }
+  }
   const changes: StructuredChange[] = [];
   for (const key of [...new Set([...oldById.keys(), ...newById.keys()])].sort(byCodeUnit)) {
     const old = oldById.get(key)?.item;
@@ -237,8 +298,7 @@ export function compareStructuredDocuments(before: ScriptDocumentV2, after: Scri
     const { surface, id: entityId } = (old ?? next)!;
     const fields = old && next ? changedFields(old.value, next.value)
       .filter((field) => field !== "version" && field !== "orderKey") : [];
-    const moved = !!(old && next && (reordered.has(key) || collectionKey(old) !== collectionKey(next) ||
-      old.location.slotId !== next.location.slotId ||
+    const moved = !!(old && next && (movedKeys.has(key) ||
       (surface === "supporting_item" && old.value.orderKey !== next.value.orderKey)));
     if (old && next && !moved && !fields.length) continue;
     changes.push({ surface, entityId, fields, moved,

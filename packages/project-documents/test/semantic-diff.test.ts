@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-import type { NarrationBlockV2, SupportingItemV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
+import { applyExtrasStorageOperation } from "../src/extras-operations.js";
 import { compareDocuments, compareStructuredDocuments } from "../src/semantic-diff.js";
 import { documentFor } from "./helpers.js";
 
@@ -197,7 +198,7 @@ it("preserves stable locations and values across mixed checkpoint edits", () => 
   const reordered = { ...after, activeDraft: { ...after.activeDraft,
     blocks: [firstSection, secondSection, after.activeDraft.blocks[3]!, moved] } };
   expect(compareStructuredDocuments(after, reordered)).toMatchObject(
-    Array.from({ length: 2 }, () => ({ kind: "reordered", moved: true, fields: [] })),
+    [{ entityId: destination.id, kind: "reordered", moved: true, fields: [] }],
   );
 });
 
@@ -232,4 +233,78 @@ it("keeps attached clip properties and tracks a visual moving to another primary
     before: { value: { attachedFootage: { clip: { stashChecklist: { completed: false } } } } },
     after: { value: { attachedFootage: { clip: { stashChecklist: { completed: true } } } } },
   });
+});
+
+it("reports a single row crossing several neighbors as one move", () => {
+  const before = documentFor(randomUUID());
+  const [a, b, c, d] = [narration(), narration(), narration(), narration()] as const;
+  before.activeDraft.blocks = [a, b, c, d];
+  const after = { ...before, activeDraft: { ...before.activeDraft, blocks: [d, a, b, c] } };
+  expect(compareStructuredDocuments(before, after)).toMatchObject([
+    { entityId: d.id, kind: "reordered", moved: true, fields: [] },
+  ]);
+});
+
+it("treats an inserted or removed heading as context for rows that stay in order", () => {
+  const before = documentFor(randomUUID());
+  const [a, b, c] = [narration(), narration(), narration()] as const;
+  const section = { type: "section" as const, id: randomUUID(), title: "New section", orderKey: "a", version: 1 };
+  before.activeDraft.blocks = [a, b, c];
+  const after = { ...before, activeDraft: { ...before.activeDraft, blocks: [a, section, b, c] } };
+  expect(compareStructuredDocuments(before, after)).toMatchObject([
+    { entityId: section.id, kind: "added", moved: false },
+  ]);
+  expect(compareStructuredDocuments(after, before)).toMatchObject([
+    { entityId: section.id, kind: "removed", moved: false },
+  ]);
+});
+
+it("follows a Stash round trip by row and supporting item identity", () => {
+  const draft = documentFor(randomUUID());
+  const row = narration();
+  const token = row.tokens[0]!;
+  row.annotations = [{
+    id: randomUUID(), kind: "performance_note", includeInPrompter: false, value: "Read softly", version: 1,
+    range: { blockId: row.id, startTokenId: token.id, endTokenId: token.id,
+      startAffinity: "before", endAffinity: "after", quotedText: token.value, anchorVersion: 1 },
+  }];
+  const citation: SupportingItemV2 = { ...supporting(), placement: { kind: "point", anchor: {
+    kind: "word", anchor: { blockId: row.id, tokenId: token.id,
+      affinity: "before", quotedWord: token.value, anchorVersion: 1 },
+  } } };
+  draft.activeDraft.blocks = [row];
+  draft.activeDraft.supportingItems = [citation];
+  const bundleId = randomUUID();
+  const parked = applyExtrasStorageOperation(draft, { kind: "stash_rows", rowIds: [row.id], bundleId });
+  expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+  const restored = applyExtrasStorageOperation(parked.document, { kind: "restore_stash", bundleId,
+    destination: { sectionId: null, afterRowId: null, beforeRowId: null } });
+  expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+
+  const compare = (before: ScriptDocumentV2, after: ScriptDocumentV2) => {
+    const changes = compareStructuredDocuments(before, after);
+    expect(changes.find((change) => change.surface === "document")?.fields ?? []).not.toContain("stash");
+    return changes.filter((change) => change.surface !== "document");
+  };
+  const inStash = { location: { collection: "stash", parentId: bundleId, index: 0 } };
+  const inDraft = { location: { collection: "rows", parentId: null, index: 0 } };
+  const inSupport = { location: { collection: "supportingItems", parentId: draft.id, index: 0 } };
+  expect(compare(draft, parked.document)).toMatchObject([
+    { entityId: row.id, kind: "reordered", moved: true, before: inDraft, after: inStash },
+    { entityId: citation.id, kind: "reordered", moved: true, before: inSupport, after: inStash },
+  ]);
+  expect(compare(parked.document, restored.document)).toMatchObject([
+    { entityId: row.id, moved: true, before: inStash, after: inDraft },
+    { entityId: citation.id, moved: true, before: inStash, after: inSupport },
+  ]);
+
+  const edited = structuredClone(parked.document);
+  const stashedRow = edited.stash![0]!.rows[0];
+  if (stashedRow.type !== "narration") throw new Error("Expected stashed narration.");
+  stashedRow.annotations![0]!.value = "Read firmly";
+  expect(compareStructuredDocuments(parked.document, edited)).toMatchObject([
+    { entityId: row.annotations[0]!.id, surface: "anchor", kind: "modified", moved: false, fields: ["value"],
+      before: { location: { parentId: row.id }, value: { value: "Read softly" } },
+      after: { location: { parentId: row.id }, value: { value: "Read firmly" } } },
+  ]);
 });
