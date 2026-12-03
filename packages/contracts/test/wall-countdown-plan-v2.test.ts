@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compileTimelineV2, planWallCountdownsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
@@ -335,5 +336,22 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
   it("refuses staggered same-track overlays that overlap inside the countdown range", () => {
     const { document, dependencies } = twoOverlays(2500, "gamma", 2000);
     expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
+  });
+
+  it("returns an empty plan, not an error, when stashing the only active row", () => {
+    const { document, dependencies } = fixture();
+    document.activeDraft.blocks = [];
+    const row = wall();
+    document.activeDraft.blocks.push(row);
+    const session = createRowEditSessionV2(document);
+    const stashed = session.apply({ kind: "stash_rows", rowIds: [row.id], bundleId: "00000000-0000-4000-8000-000000093004" });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    expect(stashed.document.activeDraft.blocks).toHaveLength(0);
+    // The frozen text hash binds to narration text only; the sole-wall document has none.
+    dependencies.document.textHash = `sha256:${createHash("sha256").update("", "utf8").digest("hex")}`;
+    dependencies.narrationTimingMaps = [];
+    dependencies.occurrenceResolutions = [];
+    dependencies.preparedMedia = [];
+    expect(planWallCountdownsV2(stashed.document, dependencies, 72)).toEqual({ ok: true, entries: [] });
   });
 });
