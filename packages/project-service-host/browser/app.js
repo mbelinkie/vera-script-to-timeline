@@ -2987,7 +2987,7 @@ export function beginSortingTrial() {
     projectId: activeProjectId, revision: documentRevision, digest: documentDigest,
     baseline: scriptDocument, document: scriptDocument, projection: visualProjection,
     operations: [], history: [], movedRowIds: [], expanded: new Set(), busy: false, pending: 0, queue: Promise.resolve(),
-    rebasing: false, conflict: null, attemptedKey: null,
+    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null,
   };
   typingGroup = null;
   clearPreparedPrompter();
@@ -3048,8 +3048,15 @@ function conflictRows(trial, rowIds) {
 
 async function rebaseSortingTrial(trial) {
   if (!sortingHeadMoved(trial) || !liveHeadReady()) return;
+  const key = sortingHeadKey();
+  const previousRetry = trial.rebaseRetry;
+  // A different saved head can be tried immediately; repeated failures on the
+  // same head must wait even if another live status or trial action arrives.
+  if (previousRetry?.key === key && previousRetry.timer !== null) return;
+  clearTimeout(previousRetry?.timer);
+  trial.rebaseRetry = null;
   const head = { baseline: scriptDocument, revision: documentRevision, digest: documentDigest };
-  trial.attemptedKey = sortingHeadKey();
+  trial.attemptedKey = key;
   const sameHead = () => sortingTrial === trial && Boolean(liveAuthoring) && scriptDocument === head.baseline &&
     documentRevision === head.revision && documentDigest === head.digest;
   const clash = sortingConflict(trial.baseline, head.baseline, trial.operations);
@@ -3068,6 +3075,16 @@ async function rebaseSortingTrial(trial) {
     }
     // The host's head is not the one this page last saw. The next live status retries.
     if (error.status === 409) return;
+    const delay = previousRetry?.key === key ? Math.min(previousRetry.delay * 2, 30_000) : 1_000;
+    const retry = { key, delay, timer: null };
+    trial.rebaseRetry = retry;
+    retry.timer = setTimeout(() => {
+      retry.timer = null;
+      // A discarded/replaced trial or superseded head must never issue a retry.
+      if (trial.rebaseRetry !== retry || !sortingHeadMoved(trial) || sortingHeadKey() !== key) return;
+      trial.attemptedKey = null;
+      scheduleSortingRebase();
+    }, delay);
     throw error;
   }
   const projection = result.projection ?? await fetchProjection(result.document).catch(() => null);
@@ -3087,7 +3104,8 @@ async function rebaseSortingTrial(trial) {
 function scheduleSortingRebase() {
   const trial = sortingTrial;
   if (!trial || trial.rebasing || trial.busy || !sortingHeadMoved(trial) || !liveHeadReady() ||
-      trial.attemptedKey === sortingHeadKey()) return;
+      trial.attemptedKey === sortingHeadKey() ||
+      (trial.rebaseRetry?.key === sortingHeadKey() && trial.rebaseRetry.timer !== null)) return;
   trial.rebasing = true;
   trial.pending++;
   if (!trial.conflict) sortingStatus("Merging a collaborator's change into this trial…");
