@@ -64,7 +64,7 @@ async function exercisePanel() {
       if (itemId === second.itemId) return Promise.resolve(data);
       return new Promise((resolve) => pending.push({ projectId, release: () => resolve(data) }));
     },
-    insert: async () => false,
+    insert: () => Promise.resolve(false),
   });
   // Drain the resolved catalog/thumbnail promise chains before inspecting DOM.
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
