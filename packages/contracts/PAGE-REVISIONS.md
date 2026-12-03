@@ -54,8 +54,17 @@ pins is opt-in, per placement.
   `move_region` into an existing or new group (one edit), `restore_revision` (one-step Undo: groups come from a stored revision named by number and hash, same capture only, never from the caller) and `restore_group` (cue repair: re-create a removed group under its original id with geometry on the current capture). An unknown edit kind is `invalid_edit` and saves nothing. It needs the head the editor saw; if
   Research moved on it returns `stale_head` and the same history object. Undo is a new revision.
 - **Reviewed refresh.** `commitRefresh` takes the review (each saved text region `carried_over`,
-  `remapped`, `missing` or `ambiguous` on the new capture, per #41, with new-capture line boxes and
-  optional word range) and the author's commit: the head, the exact capture reference, every decision
+  `remapped`, `missing` or `ambiguous` on the new capture, per #41, with an optional word range). A found
+  region's new line boxes come **only** from its #41 author confirmation (`confirmation`, the
+  `packages/spotlight-evidence` record passed unchanged), read by `pageLinesFromSpotlightConfirmation`: an
+  `ocr_proposal` confirmation of the exact new raster (capture id = `raster.captureRevisionId`, digest and
+  size), rectangles of one granularity that are integer pixels inside the capture, and a matching
+  `geometryDigest`; a `remapped` outcome also needs `remapDecisionId` (the author accepted the remap). The
+  marker's `evidenceId` is that confirmation's `recordId` and is required on every stored marker. Anything
+  else, including malformed rectangles, is `invalid_review` with the previous history (never a throw).
+  Conformance fixture: `test/fixtures/page-revision/spotlight-confirmations.json` (real #41 records).
+  Removing a group's last region keeps the group (empty, same id) so a placement cueing it can still
+  adopt; a group leaves only through an explicit group removal. and the author's commit: the head, the exact capture reference, every decision
   and `refreshConfirmationDigest(review, decisions)`. **Every region needs one explicit decision**: a found
   text region is `accept`ed (new lines replace the old; the word range is replaced or cleared and the one
   box is derived from the new lines), `remove`d or `redraw`n; a missing/ambiguous region and every drawn

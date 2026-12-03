@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,8 +6,9 @@ import { describe, expect, it } from "vitest";
 import {
   PAGE_REVISION_SCHEMA, PageRevisionError, activeRegionBoxes, applyPageEdit, applyRevisionToPlacement, classifyStoredPlacement,
   commitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
-  readPageRevision, refreshConfirmationDigest, resolvePinnedRevision, type ExplicitApply, type PageHistory,
-  type PageEdit, type PagePlacementPin, type PageRegion, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview,
+  pageLinesFromSpotlightConfirmation, readPageRevision, refreshConfirmationDigest, resolvePinnedRevision, type ExplicitApply, type PageHistory,
+  type SpotlightConfirmation,
+  type PageEdit, type PagePlacementPin, type PageRegion, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview, type RegionOutcome,
 } from "../src/page-revision.js";
 import { buildBaseHistory, capture, digest, ids, revenueLines } from "./page-revision-scenario.js";
 
@@ -16,6 +18,20 @@ const T = "2026-12-02T09:00:00.000Z";
 const json = <V>(v: V): V => JSON.parse(JSON.stringify(v)) as V;
 
 const movedLines = revenueLines.map((l) => ({ ...l, y: l.y - 10 }));
+/** Real #41 author confirmations on capture B, generated once by packages/spotlight-evidence (see the fixture's description). */
+const conf41 = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "page-revision", "spotlight-confirmations.json"), "utf8")) as
+  { revenue: SpotlightConfirmation; qualification: SpotlightConfirmation };
+/** The #41 geometry digest: SHA-256 of key-sorted JSON plus a newline (packages/spotlight-evidence `digest`). */
+const geometryDigest41 = (geometry: unknown) => {
+  const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon).join(",")}]`
+    : v !== null && typeof v === "object" ? `{${Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) => `${JSON.stringify(k)}:${canon(c)}`).join(",")}}` : JSON.stringify(v);
+  return `sha256:${createHash("sha256").update(`${canon(geometry)}\n`, "utf8").digest("hex")}`;
+};
+/** A #41 confirmation re-issued (with a matching geometry digest) for other line rectangles on the same raster. */
+const withGeometry = (c: SpotlightConfirmation, rects: { x: number; y: number; width: number; height: number }[]): SpotlightConfirmation => {
+  const geometry = rects.map((r, i) => ({ id: `sha256:${String(i).repeat(64)}`, granularity: "line" as const, ...r }));
+  return { ...c, geometry, geometryDigest: geometryDigest41(geometry) };
+};
 const qualLines = [{ x: 100, y: 510, width: 620, height: 25 }, { x: 100, y: 538, width: 400, height: 25 }];
 const redrawBox = { x: 820, y: 210, width: 300, height: 200 };
 
@@ -24,9 +40,9 @@ function reviewFor(history: PageHistory): RefreshReview {
     baseHead: pageHead(history),
     capture: capture(ids.cap2, "b"),
     regions: [
-      { regionId: ids.rRevenueText, outcome: "remapped", lineBoxes: movedLines, wordRange: { start: 40, end: 59 }, evidenceId: ids.evidence },
+      { regionId: ids.rRevenueText, outcome: "remapped", confirmation: conf41.revenue, wordRange: { start: 40, end: 59 } },
       { regionId: ids.rRevenueBox, outcome: "missing" },
-      { regionId: ids.rQual, outcome: "carried_over", lineBoxes: qualLines },
+      { regionId: ids.rQual, outcome: "carried_over", confirmation: conf41.qualification },
       { regionId: ids.rTop, outcome: "missing" },
     ],
   };
@@ -110,14 +126,14 @@ describe("conformance fixtures", () => {
     expect(result.revision.groups.map((g) => g.name)).toEqual(["Revenue figures", "Qualification", "Top comment"]);
     expect(result.revision.removals).toEqual([{ groupId: ids.topComment, regionId: ids.rTop, reason: "missing_on_capture" }]);
     const [text, box] = result.revision.groups[0]!.regions;
-    expect(text!.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rRevenueText, outcome: "remapped", evidenceId: ids.evidence });
+    expect(text!.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rRevenueText, outcome: "remapped", evidenceId: conf41.revenue.recordId });
     expect(text!.lineBoxes).toEqual(movedLines);
     expect(text!.wordRange).toEqual({ start: 40, end: 59 });
     expect(text!.box).toEqual(oneBoxFromLines(movedLines, result.revision.capture));
     expect(box).toEqual({ id: ids.rRevenueBox, kind: "box", shape: "box", box: redrawBox });
     const qual = result.revision.groups[1]!.regions[0]!;
     expect(qual.wordRange).toBeUndefined(); // the old offsets (70–88) belong to capture A
-    expect(qual.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rQual, outcome: "carried_over" });
+    expect(qual.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rQual, outcome: "carried_over", evidenceId: conf41.qualification.recordId });
     expect(qual.lineBoxes).toEqual(qualLines);
     expect(readPageHistory(json(result.history))).toEqual(result.history);
     expect(result.history.revisions.slice(0, 8)).toEqual(history.revisions);
@@ -397,7 +413,7 @@ describe("reviewed refresh failure modes", () => {
     expect(commitRefresh(history, { ...review, baseHead: { ...head, revision: 7 } }, ok, T)).toMatchObject({ reason: "stale_head" });
   });
   it("a second review on the same raster cannot reuse the first confirmation", () => {
-    const other = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { ...o, lineBoxes: [{ x: 5, y: 5, width: 50, height: 20 }] } as typeof o : o) };
+    const other = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { ...o, confirmation: conf41.revenue } as typeof o : o) };
     expect(commitRefresh(history, other, ok, T)).toMatchObject({ ok: false, reason: "review_changed" });
     const newCaptureId = { ...review, capture: { ...review.capture, captureId: ids.cap3 } };
     expect(commitRefresh(history, newCaptureId, ok, T)).toMatchObject({ ok: false, reason: "capture_conflict" });
@@ -449,9 +465,9 @@ describe("reviewed refresh failure modes", () => {
     const run = (r: RefreshReview) => commitRefresh(history, r, commitFor(r), T);
     expect(run({ ...review, regions: review.regions.slice(1) })).toMatchObject({ reason: "invalid_review" });
     expect(run({ ...review, regions: [...review.regions.slice(1), review.regions[1]!] })).toMatchObject({ reason: "invalid_review" });
-    const autoBox = { ...review, regions: review.regions.map((o) => o.regionId === ids.rRevenueBox ? { regionId: ids.rRevenueBox, outcome: "remapped" as const, lineBoxes: movedLines } : o) };
+    const autoBox = { ...review, regions: review.regions.map((o) => o.regionId === ids.rRevenueBox ? { regionId: ids.rRevenueBox, outcome: "remapped" as const, confirmation: conf41.revenue } : o) };
     expect(run(autoBox)).toMatchObject({ reason: "invalid_review" });
-    const off = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { regionId: ids.rQual, outcome: "carried_over" as const, lineBoxes: [{ x: 1900, y: 0, width: 100, height: 10 }] } : o) };
+    const off = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { regionId: ids.rQual, outcome: "carried_over" as const, confirmation: withGeometry(conf41.qualification, [{ x: 1900, y: 0, width: 100, height: 10 }]) } : o) };
     expect(run(off)).toMatchObject({ reason: "invalid_review" });
   });
   it("ambiguous remaps never auto-resolve", () => {
@@ -651,6 +667,7 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     expect(run({ regionId: ids.rQual, outcome: "remapped" })).toMatchObject({ ok: false, reason: "invalid_review" });
     expect(run({ regionId: ids.rQual, outcome: "remapped", lineBoxes: [] })).toMatchObject({ ok: false, reason: "invalid_review" });
     expect(run({ regionId: ids.rQual, outcome: "missing", lineBoxes: qualLines })).toMatchObject({ ok: false, reason: "invalid_review" });
+    expect(run({ regionId: ids.rQual, outcome: "missing", confirmation: conf41.qualification })).toMatchObject({ ok: false, reason: "invalid_review" });
   });
 
   it("a redraw decision without a box is an invalid decision", () => {
@@ -666,10 +683,10 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
 
   it("a carried-over marker cannot be supplied by the caller", () => {
     const forged: PageRegion = { id: ids.cap3, kind: "text", shape: "lines", lineBoxes: qualLines, box: oneBoxFromLines(qualLines, capture(ids.cap1, "a")),
-      remap: { fromRevision: 3, fromRegionId: ids.rQual, outcome: "carried_over" } };
+      remap: { fromRevision: 3, fromRegionId: ids.rQual, outcome: "carried_over", evidenceId: ids.evidence } };
     expect(applyPageEdit(history, pageHead(history), { kind: "add_region", groupId: ids.revenue, region: forged }, T)).toMatchObject({ ok: false, reason: "invalid_edit" });
     const { refreshed } = refreshedHistory();
-    const group = { id: ids.topComment, name: "Top comment", regions: [{ ...forged, id: ids.rTop, remap: { fromRevision: 8, fromRegionId: ids.rTop, outcome: "remapped" as const } }] };
+    const group = { id: ids.topComment, name: "Top comment", regions: [{ ...forged, id: ids.rTop, remap: { fromRevision: 8, fromRegionId: ids.rTop, outcome: "remapped" as const, evidenceId: ids.evidence } }] };
     expect(applyPageEdit(refreshed, pageHead(refreshed), { kind: "restore_group", group: { ...group, regions: group.regions.map((r) => ({ ...r, box: oneBoxFromLines(qualLines, capture(ids.cap2, "b")) })) } }, T))
       .toMatchObject({ ok: false, reason: "invalid_edit" });
   });
@@ -705,16 +722,16 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     const asText = (r: PageRevision) => {
       const lines = [{ x: 820, y: 220, width: 200, height: 30 }];
       r.groups[0]!.regions[1] = { id: ids.rRevenueBox, kind: "text", shape: "lines", lineBoxes: lines, box: oneBoxFromLines(lines, r.capture),
-        remap: { fromRevision: 8, fromRegionId: ids.rRevenueBox, outcome: "remapped" } };
+        remap: { fromRevision: 8, fromRegionId: ids.rRevenueBox, outcome: "remapped", evidenceId: ids.evidence } };
     };
     expect(() => readPageHistory(forge(asText))).toThrow(/reviewed remap/u);
-    expect(() => readPageHistory(forge((r) => { r.groups[0]!.regions[1]!.remap = { fromRevision: 8, fromRegionId: ids.rRevenueBox, outcome: "remapped" }; }))).toThrow(/reviewed remap/u);
+    expect(() => readPageHistory(forge((r) => { r.groups[0]!.regions[1]!.remap = { fromRevision: 8, fromRegionId: ids.rRevenueBox, outcome: "remapped", evidenceId: ids.evidence }; }))).toThrow(/reviewed remap/u);
     // A refresh revision cannot add or restore ids.
     expect(() => readPageHistory(forge((r) => { r.groups.push({ id: ids.cap3, name: "New", regions: [] }); }))).toThrow(/refresh/u);
     // On the same capture a marker can only be one this region already carried.
     const base = json(buildBaseHistory());
     const last = base.revisions[7]!;
-    last.groups[1]!.regions[0]!.remap = { fromRevision: 7, fromRegionId: ids.rQual, outcome: "carried_over" };
+    last.groups[1]!.regions[0]!.remap = { fromRevision: 7, fromRegionId: ids.rQual, outcome: "carried_over", evidenceId: ids.evidence };
     last.revisionHash = pageRevisionHash(last);
     expect(() => readPageHistory(base)).toThrow(/reviewed remap/u);
   });
@@ -734,5 +751,79 @@ describe("round 5 (Codex review of 6d24dcf)", () => {
     const adopted = applyRevisionToPlacement(result.history, pin, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
       expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash }, toRevision: 9, comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 } });
     expect(adopted).toMatchObject({ ok: true, pin: { revision: 9, cuedGroupIds: [ids.topComment] } });
+  });
+});
+
+describe("round 5: #41 confirmation binding (F2) and malformed geometry (F3)", () => {
+  const history = buildBaseHistory();
+  const review = reviewFor(history);
+  const capB = capture(ids.cap2, "b");
+  const swap = (regionId: string, o: unknown): RefreshReview =>
+    ({ ...review, regions: review.regions.map((x) => x.regionId === regionId ? o : x) }) as RefreshReview;
+  const run = (r: RefreshReview) => commitRefresh(history, r, commitFor(r), T);
+
+  it("F2: the adapter projects real #41 confirmed rectangles (with id and granularity) onto the exact raster", () => {
+    expect(geometryDigest41(conf41.revenue.geometry)).toBe(conf41.revenue.geometryDigest);
+    expect(pageLinesFromSpotlightConfirmation(conf41.revenue, capB)).toEqual({ evidenceId: conf41.revenue.recordId, lineBoxes: movedLines });
+    expect(pageLinesFromSpotlightConfirmation(conf41.qualification, capB)).toEqual({ evidenceId: conf41.qualification.recordId, lineBoxes: qualLines });
+    expect(pageLinesFromSpotlightConfirmation(conf41.revenue, capture(ids.cap1, "a"))).toBeUndefined();
+    // Rectangles are validated as integer capture pixels even when the digest matches them.
+    for (const rect of [{ x: 1900, y: 0, width: 100, height: 10 }, { x: 0.5, y: 0, width: 10, height: 10 }, { x: 0, y: 0, width: 0, height: 10 }]) {
+      expect(pageLinesFromSpotlightConfirmation(withGeometry(conf41.revenue, [rect]), capB)).toBeUndefined();
+    }
+    const result = run(review);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.revision.groups[0]!.regions[0]!.remap?.evidenceId).toBe(conf41.revenue.recordId);
+  });
+
+  it("F2: accepted geometry without a #41 confirmation of the exact new raster is refused", () => {
+    const rev = review.regions[0]! as Extract<RegionOutcome, { confirmation: unknown }>;
+    const lines = withGeometry(conf41.revenue, movedLines).geometry;
+    const mixedGeometry = [{ ...lines[0]!, granularity: "word" as const }, lines[1]!];
+    const mixed = { ...conf41.revenue, geometry: mixedGeometry, geometryDigest: geometryDigest41(mixedGeometry) };
+    const bare = { regionId: ids.rRevenueText, outcome: "remapped", lineBoxes: movedLines, wordRange: { start: 40, end: 59 } };
+    const bad: [string, unknown][] = [
+      ["no confirmation (evidence id removed)", bare],
+      ["confirmation removed, lines kept", { ...rev, confirmation: undefined, lineBoxes: movedLines }],
+      ["confirmation plus caller lines that contradict it", { ...rev, lineBoxes: qualLines }],
+      ["confirmation of another raster digest", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, rasterDigest: digest("a") } } }],
+      ["confirmation of another size", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, width: 3000 } } }],
+      ["confirmation of another capture id", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, captureRevisionId: ids.cap3 } } }],
+      ["moved rectangles under the old digest", { ...rev, confirmation: { ...conf41.revenue, geometry: conf41.revenue.geometry.map((g) => ({ ...g, y: g.y + 1 })) } }],
+      ["manual geometry", { ...rev, confirmation: { ...conf41.revenue, source: "manual_geometry" } }],
+      ["not an author confirmation", { ...rev, confirmation: { ...conf41.revenue, recordType: "remap_proposal" } }],
+      ["remapped without a remap decision", { ...rev, confirmation: { ...conf41.revenue, remapDecisionId: null } }],
+      ["mixed granularity", { ...rev, confirmation: mixed }],
+    ];
+    for (const [name, outcome] of bad) {
+      const result = run(swap(ids.rRevenueText, outcome));
+      expect({ name, result }).toMatchObject({ name, result: { ok: false, reason: "invalid_review" } });
+      expect(result.history).toBe(history);
+    }
+  });
+
+  it("F2: a stored refresh marker must name its evidence", () => {
+    const { refreshed } = refreshedHistory();
+    const h = json(refreshed);
+    delete (h.revisions[8]!.groups[0]!.regions[0]!.remap as { evidenceId?: string }).evidenceId;
+    h.revisions[8]!.revisionHash = pageRevisionHash(h.revisions[8]!);
+    expect(() => readPageHistory(h)).toThrow(PageRevisionError);
+  });
+
+  it("F3: malformed confirmed geometry returns the prior history instead of throwing", () => {
+    const rev = review.regions[0]! as Extract<RegionOutcome, { confirmation: unknown }>;
+    const nullGeometry = [conf41.revenue.geometry[0], null];
+    for (const outcome of [
+      { ...rev, confirmation: { ...conf41.revenue, geometry: nullGeometry, geometryDigest: geometryDigest41(nullGeometry) } },
+      { ...rev, confirmation: { ...conf41.revenue, geometry: [{ id: "x", granularity: "line", x: "1", y: 0, width: 5, height: 5 }] } },
+      { ...rev, confirmation: null },
+      { ...rev, wordRange: null },
+      null,
+    ]) {
+      let result: ReturnType<typeof commitRefresh> | undefined;
+      expect(() => { result = run(swap(ids.rRevenueText, outcome)); }).not.toThrow();
+      expect(result).toMatchObject({ ok: false });
+      expect(result!.history).toBe(history);
+    }
   });
 });

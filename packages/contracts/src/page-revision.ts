@@ -23,8 +23,11 @@ export interface PageRegion {
   box: PageRect;
   lineBoxes?: PageRect[];
   wordRange?: { start: number; end: number };
-  /** Present only when this revision carried the region over from an earlier revision. */
-  remap?: { fromRevision: number; fromRegionId: string; outcome: "carried_over" | "remapped"; evidenceId?: string };
+  /**
+   * Present only when this revision carried the region over from an earlier revision. `evidenceId` is
+   * the #41 author confirmation (`recordId`) whose rectangles became this region's line boxes.
+   */
+  remap?: { fromRevision: number; fromRegionId: string; outcome: "carried_over" | "remapped"; evidenceId: string };
 }
 export interface PageGroup { id: string; name: string; regions: PageRegion[] }
 export interface PageRemoval { groupId: string; regionId?: string; reason: "author" | "missing_on_capture" }
@@ -169,9 +172,8 @@ function readRegion(value: unknown, capture: PageCaptureRef): PageRegion {
     const m = value.remap;
     if (!record(m) || !posInt(m.fromRevision) || !isId(m.fromRegionId) ||
         (m.outcome !== "carried_over" && m.outcome !== "remapped") ||
-        (m.evidenceId !== undefined && !isId(m.evidenceId))) return fail("Invalid carried-over marker.");
-    region.remap = { fromRevision: m.fromRevision, fromRegionId: m.fromRegionId, outcome: m.outcome,
-      ...(m.evidenceId === undefined ? {} : { evidenceId: m.evidenceId }) };
+        !isId(m.evidenceId)) return fail("Invalid carried-over marker: it needs its #41 evidence id.");
+    region.remap = { fromRevision: m.fromRevision, fromRegionId: m.fromRegionId, outcome: m.outcome, evidenceId: m.evidenceId };
   }
   return region;
 }
@@ -516,11 +518,64 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
 // ---------------------------------------------------------------- reviewed refresh
 
 /**
- * How a saved region fared on the new capture. Only text regions can be found (by OCR evidence,
- * #41); a drawn box has no evidence on a new capture, so it is always `missing` and needs a decision.
+ * The fields of a #41 author confirmation (`Confirmation` in `packages/spotlight-evidence`) that a Page
+ * refresh relies on. The record is passed through unchanged; `pageLinesFromSpotlightConfirmation` is
+ * the only reader. Conformance: `test/fixtures/page-revision/spotlight-confirmations.json` holds real
+ * confirmations produced by that service.
+ */
+export interface SpotlightConfirmation {
+  recordId: string;
+  recordType: "author_confirmation";
+  source: "ocr_proposal" | "manual_geometry";
+  raster: { captureRevisionId: string; rasterDigest: string; width: number; height: number; [key: string]: unknown };
+  geometry: ({ id: string; granularity: "word" | "line" } & PageRect)[];
+  /** `sha256:` of #41's key-sorted JSON of `geometry` plus a newline. */
+  geometryDigest: string;
+  /** Non-null when the author accepted a #41 remap (`decideRemap` → `accept_remap`). */
+  remapDecisionId: string | null;
+  [key: string]: unknown;
+}
+
+function spotlightDigest(value: unknown): string {
+  // #41's canonical form: keys sorted with localeCompare, then a trailing newline.
+  const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon).join(",")}]`
+    : record(v) ? `{${Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) => `${JSON.stringify(k)}:${canon(c)}`).join(",")}}`
+      : JSON.stringify(v);
+  return `sha256:${createHash("sha256").update(`${canon(value)}\n`, "utf8").digest("hex")}`;
+}
+
+/**
+ * Adapter from a #41 author confirmation to Page line boxes. It accepts only an OCR confirmation of
+ * the exact raster (capture id, digest and size), whose rectangles are one granularity, integer and
+ * inside the capture, and whose geometry digest matches them. Anything else is `undefined`, never a throw.
+ */
+export function pageLinesFromSpotlightConfirmation(value: unknown, capture: PageCaptureRef):
+  { evidenceId: string; lineBoxes: PageRect[] } | undefined {
+  if (!record(value) || value.recordType !== "author_confirmation" || value.source !== "ocr_proposal" || !isId(value.recordId)) return undefined;
+  const raster = value.raster;
+  if (!record(raster) || raster.captureRevisionId !== capture.captureId || raster.rasterDigest !== capture.rasterDigest ||
+      raster.width !== capture.width || raster.height !== capture.height) return undefined;
+  const geometry = value.geometry;
+  if (!Array.isArray(geometry) || geometry.length < 1 || geometry.length > 200) return undefined;
+  const granularity = record(geometry[0]) ? geometry[0].granularity : undefined;
+  if (granularity !== "line" && granularity !== "word") return undefined;
+  const lineBoxes: PageRect[] = [];
+  for (const g of geometry) {
+    if (!record(g) || typeof g.id !== "string" || g.granularity !== granularity) return undefined;
+    try { lineBoxes.push(readRect(g, capture, "Confirmed rectangle")); } catch { return undefined; }
+  }
+  if (value.geometryDigest !== spotlightDigest(geometry)) return undefined;
+  return { evidenceId: value.recordId, lineBoxes };
+}
+
+/**
+ * How a saved region fared on the new capture. Only text regions can be found, and only through a #41
+ * author confirmation on the new raster (its rectangles become the line boxes; a `remapped` outcome
+ * needs one made by accepting a remap). A drawn box has no evidence on a new capture, so it is always
+ * `missing` and needs a decision.
  */
 export type RegionOutcome =
-  | { regionId: string; outcome: "carried_over" | "remapped"; lineBoxes: PageRect[]; wordRange?: { start: number; end: number }; evidenceId?: string }
+  | { regionId: string; outcome: "carried_over" | "remapped"; confirmation: SpotlightConfirmation; wordRange?: { start: number; end: number } }
   | { regionId: string; outcome: "missing" | "ambiguous" };
 type FoundOutcome = Extract<RegionOutcome, { outcome: "carried_over" | "remapped" }>;
 const isFound = (o: RegionOutcome): o is FoundOutcome => o.outcome === "carried_over" || o.outcome === "remapped";
@@ -559,6 +614,8 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
   const base = latest(history);
   if (commit.action === "cancel") return refuse(history, "cancelled");
   if (commit.action !== "save") return refuse(history, "invalid_decision");
+  if (!Array.isArray(review.regions) || !review.regions.every(record)) return refuse(history, "invalid_review");
+  if (!Array.isArray(commit.decisions) || !commit.decisions.every(record)) return refuse(history, "invalid_decision");
   if (commit.expected.revision !== base.revision || commit.expected.revisionHash !== base.revisionHash ||
       review.baseHead.revision !== base.revision || review.baseHead.revisionHash !== base.revisionHash) {
     return refuse(history, "stale_head");
@@ -574,10 +631,23 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
   const outcomes = new Map(review.regions.map((o) => [o.regionId, o]));
   if (outcomes.size !== review.regions.length || outcomes.size !== savedRegions.length ||
       !savedRegions.every((r) => outcomes.has(r.id))) return refuse(history, "invalid_review");
-  if (review.regions.some((o) => isFound(o)
-    ? !Array.isArray(o.lineBoxes) || o.lineBoxes.length === 0
-    : (o.outcome !== "missing" && o.outcome !== "ambiguous") || "lineBoxes" in o || "wordRange" in o)) {
-    return refuse(history, "invalid_review");
+  // Every found outcome's geometry comes only from its #41 confirmation, validated before any use.
+  const confirmed = new Map<string, { evidenceId: string; lineBoxes: PageRect[] }>();
+  for (const o of review.regions) {
+    if (!isFound(o)) {
+      if ((o.outcome !== "missing" && o.outcome !== "ambiguous") || "confirmation" in o || "lineBoxes" in o || "wordRange" in o) {
+        return refuse(history, "invalid_review");
+      }
+      continue;
+    }
+    const lines = pageLinesFromSpotlightConfirmation(o.confirmation, review.capture);
+    const w: unknown = o.wordRange;
+    const badWords = w !== undefined && (!record(w) || !Number.isSafeInteger(w.start) || !Number.isSafeInteger(w.end) ||
+      (w.start as number) < 0 || (w.end as number) < (w.start as number));
+    if (!lines || badWords || "lineBoxes" in o || (o.outcome === "remapped" && typeof o.confirmation.remapDecisionId !== "string")) {
+      return refuse(history, "invalid_review");
+    }
+    confirmed.set(o.regionId, lines);
   }
   if (savedRegions.some((r) => {
     const o = outcomes.get(r.id)!;
@@ -605,10 +675,10 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
         const o = outcomes.get(r.id)!;
         const d = decisions.get(r.id)!;
         if (d.decision === "accept") {
-          if (!isFound(o)) throw new Error("unreachable: decisions are validated above");
-          const next: PageRegion = { ...clone(r), lineBoxes: clone(o.lineBoxes), box: oneBoxFromLines(o.lineBoxes, review.capture),
-            remap: { fromRevision: base.revision, fromRegionId: r.id, outcome: o.outcome,
-              ...(o.evidenceId === undefined ? {} : { evidenceId: o.evidenceId }) } };
+          const lines = confirmed.get(r.id);
+          if (!isFound(o) || !lines) throw new Error("unreachable: decisions and outcomes are validated above");
+          const next: PageRegion = { ...clone(r), lineBoxes: lines.lineBoxes, box: oneBoxFromLines(lines.lineBoxes, review.capture),
+            remap: { fromRevision: base.revision, fromRegionId: r.id, outcome: o.outcome, evidenceId: lines.evidenceId } };
           // Old word offsets and line pixels belong to the previous capture: replace or clear.
           if (o.wordRange) next.wordRange = { ...o.wordRange }; else delete next.wordRange;
           regions.push(next);
