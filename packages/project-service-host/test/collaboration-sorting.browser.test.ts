@@ -345,7 +345,7 @@ async function startComposition(page: Page, rowId: string, label: string) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
   await expect.poll(() => editor.innerText()).toMatch(/に$/u);
-  return { cdp, mounted: mounted! };
+  return { cdp, mounted: mounted };
 }
 
 it("#955 keeps an IME composition alive when an unrelated peer edit is merged into a Sorting trial", async () => {
