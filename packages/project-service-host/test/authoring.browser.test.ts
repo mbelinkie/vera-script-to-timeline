@@ -9620,6 +9620,125 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([
+    { edge: "closing", offset: 9, word: "voice", first: "say [soft v] now", final: "say [soft voice] now" },
+    { edge: "opening", offset: 5, word: "very", first: "say [v soft] now", final: "say [very soft] now" },
+  ])("keeps a typed stage-direction edge separator at the $edge bracket", async ({ offset, word, first, final }) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Stage direction edge typing");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      const soft = row.tokens.find((token) => token.value === "soft")!;
+      soft.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+
+      await placeCaret(editor, offset);
+      await page.keyboard.press("Space");
+      expect(await editorText(editor)).toBe(initial);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+      await page.keyboard.type(word[0]!);
+      await waitForNarrationText(page, projectId, seeded.rowId, first);
+      const firstSaved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(firstSaved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(firstSaved?.tokens.find((token) => token.value === word[0])).toMatchObject({ spoken: false });
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Edit narration"]);
+      await page.getByRole("button", { name: "Undo Edit narration" }).click();
+      await waitForNarrationText(page, projectId, seeded.rowId, initial);
+      await expect.poll(() => editorText(editor)).toBe(initial);
+
+      await placeCaret(editor, offset);
+      await page.keyboard.press("Space");
+      await page.keyboard.type(word, { delay: 0 });
+      await waitForNarrationText(page, projectId, seeded.rowId, final);
+      expect(await editorText(editor)).toBe(final);
+      const saved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(saved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(saved?.tokens.find((token) => token.value === word)).toMatchObject({ spoken: false });
+      expect(saved?.tokens.filter((token) => token.spoken === false).map((token) => token.value))
+        .toEqual(offset === 5 ? [word, "soft"] : ["soft", word]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it.each(["caret", "blur", "undo"])("drops a pending stage-direction edge separator on %s", async (cancel) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Cancel stage direction edge typing");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      row.tokens.find((token) => token.value === "soft")!.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await placeCaret(editor, 9);
+      await page.keyboard.press("Space");
+      if (cancel === "caret") {
+        await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press("ArrowRight");
+      } else if (cancel === "blur") {
+        await page.locator("#script-title").click();
+        await placeCaret(editor, 9);
+      } else {
+        await page.keyboard.press("Control+z");
+      }
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+      await page.keyboard.type("v");
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [softv] now");
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it("commits a pending stage-direction edge separator with IME composition", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Stage direction edge composition");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      const soft = row.tokens.find((token) => token.value === "soft")!;
+      soft.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await placeCaret(editor, 5);
+      await page.keyboard.press("Space");
+      await editor.evaluate((element) => {
+        element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+        element.textContent = "say [東京soft] now";
+        element.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: "東京", isComposing: true,
+        }));
+      });
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      await editor.evaluate((element) => {
+        element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "東京" }));
+      });
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [東京 soft] now");
+      await page.keyboard.type("!");
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [東京! soft] now");
+      const saved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(saved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(saved?.tokens.find((token) => token.value === "東京!")).toMatchObject({ spoken: false });
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
   it("types a bracketed cue into an empty row, then classifies its selected cue as a stage direction", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
