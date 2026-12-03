@@ -63,6 +63,13 @@ export function footageUsage(model) {
       if (row && !visited.has(row.id)) { visit(row, "stash"); visited.add(row.id); }
     }
   } else for (const row of parked) visit(row, "stash");
+  // Match the canonical index: clip audio is a separate use on its Draft start row.
+  const rowsById = new Map((model?.activeDraft?.blocks ?? []).map((row) => [row.id, row]));
+  for (const span of model?.rowAudioSpans ?? []) {
+    const row = rowsById.get(span.startRowId);
+    if (!row || row.type === "section") continue;
+    add(span.source?.researchClipAudio?.snapshot, row.id, span.id, "script");
+  }
   return [...entries.values()];
 }
 
