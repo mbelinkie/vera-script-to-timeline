@@ -12,8 +12,17 @@ None of these revisions is Producer-accepted. #137 is open.
   - r10 imports `S03 Outline Sorting Comparison r10`.
   - r11 imports `S03 Outline Sorting Comparison r11`, which imports `Script to Timeline - issue 128 S03 v3 read-only renderer`.
 
-  These pages are included here under their exact names so the imports resolve from this folder. r11 differs from r10 only in that import line. Outline r10 also loads thumbnails by dynamic path; those stay in the archive.
+  These pages are included here under their exact names so the imports resolve from this folder. The #128 renderer also links `issue32-shared-system-v1.0.0.css`, copied byte-identical from `issue-140/` (it also matches the archive's copy). r11 differs from r10 only in that import line. Outline r10 also loads thumbnails by dynamic path; those stay in the archive.
 - **Build report:** `Issue 137 build report.md` is the project's own report on the r4 correction pass, kept as written.
+
+## Fresh-checkout smoke check
+
+1. From this folder run `python3 -m http.server 8137 --bind 127.0.0.1`.
+2. Open each of `Shared S03 Review Foundation - issue 137 export r7.html`, `export r8.html` and `export r9.html`. Each should show the harness (Surface, Adapter, Viewport, Scenario list C01 onward).
+3. Open `Shared S03 Review Foundation - issue 137 r11.dc.html`. The page should list the three surfaces (Review scenarios, Transitions pilot, Outline sorting). Its network log should show `support.js` and `S03 Outline Sorting Comparison r11.dc.html` loading with 200.
+4. The #128 renderer and `issue32-shared-system-v1.0.0.css` should each return 200 from this folder.
+
+Last run December 3, 2026: every step passed, with no console errors. This check covers startup and file resolution only. It does not cover #137's acceptance criteria, which apply to the successor foundation, not to this archive.
 
 ## Files added
 
@@ -30,6 +39,7 @@ None of these revisions is Producer-accepted. #137 is open.
 | `S03 Outline Sorting Comparison r11.dc.html` | 136085 | `4b0804b7f7dc0562eaa203983334c8421ebed20839d7cd0cdd977df829941419` |
 | `Shared S03 Review Foundation - issue 137 r11.dc.html` | 3708849 | `a76c1b8763dade7bf0ddef4fb3c45d903337a6ab028ea151580fc55354576cf4` |
 | `Script to Timeline - issue 128 S03 v3 read-only renderer.dc.html` | 3484966 | `1f4fef3f01b837815a8bbee003adb15e6df3686bc84f5deafb96984da2de576b` |
+| `issue32-shared-system-v1.0.0.css` | 12886 | `7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248` |
 | `Issue 137 build report.md` | 9202 | `4c922986be39ac086a5b9968a67cfcbf2ea5501442217d387048751a9ec61e2b` |
 
 The transition addendum accepted on December 3 is recorded at https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670.
