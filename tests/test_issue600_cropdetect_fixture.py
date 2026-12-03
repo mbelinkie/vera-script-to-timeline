@@ -228,3 +228,55 @@ def test_ffmpeg_bounds_decoding_to_near_the_used_range(
             assert decoded is not None, result.stderr
             # Allow for seek preroll and the lookahead needed for reordered frames.
             assert 96 <= int(decoded[1]) <= 144
+
+
+def test_ffmpeg_bounds_by_source_frame_when_timestamps_round_down(
+    tmp_path: Path,
+) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if ffmpeg is None or ffprobe is None:
+        pytest.skip("ffmpeg and ffprobe are required for synthetic cropdetect fixtures")
+
+    path = tmp_path / "rounded-down.mkv"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x134:r=24:d=5,pad=320:180:0:23:black",
+            "-vf",
+            "settb=1/1000,setpts='floor(N*1000/24)'",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base",
+            "1/1000",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    # Frame 100 is stored at 4.166 s, before the exact 100/24 end boundary.
+    for first, stop in [(0, 100), (13, 113)]:
+        detection = analyze_media(
+            path,
+            (first / 24, stop / 24),
+            timeline_size=(320, 180),
+            ffmpeg=ffmpeg,
+            ffprobe=ffprobe,
+        )
+        assert detection.accepted, detection.refusal_reason
+        assert detection.zoom == 1.3637
+        assert len(detection.samples) == len(range(first, stop, 4)) == 25

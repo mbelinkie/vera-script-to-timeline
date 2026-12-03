@@ -218,7 +218,8 @@ def analyze_media(
     frame_records = _read_crop_records(
         media_path,
         start,
-        end,
+        frame_count,
+        1 / float(probe.frame_rate),
         stride,
         probe.size,
         ffmpeg_path,
@@ -266,7 +267,8 @@ def analyze_media(
     samples = _read_luma_samples(
         media_path,
         start,
-        end,
+        frame_count,
+        1 / float(probe.frame_rate),
         stride,
         probe.size,
         probe.color_range,
@@ -443,15 +445,16 @@ def _parse_float(value: object) -> float | None:
 def _read_crop_records(
     path: Path,
     start: float,
-    end: float,
+    frame_count: int,
+    frame_period: float,
     stride: int,
     size: tuple[int, int],
     ffmpeg: str,
     limit: float,
 ) -> list[tuple[float, CropRect]]:
-    selection = _sampling_filter(end, stride)
+    selection = _sampling_filter(frame_count, stride)
     filtergraph = f"{selection},cropdetect=limit={limit:.9f}:round=1:reset=1:skip=0"
-    command = _ffmpeg_prefix(path, start, ffmpeg)
+    command = _ffmpeg_prefix(path, start, frame_period, ffmpeg)
     command.extend(["-vf", filtergraph, "-fps_mode", "passthrough", "-f", "null", "-"])
     result = _run_process(command, "FFmpeg cropdetect")
     lines = [
@@ -476,7 +479,8 @@ def _read_crop_records(
 def _read_luma_samples(
     path: Path,
     start: float,
-    end: float,
+    frame_count: int,
+    frame_period: float,
     stride: int,
     size: tuple[int, int],
     color_range: str,
@@ -488,8 +492,10 @@ def _read_luma_samples(
     chroma_bytes = 2 * ((width + 1) // 2) * ((height + 1) // 2)
     frame_bytes = luma_bytes + chroma_bytes
     pixel_format = "yuv420p" if color_range == "tv" else "yuvj420p"
-    command = _ffmpeg_prefix(path, start, ffmpeg)
-    filtergraph = f"{_sampling_filter(end, stride)},showinfo,format={pixel_format}"
+    command = _ffmpeg_prefix(path, start, frame_period, ffmpeg)
+    filtergraph = (
+        f"{_sampling_filter(frame_count, stride)},showinfo,format={pixel_format}"
+    )
     command.extend(
         [
             "-vf",
@@ -642,14 +648,21 @@ def _read_exact(stream: IO[bytes], size: int) -> bytes:
     return bytes(chunks)
 
 
-def _sampling_filter(end: float, stride: int) -> str:
-    # trim signals EOF at the first frame at or after end, stopping upstream
-    # decoding while preserving source PTS. Output-side -to can drop a frame
-    # after cropdetect or showinfo has already logged it.
-    return f"trim=end={end:.9f},select=not(mod(n\\,{stride}))"
+def _sampling_filter(frame_count: int, stride: int) -> str:
+    # The seek lands on the first used frame, so n counts verified source
+    # frames from the range start. trim=end_frame signals EOF after the last
+    # used frame (stopping upstream decoding) without comparing timestamps,
+    # which containers may round down. Output-side -to can drop a frame after
+    # cropdetect or showinfo has already logged it.
+    return f"trim=end_frame={frame_count},select=not(mod(n\\,{stride}))"
 
 
-def _ffmpeg_prefix(path: Path, start: float, ffmpeg: str) -> list[str]:
+def _ffmpeg_prefix(
+    path: Path, start: float, frame_period: float, ffmpeg: str
+) -> list[str]:
+    # Seek half a frame early so a first frame whose stored timestamp rounded
+    # down below start is still kept; the previous frame is a full period away.
+    start = max(0.0, start - frame_period / 2)
     return [
         ffmpeg,
         "-nostdin",
