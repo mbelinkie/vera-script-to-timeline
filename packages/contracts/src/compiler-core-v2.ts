@@ -2680,6 +2680,8 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
     if (blocking.length) return fail(...blocking.map(item => ({
       code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
     })));
+    // Validate every delivered transition exactly as the compiler does, so a clip it would refuse is never offered a countdown.
+    emittedTransitionPlans(frozenTransitions.pairs, resolved, dependencies);
     const payloads = authoredVisualPayloads(document);
     const trackIndices = new Map(dependencies.tracks.filter(track => track.kind === "video").map(track => [track.id, track.index]));
     const pictures = resolved.events.filter(event =>

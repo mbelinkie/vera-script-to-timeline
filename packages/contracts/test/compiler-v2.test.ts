@@ -1856,6 +1856,25 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
 }
 
 describe("#88 frozen row-to-row transition compilation", () => {
+  it("refuses to plan a wall countdown over a clip whose opening fade has no delivered lead-in", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const first = doc.activeDraft.blocks[0]!;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    doc.rowTransitions = authored.document.rowTransitions!;
+    expect(compileTimelineV2(doc, deps).ok).toBe(false);
+    doc.activeDraft.blocks.push({
+      type: "visual_only", id: id(320), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(321), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    const plan = planWallCountdownsV2(doc, deps, 72);
+    expect(plan.ok, JSON.stringify(plan)).toBe(false);
+  });
+
   it("plans a wall countdown after a delivered transition using the frozen handles", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     doc.activeDraft.blocks.push({
