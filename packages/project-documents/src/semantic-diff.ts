@@ -116,6 +116,7 @@ interface ChangeSide {
     readonly parentId: string | null;
     readonly collection: string;
     readonly index: number;
+    readonly slotId?: string;
   };
   readonly value: Readonly<Record<string, unknown>>;
 }
@@ -138,8 +139,8 @@ interface LocatedEntity extends ChangeSide {
 function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
   const result: LocatedEntity[] = [];
   function add(surface: StructuredSurface, id: string, parentId: string | null,
-    collection: string, index: number, value: Record<string, unknown>) {
-    result.push({ id, surface, location: { parentId, collection, index }, value });
+    collection: string, index: number, value: Record<string, unknown>, slotId?: string) {
+    result.push({ id, surface, location: { parentId, collection, index, ...(slotId ? { slotId } : {}) }, value });
   }
 
   const { rowAudioSpans, ...properties } = documentFields(document);
@@ -152,7 +153,7 @@ function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
     if (block.type === "narration") {
       block.primaryVisualSequence?.slots.forEach((slot, slotIndex) => {
         const id = slot.kind === "content" && slot.payload.kind !== "on_camera" ? slot.payload.payloadId : slot.id;
-        add("visual", id, rowId, "primaryVisualSequence", slotIndex, { ...slot });
+        add("visual", id, rowId, "primaryVisualSequence", slotIndex, { ...slot }, slot.id);
       });
       block.overlayEvents.forEach((event, eventIndex) =>
         add("visual", event.payload.payloadId, rowId, "overlayEvents", eventIndex, event));
@@ -169,12 +170,16 @@ function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
     const visualRow = block.type === "visual_only" ? block :
       block.type === "narration" ? block.attachedFootage?.clip : undefined;
     if (visualRow) {
-      const { payload, visualOnlyTiming, additionalVisuals, researchClip, frameBinding } = visualRow;
+      const { payload, visualOnlyTiming, additionalVisuals, researchClip, frameBinding, ...clipProperties } = visualRow;
       const collection = block.type === "visual_only" ? "visualOnly" : "attachedFootage";
       [{ payload, visualOnlyTiming, researchClip, frameBinding }, ...(additionalVisuals ?? []) ]
         .forEach((visual, visualIndex) => add("visual", visual.payload.payloadId, rowId, collection, visualIndex, visual));
-      for (const key of ["payload", "visualOnlyTiming", "additionalVisuals", "researchClip", "frameBinding", "attachedFootage"]) {
-        delete value[key];
+      if (block.type === "visual_only") {
+        for (const key of ["payload", "visualOnlyTiming", "additionalVisuals", "researchClip", "frameBinding"]) {
+          delete value[key];
+        }
+      } else {
+        value.attachedFootage = { ...block.attachedFootage, clip: clipProperties };
       }
     }
     const isSection = block.type === "section";
@@ -233,6 +238,7 @@ export function compareStructuredDocuments(before: ScriptDocumentV2, after: Scri
     const fields = old && next ? changedFields(old.value, next.value)
       .filter((field) => field !== "version" && field !== "orderKey") : [];
     const moved = !!(old && next && (reordered.has(key) || collectionKey(old) !== collectionKey(next) ||
+      old.location.slotId !== next.location.slotId ||
       (surface === "supporting_item" && old.value.orderKey !== next.value.orderKey)));
     if (old && next && !moved && !fields.length) continue;
     changes.push({ surface, entityId, fields, moved,

@@ -200,3 +200,36 @@ it("preserves stable locations and values across mixed checkpoint edits", () => 
     Array.from({ length: 2 }, () => ({ kind: "reordered", moved: true, fields: [] })),
   );
 });
+
+it("keeps attached clip properties and tracks a visual moving to another primary slot", () => {
+  const before = documentFor(randomUUID());
+  const row = narration();
+  const sequence = row.primaryVisualSequence!;
+  const camera = sequence.slots[0]!;
+  if (camera.kind !== "content") throw new Error("Expected a content slot.");
+  const payload = { kind: "visual" as const, payloadId: randomUUID(), pictureKind: "clip" as const,
+    source: { kind: "media_reference" as const, mediaReferenceId: randomUUID() }, sourceUsage: null,
+    audioPolicy: "mute" as const };
+  const second = { ...camera, id: randomUUID(), payload };
+  sequence.slots.push(second);
+  row.attachedFootage = { clip: {
+    id: randomUUID(), type: "visual_only", orderKey: "a", version: 1,
+    payload: { ...payload, payloadId: randomUUID() }, visualOnlyTiming: { kind: "visual_only" },
+    stashChecklist: { completed: false, manualRevision: 0 },
+  } };
+  before.activeDraft.blocks = [row];
+
+  const revised = structuredClone(row);
+  revised.primaryVisualSequence!.slots = [{ ...camera, payload }, { ...second, payload: camera.payload }];
+  revised.attachedFootage!.clip.stashChecklist = { completed: true, manualRevision: 1 };
+  const after = { ...before, activeDraft: { ...before.activeDraft, blocks: [revised] } };
+  const changes = compareStructuredDocuments(before, after);
+  expect(changes.find((change) => change.entityId === payload.payloadId)).toMatchObject({
+    moved: true, before: { location: { slotId: second.id } }, after: { location: { slotId: camera.id } },
+  });
+  expect(changes.find((change) => change.entityId === row.id)).toMatchObject({
+    fields: ["attachedFootage"],
+    before: { value: { attachedFootage: { clip: { stashChecklist: { completed: false } } } } },
+    after: { value: { attachedFootage: { clip: { stashChecklist: { completed: true } } } } },
+  });
+});
