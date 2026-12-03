@@ -2731,6 +2731,69 @@ describe("#925 Draft note and citation anchors through structural authoring edit
     expect(document).toEqual(before);
   });
 
+  it("Add Section and Stash placement at an annotated gap recover its note or citation as Unplaced (#925 r1)", () => {
+    const [a, b, x, y] = [row(45000), row(45100), row(45200), row(45300)];
+    const items = () => [gapNote(a, b, 99161), gapNote(a, b, 99162, "citation"), gapNote(b, x, 99163)];
+    const unplacedAB = (list: SupportingItemV2[]) => [unplacedFrom(list[0]!, GAP_REASON), unplacedFrom(list[1]!, GAP_REASON)];
+    const list = items();
+    const withSection = run(documentWith([a, b, x], { supportingItems: list }),
+      { kind: "create_section", sectionId: id(99160), title: "New", destination: gap(null, a.id, b.id) });
+    expect(withSection.activeDraft.supportingItems).toEqual([...unplacedAB(list), list[2]]);
+
+    const stashedOnly = run(documentWith([a, b, x, y]), { kind: "stash_rows", rowIds: [y.id], bundleId: id(99164) });
+    const placedRows = run({ ...stashedOnly, activeDraft: { ...stashedOnly.activeDraft, supportingItems: items() } },
+      { kind: "place_stash_rows", rowIds: [y.id], destination: gap(null, a.id, b.id) });
+    expect(placedRows.activeDraft.supportingItems).toEqual([...unplacedAB(list), list[2]]);
+
+    const grouped = run(run(documentWith([a, b, x, y]), { kind: "stash_rows", rowIds: [x.id, y.id], bundleId: id(99165) }),
+      { kind: "group_stash_rows", groupId: id(99166), rowIds: [x.id, y.id] });
+    const placedGroup = run({ ...grouped, activeDraft: { ...grouped.activeDraft, supportingItems: items().slice(0, 2) } },
+      { kind: "place_stash_group", groupId: id(99166), destination: gap(null, a.id, b.id) });
+    expect(placedGroup.activeDraft.supportingItems).toEqual(unplacedAB(list));
+  });
+
+  it("Stash ownership ignores an Unplaced note's historical gap (#925 r1)", () => {
+    const [a, b, c, d] = [row(46000), row(46100), row(46200), row(46300)];
+    const note = gapNote(a, b, 99171);
+    const recovered = run(documentWith([a, b, d], { supportingItems: [note, gapNote(b, d, 99172)] }),
+      { kind: "create_row", row: c, destination: gap(null, a.id, b.id) });
+    const unplaced = unplacedFrom(note, GAP_REASON);
+    expect(recovered.activeDraft.supportingItems[0]).toEqual(unplaced);
+    // Stashing only B no longer collides with the historical A/B gap; the live B/D note keeps its guard.
+    const withoutLive = { ...recovered, activeDraft: { ...recovered.activeDraft, supportingItems: [unplaced] } };
+    const alone = run(withoutLive, { kind: "stash_rows", rowIds: [b.id], bundleId: id(99173) });
+    expect(alone.activeDraft.supportingItems).toEqual([unplaced]);
+    expect(alone.stash?.[0]?.supportingItems).toEqual([]);
+    // Stashing A, C and B together leaves the Unplaced record in Draft instead of moving it with them.
+    const together = run(withoutLive, { kind: "stash_rows", rowIds: [a.id, c.id], bundleId: id(99174) });
+    expect(together.activeDraft.supportingItems).toEqual([unplaced]);
+    expect(together.stash?.[0]?.supportingItems).toEqual([]);
+    const all = run(withoutLive, { kind: "stash_rows", rowIds: [a.id, c.id, b.id], bundleId: id(99175) });
+    expect(all.activeDraft.supportingItems).toEqual([unplaced]);
+    expect(all.stash?.flatMap((bundle) => bundle.supportingItems)).toEqual([]);
+  });
+
+  it("restore does not recover an item that was already stale in its Stash bundle (#925 r1)", () => {
+    const [a, b, c] = [row(47000), row(47100), row(47200)];
+    const stashed = run(documentWith([a, b, c], { supportingItems: [citation(b, 99181)] }),
+      { kind: "stash_rows", rowIds: [b.id], bundleId: id(99180) });
+    const stale = structuredClone(stashed);
+    const stored = stale.stash![0]!.supportingItems[0]!;
+    if (stored.placement.kind !== "point" || stored.placement.anchor.kind !== "word") throw new Error("Expected a word anchor");
+    stored.placement.anchor.anchor.quotedWord = "no-longer-here";
+    for (const command of [
+      { kind: "restore_stash", bundleId: id(99180), destination: gap(null, a.id, c.id) },
+      { kind: "restore_stash_rows", rowIds: [b.id], destination: gap(null, a.id, c.id) },
+    ] as RowEditCommandV2[]) {
+      const before = structuredClone(stale);
+      const result = applyRowEditV2(stale, stale.rowEditRevision ?? 0, command);
+      expect(result.ok, command.kind).toBe(false);
+      expect(result.diagnostics.some((item) => item.code === "STALE_PLACEMENT_ANCHOR")).toBe(true);
+      expect(result.document).toBe(stale);
+      expect(stale).toEqual(before);
+    }
+  });
+
   it("refuses without partial mutation when the base edit is refused", () => {
     const [a, b] = [row(43000), row(43100)];
     const document = documentWith([a, b], { supportingItems: [gapNote(a, b, 99131)] });

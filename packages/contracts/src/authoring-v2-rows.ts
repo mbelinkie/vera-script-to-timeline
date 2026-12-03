@@ -662,6 +662,7 @@ const unplaceSupportingItem = unplaceSupportingItemV2;
 /** Commands whose Draft structure can leave a note or citation without its exact anchor (#925). */
 const ANCHOR_RECOVERY_COMMANDS: ReadonlySet<string> = new Set([
   "move_rows", "create_row", "stash_rows", "stash_group_rows", "restore_stash", "restore_stash_rows", "edit_row",
+  "create_section", "place_stash_rows", "place_stash_group", "place_attached_footage",
 ]);
 
 /**
@@ -671,11 +672,17 @@ const ANCHOR_RECOVERY_COMMANDS: ReadonlySet<string> = new Set([
  * invalid is left to the ordinary validation. A row edit only recovers overlay edges.
  */
 function recoverLostDraftAnchors(document: ScriptDocumentV2, working: ScriptDocumentV2, command: RowEditCommandV2): AuthoringDiagnosticV2 | null {
-  const before = new Map(document.activeDraft.supportingItems.map((item) => [item.id, item]));
+  // Each item is judged against the surface it came from: the Draft, or the saved bundle that returns it.
+  const sources = new Map<string, { item: SupportingItemV2; context: ScriptDocumentV2 }>();
+  for (const bundle of document.stash ?? []) {
+    const context = { ...document, activeDraft: { blocks: bundle.rows, supportingItems: [] } } as ScriptDocumentV2;
+    for (const item of bundle.supportingItems) sources.set(item.id, { item, context });
+  }
+  for (const item of document.activeDraft.supportingItems) sources.set(item.id, { item, context: document });
   for (const item of working.activeDraft.supportingItems) {
     if (!recoverableSupportingPlacement(item) || isSupportingPlacementCurrentV2(item, working)) continue;
-    const original = before.get(item.id);
-    if (original && !isSupportingPlacementCurrentV2(original, document)) continue;
+    const original = sources.get(item.id);
+    if (!original || !isSupportingPlacementCurrentV2(original.item, original.context)) continue;
     const placement = item.placement;
     const kind = placement.kind === "point" ? placement.anchor.kind : "range";
     if (command.kind === "edit_row" && kind !== "event_edge") continue;
@@ -2272,7 +2279,7 @@ export function applyRowEditV2(
           return refused(document, "AUDIO_REVIEW_REQUIRED", "Review the audio crossing the copied note before returning it.");
         }
         if (hasExternalRowReferences(working, onlyCopy.id) || working.activeDraft.supportingItems.some((item) =>
-          supportingRows(item, blocks).has(onlyCopy.id))) {
+          supportingRows(item, blocks, true).has(onlyCopy.id))) {
           return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "Review external row or visual references before removing this copy.");
         }
         blocks.splice(from, 1);
@@ -2286,7 +2293,7 @@ export function applyRowEditV2(
       const selected = new Set(rows.map((row) => row.id));
       const items: SupportingItemV2[] = [];
       for (const item of working.activeDraft.supportingItems) {
-        const refs = supportingRows(item, blocks);
+        const refs = supportingRows(item, blocks, true);
         if (![...refs].some((id) => selected.has(id))) continue;
         if ([...refs].some((id) => !selected.has(id))) return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "A supporting item crosses the selected bundle boundary. Review its anchors before stashing.");
         items.push(item);
@@ -2313,7 +2320,7 @@ export function applyRowEditV2(
         // A deliberate Stash outline drop always wins over auto-reattachment,
         // even when the historical note's footage slot is still empty.
         if ((command.kind === "stash_group_rows" || !command.destination) && origin.returnEligible && ownerUnmoved && !owner.attachedFootage) {
-          if (hasExternalRowReferences(working, row.id) || items.some((item) => supportingRows(item, blocks).has(row.id))) {
+          if (hasExternalRowReferences(working, row.id) || items.some((item) => supportingRows(item, blocks, true).has(row.id))) {
             return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "The independently placed footage has references that cannot be transferred into an attachment.");
           }
           const attached = structuredClone(row);
