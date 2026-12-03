@@ -1,3 +1,4 @@
+import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
@@ -911,6 +912,7 @@ function renderEditor() {
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
+    lowerThirdEdit: sortingTrial ? undefined : editLowerThird,
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
     quoteBoxRangeEdit: sortingTrial ? undefined : queueQuoteBoxRangeEdit,
     quoteBoxStash: sortingTrial ? undefined : captureQuoteBox,
@@ -968,6 +970,7 @@ function renderEditor() {
       requestRender: scheduleRender,
       chooseFootage: sortingTrial ? undefined : openFootageForWords,
       chooseStill: sortingTrial ? undefined : openStillForWords,
+      chooseGraphic: sortingTrial ? undefined : openLowerThird,
       stashWords(rowId, selection, displayedText) {
         const row = editorDocument()?.activeDraft.blocks.find((item) => item.id === rowId);
         if (row?.text !== displayedText) {
@@ -2046,6 +2049,78 @@ function queueQuoteBoxRangeEdit({ rowId, overlayId, expectedRowVersion, expected
   }, "Adjust quote box range", { structural: true, researchQuoteBox: true, expectedProjectId: projectId });
 }
 
+function lowerThirdTiming(row, target) {
+  if (row.text !== target?.text) throw new Error("The selected words changed. Select the narration again.");
+  const selected = selectedSpokenWords(row, target.selection, true);
+  if (!selected) throw new Error("Select spoken words to place the graphic.");
+  const anchor = (id, affinity) => ({
+    blockId: row.id, tokenId: id, affinity, anchorVersion: row.version,
+    quotedWord: row.tokens.find((token) => token.id === id).value,
+  });
+  return { kind: "timed", start: { kind: "word", anchor: anchor(selected.startTokenId, "before") },
+    end: { kind: "audible_word_end", anchor: anchor(selected.endTokenId, "after") } };
+}
+
+function openLowerThird({ rowId, text, selection, from, preferred = false }) {
+  const projectId = activeProjectId;
+  const dialog = document.createElement("dialog");
+  dialog.className = "lower-third-dialog";
+  dialog.setAttribute("aria-label", "Place graphic");
+  const heading = document.createElement("h2");
+  heading.textContent = "Place graphic";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "Cancel";
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { dialog.remove(); if (from?.isConnected) from.focus(); });
+  const id = crypto.randomUUID();
+  const payloadId = crypto.randomUUID();
+  const form = lowerThirdForm(document, {
+    preferred, anchor: `V4 over “${text.slice(selection.start, selection.end)}”`, submitText: "Place",
+    async save(lowerThird) {
+      const ok = await queueCommand((latest) => {
+        const row = latest.activeDraft.blocks.find((item) => item.id === rowId && item.type === "narration" && item.state === "active");
+        if (!row) throw new Error("The selected narration is no longer available.");
+        const timing = lowerThirdTiming(row, { text, selection });
+        const event = { id, version: 1, timing, lowerThird, payload: {
+          kind: "visual", payloadId, pictureKind: "graphic", sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
+          // The built-in catalog IDs are stable. The setting hash on the occurrence pins its native revision.
+          source: { kind: "graphic_revision", graphicId: "5580321e-660b-4e31-aabc-a922a940055d",
+            revisionId: "7abb4e07-a3c6-472f-993e-6b752a862385" },
+        } };
+        return { kind: "edit_row", rowId, row: { ...row, overlayEvents: [...row.overlayEvents, event] } };
+      }, "Place lower third", { structural: true, expectedProjectId: projectId });
+      if (ok) dialog.close();
+      return ok;
+    },
+  });
+  dialog.append(heading, form, cancel);
+  authoring.append(dialog);
+  dialog.showModal();
+}
+
+function editLowerThird(basis, original, edit) {
+  const target = selectedNarrationTarget() ?? lastQuoteTarget;
+  if (edit.range && (!target?.selected || target.rowId !== basis.id)) {
+    setSaveStatus("Select the words for this lower third first.");
+    return Promise.resolve(false);
+  }
+  return queueCommand((latest) => {
+    const row = latest.activeDraft.blocks.find((item) => item.id === basis.id && item.type === "narration");
+    const event = row?.overlayEvents.find((item) => item.id === original.id);
+    if (row?.version !== basis.version || event?.version !== original.version || !event.lowerThird) {
+      throw new Error("The lower third changed. Reopen its fields.");
+    }
+    const overlayEvents = edit.remove ? row.overlayEvents.filter((item) => item !== event) : row.overlayEvents.map((item) => {
+      if (item !== event) return item;
+      return { ...item, version: item.version + 1,
+        timing: edit.range ? lowerThirdTiming(row, target) : item.timing,
+        lowerThird: edit.value ?? item.lowerThird };
+    });
+    return { kind: "edit_row", rowId: row.id, row: { ...row, overlayEvents } };
+  }, edit.remove ? "Remove lower third" : "Edit lower third", { structural: true, expectedProjectId: activeProjectId });
+}
+
 function openFootageForWords({ rowId, text, selection, seed, from }) {
   stashPickerLocation = null;
   stashPanel.close(false);
@@ -2640,7 +2715,7 @@ function mountResearchDragging(root) {
   };
   const rememberQuoteTarget = (event) => {
     const targetNode = event.target?.nodeType === Node.ELEMENT_NODE ? event.target : event.target?.parentElement;
-    if (targetNode?.closest?.(".visual-card__quote-editor, [data-quote-box-range-edit]")) return;
+    if (targetNode?.closest?.(".visual-card__quote-editor, [data-quote-box-range-edit], .visual-card--lower-third")) return;
     if (targetNode?.closest?.("#open-stash, #stash-panel")) {
       stashNarrationTarget = selectedNarrationTarget() ?? stashNarrationTarget;
     } else if (targetNode?.closest?.("[data-narration-editor]")) stashNarrationTarget = null;
@@ -2648,7 +2723,7 @@ function mountResearchDragging(root) {
     if (target?.matches("#open-footage")) {
       lastQuoteTarget = selectedNarrationTarget();
     } else if (target?.matches("#footage-panel")) {
-      lastQuoteTarget = targetNode.closest("[data-quote-place-id], [data-still-place-id], [data-audio-item], [data-audio-selected], [data-clip-audio-place]")
+      lastQuoteTarget = targetNode.closest("[data-quote-place-id], [data-still-place-id], [data-audio-item], [data-audio-selected], [data-clip-audio-place], [data-footage-kind=graphics], [data-place-graphic]")
         ? selectedNarrationTarget() ?? lastQuoteTarget : null;
     } else lastQuoteTarget = null;
   };
@@ -4654,6 +4729,14 @@ researchPanel = mountResearchPanel({
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
+  onPlaceGraphic: (from) => {
+    const target = selectedNarrationTarget() ?? lastQuoteTarget;
+    if (!target?.selected) {
+      element("footage-panel").querySelector("[data-footage-status]").textContent = "Select spoken words to place the graphic.";
+      return;
+    }
+    openLowerThird({ ...target, from, preferred: true });
+  },
   stashAudio: (item) => addPickerResearch({ ...item, kind: "audio" }),
   dragAudio: (event, item) => startResearchStashDrag(event, { ...item, kind: "audio" }, "footage-panel"),
   stashClipAudio: (clip) => addPickerResearch({ kind: "clip_audio", researchProjectId: clip.projectId,
