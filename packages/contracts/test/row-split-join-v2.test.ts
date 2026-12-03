@@ -791,6 +791,26 @@ describe("#925 Draft notes and citations through split and join", () => {
     expect(joined.activeDraft.supportingItems).toEqual([unplaced(citationItem, range, "The anchored Draft words were divided by a structural edit.")]);
   });
 
+  it("keeps a live word placement when only its display attachment pointed at the joined-away gap (#925 r1)", () => {
+    const [a, b] = [295, 296].map((row) => rowOf(row, `one two three ${row}`));
+    const gapBetween = { kind: "between_blocks" as const, beforeBlockId: a!.id, afterBlockId: b!.id };
+    const word = { kind: "word" as const, anchor: wordAt(b!, 1) };
+    const marked = note(9541, { kind: "point", anchor: word }, { displayAttachment: gapBetween });
+    const cite = note(9542, { kind: "point", anchor: word }, { role: "citation", displayAttachment: gapBetween });
+    const joined = apply(withItems([a!, b!], [marked, cite]), { kind: "join_rows", rowId: b!.id, direction: "previous", words: null });
+    for (const item of joined.activeDraft.supportingItems) {
+      expect(item.placement).toMatchObject({ kind: "point", anchor: { kind: "word", anchor: { blockId: a!.id, tokenId: b!.tokens[1]!.id } } });
+      expect(item.displayAttachment).toBeUndefined();
+    }
+    // A gap placement that is lost stays Unplaced even when its display attachment word survives.
+    const gapMarked = note(9543, { kind: "point", anchor: gapBetween }, { displayAttachment: word });
+    const lost = apply(withItems([a!, b!], [gapMarked]), { kind: "join_rows", rowId: b!.id, direction: "previous", words: null });
+    expect(lost.activeDraft.supportingItems[0]!.placement).toMatchObject({ kind: "unplaced", priorAnchor: gapBetween });
+    // A role this ticket does not own keeps the original refusal.
+    expectRefused(withItems([a!, b!], [note(9544, { kind: "point", anchor: word }, { role: "reference", displayAttachment: gapBetween })]),
+      { kind: "join_rows", rowId: b!.id, direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
+  });
+
   it("keeps refusing roles it does not own", () => {
     const [a, b] = [290, 291].map((row) => rowOf(row, `one two ${row}`));
     const prior = { kind: "between_blocks" as const, beforeBlockId: a!.id, afterBlockId: b!.id };
