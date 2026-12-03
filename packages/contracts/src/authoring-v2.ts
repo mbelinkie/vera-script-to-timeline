@@ -565,3 +565,15 @@ export {
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
 export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+
+export {
+  planSpotlightCues,
+  type SpotlightChange,
+  type SpotlightCue,
+  type SpotlightFailure,
+  type SpotlightFailureCode,
+  type SpotlightInput,
+  type SpotlightPlan,
+  type SpotlightState,
+  type SpotlightTransition,
+} from "./authoring-v2-spotlight-cues.js";
