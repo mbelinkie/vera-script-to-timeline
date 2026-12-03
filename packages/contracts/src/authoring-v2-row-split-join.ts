@@ -525,21 +525,22 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
   const lost: Array<[SupportingItemV2, string]> = [];
   for (const item of working.activeDraft.supportingItems) {
     // #925: the prior anchor of an already-Unplaced item is evidence, never a live reference.
-    if (item.placement.kind === "unplaced") continue;
+    // Its separate display attachment, if any, is still judged like every other reference.
+    const historical = item.placement.kind === "unplaced";
     // Edit copies first. The placement is the item's meaning and the display attachment only
     // where it is shown, so each is judged on its own (#925): a Draft note or citation whose
     // placement cannot follow is recovered as Unplaced, and a lost display attachment alone
     // drops only the attachment. Every other role keeps the original refusal.
     const placed = structuredClone(item.placement);
-    const placementGap = !gaps(placed);
-    const placementReason = placementGap ? null : retargetAnchors(placed, move);
+    const placementGap = historical ? false : !gaps(placed);
+    const placementReason = historical || placementGap ? null : retargetAnchors(placed, move);
     const shown = structuredClone(item.displayAttachment);
     const displayGap = shown === undefined ? false : !gaps(shown);
     const displayReason = shown === undefined || displayGap ? null : retargetAnchors(shown, move);
     const placementLost = placementGap || !!placementReason;
     const displayLost = displayGap || !!displayReason;
     if (!placementLost && !displayLost) {
-      item.placement = placed;
+      if (!historical) item.placement = placed;
       if (shown !== undefined) item.displayAttachment = shown;
       continue;
     }

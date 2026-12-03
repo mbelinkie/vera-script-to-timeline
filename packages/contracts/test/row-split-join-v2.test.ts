@@ -811,6 +811,16 @@ describe("#925 Draft notes and citations through split and join", () => {
       { kind: "join_rows", rowId: b!.id, direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
   });
 
+  it("judges an Unplaced reference's display attachment and refuses a stale source gap", () => {
+    const [a, b, c] = [295, 296, 297].map((row) => rowOf(row, `one two ${row}`));
+    const prior = { kind: "between_blocks" as const, beforeBlockId: a!.id, afterBlockId: b!.id };
+    const reference = note(9541, { kind: "unplaced", reason: "Author choice", sourceOrderKey: "support-9541", priorAnchor: prior }, { role: "reference", displayAttachment: prior });
+    expectRefused(withItems([a!, b!], [reference]), { kind: "join_rows", rowId: b!.id, direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
+    // A note whose gap was already stale before the join is never recovered by it.
+    const stale = note(9542, { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: a!.id, afterBlockId: c!.id } });
+    expectRefused(withItems([a!, b!, c!], [stale]), { kind: "join_rows", rowId: c!.id, direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
+  });
+
   it("keeps refusing roles it does not own", () => {
     const [a, b] = [290, 291].map((row) => rowOf(row, `one two ${row}`));
     const prior = { kind: "between_blocks" as const, beforeBlockId: a!.id, afterBlockId: b!.id };

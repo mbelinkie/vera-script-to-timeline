@@ -232,6 +232,54 @@ describe("Sorting selective projections", () => {
     }
   });
 
+  describe("#925 r2 selective Sorting recovery", () => {
+    const setup = () => {
+      const [a, b, c] = [row(80), row(81), row(82)];
+      const anchor = { kind: "between_blocks" as const, beforeBlockId: a.id, afterBlockId: b.id };
+      const note: SupportingItemV2 = { id: id(83), version: 2, orderKey: "n", role: "editor_note", content: "Between A and B", placement: { kind: "point", anchor }, displayAttachment: anchor };
+      const baseline = { ...document(), activeDraft: { blocks: [a, b, c], supportingItems: [note] } };
+      return { a, b, c, note, baseline };
+    };
+    const step = (state: ReturnType<typeof createSortingProjectionV2>, baseline: ScriptDocumentV2, current: ScriptDocumentV2, command: RowEditCommandV2) => {
+      const next = apply(current, command);
+      return { current: next, state: updateSortingProjectionV2(state, baseline, next, command) };
+    };
+
+    it("keeps an automatically recovered note on its surface when Edits only drops both former neighbours", () => {
+      const { a, b, c, baseline } = setup();
+      let trial = step(createSortingProjectionV2(baseline), baseline, baseline, { kind: "move_rows", rowIds: [b.id], destination: gap(c.id, null) });
+      const recovered = trial.current.activeDraft.supportingItems[0]!;
+      expect(recovered.placement.kind).toBe("unplaced");
+      trial = step(trial.state, baseline, trial.current, { kind: "delete_rows", rowIds: [a.id] });
+      trial = step(trial.state, baseline, trial.current, { kind: "delete_rows", rowIds: [b.id] });
+      const projected = projectSortingDocumentV2(trial.state, trial.current, "edits_only");
+      expect(projected.ok, JSON.stringify(projected.diagnostics)).toBe(true);
+      expect(projected.document.activeDraft.supportingItems).toEqual([recovered]);
+    });
+
+    it("accepts Sorting only after the trial separated and stashed the neighbours", () => {
+      const { a, b, c, baseline } = setup();
+      let trial = step(createSortingProjectionV2(baseline), baseline, baseline, { kind: "move_rows", rowIds: [b.id], destination: gap(c.id, null) });
+      const recovered = trial.current.activeDraft.supportingItems[0]!;
+      trial = step(trial.state, baseline, trial.current, { kind: "stash_rows", rowIds: [a.id], bundleId: id(84) });
+      const projected = projectSortingDocumentV2(trial.state, trial.current, "sorting_only");
+      expect(projected.ok, JSON.stringify(projected.diagnostics)).toBe(true);
+      expect(projected.document.activeDraft.supportingItems).toEqual([recovered]);
+    });
+
+    it("keeps a recovered note Unplaced when Edits only keeps an inserted row inside its old gap", () => {
+      const { a, b, baseline } = setup();
+      const inserted = row(85);
+      const trial = step(createSortingProjectionV2(baseline), baseline, baseline, { kind: "create_row", row: inserted, destination: gap(a.id, b.id) });
+      const recovered = trial.current.activeDraft.supportingItems[0]!;
+      expect(recovered.placement.kind).toBe("unplaced");
+      const projected = projectSortingDocumentV2(trial.state, trial.current, "edits_only");
+      expect(projected.ok, JSON.stringify(projected.diagnostics)).toBe(true);
+      expect(projected.document.activeDraft.blocks.map((block) => block.id)).toEqual([a.id, inserted.id, b.id, ...baseline.activeDraft.blocks.slice(2).map((block) => block.id)]);
+      expect(projected.document.activeDraft.supportingItems).toEqual([recovered]);
+    });
+  });
+
   it("restores a simultaneously deleted run in exact order and preserves surviving row references", () => {
     const first = row(60);
     const left = row(61);

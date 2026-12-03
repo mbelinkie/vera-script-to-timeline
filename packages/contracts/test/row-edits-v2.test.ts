@@ -2794,6 +2794,49 @@ describe("#925 Draft note and citation anchors through structural authoring edit
     }
   });
 
+  it("drops only a lost overlay display attachment when the word placement survives", () => {
+    const owner = richNarration(51000);
+    const edge = { kind: "event_edge" as const, eventId: owner.overlayEvents[0]!.id, edge: "end" as const };
+    const item: SupportingItemV2 = { ...citation(owner, 99211), displayAttachment: edge };
+    const document = documentWith([owner], { supportingItems: [item] });
+    expect(validateScriptDocumentV2(document).diagnostics).toEqual([]);
+    const result = run(document, { kind: "edit_row", rowId: owner.id, row: { ...structuredClone(owner), overlayEvents: [] } });
+    const expected = structuredClone(item);
+    delete expected.displayAttachment;
+    expect(result.activeDraft.supportingItems).toEqual([{ ...expected, version: item.version + 1 }]);
+    const stashed = run(result, { kind: "stash_rows", rowIds: [owner.id], bundleId: id(99212) });
+    expect(stashed.stash?.[0]?.supportingItems.map((candidate) => candidate.id)).toEqual([item.id]);
+  });
+
+  it("recovers a gap beside a section heading when the heading moves or its break is deleted", () => {
+    const [a, b, c] = [row(52000), row(52100), row(52200)];
+    const heading = section(52300, "Next");
+    const note = gapNote(a, b, 99221);
+    const headingGap: SupportingItemV2 = { ...note, id: id(99222), placement: { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: heading.id } } };
+    delete headingGap.displayAttachment;
+    const document = documentWith([a, heading, b, c], { supportingItems: [headingGap] });
+    expect(validateScriptDocumentV2(document).diagnostics).toEqual([]);
+    const deleted = run(document, { kind: "delete_section_break", sectionId: heading.id });
+    expect(deleted.activeDraft.supportingItems).toEqual([unplacedFrom(headingGap, GAP_REASON)]);
+    const first = section(52400, "First");
+    const moved = run(documentWith([first, a, heading, b, section(52500, "Last"), c], { supportingItems: [headingGap] }),
+      { kind: "move_section", sectionId: heading.id, destination: { afterSectionId: id(52500), beforeSectionId: null } });
+    expect(moved.activeDraft.supportingItems[0]!.placement.kind).toBe("unplaced");
+  });
+
+  it("keeps the Stash guard for an Unplaced reference whose prior gap crosses the stashed rows", () => {
+    const [a, b] = [row(53000), row(53100)];
+    const prior = edgeGap(a, b);
+    const reference: SupportingItemV2 = { ...citation(a, 99231), role: "reference", placement: { kind: "unplaced", reason: "Author choice", sourceOrderKey: "r", priorAnchor: prior } };
+    delete reference.displayAttachment;
+    const document = documentWith([a, b], { supportingItems: [reference] });
+    const before = structuredClone(document);
+    const result = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [b.id], bundleId: id(99232) });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics[0]?.code).toBe("ROW_REFERENCE_REVIEW_REQUIRED");
+    expect(document).toEqual(before);
+  });
+
   it("refuses without partial mutation when the base edit is refused", () => {
     const [a, b] = [row(43000), row(43100)];
     const document = documentWith([a, b], { supportingItems: [gapNote(a, b, 99131)] });
