@@ -139,3 +139,8 @@ export function createStashActions(queue: StashEditorQueue, getDocument: () => S
       metadata: { groupId: string | null; expectedRevision: number; expectedRowIds: string[] }) => Promise<boolean>;
     placeGroup: (groupId: string, destination: DraftGap, expectedModel?: ScriptDocumentV2) => Promise<boolean>;
   };
+
+export function audioCaptureKey(documentModel: ScriptDocumentV2 | null | undefined,
+  source: { kind: string; researchProjectId: string; itemId: string; itemVersion: number; sourceVersion?: number; role?: string },
+  location: { sectionId: string | null; noteRowId: string | null; afterItemId?: string | null },
+  session: unknown): string;

@@ -9,7 +9,7 @@ import {
   applySelectedStashTransfer, captureStashNoteDrop, captureStashWords, createStashActions, createStashNoteCommand,
   insertStashNoteCommand, projectStash, stashWordsCommand,
   captureWholeRowStash, wholeRowStashCommand, captureSavedPlacement, savedPlacementCommand,
-  originalDraftLocation, draftGapChoices,
+  originalDraftLocation, draftGapChoices, audioCaptureKey,
 } from "../browser/stash-actions.js";
 
 import { captureSelectedDrop } from "../browser/visual-selection.js";
@@ -416,5 +416,20 @@ describe("#691 private selected Stash transfer", () => {
     expect(resolve[2]).toEqual({ structural: true, selectedStashDrop: snapshot });
     expect(resolve[0](parked)).toEqual(insert);
     expect(() => resolve[0](changed)).toThrow(/changed/);
+  });
+});
+
+describe("#1024 audio capture identity", () => {
+  const source = { kind: "audio", researchProjectId: id(1), itemId: id(2), itemVersion: 1, sourceVersion: 1, role: "effects" };
+  const note = { ...narration(7, "A note"), version: 1 };
+  const model = (version: number, text = "A note") => ({ stash: [{ rows: [{ ...note, version, text }] }],
+    stashOutline: [{ rowId: note.id, kind: "note", sectionId: null, parentRowId: null }] }) as unknown as ScriptDocumentV2;
+  const location = { sectionId: null, noteRowId: note.id, afterItemId: null };
+  it("joins repeated intents but not a rewritten note, another session or another audio", () => {
+    const key = audioCaptureKey(model(1), source, location, ["p", 1, "s"]);
+    expect(audioCaptureKey(model(1), { ...source }, { ...location }, ["p", 1, "s"])).toBe(key);
+    expect(audioCaptureKey(model(2, "Rewritten"), source, location, ["p", 1, "s"])).not.toBe(key);
+    expect(audioCaptureKey(model(1), source, location, ["p", 1, "other"])).not.toBe(key);
+    expect(audioCaptureKey(model(1), { ...source, itemVersion: 2 }, location, ["p", 1, "s"])).not.toBe(key);
   });
 });

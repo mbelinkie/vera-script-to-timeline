@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { researchId as id, researchNote, researchStashFixture, researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { createAuthoringHandler, type AuthoringResearchAccess } from "../src/authoring.js";
@@ -60,12 +61,18 @@ console.log(JSON.stringify({ durationSamples: (selection.endMs - selection.start
     })))!;
     return { status: response.status, body: await response.json() as Body };
   };
+  const sendRaw = async (path: string, text: string) => {
+    const response = (await host.handle(new Request(origin + "/authoring/" + path, {
+      method: "POST", headers: { ...headers, "x-vera-session": sessionProof }, body: text,
+    })))!;
+    return { status: response.status, body: await response.json() as Body };
+  };
   const common = { timelineProjectId: document.projectId, document, expectedDocumentRevision: 0 };
   const capture = { ...common, action: "capture_audio", researchProjectId, itemId, itemVersion: 3, sourceVersion: 2,
     role: "effects", location: { sectionId: null, noteRowId: note.id, afterItemId: null } };
   const placement = { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
     expectedSequenceVersion: row.primaryVisualSequence!.version, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[1]!.id };
-  return { directory, document, note, row, state, send, common, capture, placement };
+  return { directory, document, note, row, state, send, sendRaw, common, capture, placement };
 }
 
 describe("#1024 Stash audio prepares apart from its commit", () => {
@@ -167,6 +174,87 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
       const late = await f.send("research-stash", { ...f.capture, document: rewritten, preparedReceipt: receipt });
       expect(late.status).toBe(409);
       expect((await f.send("research-stash", { ...f.capture, preparedReceipt: receipt })).body.ok).toBe(true);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("binds the exact insertion anchor, the item's section and the note's outline parent", async () => {
+    const f = await fixture();
+    try {
+      const first = await f.send("research-stash", f.capture);
+      const second = await f.send("research-stash", { ...f.capture, document: first.body.document,
+        expectedDocumentRevision: first.body.document.rowEditRevision,
+        location: { ...f.capture.location, afterItemId: first.body.document.stashResearchItems![0]!.id } });
+      const [a, b] = second.body.document.stashResearchItems!;
+      expect(second.body.ok).toBe(true);
+      const base = { ...f.capture, document: second.body.document, expectedDocumentRevision: second.body.document.rowEditRevision };
+      const afterA = { ...base, location: { ...f.capture.location, afterItemId: a!.id } };
+      const prepared = await f.send("research-stash-audio-prepare", afterA);
+      const verified = await f.send("research-stash-audio-verify", { ...afterA, preparedReceipt: prepared.body.preparedReceipt });
+      // Substituting a valid sibling anchor between verify and commit is refused.
+      const substituted = await f.send("research-stash", { ...base, preparedReceipt: verified.body.preparedReceipt,
+        location: { ...f.capture.location, afterItemId: b!.id } });
+      expect(substituted.status).toBe(409);
+      expect(substituted.body.error).toContain("destination changed");
+
+      // Reparenting the destination note's outline entry is refused by the fingerprint.
+      const section = applyRowEditV2(second.body.document, second.body.document.rowEditRevision ?? 0,
+        { kind: "create_stash_section", sectionId: id(940020), title: "Other" });
+      expect(section.ok).toBe(true);
+      const sectioned = { ...afterA, document: section.document, expectedDocumentRevision: section.document.rowEditRevision };
+      const p2 = await f.send("research-stash-audio-prepare", sectioned);
+      const v2 = await f.send("research-stash-audio-verify", { ...sectioned, preparedReceipt: p2.body.preparedReceipt });
+      const reparentedResult = applyRowEditV2(section.document, section.document.rowEditRevision ?? 0,
+        { kind: "move_stash_rows", rowIds: [f.note.id], sectionId: id(940020) });
+      expect(reparentedResult.ok, JSON.stringify(reparentedResult.diagnostics)).toBe(true);
+      const reparented = reparentedResult.document;
+      const late = await f.send("research-stash", { ...sectioned, document: reparented,
+        expectedDocumentRevision: reparented.rowEditRevision, preparedReceipt: v2.body.preparedReceipt });
+      expect(late.status).toBe(409);
+      expect(late.body.error).toContain("destination changed");
+
+      // An unattached saved item moved to another section keeps its receipt from placing.
+      const loose = await f.send("research-stash", { ...f.capture, document: section.document,
+        expectedDocumentRevision: section.document.rowEditRevision, location: { sectionId: null, noteRowId: null, afterItemId: null } });
+      const item = loose.body.document.stashResearchItems!.at(-1)!;
+      expect(item).toMatchObject({ sectionId: null, noteRowId: null });
+      const place = { ...f.common, action: "place", document: loose.body.document, itemId: item.id, cueId: id(940030),
+        expectedDocumentRevision: loose.body.document.rowEditRevision, placement: f.placement, acknowledgeNarrationOverlap: true };
+      const p3 = await f.send("research-stash-audio-prepare", place);
+      const v3 = await f.send("research-stash-audio-verify", { ...place, preparedReceipt: p3.body.preparedReceipt });
+      const movedDocument = structuredClone(loose.body.document);
+      movedDocument.stashResearchItems!.find(saved => saved.id === item.id)!.sectionId = id(940020);
+      const moved = await f.send("research-stash", { ...place, document: movedDocument, preparedReceipt: v3.body.preparedReceipt });
+      expect(moved.status).toBe(409);
+      expect(moved.body.error).toContain("destination changed");
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("allows the receipt allowance only for a request that carries a valid receipt", async () => {
+    const f = await fixture();
+    try {
+      const prepared = await f.send("research-stash-audio-prepare", f.capture);
+      const verified = await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepared.body.preparedReceipt });
+      const receipt = verified.body.preparedReceipt!;
+      const budget = 512 * 1024;
+      const withBytes = async (path: string, payload: object, total: number) => {
+        const text = JSON.stringify(payload);
+        return f.sendRaw(path, text + " ".repeat(Math.max(0, total - Buffer.byteLength(text))));
+      };
+      const commit = { ...f.capture, preparedReceipt: receipt };
+      const overhead = Buffer.byteLength(JSON.stringify({ ...f.capture, preparedReceipt: "" })) ;
+      // The document part stays within the existing budget: accepted over the plain limit.
+      expect((await withBytes("research-stash", commit, budget + receipt.length)).status).toBe(200);
+      // One byte more than budget + receipt is refused, as is any padding without a valid receipt.
+      expect((await withBytes("research-stash", commit, budget + receipt.length + 1)).status).toBe(413);
+      expect((await withBytes("research-stash", { ...commit, preparedReceipt: "forged" }, budget + 1)).status).toBe(413);
+      expect((await withBytes("research-stash", f.capture, budget + 1)).status).toBe(413);
+      const quote = { ...f.common, action: "capture_quote_box", location: f.capture.location };
+      expect((await withBytes("research-stash", quote, budget + 1)).status).toBe(413);
+      expect(overhead).toBeGreaterThan(0);
     } finally {
       await rm(f.directory, { recursive: true, force: true });
     }

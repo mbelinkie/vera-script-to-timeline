@@ -8,7 +8,7 @@ import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMus
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
-import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot } from "./stash-actions.js";
+import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot, audioCaptureKey } from "./stash-actions.js";
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
@@ -177,10 +177,16 @@ async function queueResearchStashAudio(build, expected, label, clip) {
 
 // Identical audio captures share one in-flight run, so a double click cannot save twice.
 const audioCaptures = new Map();
+const lifetimeSessionIds = new WeakMap();
+const lifetimeSessionId = (lifetime) => {
+  if (!lifetime) return 0;
+  if (!lifetimeSessionIds.has(lifetime)) lifetimeSessionIds.set(lifetime, crypto.randomUUID());
+  return lifetimeSessionIds.get(lifetime);
+};
 export function captureLibraryResearch(source, location, expected = editorDocument()) {
   if (source.kind !== "audio" && source.kind !== "clip_audio") return captureLibraryResearchOnce(source, location, expected);
-  const key = JSON.stringify([activeProjectId, source.kind, source.researchProjectId, source.itemId,
-    source.itemVersion, source.sourceVersion, source.role ?? null, location]);
+  const key = audioCaptureKey(scriptDocument, source, location,
+    [activeProjectId, accountGeneration, lifetimeSessionId(projectLifetime)]);
   const running = audioCaptures.get(key);
   if (running) return running;
   const run = captureLibraryResearchOnce(source, location, expected).finally(() => audioCaptures.delete(key));

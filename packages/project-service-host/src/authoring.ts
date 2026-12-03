@@ -22,7 +22,7 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
@@ -1286,7 +1286,20 @@ export function createAuthoringHandler(
     }
     if (isResearchStash) {
       let body: ReturnType<typeof researchStashRequest>;
-      try { body = researchStashRequest(await request.json()); } catch { body = null; }
+      let raw: unknown;
+      const text = await request.text();
+      const bytes = Buffer.byteLength(text);
+      try { raw = JSON.parse(text); body = researchStashRequest(raw); } catch { body = null; }
+      // The HTTP bridge admits one sealed receipt beyond the document budget on these
+      // routes; any other request over the plain budget is still too large.
+      if (bytes > MAX_PROJECT_API_BODY_BYTES) {
+        const receipt = (raw as { preparedReceipt?: unknown } | null)?.preparedReceipt;
+        const codec = isResearchStashAudioVerify ? stashAudioReceipts : verifiedStashAudioReceipts;
+        if (isResearchStashAudioPrepare || typeof receipt !== "string" || !codec.open(receipt) ||
+            bytes - Buffer.byteLength(receipt) > MAX_PROJECT_API_BODY_BYTES) {
+          return researchResponse(413, { error: "request_too_large" });
+        }
+      }
       if (!body) return researchResponse(400, { error: "invalid_research_stash" });
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       try {
@@ -1348,7 +1361,7 @@ export function createAuthoringHandler(
             const noteEntry = document.stashOutline?.find(entry => entry.rowId === body.location.noteRowId && entry.kind === "note");
             identity = hashOf([body.timelineProjectId, document.id, body.action, body.researchProjectId,
               body.action === "capture_audio" ? [body.itemId, body.itemVersion, body.sourceVersion, role] : [body.clipId, body.clipVersion]]);
-            selection = hashOf([body.location, noteRow ?? null, noteEntry ?? null,
+            selection = hashOf([body.location, noteRow ?? null, noteEntry ?? null, body.afterItemId,
               body.afterItemId === null || !!document.stashResearchItems?.some(({ id }) => id === body.afterItemId)]);
           }
           if (isResearchStashAudioPrepare) {

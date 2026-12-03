@@ -3606,6 +3606,14 @@ describe("browser authoring over the local project service", () => {
       prepare.release();
       await verify.arrived;
       await page.evaluate("window.simulateElapsed(13_000)");
+      // Verification holds no edit slot: an edit and its Undo work while Research responds.
+      const original = await editor.innerText();
+      await editor.fill(original + " changed");
+      await editor.blur();
+      await expect.poll(async () => (await read()).document.activeDraft.blocks[0]).toMatchObject({ text: original + " changed" });
+      await page.locator("#undo").click();
+      await expect.poll(async () => (await read()).document.activeDraft.blocks[0]).toMatchObject({ text: original });
+      expect(await savedItems()).toHaveLength(0);
       verify.release();
       gateHeld.delete("verify");
       await expect.poll(async () => (await savedItems()).length).toBe(1);
@@ -3616,7 +3624,33 @@ describe("browser authoring over the local project service", () => {
       await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
       await expect.poll(savedItems).toEqual([]);
 
+      // Kept audio again, then placed with preparation held past 12 s. A drag of the same
+      // saved item meanwhile must not start a second preparation.
+      await note.getByRole("button", { name: "Add audio from Library" }).click();
+      await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+      await page.getByRole("button", { name: "Inspect audio Quiet harbor", exact: true }).click();
+      await addAudio.press("Enter");
+      await expect.poll(async () => (await savedItems()).length).toBe(1);
+      await page.getByRole("button", { name: "Close Library" }).click();
+      const [kept] = await savedItems();
+      if (kept?.kind !== "audio") throw new Error("Expected saved audio");
+      const keptItem = kept;
+      const cardOf = (itemId: string) => page.locator(`[data-stash-research-id="${itemId}"]`);
+      await selectText(editor, 0, 10);
+      requests.prepare = 0;
+      prepare = await slow("prepare", async () => { await cardOf(keptItem.id).getByRole("button", { name: "Place at selected words or caret" }).click(); });
+      await cardOf(keptItem.id).locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+      expect(requests.prepare).toBe(1);
+      prepare.release();
+      gateHeld.delete("prepare");
+      await expect.poll(async () => (await savedItems()).length).toBe(0);
+      expect((await read()).document.rowAudioSpans).toMatchObject([{ role: "ambience", source: keptItem.source }]);
+      await page.reload();
+      await editor.waitFor();
+      expect((await read()).document.rowAudioSpans).toMatchObject([{ role: "ambience", source: keptItem.source }]);
+
       // Logged clip audio.
+      await openStash();
       researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
       await restartHostAndDatabase();
       await page.reload();
@@ -3652,17 +3686,17 @@ describe("browser authoring over the local project service", () => {
       prepare.release();
       gateHeld.delete("prepare");
       await expect.poll(async () => (await savedItems()).length).toBe(0);
-      expect((await read()).document.rowAudioSpans).toHaveLength(1);
+      expect((await read()).document.rowAudioSpans).toHaveLength(2);
       // One Undo reverses the placement; the item returns to Stash.
       await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
-      await expect.poll(async () => (await read()).document.rowAudioSpans ?? []).toHaveLength(0);
+      await expect.poll(async () => (await read()).document.rowAudioSpans ?? []).toHaveLength(1);
       expect((await savedItems()).map(item => item.id)).toEqual([clipItem!.id]);
       await selectText(editor, 0, 10);
       await place.click();
       await expect.poll(async () => (await savedItems()).length).toBe(0);
       await page.reload();
       await editor.waitFor();
-      expect((await read()).document.rowAudioSpans).toHaveLength(1);
+      expect((await read()).document.rowAudioSpans).toHaveLength(2);
     } finally {
       for (const gate of Object.values(gates)) gate?.release();
       audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
