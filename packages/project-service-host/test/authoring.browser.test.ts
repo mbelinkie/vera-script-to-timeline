@@ -3635,7 +3635,7 @@ describe("browser authoring over the local project service", () => {
       await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
       await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(1);
       const noteId = (await read()).document.stashOutline![0]!.rowId;
-      const note = page.locator(`[data-stash-section="${sectionId}"] [data-stash-research-note]`);
+      const note = page.locator(`[data-stash-section="${sectionId}"] [data-stash-research-note="${noteId}"]`);
       const slow = async (phase: "prepare" | "verify", act: () => Promise<unknown>) => {
         const gate = hold(phase);
         gateHeld.set(phase, { arrive: gate.arrive, held: gate.held });
@@ -3675,6 +3675,27 @@ describe("browser authoring over the local project service", () => {
       expect(requests.prepare).toBe(1);
       expect(await savedItems()).toHaveLength(1);
       // One Undo reverses the whole capture.
+      await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+      await expect.poll(savedItems).toEqual([]);
+
+      // Dragging Library audio onto the note prepares without holding the Stash panel:
+      // adding a different note works while the preparation is held.
+      await note.getByRole("button", { name: "Add audio from Library" }).click();
+      await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+      const door = page.getByRole("button", { name: "Inspect audio Door closing", exact: true });
+      await door.waitFor();
+      const outlineBefore = (await read()).document.stashOutline!.length;
+      prepare = await slow("prepare", async () => { await door.dragTo(note.locator("span").first()); });
+      await page.locator("#stash-section").selectOption(sectionId);
+      await page.locator("#stash-note").fill("Note added during a drag");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(outlineBefore + 1);
+      expect(await savedItems()).toHaveLength(0);
+      prepare.release();
+      gateHeld.delete("prepare");
+      await expect.poll(async () => (await savedItems()).length).toBe(1);
+      expect((await savedItems())[0]).toMatchObject({ role: "effects", noteRowId: noteId });
+      await page.getByRole("button", { name: "Close Library" }).click();
       await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
       await expect.poll(savedItems).toEqual([]);
 
@@ -3736,7 +3757,7 @@ describe("browser authoring over the local project service", () => {
       await page.locator("#stash-section").selectOption(sectionId);
       await page.locator("#stash-note").fill("Unrelated note");
       await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
-      await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(2);
+      await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(3);
       expect((await savedItems()).map(item => item.id)).toEqual([clipItem!.id]);
       prepare.release();
       gateHeld.delete("prepare");

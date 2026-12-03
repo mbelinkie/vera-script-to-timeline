@@ -416,6 +416,17 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     return ok;
   }
 
+  async function captureAudioDrop(source, location) {
+    if (readOnly()) return false;
+    const started = generation;
+    const ok = await captureResearch(source.source, location, source.model);
+    if (generation !== started) return ok;
+    rendered = "";
+    update();
+    status.textContent = ok ? "Research item saved." : "Research item was not saved.";
+    return ok;
+  }
+
   async function placeAudio(saved, model) {
     if (readOnly() || placingAudio.has(saved.id)) return false;
     placingAudio.add(saved.id);
@@ -1041,6 +1052,12 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     event.preventDefault();
     event.stopImmediatePropagation();
     clearDrag();
+    // Library audio prepares outside the edit queue for minutes; it must not hold the
+    // panel-wide guard. Identical captures already share one run (captureLibraryResearch).
+    if (!saved && (source.source.kind === "audio" || source.source.kind === "clip_audio")) {
+      void captureAudioDrop(source, location);
+      return;
+    }
     void runMutation(() => saved ? actions.moveResearch(source.source.id, location, source.model) :
       captureResearch(source.source, location, source.model), "Research item saved.", "Research item was not saved.");
   });
