@@ -240,11 +240,15 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
 
 it("#827 orders narration and Stash history and preserves peer edits and moves", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let ownerBrowser: Browser | undefined;
+  let editorBrowser: Browser | undefined;
   try {
-    browser = await chromium.launch();
-    const owner = await editorPage(browser, h, "owner");
-    const editor = await editorPage(browser, h, "editor");
+    // Like the adjacent live editing fixtures, keep each actor's native
+    // editing surface focused independently of the other actor's page.
+    ownerBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch();
+    const owner = await editorPage(ownerBrowser, h, "owner");
+    const editor = await editorPage(editorBrowser, h, "editor");
     const rows = (page: Page) => page.locator("[data-narration-editor]");
     const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
       { timeout: 15_000 }).toBe(true);
@@ -373,7 +377,7 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     expect(await firstNarration(editor).innerText()).toBe(earlier);
     expect(await editor.locator("#undo").getAttribute("aria-label")).toBe("Undo Stash row");
   } finally {
-    await browser?.close();
+    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
 }, 120_000);
