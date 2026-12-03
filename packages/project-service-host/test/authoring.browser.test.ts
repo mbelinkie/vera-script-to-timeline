@@ -3273,24 +3273,57 @@ describe("browser authoring over the local project service", () => {
           return page.getByRole("button", { name: /^Place audio only:/u });
         };
         const beforeClip = await read();
+        const actionStatus = page.locator("#save-status");
+        const assertRefusal = async (message: string) => {
+          await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+          await expect.poll(() => actionStatus.textContent()).toBe(message);
+          expect(await read()).toEqual(beforeClip);
+        };
+        const deniedMessage = "Logged clip audio acquisition was not authorized.";
         const cancelClip = await openClipAudio();
         page.once("dialog", dialog => void dialog.dismiss());
         await cancelClip.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        expect(await read()).toEqual(beforeClip);
+        await assertRefusal(deniedMessage);
+
+        await writeLoggedClipAudioWorker(worker, 5);
+        const denied = await openClipAudio();
+        const deniedResponse = page.waitForResponse(response =>
+          response.url().endsWith("/research-clip-audio-prepare") && response.status() === 403);
+        page.once("dialog", dialog => void dialog.accept());
+        await denied.press("Enter");
+        await deniedResponse;
+        await assertRefusal(deniedMessage);
+
         await writeLoggedClipAudioWorker(worker, 4);
         const unavailable = await openClipAudio();
         page.once("dialog", dialog => void dialog.accept());
         await unavailable.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
-        expect(await read()).toEqual(beforeClip);
+        await assertRefusal("Logged clip audio is unavailable. Choose another clip or try again.");
+
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        let staleRequests = 0;
+        await page.route(preparePath, async route => {
+          staleRequests++;
+          await route.fulfill({ status: 409, json: {
+            code: "stale-selection", error: "Synthetic selection revision mismatch.",
+          } });
+        });
+        try {
+          const staleClip = await openClipAudio();
+          page.once("dialog", dialog => void dialog.accept());
+          await staleClip.press("Enter");
+          await assertRefusal("The selected words changed. Choose the words again.");
+          expect(staleRequests).toBe(1);
+        } finally {
+          await page.unroute(preparePath);
+        }
         await writeLoggedClipAudioWorker(worker);
         const addClip = await openClipAudio();
         let message = "";
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
         await addClip.press("Enter");
         expect(message).toContain("over the selected narration");
+        await expect.poll(() => actionStatus.textContent()).toBe("Logged clip audio added without picture.");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
