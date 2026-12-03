@@ -103,6 +103,12 @@ _TARGET_SUFFIX = re.compile(r"[0-9a-f]{12}\Z")
 _SUPPORTED_INTEGER_RATES = {(24, 1), (25, 1), (30, 1)}
 _QUALIFIED_FRACTIONAL_RATE = (24000, 1001)
 _SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RATE}
+# #574/#576 measured 24 fps A5 music (with moving picture). #658 measured A5
+# music beside a matched, prepared still at the other rates on Studio 21.2.0
+# build 6; other music/picture combinations at those rates stay refused.
+_NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
+_NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
+_NATIVE_STILL_MUSIC_BUILD = ("21.2.0", "6")
 _MARKER_COLORS = {
     "BLUE": "Blue",
     "CYAN": "Cyan",
@@ -3476,6 +3482,29 @@ def _fractional_audio_edges_match(item: Any, frames: int) -> bool:
     return _audio_edges_match(item, Fraction(0), Fraction(frames * 1001, 24_000))
 
 
+def _native_music_rate_qualified(
+    rate: tuple[int, int],
+    view: Mapping[str, Any],
+    prepared_stills: frozenset[str],
+) -> bool:
+    """Admit only the rate/picture pairs a native Studio check measured."""
+    if rate == (24, 1):
+        return True
+    sources = {source["id"]: source for source in view["sources"]}
+    has_video = any(
+        sources.get(event.get("sourceId"), {}).get("kind") == "video"
+        for event in cast(list[Mapping[str, Any]], view["events"])
+    )
+    return rate in _NATIVE_STILL_MUSIC_RATES and bool(prepared_stills) and not has_video
+
+
+def _native_music_build_qualified(
+    rate: tuple[int, int], identity: tuple[object, object]
+) -> bool:
+    """Only the measured Studio build may create music beyond the 24 fps route."""
+    return rate == (24, 1) or identity == _NATIVE_STILL_MUSIC_BUILD
+
+
 def _music_exclusive_end_matches(
     item: Any,
     rate: tuple[int, int] | None,
@@ -3486,10 +3515,14 @@ def _music_exclusive_end_matches(
     # Studio 21.2 reports an exclusive frame at interior source cuts. Accept
     # it only when the independent source times and speed verify the range.
     return (
-        rate == (24, 1)
+        rate in _NATIVE_MUSIC_RATES
         and type(actual_end) is int
         and actual_end == end
-        and _audio_edges_match(item, Fraction(start, 24), Fraction(end, 24))
+        and _audio_edges_match(
+            item,
+            Fraction(start * rate[1], rate[0]),
+            Fraction(end * rate[1], rate[0]),
+        )
     )
 
 
@@ -4073,9 +4106,11 @@ def run_workflow_delivery_v2(
                 "native source-audio requires a full 24000/1001 new-project pair"
             )
         has_music = any(event.get("kind") == "music" for event in view["events"])
-        result["nativeMusicRateQualified"] = not has_music or _frame_rate(timeline) == (
-            24,
-            1,
+        result["nativeMusicRateQualified"] = (
+            not has_music
+            or _native_music_rate_qualified(
+                _frame_rate(timeline), view, package.prepared_motion_sources
+            )
         )
         has_subtitle_tracks = any(
             track.get("kind") == "subtitle" for track in view["tracks"]
@@ -4138,7 +4173,7 @@ def run_workflow_delivery_v2(
             )
         if not result["nativeMusicRateQualified"] and action == "build":
             raise WorkflowV2Error(
-                "native music requires measured 24 fps Studio qualification"
+                "native music at this frame rate requires a measured Studio profile"
             )
         otio_path = _verify_native_otio_plan(package) if native_otio else None
         if resolve is None:
@@ -4180,6 +4215,16 @@ def run_workflow_delivery_v2(
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
+        if (
+            action == "build"
+            and has_music
+            and not _native_music_build_qualified(
+                _frame_rate(timeline), connected_identity
+            )
+        ):
+            raise WorkflowV2Error(
+                "native music at this frame rate needs measured Studio 21.2 build 6"
+            )
         if has_source_audio:
             result["sourceAudioNativeQualified"] = (
                 source_audio_profile_qualified and connected_identity == ("21.2.0", "6")

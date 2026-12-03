@@ -4,7 +4,7 @@ import hashlib
 import json
 import uuid
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -1659,6 +1659,145 @@ def test_music_exclusive_end_requires_matching_source_times_and_speed() -> None:
     assert "event-source-end" in adapter.verify(view)
     with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
         adapter._configure_native_music(event)
+
+
+_MUSIC_RATES = [(24000, 1001), (24, 1), (25, 1), (30, 1)]
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_exclusive_end_is_exact_rational_at_each_measured_rate(
+    rate: tuple[int, int],
+) -> None:
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    frame_rate = {"numerator": rate[0], "denominator": rate[1]}
+    adapter._v2_timeline["frameRate"] = frame_rate
+    view["timeline"]["frameRate"] = frame_rate
+    item.source_end = 10
+    # Exact rational seconds, never a float quotient of the rate.
+    item.GetSourceStartTime = lambda: float(Fraction(0))
+    item.GetSourceEndTime = lambda: float(Fraction(10 * rate[1], rate[0]))
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    adapter._configure_native_music(event)
+    adapter.expected_source_ranges[event["id"]] = (0, 9)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert adapter.verify(view) == ()
+
+    # One frame of drift at that rate is refused, as is a 24 fps quotient
+    # at any other rate.
+    drifted = [lambda: float(Fraction(11 * rate[1], rate[0]))]
+    if rate != (24, 1):
+        drifted.append(lambda: 10 / 24)
+    for end_time in drifted:
+        item.GetSourceEndTime = end_time
+        assert "event-source-end" in adapter.verify(view)
+        with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
+            adapter._configure_native_music(event)
+
+
+@pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1), (48, 1)])
+def test_music_exclusive_end_is_refused_at_unmeasured_rates(
+    rate: tuple[int, int],
+) -> None:
+    _, item, _ = _native_music_fixture()
+    item.GetSourceStartTime = lambda: 0.0
+    item.GetSourceEndTime = lambda: float(Fraction(10 * rate[1], rate[0]))
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    assert not workflow_v2._music_exclusive_end_matches(item, rate, 0, 10, 10)
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("has_video", [False, True])
+@pytest.mark.parametrize("prepared", [False, True])
+def test_music_rate_admission_requires_the_measured_picture_profile(
+    rate: tuple[int, int], has_video: bool, prepared: bool
+) -> None:
+    kinds = ["video"] if has_video else ["still"]
+    view = {
+        "sources": [
+            {"id": "picture", "kind": kinds[0]},
+            {"id": "bed", "kind": "audio"},
+        ],
+        "events": [
+            {"kind": "primary_visual", "sourceId": "picture"},
+            {"kind": "music", "sourceId": "bed"},
+        ],
+    }
+    prepared_sources = frozenset({"picture"}) if prepared else frozenset()
+    admitted = workflow_v2._native_music_rate_qualified(rate, view, prepared_sources)
+    # 24 fps keeps its #574/#576 profile (moving picture or prepared stills);
+    # the other rates admit only prepared stills beside the music.
+    assert admitted is (rate == (24, 1) or (prepared and not has_video))
+
+
+@pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1)])
+def test_music_rate_admission_refuses_every_other_rate(rate: tuple[int, int]) -> None:
+    view = {
+        "sources": [{"id": "picture", "kind": "still"}],
+        "events": [{"kind": "music", "sourceId": "picture"}],
+    }
+    assert not workflow_v2._native_music_rate_qualified(
+        rate, view, frozenset({"picture"})
+    )
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("build", [("21.2.0", "6"), ("21.1.1", "10"), ("21.2.0", "7")])
+def test_music_beyond_24_fps_requires_the_measured_studio_build(
+    rate: tuple[int, int], build: tuple[str, str]
+) -> None:
+    assert workflow_v2._native_music_build_qualified(rate, build) is (
+        rate == (24, 1) or build == ("21.2.0", "6")
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "build", "verified"), [("21.2.0", "6", True), ("21.1.1", "10", False)]
+)
+def test_music_at_25_fps_build_reaches_resolve_only_on_the_measured_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    build: str,
+    verified: bool,
+) -> None:
+    # The default package fixture is a 25 fps timeline. Stand in only for the
+    # picture-profile checks that the unit tests above cover separately.
+    case, _, _ = _music_package_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "music-att.json")
+    digest = sha256(attestation)
+    original = workflow_v2.load_verified_package_v2
+
+    def prepared(path: Path, expected: str) -> Any:
+        return replace(
+            original(path, expected), prepared_motion_sources=frozenset({"x"})
+        )
+
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", prepared)
+    monkeypatch.setattr(workflow_v2, "_native_music_rate_qualified", lambda *_: True)
+    monkeypatch.setattr(
+        workflow_v2, "_native_otio_has_unqualified_plain_stills", lambda _view: False
+    )
+
+    class MusicAdapter(_FakeAdapter):
+        def connected_facts(self) -> Any:
+            self._call("connected_facts")
+            return _Connected(version=version, build=build)
+
+    adapter = MusicAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+    )
+    assert (result["status"] == "verified") is verified
+    assert ("import_verified_otio" in adapter.calls) is verified
 
 
 @pytest.mark.parametrize(
