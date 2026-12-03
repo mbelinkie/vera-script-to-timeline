@@ -983,10 +983,28 @@ alignment, 24 frames) placed a Cross Dissolve at `[0,24)` with the same
 two-sided dissolve at `[60,84)` and marker at 72. All items kept unique IDs
 across save, close and reopen, and the verifier accepted the 21.1.1 getter
 shape (source-time getters include the dissolve handles) on 21.2. Before the
-guard change the same package refused before any native write. The build gate now
-accepts exactly 21.1.1 build 10 and 21.2.0 build 6; other builds, other
-effects, 21.2 browser controls and finished-timeline updates stay unproven and
-refused.
+guard change the same package refused before any native write.
+
+**Ordinary (unmarked) cut.** One fresh Build on 21.2.0 build 6 (Local scripting,
+24 fps, four generated 320×180 clips, rows using source frames 24–96, a section
+"Act two" between rows C and D, normal CLI with `--resolve-app`) was verified
+by the CLI after save, close and reopen, and read back independently. Clips A
+`[0,72)` and B `[72,144)` with an unmarked cut: Cross Dissolve `[60,84)`, no
+marker at frame 72. B to C stayed an untouched hard cut at 144. Clips C
+`[144,216)` and D `[216,288)` across the section: Cross Dissolve `[204,228)`,
+marker "Act two" at 216 with its v2 event stamp. Every clip kept source frames
+24–96 with left/right offsets 24/24 and both dissolves kept distinct unique IDs.
+(A three-clip fixture where the middle clip took part in both dissolves was
+refused offline by the compiler as overlapping handle reservations, so this
+fixture keeps the dissolves on separate clip pairs.)
+
+**Admission.** The 21.2.0 build 6 allowance is exactly what was measured: 24 fps,
+a new project, Local scripting, a 24-frame centered two-sided dissolve at a cut
+(ordinary or section) and a 24-frame frame-zero right-aligned opening fade.
+Anything else on 21.2 (other rates, `--existing-project`, other durations or
+alignments) refuses before any native write with a fixed message the CLI shows.
+Studio 21.1.1 build 10 keeps its previous behavior; other builds, other effects,
+21.2 browser controls and finished-timeline updates stay unproven and refused.
 
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
