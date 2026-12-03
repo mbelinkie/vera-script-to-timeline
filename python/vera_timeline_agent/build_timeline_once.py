@@ -41,6 +41,7 @@ from .still_credit import freeze_still_credit_inputs
 from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
+    QUALIFIED_CLI_ROUTE,
     VerifiedPackageV2,
     load_verified_package_v2,
     run_workflow_delivery_v2,
@@ -492,6 +493,31 @@ def exclusive_resolve_build(
         os.close(descriptor)
 
 
+# Resolve persists the Preferences > System > General > External scripting using
+# choice here. 1 is Local (the value of the measured, working Local host);
+# anything else (None, Network, a missing or garbled value) is never accepted.
+RESOLVE_PREFERENCES_FILE = (
+    Path.home() / "Library/Preferences/Blackmagic Design/DaVinci Resolve/config.dat"
+)
+_SCRIPTING_MODE_LINE = re.compile(r"^System\.Scripting\.Mode\s*=\s*(\S+)\s*$")
+_SCRIPTING_MODE_LOCAL = "1"
+_STUDIO_212_BUNDLE_IDENTITY = (21, 2, 0, 6, "")
+
+
+def _resolve_scripting_mode_is_local() -> bool:
+    """True only when the saved Resolve preference says External scripting = Local."""
+    try:
+        text = RESOLVE_PREFERENCES_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    values = {
+        match.group(1)
+        for line in text.splitlines()
+        if (match := _SCRIPTING_MODE_LINE.match(line.strip()))
+    }
+    return values == {_SCRIPTING_MODE_LOCAL}
+
+
 def _external_resolve(resolve_app: Path | None = None) -> Any:
     """Connect to the selected app, refusing a different running Resolve build."""
     selected = resolve_app or studio_spike.DEFAULT_APP_PATH
@@ -515,19 +541,15 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
         or expected is None
     ):
         raise NeedsAction("selected Resolve app has an invalid Studio bundle identity")
-    library: Path | None = None
-    if resolve_app is not None:
-        library = selected / "Contents/Libraries/Fusion/fusionscript.so"
-        if not library.is_file() or library.is_symlink():
-            raise NeedsAction(
-                "selected Resolve app has no matching Fusion scripting library"
-            )
-    try:
-        adapter = (
-            studio_spike.load_resolve_adapter(facts, scripting_library=library)
-            if library is not None
-            else studio_spike.load_resolve_adapter(facts)
+    # Always bind the loaded bridge to the selected bundle (default app too);
+    # load_resolve_adapter refuses a library from any other bundle.
+    library = selected / "Contents/Libraries/Fusion/fusionscript.so"
+    if resolve_app is not None and (not library.is_file() or library.is_symlink()):
+        raise NeedsAction(
+            "selected Resolve app has no matching Fusion scripting library"
         )
+    try:
+        adapter = studio_spike.load_resolve_adapter(facts, scripting_library=library)
     except Exception as error:
         # The closed vendor scriptapp may raise rather than return None.
         raise NeedsAction(
@@ -550,6 +572,15 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
         raise NeedsAction(
             "connected Resolve Studio version/build does not match selected app; "
             "no project was modified"
+        )
+    if (
+        expected == _STUDIO_212_BUNDLE_IDENTITY
+        and not _resolve_scripting_mode_is_local()
+    ):
+        raise NeedsAction(
+            "Studio 21.2.0 build 6 transitions are measured only with External "
+            "scripting set to Local; set it to Local in Resolve Preferences "
+            "(or it could not be verified); no project was modified"
         )
     return cast(Any, adapter).resolve
 
@@ -740,6 +771,7 @@ def deliver_compiled(
                 attestation,
                 digest,
                 external_scripting="Local",
+                qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
             ),
@@ -754,6 +786,7 @@ def deliver_compiled(
             action="build",
             authorize_new_nonproduction=True,
             external_scripting="Local",
+            qualified_route=QUALIFIED_CLI_ROUTE,
             existing_project=existing_project,
             allow_fractional_native=existing_project is None,
             stage_observer=lambda label, elapsed, passed: timings.record(
