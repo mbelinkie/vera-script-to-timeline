@@ -300,8 +300,9 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
     second.payload.source.mediaReferenceId = "00000000-0000-4000-8000-0000000094a3";
     second.timing.durationMs = secondMs;
     if (secondStart === "gamma") {
-      if (second.timing.kind !== "timed" || second.timing.start.kind !== "word") throw new Error("fixture overlay needs a word start");
-      second.timing.start.anchor = { ...second.timing.start.anchor, tokenId: "00000000-0000-4000-8000-00000000002a", quotedWord: "gamma" };
+      const start = second.timing.kind === "timed" ? second.timing.start : undefined;
+      if (start?.kind !== "word") throw new Error("fixture overlay needs a word start");
+      start.anchor = { ...start.anchor, tokenId: "00000000-0000-4000-8000-00000000002a", quotedWord: "gamma" };
     }
     narration(document).overlayEvents.push(second);
     const occurrence = structuredClone(dependencies.occurrenceResolutions.find(item => item.owner.kind === "overlay_event")!);
