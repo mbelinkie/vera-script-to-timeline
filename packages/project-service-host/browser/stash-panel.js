@@ -580,7 +580,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
       }
       const researchPickerButtons = (container, noteRowId = null) => {
         if (readonly || sorting() || !pickResearch) return;
-        for (const [kind, label] of [["quote", "Add quote from Library"], ["still", "Add kept still"]]) {
+        for (const [kind, label] of [["quote", "Add quote from Library"], ["still", "Add kept still"], ["audio", "Add audio from Library"]]) {
           const button = make(doc, "button", label);
           button.type = "button";
           button.addEventListener("click", () => pickResearch(kind,
@@ -595,13 +595,15 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
         card.dataset.stashResearchId = saved.id;
         card.dataset.stashResearchKind = saved.kind;
         card.draggable = !readonly && !sorting();
-        const payload = saved.kind === "quote" ? saved.quote : saved.still;
-        card.append(make(doc, "strong", saved.kind === "quote" ? "Quote" : "Still Image"));
+        const payload = saved.kind === "quote" ? saved.quote : saved.kind === "still" ? saved.still : saved.source;
+        const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Dialogue", music: "Music" }[saved.role];
+        card.append(make(doc, "strong", saved.kind === "quote" ? "Quote" : saved.kind === "still" ? "Still Image" : roleLabel));
         const content = make(doc, saved.kind === "quote" ? "blockquote" : "p",
-          saved.kind === "quote" ? payload.displayText : payload.title);
+          saved.kind === "quote" ? payload.displayText : saved.kind === "still" ? payload.title :
+            payload.researchSelection?.title ?? payload.researchClipAudio?.snapshot.video.title);
         content.className = "stash-research-text";
         card.append(content);
-        const credit = saved.kind === "quote" ? [payload.speakerName, payload.speakerTitle, payload.citationText].filter(Boolean).join(" · ") : payload.credit;
+        const credit = saved.kind === "quote" ? [payload.speakerName, payload.speakerTitle, payload.citationText].filter(Boolean).join(" · ") : saved.kind === "still" ? payload.credit : null;
         if (credit) card.append(make(doc, "p", credit));
         if (!readonly && !sorting()) {
           const action = (label, run) => {

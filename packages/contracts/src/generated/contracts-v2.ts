@@ -842,7 +842,9 @@ export interface ScriptDocumentV2 {
   /**
    * Ordered compact, frozen Research occurrences. Each has one section and optionally one canonical Stash note owner. Never build-eligible.
    */
-  stashResearchItems?: (StashResearchQuoteV2 | StashResearchStillV2)[];
+  stashResearchItems?: (
+    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
+  )[];
   /**
    * Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors.
    */
@@ -1423,6 +1425,48 @@ export interface ResearchStillSnapshotV21 {
   provenance: ResearchStillProvenanceV2;
   original: ResearchStillAssetV2;
 }
+export interface StashResearchAudioV2 {
+  id: string;
+  sectionId: null | string;
+  noteRowId: null | string;
+  kind: "audio";
+  role: "music" | "ambience" | "effects" | "dialogue";
+  source: RowAudioSourceV2;
+}
+export interface RowAudioSourceV2 {
+  researchSelection?: ResearchMusicSelectionV2;
+  researchClipAudio?: ResearchClipAudioV2;
+  mediaReferenceId: string;
+  artifactId: string;
+  artifactVersion: number;
+  contentHash: string;
+}
+/**
+ * Exact saved Research item and kept original used to prepare a zero-based selection WAV.
+ */
+export interface ResearchMusicSelectionV2 {
+  researchProjectId: string;
+  sourceId: string;
+  sourceVersion: number;
+  itemId: string;
+  itemVersion: number;
+  title: string;
+  startMs: number;
+  endMs: number;
+  playbackHash: string;
+}
+/**
+ * Verified logged cut and decoded audio source window used for the project WAV.
+ */
+export interface ResearchClipAudioV2 {
+  snapshot: ResearchClipSnapshotV2;
+  cutHash: string;
+  probeHash: string;
+  streamIndex: number;
+  sourceAudioHash: string;
+  firstSample: number;
+  endSample: number;
+}
 export interface RowTransitionIntentV2 {
   id: string;
   /**
@@ -1458,40 +1502,6 @@ export interface RowAudioSpanIntentV2 {
   };
   timing?: MusicCueTimingV2;
   review?: RowAudioReviewV2;
-}
-export interface RowAudioSourceV2 {
-  researchSelection?: ResearchMusicSelectionV2;
-  researchClipAudio?: ResearchClipAudioV2;
-  mediaReferenceId: string;
-  artifactId: string;
-  artifactVersion: number;
-  contentHash: string;
-}
-/**
- * Exact saved Research item and kept original used to prepare a zero-based selection WAV.
- */
-export interface ResearchMusicSelectionV2 {
-  researchProjectId: string;
-  sourceId: string;
-  sourceVersion: number;
-  itemId: string;
-  itemVersion: number;
-  title: string;
-  startMs: number;
-  endMs: number;
-  playbackHash: string;
-}
-/**
- * Verified logged cut and decoded audio source window used for the project WAV.
- */
-export interface ResearchClipAudioV2 {
-  snapshot: ResearchClipSnapshotV2;
-  cutHash: string;
-  probeHash: string;
-  streamIndex: number;
-  sourceAudioHash: string;
-  firstSample: number;
-  endSample: number;
 }
 /**
  * Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.
