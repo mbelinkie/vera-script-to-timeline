@@ -150,6 +150,40 @@ it("#829 keeps a Sorting trial usable across an unrelated collaborator edit and 
   }, "Sorting survives a peer edit");
 }, 120_000);
 
+it("#974 retries a temporary Sorting rebase failure without another user action", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    await owner.locator("#open-sorting").click();
+    await owner.getByRole("button", { name: "Move Middle words up" }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual([middle, first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+
+    let previews = 0;
+    await owner.route("**/sorting-trial", async (route) => {
+      if (route.request().postDataJSON().action === "preview" && ++previews === 1) {
+        await route.fulfill({ status: 503, contentType: "application/json",
+          body: '{"error":"saved_script_unavailable"}' });
+      } else await route.continue();
+    });
+    await appendText(editor, 2, " plus peer");
+    await expect.poll(async () => (await savedBlocks(h, projectId)).find((row) => row.id === last), { timeout: 15_000 })
+      .toMatchObject({ text: "Closing words plus peer" });
+
+    // No more input or head changes: the trial must retry the failed preview.
+    await expect.poll(() => previews, { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => owner.locator(`[data-sorting-row-id="${last}"]`).innerText(), { timeout: 15_000 })
+      .toContain("plus peer");
+    expect(await trialOrder(owner)).toEqual([middle, first, last]);
+    expect(await owner.locator("#sorting-conflict").isHidden()).toBe(true);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+
+    await owner.locator("#sorting-accept").click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).map((row) => row.id), { timeout: 15_000 })
+      .toEqual([middle, first, last]);
+    expect((await savedBlocks(h, projectId)).find((row) => row.id === last))
+      .toMatchObject({ text: "Closing words plus peer" });
+  }, "Sorting temporary preview failure");
+}, 120_000);
+
 it("#829 keeps the Sorting trial when a collaborator deletes a row the move depends on, and discards only on request", async () => {
   await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
     await owner.locator("#open-sorting").click();
