@@ -1862,7 +1862,7 @@ describe("#88 frozen row-to-row transition compilation", () => {
       type: "visual_only", id: id(300), orderKey: "z0", version: 1,
       payload: { kind: "visual", payloadId: id(301), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
       visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
-    } as VisualOnlyBlockV2);
+    });
     const plan = planWallCountdownsV2(doc, deps, 72);
     expect(plan.ok, JSON.stringify(plan)).toBe(true);
     if (!plan.ok) return;
