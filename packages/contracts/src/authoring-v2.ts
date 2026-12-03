@@ -544,6 +544,7 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type DraftSupportingItemCommandV2,
   type PlaceRowAudioV2,
   type StashFootageCommandV2,
   type StashGroupCommandV2,
