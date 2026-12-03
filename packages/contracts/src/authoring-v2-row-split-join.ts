@@ -1,4 +1,4 @@
-import type { NarrationBlockV2, NarrationToken, ScriptDocumentV2 } from "./generated/contracts-v2.js";
+import type { NarrationBlockV2, NarrationToken, ScriptDocumentV2, SupportingItemV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2 } from "./authoring-v2.js";
 import {
   derivedCoverageIdV2,
@@ -8,6 +8,8 @@ import {
   redistributeCoverageV2,
 } from "./authoring-v2-coverage.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { recoverableSupportingPlacementV2, unplaceSupportingItemV2 } from "./authoring-v2-supporting-recovery.js";
+import { isSupportingPlacementCurrentV2 } from "./authoring-v2-validation.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
 
@@ -520,12 +522,31 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     }
     return Object.values(item).every(gaps);
   };
+  const lost: Array<[SupportingItemV2, string]> = [];
   for (const item of working.activeDraft.supportingItems) {
-    if (!gaps(item.placement) || !gaps(item.displayAttachment)) {
-      return refuse("A supporting item is placed between these two rows. Move it before joining them.", item.id);
+    // #925: the prior anchor of an already-Unplaced item is evidence, never a live reference.
+    if (item.placement.kind === "unplaced") continue;
+    // Edit a copy first: a Draft note or citation whose exact anchor cannot follow is
+    // recovered as Unplaced, and everything else keeps the original refusal.
+    const trial = structuredClone(item);
+    const gapProblem = !gaps(trial.placement) || !gaps(trial.displayAttachment);
+    const reason = gapProblem ? null : retargetAnchors(trial.placement, move) ?? retargetAnchors(trial.displayAttachment, move);
+    if (!gapProblem && !reason) {
+      item.placement = trial.placement;
+      if (trial.displayAttachment !== undefined) item.displayAttachment = trial.displayAttachment;
+      continue;
     }
-    const reason = retargetAnchors(item.placement, move) ?? retargetAnchors(item.displayAttachment, move);
-    if (reason) return refuse(`A supporting item cannot follow its words. ${reason}`, item.id);
+    if (recoverableSupportingPlacementV2(item) && isSupportingPlacementCurrentV2(item, working)) {
+      lost.push([item, gapProblem ? "The anchored Draft gap was removed by a structural edit." : "The anchored Draft words were divided by a structural edit."]);
+      continue;
+    }
+    return gapProblem
+      ? refuse("A supporting item is placed between these two rows. Move it before joining them.", item.id)
+      : refuse(`A supporting item cannot follow its words. ${reason}`, item.id);
+  }
+  for (const [item, why] of lost) {
+    const failed = unplaceSupportingItemV2(item, why);
+    if (failed) return failed;
   }
 
   for (const reference of working.rowReferences ?? []) {

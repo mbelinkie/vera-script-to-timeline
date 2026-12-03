@@ -10,6 +10,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { recoverableSupportingPlacementV2, unplaceSupportingItemV2 } from "./authoring-v2-supporting-recovery.js";
 import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
@@ -655,27 +656,8 @@ function supportingRows(item: SupportingItemV2, blocks: Block[], ignoreHistorica
   return result;
 }
 
-/** Only these Draft placements have the explicit recoverable-anchor policy. */
-function recoverableSupportingPlacement(item: SupportingItemV2): boolean {
-  return ((item.role === "editor_note" || item.role === "citation") && item.placement.kind === "point") ||
-    (item.role === "citation" && item.placement.kind === "range");
-}
-
-/** Preserve the exact original placement as evidence, not as a live display anchor. */
-function unplaceSupportingItem(item: SupportingItemV2, reason: string): AuthoringDiagnosticV2 | null {
-  const placement = item.placement;
-  if (!recoverableSupportingPlacement(item) || (placement.kind !== "point" && placement.kind !== "range")) return null;
-  if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
-    return diagnostic("ROW_CONTENT_INVALID", "The supporting item version cannot advance safely.");
-  }
-  item.placement = {
-    kind: "unplaced", reason, sourceOrderKey: item.orderKey,
-    priorAnchor: structuredClone(placement.kind === "point" ? placement.anchor : placement.range),
-  };
-  delete item.displayAttachment;
-  item.version += 1;
-  return null;
-}
+const recoverableSupportingPlacement = recoverableSupportingPlacementV2;
+const unplaceSupportingItem = unplaceSupportingItemV2;
 
 function isDraftSupportingCommand(command: RowEditCommandV2): command is DraftSupportingItemCommandV2 {
   return command.kind === "create_draft_supporting_item" || command.kind === "edit_draft_supporting_item" ||
