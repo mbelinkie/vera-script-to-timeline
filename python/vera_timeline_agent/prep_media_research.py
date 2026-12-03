@@ -221,7 +221,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
                 "Logged clip commits to a source clock but the manifest has "
                 "no transcriptClock."
             )
-        if committed or "transcriptClock" in manifest:
+        if "transcriptClock" in manifest:
             clock = verified_transcript_clock(cut, snapshot, media)
             if clock is None:
                 raise ResearchCutError(

@@ -1003,3 +1003,17 @@ def test_logged_cut_refuses_clock_digest_mismatch(tmp_path: Path) -> None:
     with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_clock_media_hash_mismatch(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["transcriptClock"]["mediaSha256"] = "0" * 64
+    manifest.write_text(json.dumps(record))
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
