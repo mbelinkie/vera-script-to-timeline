@@ -546,7 +546,7 @@ it("keeps toolbar Retry available after a refused reconnect with a blank project
     const toolbar = owner.page.locator("#retry-save");
     const header = owner.page.locator("#save-status");
     const title = owner.page.locator("#project-title");
-    const savedTitle = (await h.documents.getDocument(h.projectId, h.actors.owner!)).project.title;
+    const savedTitle = (await h.documents.getProject(h.projectId, h.actors.owner!)).title;
     let refused = 0;
     let allowed = 0;
     await owner.page.evaluate(() => {
@@ -597,7 +597,7 @@ it("keeps toolbar Retry available after a refused reconnect with a blank project
     await expect.poll(() => owner.opened()).toBe(2);
     expect(allowed).toBe(1);
     expect(await title.inputValue()).toBe("");
-    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).project.title).toBe(savedTitle);
+    expect((await h.documents.getProject(h.projectId, h.actors.owner!)).title).toBe(savedTitle);
     expect(owner.errors).toEqual([]);
   } finally {
     await browser?.close();
