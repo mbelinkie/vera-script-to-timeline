@@ -4513,7 +4513,13 @@ function setSaveStatus(message = "Saved") {
   else if (editRefused) message = refusedMessage;
   else if (message === "Saved") {
     if (pendingExtras || documentSaving || saving || commandsPending) message = "Saving…";
-    else if (project && !projectTitle.value.trim()) message = "Project name is required. Your change is unsaved.";
+    else if (project && !projectTitle.value.trim()) {
+      message = "Project name is required. Your change is unsaved.";
+      if (liveAuthoring) {
+        const live = liveAuthoring.read();
+        if (live.state === "offline" || live.connectionRefused) action = "retry";
+      }
+    }
     else if (pendingDocument || documentDirty || pendingName || composingRows.size ||
         (project && projectTitle.value.trim() !== project.title)) message = "Unsaved changes";
     else if (liveAuthoring) {
