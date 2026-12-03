@@ -180,7 +180,10 @@ export function mountCommentComposer({ root, ...options }) {
     for (const child of [...root.children]) {
       if (child !== bodyLabel) child.remove();
     }
-    if (!draft && status === "idle") return;
+    if (!draft && status === "idle") {
+      options.onChange?.(state);
+      return;
+    }
     const feedback = node("p", ({
       retry: "Delivery uncertain. Retry the same submission.", confirm: "Comments refreshed. Review and confirm again.",
       unauthorized: "Comment action no longer permitted. Draft retained.", rejected: "Check the comment or select its target again.",

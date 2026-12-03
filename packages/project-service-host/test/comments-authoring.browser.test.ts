@@ -199,6 +199,9 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await panel(editor.page).getByRole("button", { name: "Orphaned comments (1)" }).click();
     await panel(editor.page).locator('[data-comment-thread="' + thread.id + '"]').click();
     await panel(editor.page).getByRole("button", { name: "Reattach…" }).click();
+    await panel(editor.page).locator("[data-comments-action-slot]").getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(() => panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).isVisible(), wait).toBe(true);
+    await panel(editor.page).getByRole("button", { name: "Reattach…" }).click();
     await selectWords(narration);
     await panel(editor.page).getByRole("button", { name: "Choose selected target" }).click();
     await expect.poll(() => panel(editor.page).getByRole("button", { name: "Attach discussion here" }).isEnabled(), wait).toBe(true);

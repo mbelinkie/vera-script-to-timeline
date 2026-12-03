@@ -98,6 +98,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
         intent.anchor?.kind === "card" ? "Use original visual" : "Use current selection",
       onCancel() {
         if (entry.intent.kind === "reply") entry.controller.begin(entry.intent);
+        if (entry.intent.kind === "create" && root.contains(entry.root)) panel.closeThread();
       },
       onChange(state) {
         // Controller reads after a confirmed receipt and after a 409 are just
@@ -108,6 +109,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
           view = state.view; schedulePublish();
         }
         if (activeActions.get(intent.threadId) === entry) schedulePublish();
+        if (intent.kind === "reply" && state.status === "idle" && root.contains(entry.root)) schedulePublish();
       },
       onAccepted(accepted, receipt) {
         if (accepted.kind === "create") pendingOpen = accepted.threadId;
