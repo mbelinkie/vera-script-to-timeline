@@ -261,7 +261,13 @@ function millis(start: number, end: number): ResearchSourceIntervalV2 {
     end: { numerator: end, denominator: 1000 } };
 }
 
-function rangeKind(o: SavedResearchClipOccurrenceV2): "full" | "trim" | "invalid" {
+/**
+ * "full" uses its frozen logged bounds, "trim" needs verified source-clock evidence,
+ * and "invalid" can never produce an exact count.
+ */
+export function savedResearchOccurrenceRangeKindV2(
+  o: SavedResearchClipOccurrenceV2,
+): "full" | "trim" | "invalid" {
   const r = o.selectedSourceRange;
   const b = o.frameBinding;
   if (!r) return r === undefined && b === undefined && o.pictureKind === "unresolved_visual"
@@ -302,7 +308,7 @@ export function deriveResearchClipOverlapUsageV2(
         s.catalogVideoId !== candidate.catalogVideoId ||
         s.video.youtubeVideoId !== candidate.video.youtubeVideoId) continue;
     const bucket = result[o.surface];
-    const kind = rangeKind(o);
+    const kind = savedResearchOccurrenceRangeKindV2(o);
     const interval = kind === "full"
       ? millis(s.loggedSelection.exportStartMs, s.loggedSelection.exportEndMs)
       : kind === "trim" ? verifiedTrimIntervals.get(savedResearchTrimEvidenceKeyV2(document, o)) : undefined;

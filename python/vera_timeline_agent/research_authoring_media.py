@@ -27,6 +27,35 @@ from .research_cut_binding import (
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
 
+def read_cut_clock(root: Path, request: dict[str, Any]) -> None:
+    """Read the exact pinned cut's verified clock for a usage count.
+
+    Only the project-local copy for this clip *version* is read. There is no
+    export-root fallback (that holds the latest cut only), no copy and no
+    preparation, and nothing but the binding and the optional verified
+    transcript clock is returned.
+    """
+    pin = request["pin"]
+    cut = find_cached_research_cut(research_clip_folder(root, pin), pin)
+    if cut is None:
+        raise FileNotFoundError("Verified project cut is missing")
+    row = {
+        "id": request["rowId"],
+        "payload": {"payloadId": request["payloadId"]},
+        "researchClip": pin,
+        "visualOnlyTiming": {"kind": "visual_only"},
+    }
+    _, media, _ = bind_research_cut(row, cut, MediaTools())
+    print(
+        json.dumps(
+            {
+                "binding": row["frameBinding"],
+                "transcriptClock": verified_transcript_clock(cut, pin, media),
+            }
+        )
+    )
+
+
 def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> None:
     pin = request["pin"]
     directory = research_clip_folder(root, pin)
@@ -222,6 +251,8 @@ def main() -> int:
             )
         elif request["action"] == "music_settings_inputs":
             print(json.dumps(music_settings_inputs(root, request)))
+        elif request["action"] == "read_cut_clock":
+            read_cut_clock(root, request)
         else:
             resolve(root, Path(sys.argv[2]) if len(sys.argv) == 3 else None, request)
     except ResearchCutAuthorizationError:
