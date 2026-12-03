@@ -574,7 +574,9 @@ def _run_raw_frames(
                 process.kill()
                 raise CropAnalysisError("FFmpeg luma frame sequence was incomplete")
             crop_pts, rect = crop_records[frame_index]
-            if abs(pts - crop_pts) > 1e-6:
+            # showinfo prints pts_time with six significant digits, cropdetect
+            # with six decimals; allow that rounding but nothing near a frame.
+            if abs(pts - crop_pts) > 1e-6 + 1e-5 * abs(crop_pts):
                 clock_mismatch = True
                 process.kill()
                 break
@@ -591,7 +593,7 @@ def _run_raw_frames(
             samples.append(
                 CropFrameSample(
                     frame_index=frame_index,
-                    pts_seconds=round(pts, 9),
+                    pts_seconds=round(crop_pts, 9),
                     active_rect=active_rect,
                     active_mean_luma=round(mean_luma, 6),
                     informative=mean_luma >= black + INFORMATIVE_LUMA_DELTA,
@@ -617,11 +619,11 @@ def _run_raw_frames(
         if reader.is_alive():
             process.kill()
         stderr_pipe.close()
+    if clock_mismatch:
+        return []
     if return_code != 0:
         tail = " | ".join(stderr_tail[-3:])
         raise CropAnalysisError(f"FFmpeg luma analysis failed: {tail[-600:]}")
-    if clock_mismatch:
-        return []
     queued_events = []
     while not events.empty():
         queued_events.append(events.get_nowait())
