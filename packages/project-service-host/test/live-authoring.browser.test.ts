@@ -1576,6 +1576,8 @@ it("#1024 lets slow Stash audio preparation finish while edits and Undo stay fre
       await held;
       await route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-stash-receipt" } });
     });
+    await editor.route("**/authoring/research-stash-audio-verify", route => route.fulfill({
+      json: { ok: true, preparedReceipt: "synthetic-verified-receipt" } }));
     await editor.route("**/authoring/research-stash", async route => {
       const body = route.request().postDataJSON() as (typeof commits)[number];
       commits.push(body);
@@ -1606,7 +1608,7 @@ it("#1024 lets slow Stash audio preparation finish while edits and Undo stay fre
     release();
     expect(await capture).toBe(true);
     expect(commits).toHaveLength(1);
-    expect(commits[0]?.preparedReceipt).toBe("synthetic-stash-receipt");
+    expect(commits[0]?.preparedReceipt).toBe("synthetic-verified-receipt");
     await expect.poll(async () => (await saved()).document.stashResearchItems).toHaveLength(1);
     await editor.locator("#undo").click();
     await expect.poll(async () => (await saved()).document.stashResearchItems ?? []).toHaveLength(0);
