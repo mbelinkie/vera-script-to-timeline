@@ -2679,8 +2679,17 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
     })));
     const payloads = authoredVisualPayloads(document);
     const trackIndices = new Map(dependencies.tracks.filter(track => track.kind === "video").map(track => [track.id, track.index]));
-    const pictures = resolved.events.filter(event => trackIndices.has(event.trackId)
-      && (event.kind === "primary_visual" || event.kind === "overlay_visual" || event.kind === "placeholder"));
+    const pictures = resolved.events.filter(event =>
+      event.kind === "primary_visual" || event.kind === "overlay_visual" || event.kind === "placeholder");
+    // Never silently discard a picture whose track could not be resolved:
+    // doing so could select a covered lower clip as the apparent predecessor.
+    const missingPictureTrack = pictures.find(event => !trackIndices.has(event.trackId)
+      || (event.trackRole === "overlay" && !dependencies.roles.overlayTrackIds.includes(event.trackId))
+      || (event.trackRole === "child" && !dependencies.roles.childTrackIds.includes(event.trackId))
+      || (event.trackRole === "primary_root" && event.trackId !== dependencies.roles.primaryRootTrackId));
+    if (missingPictureTrack) {
+      return fail({ code: "TRACK_ROLE_COLLISION", message: "A picture event has no configured video track.", entityId: missingPictureTrack.eventId });
+    }
     const entries: WallCountdownPlanEntryV2[] = [];
     for (const row of resolved.timedRows) {
       if (row.kind !== "visual_only" || row.block.payload.pictureKind !== "wall_of_text") continue;
