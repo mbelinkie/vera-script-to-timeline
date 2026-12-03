@@ -53,7 +53,7 @@ describe("Table graphic in the script format", () => {
     ["a lower third", { lowerThird: { templateRevision: TABLE_REVISION, values: { country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: null, badgeOverrideAssetId: null } } }],
   ])("refuses a table together with %s", (_name, other) => {
     const alone = tableDocument();
-    delete (overlayOf(alone) as Record<string, unknown>).table;
+    delete (overlayOf(alone)).table;
     Object.assign(overlayOf(alone), other);
     expect(validateScriptDocumentV2(alone).valid, JSON.stringify(validateScriptDocumentV2(alone).diagnostics)).toBe(true);
     const both = tableDocument();
