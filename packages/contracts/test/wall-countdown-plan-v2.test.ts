@@ -92,6 +92,13 @@ function expectPlan(document: ScriptDocumentV2, dependencies: CompilerDependenci
   expect(JSON.stringify([document, dependencies])).toBe(before);
 }
 
+function expectRefusal(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, frames: number, code: string) {
+  const result = planWallCountdownsV2(document, dependencies, frames);
+  expect(result.ok, JSON.stringify(result)).toBe(false);
+  if (result.ok) throw new Error("Expected countdown planning refusal");
+  expect(result.diagnostics.map(diagnostic => diagnostic.code)).toContain(code);
+}
+
 function entry(row: VisualOnlyBlockV2, predecessorEventId: string, startFrame: number, endFrame: number, assetFrames: number) {
   return {
     wallRowId: row.id, wallPayloadId: row.payload.payloadId, predecessorEventId,
@@ -159,9 +166,7 @@ describe("Wall countdown visible composition and lifecycle", () => {
     const { document, dependencies } = fixture("root-child-overlay-return");
     narration(document).primaryVisualSequence!.slots.pop();
     document.activeDraft.blocks.push(wall());
-    expect(planWallCountdownsV2(document, dependencies, 72)).toMatchObject({
-      ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: "CUTAWAY_RETURN_MISSING" })]),
-    });
+    expectRefusal(document, dependencies, 72, "CUTAWAY_RETURN_MISSING");
   });
 
   it("does not bridge consecutive walls or an intentional nonclip row", () => {
@@ -229,24 +234,16 @@ describe("Wall countdown visible composition and lifecycle", () => {
     });
     const staleTiming = structuredClone(dependencies);
     staleTiming.narrationTimingMaps[0]!.blockRevision += 1;
-    expect(planWallCountdownsV2(document, staleTiming, 72)).toMatchObject({
-      ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: "STALE_TIMING_MAP" })]),
-    });
+    expectRefusal(document, staleTiming, 72, "STALE_TIMING_MAP");
     const missing = structuredClone(dependencies);
     missing.occurrenceResolutions.pop();
-    expect(planWallCountdownsV2(document, missing, 72)).toMatchObject({
-      ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: "MISSING_OCCURRENCE_BINDING" })]),
-    });
+    expectRefusal(document, missing, 72, "MISSING_OCCURRENCE_BINDING");
     const invalid = structuredClone(dependencies);
     invalid.preparedMedia[0]!.verification.decodedFrameCount = 95;
-    expect(planWallCountdownsV2(document, invalid, 72)).toMatchObject({
-      ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: "PREPARATION_HASH_MISMATCH" })]),
-    });
+    expectRefusal(document, invalid, 72, "PREPARATION_HASH_MISMATCH");
     const noTrack = structuredClone(dependencies);
     noTrack.roles.overlayTrackIds = [];
-    expect(planWallCountdownsV2(document, noTrack, 72)).toMatchObject({
-      ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: "TRACK_ROLE_COLLISION" })]),
-    });
+    expectRefusal(document, noTrack, 72, "TRACK_ROLE_COLLISION");
     expect(planWallCountdownsV2(document, dependencies, 0)).toMatchObject({
       ok: false, diagnostics: [{ code: "INVALID_COUNTDOWN_ASSET_DURATION" }],
     });
