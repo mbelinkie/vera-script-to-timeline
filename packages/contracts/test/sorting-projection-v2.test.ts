@@ -196,6 +196,42 @@ describe("Sorting selective projections", () => {
     expect(projected.document).toBe(current);
   });
 
+  it("derives automatic Draft note recovery from the final projected layout in both selective modes (#925 r1)", () => {
+    const [a, b, c] = [row(70), row(71), row(72)];
+    const anchor = { kind: "between_blocks" as const, beforeBlockId: a.id, afterBlockId: b.id };
+    const note: SupportingItemV2 = { id: id(73), version: 2, orderKey: "n", role: "editor_note", content: "Between A and B", placement: { kind: "point", anchor }, displayAttachment: anchor };
+    const baseline = { ...document(), activeDraft: { blocks: [a, b, c], supportingItems: [note] } };
+    const command: RowEditCommandV2 = { kind: "move_rows", rowIds: [b.id], destination: gap(c.id, null) };
+    const current = apply(baseline, command);
+    expect(current.activeDraft.supportingItems[0]!.placement.kind).toBe("unplaced");
+    const state = updateSortingProjectionV2(createSortingProjectionV2(baseline), baseline, current, command);
+
+    // Edits only restores the baseline row order, so the A/B gap is intact and the note is placed again.
+    const edits = projectSortingDocumentV2(state, current, "edits_only");
+    expect(edits.ok, JSON.stringify(edits.diagnostics)).toBe(true);
+    expect(edits.document.activeDraft.blocks.map((block) => block.id)).toEqual([a.id, b.id, c.id]);
+    expect(edits.document.activeDraft.supportingItems).toEqual([note]);
+
+    // Sorting only keeps the moved order, so the A/B gap is gone and the note is Unplaced with its raw prior gap.
+    const sorting = projectSortingDocumentV2(state, current, "sorting_only");
+    expect(sorting.ok, JSON.stringify(sorting.diagnostics)).toBe(true);
+    expect(sorting.document.activeDraft.blocks.map((block) => block.id)).toEqual([a.id, c.id, b.id]);
+    expect(sorting.document.activeDraft.supportingItems).toEqual([current.activeDraft.supportingItems[0]]);
+    expect(validateScriptDocumentV2(sorting.document).diagnostics.filter((item) => item.severity !== "warning")).toEqual([]);
+
+    // A note that was already Unplaced before the trial is never revived or changed by the layout.
+    const historical: SupportingItemV2 = { id: id(75), version: 3, orderKey: "h", role: "editor_note", content: "Earlier",
+      placement: { kind: "unplaced", reason: "Author choice", sourceOrderKey: "h", priorAnchor: anchor } };
+    const parked = { ...baseline, activeDraft: { blocks: [a, b, c], supportingItems: [note, historical] } };
+    const parkedCurrent = apply(parked, command);
+    const parkedState = updateSortingProjectionV2(createSortingProjectionV2(parked), parked, parkedCurrent, command);
+    for (const mode of ["edits_only", "sorting_only"] as const) {
+      const projected = projectSortingDocumentV2(parkedState, parkedCurrent, mode);
+      expect(projected.ok, JSON.stringify(projected.diagnostics)).toBe(true);
+      expect(projected.document.activeDraft.supportingItems.find((item) => item.id === historical.id)).toEqual(historical);
+    }
+  });
+
   it("restores a simultaneously deleted run in exact order and preserves surviving row references", () => {
     const first = row(60);
     const left = row(61);

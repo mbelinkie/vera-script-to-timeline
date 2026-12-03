@@ -10,7 +10,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { recoverableSupportingPlacementV2, unplaceSupportingItemV2 } from "./authoring-v2-supporting-recovery.js";
+import { anchorLossReasonV2, recoverableSupportingPlacementV2, unplaceSupportingItemV2 } from "./authoring-v2-supporting-recovery.js";
 import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
@@ -686,11 +686,7 @@ function recoverLostDraftAnchors(document: ScriptDocumentV2, working: ScriptDocu
     const placement = item.placement;
     const kind = placement.kind === "point" ? placement.anchor.kind : "range";
     if (command.kind === "edit_row" && kind !== "event_edge") continue;
-    const problem = unplaceSupportingItem(item, kind === "between_blocks"
-      ? "The anchored Draft gap was disrupted by a structural edit."
-      : kind === "event_edge"
-        ? "The anchored overlay edge was removed by a structural edit."
-        : "The exact anchored Draft position was changed by a structural edit.");
+    const problem = unplaceSupportingItem(item, anchorLossReasonV2(item));
     if (problem) return problem;
   }
   return null;
