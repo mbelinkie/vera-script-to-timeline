@@ -42,3 +42,6 @@ export function selectedDropPlacement(model: SelectionDropModel | null,
     kind: "selected_words"; rowId: string; expectedRowVersion: number;
     expectedSequenceVersion: number; startTokenId: string; endTokenId: string;
   } | null;
+
+export function captureSelectedWordsPlacement(model: SelectionDropModel | null,
+  placement: ReturnType<typeof selectedDropPlacement>): SelectedDropSnapshot | null;
