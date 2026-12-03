@@ -788,8 +788,8 @@ export function createAuthoringHandler(
     }
     if (isResearchOverlap) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
-      // Without verified local media the trims simply stay unknown; the read itself still works.
-      return await handleResearchFootageOverlap(request, researchMedia, research, readSavedHead, authorization);
+      // Trimmed occurrences are always unknown (no verified audio start offset); no media is read.
+      return await handleResearchFootageOverlap(request, research, readSavedHead, authorization);
     }
     if (isResearchReplace || isResearchReplaceUndo) {
       const body: unknown = await request.json().catch(() => null);
