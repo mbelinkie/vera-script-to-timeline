@@ -81,6 +81,16 @@ async function actorPage(browser: Browser, h: Fixture, who: string, projectId = 
   return { ...tab, context };
 }
 
+function actorSockets(h: Fixture, who: string) {
+  const sockets = new Set<Socket>();
+  h.host.server.on("upgrade", (request: IncomingMessage, socket: Duplex) => {
+    if (request.headers.cookie !== h.cookies[who] || !(socket instanceof Socket)) return;
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  return sockets;
+}
+
 async function submitProject(page: Page, projectId: string) {
   await page.evaluate(id => {
     const input = document.querySelector<HTMLInputElement>("#open-script-link")!;
@@ -243,12 +253,7 @@ it("announces an accepted row edit from its verified actor even after they blur"
 it("#782 mounts verified presence, retries a refused edit, and recovers two tabs across transport loss and host restart", async () => {
   const h = await accountFixture();
   const evidence = process.env.VERA_915_EVIDENCE_DIR;
-  const editorWires = new Set<Socket>();
-  h.host.server.on("upgrade", (request: IncomingMessage, socket: Duplex) => {
-    if (request.headers.cookie !== h.cookies.editor || !(socket instanceof Socket)) return;
-    editorWires.add(socket);
-    socket.once("close", () => editorWires.delete(socket));
-  });
+  const editorWires = actorSockets(h, "editor");
   let ownerBrowser: Browser | undefined;
   let editorBrowser: Browser | undefined;
   try {
@@ -446,6 +451,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
 
 it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffered text after recovery", async () => {
   const h = await accountFixture();
+  const editorWires = actorSockets(h, "editor");
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
@@ -485,7 +491,9 @@ it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffer
         await route.continue();
       }
     });
-    await editor.page.evaluate(() => window.dispatchEvent(new Event("test-panel-disconnect")));
+    expect(editorWires.size).toBe(1);
+    const [editorWire] = editorWires;
+    editorWire!.destroy();
     await status(editor.page, "Sync failed");
     expect(refused).toBeGreaterThan(0);
     expect(allowed).toBe(0);
