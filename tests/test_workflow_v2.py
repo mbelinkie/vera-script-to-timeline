@@ -1884,6 +1884,9 @@ def test_music_at_25_fps_build_reaches_resolve_only_on_the_measured_build(
     )
     assert (result["status"] == "verified") is verified
     assert ("import_verified_otio" in adapter.calls) is verified
+    if not verified:
+        # The guard is prewrite: the rejected build reaches no other adapter call.
+        assert adapter.calls == ["connected_facts"]
 
 
 @pytest.mark.parametrize(
@@ -2172,6 +2175,80 @@ def test_23976_verify_checks_reopened_timeline_rate(reopened_rate: str) -> None:
 
     expected = () if reopened_rate == "23.976" else ("timeline-frame-rate",)
     assert adapter.verify(view) == expected
+
+
+@pytest.mark.parametrize(
+    ("rate", "reopened_rate", "ok"),
+    [
+        ((25, 1), "25", True),
+        ((25, 1), "24", False),
+        ((25, 1), "30", False),
+        ((30, 1), "30", True),
+        ((30, 1), "24", False),
+        ((30, 1), "25", False),
+    ],
+)
+def test_integer_music_rates_verify_reopened_timeline_rate(
+    rate: tuple[int, int], reopened_rate: str, ok: bool
+) -> None:
+    adapter, _item, view = _native_audio_fixture(-18)
+    adapter.place_event(view["events"][0])
+    adapter.expected_settings = {"timelineFrameRate": str(rate[0])}
+    adapter.project.GetSetting = lambda _key: str(rate[0])
+    adapter.timeline.GetSetting = lambda _key: reopened_rate
+    expected = () if ok else ("timeline-frame-rate",)
+    assert adapter.verify(view) == expected
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_source_time_one_pcm_sample_off_is_refused(rate: tuple[int, int]) -> None:
+    sample = Fraction(1, 48_000)
+    for field, drift in (("start_seconds", -sample), ("end_seconds", sample)):
+        first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+        last = Fraction((_MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES) * rate[1], rate[0])
+        base = first if field == "start_seconds" else last
+        adapter, item, view = _music_at_rate(
+            rate, end_exclusive=True, **{field: base + drift}
+        )
+        expected = (
+            "event-source-start" if field == "start_seconds" else "event-source-end"
+        )
+        assert expected in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_source_start_frame_must_be_an_int_not_bool(
+    rate: tuple[int, int],
+) -> None:
+    adapter, item, view = _music_at_rate(rate, end_exclusive=True)
+    view["events"][0]["sourceRange"]["startFrame"] = 0
+    item.source_start = False
+    item.GetSourceStartTime = lambda: 0.0
+    stop = _MUSIC_SOURCE_FRAMES
+    item.GetSourceEndTime = lambda: float(Fraction(stop * rate[1], rate[0]))
+    item.source_end = stop
+    adapter.expected_source_ranges[view["events"][0]["id"]] = (0, stop - 1)
+    adapter.expected_stamps[view["events"][0]["id"]] = "bound-event-stamp"
+    item.AddMarker(
+        0, "Cyan", "VERA v2 event", view["events"][0]["id"], 1, "bound-event-stamp"
+    )
+    assert "event-source-start" in adapter.verify(view)
+
+
+def test_native_prepare_default_bed_is_five_seconds_only_23976_is_longer() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "issue586_native_prepare",
+        Path(__file__).resolve().parents[1] / "scripts/issue586_native_prepare.py",
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._music_samples(Fraction(24, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(25, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(30, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(24000, 1001)) == 48_000 * 6
 
 
 def test_23976_native_rate_is_opt_in_and_defaults_to_refusal(

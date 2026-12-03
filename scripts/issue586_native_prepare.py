@@ -46,8 +46,17 @@ RATE = Fraction(24, 1)
 RATES = (Fraction(24000, 1001), Fraction(24, 1), Fraction(25, 1), Fraction(30, 1))
 STILL_SIZE = (1600, 900)
 MUSIC_SAMPLE_RATE = 48_000
-# Six seconds hold 143+ whole frames at every standard rate (23.976 holds 143).
-MUSIC_SAMPLES = MUSIC_SAMPLE_RATE * 6
+# The default five-second bed ends exactly on frame 120 at 24 fps (the
+# end-of-file trim case). 23.976 holds only 119 whole frames in five seconds, so
+# only that rate uses a six-second bed (143 whole frames).
+MUSIC_SAMPLES = MUSIC_SAMPLE_RATE * 5
+MUSIC_SAMPLES_23976 = MUSIC_SAMPLE_RATE * 6
+
+
+def _music_samples(rate: Fraction) -> int:
+    return MUSIC_SAMPLES_23976 if rate == Fraction(24000, 1001) else MUSIC_SAMPLES
+
+
 SOURCE_IN_FRAME = 24
 SOURCE_OUT_FRAME = 120
 ORIGINAL_TIMELINE_IN_FRAME = 12
@@ -100,10 +109,10 @@ def _generate_png(path: Path) -> None:
     )
 
 
-def _generate_wav(path: Path) -> None:
-    """Write a deterministic five-second, 48-kHz mono PCM16 source bed."""
+def _generate_wav(path: Path, samples: int = MUSIC_SAMPLES) -> None:
+    """Write a deterministic (five-second by default), 48-kHz mono PCM16 source bed."""
     frames = bytearray()
-    for index in range(MUSIC_SAMPLES):
+    for index in range(samples):
         sample = int(9000 * math.sin(2 * math.pi * 220 * index / MUSIC_SAMPLE_RATE))
         frames.extend(struct.pack("<h", sample))
     with wave.open(str(path), "wb") as output:
@@ -196,7 +205,7 @@ def prepare(root: Path, rate: Fraction = RATE) -> Path:
     still = media / "issue586-default-zoom.png"
     music = media / "issue586-trim-source.wav"
     _generate_png(still)
-    _generate_wav(music)
+    _generate_wav(music, _music_samples(rate))
     run_id = uuid.uuid4().hex[:12]
     template = json.loads(TEMPLATE.read_bytes())
     document = copy.deepcopy(template["document"])
@@ -271,7 +280,7 @@ def prepare(root: Path, rate: Fraction = RATE) -> Path:
             "status": "ready",
             "sampleRate": MUSIC_SAMPLE_RATE,
             "channels": 1,
-            "durationSamples": MUSIC_SAMPLES,
+            "durationSamples": _music_samples(rate),
         }
     ]
     _refresh_document_binding(document, dependencies)
@@ -377,7 +386,7 @@ def prepare(root: Path, rate: Fraction = RATE) -> Path:
                 "sha256": music_hash,
                 "sampleRate": MUSIC_SAMPLE_RATE,
                 "channels": 1,
-                "durationSamples": MUSIC_SAMPLES,
+                "durationSamples": _music_samples(rate),
                 "sourceInFrame": SOURCE_IN_FRAME,
                 "sourceOutFrame": SOURCE_OUT_FRAME,
                 "originalTimelineInFrame": ORIGINAL_TIMELINE_IN_FRAME,

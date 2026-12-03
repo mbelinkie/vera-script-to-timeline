@@ -109,6 +109,8 @@ _SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RAT
 _NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
 _NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
 _NATIVE_STILL_MUSIC_BUILD = ("21.2.0", "6")
+# Reopened timeline rate is read back for every music-qualified non-24 rate (#658).
+_REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "30", "25.000", "30.000"})
 _MARKER_COLORS = {
     "BLUE": "Blue",
     "CYAN": "Cyan",
@@ -2982,7 +2984,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     discrepancies.append("project-settings")
                     break
             expected_rate = self.expected_settings.get("timelineFrameRate")
-            if expected_rate == "23.976" and not _setting_matches(
+            if expected_rate in _REOPENED_RATE_CHECKED and not _setting_matches(
                 "timelineFrameRate",
                 expected_rate,
                 str(self.timeline.GetSetting("timelineFrameRate")),
@@ -3540,7 +3542,7 @@ def _music_source_discrepancies(
     wrong clock cannot pass on frame numbers alone.
     """
     found: list[str] = []
-    if actual_start != start:
+    if type(actual_start) is not int or actual_start != start:
         found.append("event-source-start")
     if rate == (24, 1):
         if actual_end != end and not _music_exclusive_end_matches(
@@ -3553,11 +3555,11 @@ def _music_source_discrepancies(
     numerator, denominator = rate
     if type(actual_end) is not int or actual_end not in (end, end + 1):
         found.append("event-source-end")
-    if not _audio_time_matches(
+    if not _audio_time_is_nearest_sample(
         item, "GetSourceStartTime", Fraction(start * denominator, numerator)
     ):
         found.append("event-source-start")
-    if not _audio_time_matches(
+    if not _audio_time_is_nearest_sample(
         item, "GetSourceEndTime", Fraction((end + 1) * denominator, numerator)
     ) or not _audio_speed_matches(item):
         found.append("event-source-end")
@@ -3568,6 +3570,14 @@ def _audio_time_matches(item: Any, name: str, expected: Fraction) -> bool:
     getter = getattr(item, name, None)
     error = _source_time_error_samples(getter(), expected) if callable(getter) else None
     return error is not None and abs(error) <= 1
+
+
+def _audio_time_is_nearest_sample(item: Any, name: str, expected: Fraction) -> bool:
+    getter = getattr(item, name, None)
+    error = _source_time_error_samples(getter(), expected) if callable(getter) else None
+    # The reported seconds are a rounded float; the signed edge must be the
+    # nearest 48 kHz sample, so one sample off (|error| >= 0.5) is refused.
+    return error is not None and abs(error) < Fraction(1, 2)
 
 
 def _audio_speed_matches(item: Any) -> bool:
