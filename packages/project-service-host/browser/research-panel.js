@@ -635,7 +635,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
         close();
         onStatus(result?.ok === true
           ? "Logged clip audio added without picture."
-          : clipAudioRefusalStatus(result?.reason));
+          : clipAudioRefusalStatus(result?.reason), result);
       }
     } catch {
       if (generation === started) onStatus(clipAudioRefusalStatus("unavailable-audio"));
