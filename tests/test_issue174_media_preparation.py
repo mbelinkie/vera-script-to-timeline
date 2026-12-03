@@ -1,5 +1,6 @@
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 from issue174_media_fixture import generate_synthetic_media
@@ -166,7 +167,9 @@ def test_logged_timestamp_end_nonzero_origin_older_duration_and_caps() -> None:
         {"start_pts": 0, "duration_ts": 10, "time_base": "1/48000"},
     ],
 )
-def test_logged_timestamp_end_refuses_unverifiable_stream(audio: dict) -> None:
+def test_logged_timestamp_end_refuses_unverifiable_stream(
+    audio: dict[str, Any],
+) -> None:
     from vera_timeline_agent.media_preparation import (
         MediaPreparationError,
         logged_audio_timestamp_end,
