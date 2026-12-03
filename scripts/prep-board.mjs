@@ -19,7 +19,6 @@ import { setInterval } from "node:timers";
 import { promisify } from "node:util";
 
 import { buildSharedRoadmap, fetchNativeDependencies, loadProgressModel } from "./project-progress-lib.mjs";
-import { parseDependencies } from "./roadmap.mjs";
 
 const run = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -322,17 +321,10 @@ async function gh(args, rest = false, exec = run) {
   return JSON.parse(stdout);
 }
 
-function declarationKey(item) {
-  try {
-    return ["valid", parseDependencies(item.body, `${item.owner}/${item.repo}`)
-      .map(({ repository, number }) => `${repository}#${number}`).sort()];
-  } catch {
-    return ["invalid", createHash("sha256").update(JSON.stringify(item.body ?? null)).digest("hex")];
-  }
-}
-
+// The signature covers every Project copy's declaration, not just the merged row's, so an
+// edit on a second copy invalidates a snapshot read before it.
 function queueSignature(models) {
-  const entries = buildSharedRoadmap(models).queue.map((item) => [item.key, declarationKey(item)])
+  const entries = buildSharedRoadmap(models).queue.map((item) => [item.key, item.dependencyDeclarations ?? []])
     .sort(([a], [b]) => a.localeCompare(b));
   return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }

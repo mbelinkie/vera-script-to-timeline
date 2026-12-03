@@ -3290,6 +3290,204 @@ describe("browser authoring over the local project service", () => {
       }
     }, 120_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#760 Stash audio capture, owner, placement, refusal and Undo at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        audioEnabled = true;
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Audio Stash placement");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        const sectionId = randomUUID();
+        const sectioned = applyRowEditV2(seeded.document, seeded.document.rowEditRevision ?? 0, {
+          kind: "create_stash_section", sectionId, title: "Audio ideas",
+        });
+        expect(sectioned.ok).toBe(true);
+        await saveDocumentFixture(page, projectId, sectioned.document);
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+        }));
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        audioPlacementWav = wav;
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(`${origin}/?project=${projectId}`);
+        const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+        const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const savedItems = async () => (await read()).document.stashResearchItems ?? [];
+        const history = () => page.locator("#undo-history li").allTextContents();
+        const openStash = () => page.getByRole("button", { name: "Stash", exact: true }).click();
+        const closeLibrary = () => page.getByRole("button", { name: "Close Library" }).click();
+        await editor.waitFor();
+        await openStash();
+        await page.locator("#stash-section").selectOption(sectionId);
+        await page.locator("#stash-note").fill("Audio note");
+        await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+        await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(1);
+        const noteId = (await read()).document.stashOutline![0]!.rowId;
+        const section = page.locator(`[data-stash-section="${sectionId}"]`);
+        const note = section.locator("[data-stash-research-note]");
+        const openAudio = async (title: string) => {
+          await note.getByRole("button", { name: "Add audio from Library" }).click();
+          await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+          const item = page.getByRole("button", { name: `Inspect audio ${title}`, exact: true });
+          await item.waitFor();
+          return item;
+        };
+        const before = (await read()).document;
+        // A cancelled unassigned-role capture is not an edit.
+        await (await openAudio("Unsorted audio")).click();
+        await page.getByRole("button", { name: "Add audio to Stash", exact: true }).press("Enter");
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Cancel" }).click();
+        expect(await savedItems()).toEqual([]);
+        expect((await read()).document).toEqual(before);
+        await closeLibrary();
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"], ["Theme music", "music"], ["Unsorted audio", "effects"]] as const) {
+          const prior = await savedItems();
+          const undoBefore = await history();
+          const item = await openAudio(title);
+          if (title === "Door closing") {
+            await item.dragTo(note.locator("span").first());
+          } else {
+            await item.click();
+            await page.getByRole("button", { name: "Add audio to Stash", exact: true }).press("Enter");
+            if (title === "Unsorted audio") await page.getByRole("dialog", { name: "Choose audio role for this use" })
+              .getByRole("button", { name: "Sound effect" }).press("Enter");
+          }
+          await expect.poll(async () => (await savedItems()).length).toBe(prior.length + 1);
+          const captured = (await savedItems()).at(-1)!;
+          expect(captured).toMatchObject({ kind: "audio", role, sectionId, noteRowId: noteId, source: { researchSelection: { title } } });
+          await expect.poll(history).toEqual(["Add Research item to Stash", ...undoBefore].slice(0, 10));
+          expect((await read()).document.rowAudioSpans ?? []).toEqual([]);
+          await closeLibrary();
+        }
+        // Capture the logged cut as audio only through the same note picker.
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        await editor.waitFor();
+        await openStash();
+        await note.getByRole("button", { name: "Add audio from Library" }).click();
+        await page.getByRole("button", { name: "Footage", exact: true }).click();
+        const clip = page.getByRole("button", { name: /^Add audio only to Stash:/u });
+        const beforeClip = await savedItems();
+        page.once("dialog", dialog => void dialog.dismiss());
+        await clip.press("Enter");
+        expect(await savedItems()).toEqual(beforeClip);
+        page.once("dialog", dialog => void dialog.accept());
+        await clip.press("Enter");
+        await expect.poll(async () => (await savedItems()).length).toBe(6);
+        const clipItem = (await savedItems()).at(-1)!;
+        expect(clipItem).toMatchObject({ kind: "audio", role: "dialogue", sectionId, noteRowId: noteId,
+          source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } } });
+        await expect.poll(history).toEqual(["Add Research item to Stash"]);
+        await closeLibrary();
+        await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+        await expect.poll(savedItems).toEqual(beforeClip);
+        // Re-capture by keyboard and prove reload retains exact prepared pins.
+        await note.getByRole("button", { name: "Add audio from Library" }).click();
+        await page.getByRole("button", { name: "Footage", exact: true }).click();
+        page.once("dialog", dialog => void dialog.accept());
+        await clip.press("Enter");
+        await expect.poll(async () => (await savedItems()).length).toBe(6);
+        await closeLibrary();
+        const retained = await savedItems();
+        await page.reload();
+        await editor.waitFor();
+        await openStash();
+        await expect.poll(() => note.locator("[data-stash-research-kind='audio']").count()).toBe(6);
+        expect(await savedItems()).toEqual(retained);
+        const card = (id: string) => page.locator(`[data-stash-research-id="${id}"]`);
+        for (const item of retained) {
+          const beforeMove = await savedItems();
+          await card(item.id).getByRole("button", { name: "Detach Research item" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBeNull();
+          await page.getByRole("button", { name: "Undo Organize saved Research item" }).click();
+          await expect.poll(savedItems).toEqual(beforeMove);
+          await card(item.id).getByRole("button", { name: "Detach Research item" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBeNull();
+          const detached = await savedItems();
+          await card(item.id).getByLabel("Attach Research item to note").selectOption(noteId);
+          await card(item.id).getByRole("button", { name: "Attach to note" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBe(noteId);
+          await page.getByRole("button", { name: "Undo Organize saved Research item" }).click();
+          await expect.poll(savedItems).toEqual(detached);
+          await card(item.id).getByLabel("Attach Research item to note").selectOption(noteId);
+          await card(item.id).getByRole("button", { name: "Attach to note" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBe(noteId);
+        }
+        // Clip worker refuses preparation: the exact saved item, owner and Undo survive.
+        const savedClip = retained.at(-1)!;
+        const refused = await read();
+        const undoBeforeRefusal = await history();
+        await writeLoggedClipAudioWorker(worker, 4);
+        await selectText(editor, 0, 10);
+        page.once("dialog", dialog => void dialog.accept());
+        await card(savedClip.id).getByRole("button", { name: "Place at selected words or caret" }).click();
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        expect(await read()).toEqual(refused);
+        expect(await history()).toEqual(undoBeforeRefusal);
+        await writeLoggedClipAudioWorker(worker);
+        // Prove clip placement and one Undo while the cut-backed worker is active.
+        const place = async (item: NonNullable<ScriptDocumentV2["stashResearchItems"]>[number], drag = false) => {
+          if (item.kind !== "audio") throw new Error("Missing saved audio");
+          await selectText(editor, 0, 10);
+          if (item.role === "dialogue") page.once("dialog", dialog => void dialog.accept());
+          if (drag) await card(item.id).locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+          else await card(item.id).getByRole("button", { name: "Place at selected words or caret" }).click();
+          await expect.poll(async () => (await savedItems()).some(saved => saved.id === item.id)).toBe(false);
+          const placed = (await read()).document.rowAudioSpans?.at(-1);
+          // Named Music keeps the existing legacy music-span representation.
+          expect(placed?.role ?? "music").toBe(item.role);
+          expect(placed?.source).toEqual(item.source);
+          expect((await read()).document.activeDraft).toEqual(before.activeDraft);
+        };
+        const clipBefore = await savedItems();
+        await place(savedClip);
+        await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+        await expect.poll(savedItems).toEqual(clipBefore);
+        await place(savedClip);
+        // Restore the genuine kept-audio worker and place each frozen role.
+        researchMedia = { ...researchMedia, python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.reload();
+        await editor.waitFor();
+        await openStash();
+        for (const item of retained.slice(0, -1)) {
+          const prior = await savedItems();
+          const undoBefore = await history();
+          await place(item, item.id === retained[0]?.id);
+          const expectedHistory = undoBefore[0] === "Nothing to undo in this session" ? [] : undoBefore;
+          await expect.poll(history).toEqual(["Place saved Research item", ...expectedHistory].slice(0, 10));
+          await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+          await expect.poll(savedItems).toEqual(prior);
+          await place(item);
+        }
+        const placed = (await read()).document;
+        expect(placed.stashResearchItems ?? []).toEqual([]);
+        expect(placed.rowAudioSpans?.map(span => span.role ?? "music").sort()).toEqual(["ambience", "dialogue", "dialogue", "effects", "effects", "music"]);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document).toEqual(placed);
+      } finally {
+        audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 240_000);
+
   it("places kept stills from mixed Library search, quick picker and row drag without changing narration", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -3346,10 +3544,10 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
-  it("Stash Research items: captures a quote by drag, attaches and places, then undoes and reloads", async () => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("Stash Research items: captures a quote by drag, attaches and places, then undoes and reloads at $width x $height", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.setViewportSize(viewport);
     const projectId = await createProject(page, origin, "Research Stash quote proof");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
@@ -3390,7 +3588,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(2);
       expect((await load()).document.stashResearchItems![0]!.id).toBe(firstId);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
-      await editor.press("End");
+      // End moves to the end of the visual line, not the row, when both panels narrow Draft.
+      await placeCaret(editor, "alpha beta gamma delta".length);
       await editor.press("!");
       await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta!");
       const stale = await load();
@@ -3400,10 +3599,10 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   }, 90_000);
 
-  it("Stash Research items: captures kept still, attaches to note and places on selected words", async () => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("Stash Research items: captures kept still, attaches to note and places on selected words at $width x $height", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.setViewportSize(viewport);
     const projectId = await createProject(page, origin, "Research Stash still proof");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
@@ -8938,11 +9137,11 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   }, 50_000);
 
-  it("#616 adds logged footage to Stash during Sorting and checks the saved result", async () => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("#616 adds logged footage to Stash during Sorting and checks the saved result at $width x $height", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     try {
-      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.setViewportSize(viewport);
       const projectId = await createProject(page, origin, "Sorting with logged footage");
       const fixture = multiNarrationDocumentFixture(projectId, ["Opening words", "Closing words"]);
       await saveDocumentFixture(page, projectId, fixture.document);

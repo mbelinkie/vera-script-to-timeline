@@ -76,7 +76,14 @@
     "itemResults": {
       "type": "array",
       "items": {
-        "$ref": "compiler-dependencies-v2.schema.json#/$defs/SupportingItemResultV2"
+        "anyOf": [
+          {
+            "$ref": "compiler-dependencies-v2.schema.json#/$defs/SupportingItemResultV2"
+          },
+          {
+            "$ref": "compiler-dependencies-v2.schema.json#/$defs/CitationReportItemResultV2"
+          }
+        ]
       }
     },
     "diagnostics": {

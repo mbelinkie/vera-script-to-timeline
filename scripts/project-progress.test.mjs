@@ -529,6 +529,34 @@ test("invalid successful REST response falls back exactly once; invalid CLI stil
   assert.equal(cliCalls.length, 1);
 });
 
+test("REST issue identity is validated inside the fallback boundary with a single CLI fallback", async () => {
+  const projectConfig = { owner: "example", projectNumber: 2, projectTitle: "Fixture" };
+  const cases = {
+    "empty issue URL": (item) => { item.content.html_url = ""; },
+    "pull request URL": (item) => { item.content.html_url = "https://github.com/example/roadmap/pull/1"; },
+    "mismatched issue number": (item) => { item.content.html_url = "https://github.com/example/roadmap/issues/2"; },
+  };
+  for (const [name, corrupt] of Object.entries(cases)) {
+    const bad = restItem(1);
+    corrupt(bad);
+    let restCalls = 0;
+    let cliCalls = 0;
+    const restExec = async (_command, args) => {
+      restCalls += 1;
+      return { stdout: JSON.stringify(args[1].includes("/fields?") ? [[{ id: 1, name: "Status" }]] : [[bad]]) };
+    };
+    const execFile = async () => {
+      cliCalls += 1;
+      return { stdout: JSON.stringify({ totalCount: 1, items: [projectData.items[1]] }) };
+    };
+    const result = await loadProgressModel("/fixture", { projectConfig, codeStats: {}, restExec, execFile });
+    assert.equal(restCalls, 2, name);
+    assert.equal(cliCalls, 1, name);
+    assert.equal(result.workItems.length, 1, name);
+    assert.equal(result.workItems[0].number, 2, name);
+  }
+});
+
 test("valid REST skips CLI and explicit GraphQL override skips all REST calls", async (t) => {
   const oldTransport = process.env.VERA_PROJECT_ITEMS_TRANSPORT;
   t.after(() => {
@@ -632,4 +660,67 @@ test("a changed Project declaration cannot be verified against a stale GraphQL b
   assert.deepEqual(result.verified, []);
   assert.deepEqual(result.dependencies, {});
   assert.match(result.errors.join(), /Canonical dependency declaration changed/);
+});
+
+test("a failed blocker state lookup is isolated to its row and later healthy rows still verify", async () => {
+  const repoUrl = "https://github.com/example/roadmap/issues/";
+  const bodies = ["## Dependencies\n- Blocked by #98", "## Dependencies\nNone", "## Dependencies\n- Blocked by #99"];
+  const issues = bodies.map((body, index) => ({
+    status: "Ready", labels: ["type:implementation"], "queue Order": index + 1,
+    content: { type: "Issue", number: index + 1, title: `Issue ${index + 1}`, url: repoUrl + (index + 1), body },
+  }));
+  const model = buildProgressModel(parseProjectItems({ items: issues }));
+  const queryGraphql = async (query) => {
+    if (query.includes("VeraQueueDependencies")) {
+      return { data: Object.fromEntries(issues.map(({ content }, i) => [`i${i}`, { issue: { url: content.url, body: content.body,
+        blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } }])) };
+    }
+    const data = {};
+    for (const match of query.matchAll(/(d\d+): repository\(owner:"example",name:"roadmap"\) \{ issue\(number:(\d+)\)/g)) {
+      // #98 was deleted: GitHub answers with a null issue.
+      data[match[1]] = match[2] === "98" ? { issue: null } : { issue: { url: repoUrl + match[2], state: "CLOSED" } };
+    }
+    return { data };
+  };
+  const result = await fetchNativeDependencies("/fixture", [model], { queryGraphql });
+  assert.deepEqual(result.verified, [repoUrl + 2, repoUrl + 3]);
+  assert.equal(result.dependencies[repoUrl + 1], undefined);
+  assert.deepEqual(result.dependencies[repoUrl + 2], []);
+  assert.deepEqual(result.dependencies[repoUrl + 3], [{ url: repoUrl + 99, state: "CLOSED" }]);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /example\/roadmap#1\b/);
+  assert.doesNotMatch(result.errors[0], /3 queued issues/);
+});
+
+test("copies of an issue on two Projects with different dependency declarations stay unverified", () => {
+  const issue = (body) => ({
+    status: "Ready", labels: ["type:implementation"], "queue Order": 1,
+    content: { type: "Issue", number: 1, title: "Issue 1", url: "https://github.com/example/roadmap/issues/1", body },
+  });
+  const copy = (body) => buildProgressModel(parseProjectItems({ items: [issue(body)] }));
+  const snapshot = { dependencies: { "https://github.com/example/roadmap/issues/1": [] },
+    verified: ["https://github.com/example/roadmap/issues/1"], errors: [] };
+  const agree = buildSharedRoadmap([copy("## Dependencies\nNone"), copy("Prose\n## Dependencies\nNone")], snapshot);
+  assert.equal(agree.queue[0].dependenciesVerified, true);
+  assert.equal(agree.unverifiedCount, 0);
+  const conflict = buildSharedRoadmap([copy("## Dependencies\nNone"), copy("## Dependencies\n- Blocked by #99")], snapshot);
+  assert.equal(conflict.queue[0].dependenciesVerified, false);
+  assert.equal(conflict.unverifiedCount, 1);
+  assert.ok(conflict.warnings.some((warning) => /dependency declarations/i.test(warning)));
+  const invalidSecond = buildSharedRoadmap([copy("## Dependencies\nNone"), copy("no heading")], snapshot);
+  assert.equal(invalidSecond.queue[0].dependenciesVerified, false);
+});
+
+test("fetchNativeDependencies does not verify an issue whose Project copies disagree", async () => {
+  const url = "https://github.com/example/roadmap/issues/1";
+  const copy = (body) => buildProgressModel(parseProjectItems({ items: [{
+    status: "Ready", labels: ["type:implementation"], "queue Order": 1,
+    content: { type: "Issue", number: 1, title: "Issue 1", url, body },
+  }] }));
+  const result = await fetchNativeDependencies("/fixture", [copy("## Dependencies\nNone"), copy("## Dependencies\n- Blocked by #99")], {
+    queryGraphql: async () => ({ data: { i0: { issue: { url, body: "## Dependencies\nNone",
+      blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } } } }),
+  });
+  assert.deepEqual(result.verified, []);
+  assert.match(result.errors.join(), /declaration.*example\/roadmap#1|example\/roadmap#1.*declaration/i);
 });
