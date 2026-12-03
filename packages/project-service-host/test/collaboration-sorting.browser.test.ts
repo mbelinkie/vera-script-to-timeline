@@ -159,7 +159,8 @@ it("#974 retries a temporary Sorting rebase failure without another user action"
 
     let previews = 0;
     await owner.route("**/sorting-trial", async (route) => {
-      if (route.request().postDataJSON().action === "preview" && ++previews === 1) {
+      const request = route.request().postDataJSON() as { action?: string } | null;
+      if (request?.action === "preview" && ++previews === 1) {
         await route.fulfill({ status: 503, contentType: "application/json",
           body: '{"error":"saved_script_unavailable"}' });
       } else await route.continue();
