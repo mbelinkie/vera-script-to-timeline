@@ -12,6 +12,7 @@ import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQu
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
+import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
 import type { CompilerDependenciesV2, LowerThirdValuesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
@@ -182,6 +183,39 @@ describe("EV24 Lower Third", () => {
       if (code.includes("BADGE")) expect(compiled.manifest.events.some((event) => String(event.kind) === "lower_third")).toBe(false);
     },
   );
+});
+
+describe("EV24 Table build guard", () => {
+  function tableFixture() {
+    const { doc, deps } = quoteBoxFixture();
+    const overlay = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+    delete overlay.quoteBox;
+    overlay.table = { templateRevision: TABLE_REVISION, values: singleTable() };
+    delete deps.quoteBoxTemplateRevision;
+    return { doc, deps, overlay };
+  }
+
+  it("reports TABLE_BUILD_UNAVAILABLE naming the Resolve work and places nothing on the graphics track", () => {
+    const { doc, deps, overlay } = tableFixture();
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    const blocker = compiled.report.diagnostics.find((item) => item.code === "TABLE_BUILD_UNAVAILABLE");
+    expect(blocker).toMatchObject({ severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table" } });
+    expect(blocker!.message).toContain("Table");
+    expect(blocker!.message).toMatch(/not available|unavailable/i);
+    expect(compiled.report.diagnostics.map((item) => item.code)).not.toContain("SOURCE_MAPPING_MISMATCH");
+    expect(compiled.manifest.events.some((event) => String(event.kind) === "table")).toBe(false);
+    expect(compiled.manifest.events.some((event) => event.provenance?.payloadId === overlay.payload.payloadId)).toBe(false);
+  });
+
+  it("leaves a document without a Table unchanged", () => {
+    const { doc, deps } = quoteBoxFixture();
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
+  });
 });
 
 function sequentialSpeechCutFixture(previousEnd?: { numerator: number; denominator: number }): {
