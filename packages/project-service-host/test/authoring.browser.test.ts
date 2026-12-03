@@ -3501,6 +3501,176 @@ describe("browser authoring over the local project service", () => {
       }
     }, 240_000);
 
+  // #1024 (review round 2): drive the real Library and Stash controls. A stand-in for
+  // AbortSignal.timeout lets the page "wait" past 12 s without sleeping, and the
+  // preparation request (the old combined request, or the new prepare/verify steps)
+  // is held at the network seam both revisions share.
+  it("#1024 Stash audio capture and placement survive preparation held past 12 s", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const budgets: { ms: number; controller: AbortController }[] = [];
+      Object.assign(window, { simulateElapsed: (elapsed: number) => {
+        for (const entry of budgets) if (entry.ms <= elapsed) entry.controller.abort(new DOMException("timeout", "TimeoutError"));
+      } });
+      AbortSignal.timeout = (ms: number) => {
+        const controller = new AbortController();
+        budgets.push({ ms, controller });
+        return controller.signal;
+      };
+    });
+    const gates: Record<"prepare" | "verify", { arrived: Promise<void>; release: () => void } | undefined> = { prepare: undefined, verify: undefined };
+    const requests = { prepare: 0, commits: 0 };
+    const hold = (phase: "prepare" | "verify") => {
+      let arrive = () => {}, release = () => {};
+      const arrived = new Promise<void>(resolve => { arrive = resolve; });
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const gate = { arrived, release };
+      gates[phase] = gate;
+      return { ...gate, held, arrive };
+    };
+    const gateHeld = new Map<string, { arrive: () => void; held: Promise<void> }>();
+    try {
+      audioEnabled = true;
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const projectId = await createProject(page, origin, "Slow audio Stash");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+      const sectionId = randomUUID();
+      const sectioned = applyRowEditV2(seeded.document, seeded.document.rowEditRevision ?? 0, {
+        kind: "create_stash_section", sectionId, title: "Audio ideas",
+      });
+      expect(sectioned.ok).toBe(true);
+      await saveDocumentFixture(page, projectId, sectioned.document);
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-slow-")));
+      const preparedInputs = join(mediaRoot, "prepared");
+      await mkdir(preparedInputs);
+      await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+        document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+      }));
+      const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+      wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+      wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+      wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+      wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+      audioPlacementWav = wav;
+      const worker = join(mediaRoot, "clip-audio-worker");
+      await writeLoggedClipAudioWorker(worker);
+      researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+        python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+      await restartHostAndDatabase();
+      // Hold whichever request does the preparation: the old combined commit (no receipt) or the new steps.
+      await page.route(/\/authoring\/research-stash(-audio-prepare|-audio-verify)?$/u, async route => {
+        const request = route.request();
+        const phase = request.url().endsWith("-audio-verify") ? "verify" :
+          request.url().endsWith("-audio-prepare") || !(request.postDataJSON() as { preparedReceipt?: string }).preparedReceipt ? "prepare" : "commit";
+        if (request.method() === "POST" && phase === "commit") requests.commits++;
+        const gate = request.method() === "POST" && phase !== "commit" ? gateHeld.get(phase) : undefined;
+        if (gate) { if (phase === "prepare") requests.prepare++; gate.arrive(); await gate.held; }
+        await route.continue().catch(() => undefined);
+      });
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      const savedItems = async () => (await read()).document.stashResearchItems ?? [];
+      const openStash = () => page.getByRole("button", { name: "Stash", exact: true }).click();
+      await editor.waitFor();
+      await openStash();
+      await page.locator("#stash-section").selectOption(sectionId);
+      await page.locator("#stash-note").fill("Audio note");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(1);
+      const noteId = (await read()).document.stashOutline![0]!.rowId;
+      const note = page.locator(`[data-stash-section="${sectionId}"] [data-stash-research-note]`);
+      const slow = async (phase: "prepare" | "verify", act: () => Promise<unknown>) => {
+        const gate = hold(phase);
+        gateHeld.set(phase, { arrive: gate.arrive, held: gate.held });
+        await act();
+        await gate.arrived;
+        // Held past the old 12 s browser limit: nothing may be aborted.
+        await page.evaluate("window.simulateElapsed(13_000)");
+        return gate;
+      };
+
+      // Kept audio, with both the preparation and the catalog revalidation held.
+      await note.getByRole("button", { name: "Add audio from Library" }).click();
+      await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+      await page.getByRole("button", { name: "Inspect audio Quiet harbor", exact: true }).click();
+      const addAudio = page.getByRole("button", { name: "Add audio to Stash", exact: true });
+      let prepare = await slow("prepare", async () => { await addAudio.press("Enter"); await addAudio.press("Enter"); });
+      // The repeated activation joined the running capture: one preparation, no second item.
+      expect(requests.prepare).toBe(1);
+      gateHeld.delete("prepare");
+      const verify = hold("verify");
+      gateHeld.set("verify", { arrive: verify.arrive, held: verify.held });
+      prepare.release();
+      await verify.arrived;
+      await page.evaluate("window.simulateElapsed(13_000)");
+      verify.release();
+      gateHeld.delete("verify");
+      await expect.poll(async () => (await savedItems()).length).toBe(1);
+      await page.getByRole("button", { name: "Close Library" }).click();
+      expect(requests.prepare).toBe(1);
+      expect(await savedItems()).toHaveLength(1);
+      // One Undo reverses the whole capture.
+      await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+      await expect.poll(savedItems).toEqual([]);
+
+      // Logged clip audio.
+      researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+      await restartHostAndDatabase();
+      await page.reload();
+      await editor.waitFor();
+      await openStash();
+      await note.getByRole("button", { name: "Add audio from Library" }).click();
+      await page.getByRole("button", { name: "Footage", exact: true }).click();
+      const clip = page.getByRole("button", { name: /^Add audio only to Stash:/u });
+      requests.prepare = 0;
+      page.on("dialog", dialog => void dialog.accept());
+      prepare = await slow("prepare", async () => { await clip.press("Enter"); });
+      prepare.release();
+      gateHeld.delete("prepare");
+      await expect.poll(async () => (await savedItems()).length).toBe(1);
+      await page.getByRole("button", { name: "Close Library" }).click();
+      await page.reload();
+      await editor.waitFor();
+      expect(await savedItems()).toHaveLength(1);
+      const [clipItem] = await savedItems();
+      expect(clipItem).toMatchObject({ kind: "audio", role: "dialogue", noteRowId: noteId,
+        source: { researchClipAudio: { snapshot: { clipId: loggedClip.id } } } });
+
+      // Placement from the Stash card; an unrelated Stash edit works while it prepares.
+      await openStash();
+      await selectText(editor, 0, 10);
+      const place = page.locator(`[data-stash-research-id="${clipItem!.id}"]`).getByRole("button", { name: "Place at selected words or caret" });
+      prepare = await slow("prepare", async () => { await place.click(); });
+      await page.locator("#stash-section").selectOption(sectionId);
+      await page.locator("#stash-note").fill("Unrelated note");
+      await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+      await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(2);
+      expect((await savedItems()).map(item => item.id)).toEqual([clipItem!.id]);
+      prepare.release();
+      gateHeld.delete("prepare");
+      await expect.poll(async () => (await savedItems()).length).toBe(0);
+      expect((await read()).document.rowAudioSpans).toHaveLength(1);
+      // One Undo reverses the placement; the item returns to Stash.
+      await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+      await expect.poll(async () => (await read()).document.rowAudioSpans ?? []).toHaveLength(0);
+      expect((await savedItems()).map(item => item.id)).toEqual([clipItem!.id]);
+      await selectText(editor, 0, 10);
+      await place.click();
+      await expect.poll(async () => (await savedItems()).length).toBe(0);
+      await page.reload();
+      await editor.waitFor();
+      expect((await read()).document.rowAudioSpans).toHaveLength(1);
+    } finally {
+      for (const gate of Object.values(gates)) gate?.release();
+      audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 240_000);
+
   it("places kept stills from mixed Library search, quick picker and row drag without changing narration", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();

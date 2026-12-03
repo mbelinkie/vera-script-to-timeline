@@ -134,6 +134,9 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
   let chosen = null;
   let savedChoice = null;
   let pending = false;
+  // Audio placement prepares for a long time: track it per item and leave the shared
+  // mutation guard free, so unrelated Stash edits are not refused meanwhile.
+  const placingAudio = new Set();
   let generation = 0;
   let draftResetGeneration = 0;
   let editNoteRow = null;
@@ -413,6 +416,19 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     return ok;
   }
 
+  async function placeAudio(saved, model) {
+    if (readOnly() || placingAudio.has(saved.id)) return false;
+    placingAudio.add(saved.id);
+    const started = generation;
+    let ok = false;
+    try { ok = await placeResearch(saved, null, model); } finally { placingAudio.delete(saved.id); }
+    if (generation !== started) return ok;
+    rendered = "";
+    update();
+    status.textContent = ok ? "Research item placed." : "Choose current script words or caret. See script status.";
+    return ok;
+  }
+
   function openSavedEditor(entry) {
     if (!rowEditor || readOnly()) return;
     const model = getDocument();
@@ -612,8 +628,9 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
             button.addEventListener("click", run);
             card.append(button);
           };
-          action("Place at selected words or caret", () => void runMutation(() => placeResearch(saved, null, model),
-            "Research item placed.", "Choose current script words or caret. See script status."));
+          action("Place at selected words or caret", () => void (saved.kind === "audio" ? placeAudio(saved, model) :
+            runMutation(() => placeResearch(saved, null, model),
+              "Research item placed.", "Choose current script words or caret. See script status.")));
           if (saved.kind === "quote") {
             const gapSelect = make(doc, "select");
             gapSelect.setAttribute("aria-label", "Quote destination gap");
