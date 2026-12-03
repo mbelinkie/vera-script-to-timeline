@@ -2680,6 +2680,35 @@ describe("#925 Draft note and citation anchors through structural authoring edit
     expect(crossing).toEqual(before);
   });
 
+  it("quote-box delete: an overlay edge note becomes Unplaced; other roles and other edits keep their guard", () => {
+    const owner = richNarration(44000);
+    const eventId = owner.overlayEvents[0]!.id;
+    const edge = { kind: "event_edge" as const, eventId, edge: "end" as const };
+    const edgeItem = (value: number, role: SupportingItemV2["role"]): SupportingItemV2 =>
+      ({ ...citation(owner, value), role, placement: { kind: "point", anchor: edge }, displayAttachment: edge });
+    const cite = edgeItem(99141, "citation");
+    const document = documentWith([owner], { supportingItems: [cite, edgeItem(99142, "editor_note")] });
+    expect(validateScriptDocumentV2(document).diagnostics).toEqual([]);
+    const edited = { ...structuredClone(owner), overlayEvents: [] };
+    const result = run(document, { kind: "edit_row", rowId: owner.id, row: edited });
+    expect(result.activeDraft.supportingItems.map((item) => item.placement)).toEqual(
+      [cite, edgeItem(99142, "editor_note")].map((item) => ({
+        kind: "unplaced", reason: "The anchored overlay edge was removed by a structural edit.", sourceOrderKey: item.orderKey, priorAnchor: edge,
+      })));
+    // Another role is not recovered; the edit is refused whole.
+    const reference = documentWith([owner], { supportingItems: [edgeItem(99143, "reference")] });
+    const before = structuredClone(reference);
+    const refused = applyRowEditV2(reference, 0, { kind: "edit_row", rowId: owner.id, row: edited });
+    expect(refused.ok).toBe(false);
+    expect(refused.document).toBe(reference);
+    expect(reference).toEqual(before);
+    // An unrelated row edit never reinterprets a word anchor as Unplaced.
+    const word = documentWith([owner], { supportingItems: [citation(owner, 99144)] });
+    const retokened = structuredClone(owner);
+    retokened.tokens = retokened.tokens.slice(1);
+    expect(applyRowEditV2(word, 0, { kind: "edit_row", rowId: owner.id, row: retokened }).ok).toBe(false);
+  });
+
   it("refuses without partial mutation when the base edit is refused", () => {
     const [a, b] = [row(43000), row(43100)];
     const document = documentWith([a, b], { supportingItems: [gapNote(a, b, 99131)] });

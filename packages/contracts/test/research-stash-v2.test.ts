@@ -123,6 +123,48 @@ describe("saved compact Research Stash", () => {
     expect(after.overlayEvents).toEqual([]);
   });
 
+  it("#925 recovers a note or citation on a captured quote box's overlay edge as one Unplaced record", () => {
+    const { doc, note } = researchStashFixture(false);
+    const q = { ...quote(), noteRowId: note.id };
+    const saved = capture(doc, q);
+    const placed = consumeResearchStashItemV2(saved, q.id, { kind: "quote", request: { expectedDocumentRevision: saved.rowEditRevision!,
+      destination: { kind: "gap" as const, sectionId: null, afterRowId: null, beforeRowId: null } } });
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const row = placed.document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("Missing quote row");
+    const event = row.overlayEvents[0]!;
+    const edge = { kind: "event_edge" as const, eventId: event.id, edge: "end" as const };
+    const item = (value: number, role: "citation" | "editor_note" | "reference") => ({
+      id: id(value), version: 2, orderKey: `edge-${value}`, role, content: "Edge item",
+      placement: { kind: "point" as const, anchor: edge }, displayAttachment: edge,
+    });
+    const withItems = structuredClone(placed.document);
+    withItems.activeDraft.supportingItems = [item(910201, "citation"), item(910202, "editor_note")];
+    expect(validateScriptDocumentV2(withItems).diagnostics).toEqual([]);
+    const request = { expectedDocumentRevision: withItems.rowEditRevision!, rowId: row.id,
+      expectedRowVersion: row.version, overlayId: event.id, expectedOverlayVersion: event.version };
+
+    // A refused capture leaves every item exactly as it was.
+    const before = structuredClone(withItems);
+    const refused = captureResearchQuoteBoxV2(withItems, { ...request, expectedRowVersion: row.version + 1 },
+      { sectionId: null, noteRowId: note.id }, id(910203), q.quote.spokenText, null);
+    expect(refused.ok).toBe(false);
+    expect(withItems).toEqual(before);
+
+    const captured = captureResearchQuoteBoxV2(withItems, request, { sectionId: null, noteRowId: note.id },
+      id(910204), q.quote.spokenText, null);
+    expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
+    expect(captured.document.activeDraft.supportingItems).toEqual(withItems.activeDraft.supportingItems.map((original) => {
+      const { displayAttachment: _display, ...rest } = original;
+      return { ...rest, version: original.version + 1, placement: {
+        kind: "unplaced", reason: "The anchored overlay edge was removed by a structural edit.",
+        sourceOrderKey: original.orderKey, priorAnchor: edge,
+      } };
+    }));
+    expect(validateScriptDocumentV2(captured.document).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(captured.document))).toEqual({ ok: true, document: captured.document });
+  });
+
   it("retires only the unshared generated quote placeholder and preserves the exact attributed words", () => {
     const { doc } = researchStashFixture(false);
     const q = { ...quote(), background: null };
