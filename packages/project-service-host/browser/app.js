@@ -1800,7 +1800,12 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
     prepared = await authoringVisualPost("research-clip-audio-prepare", {
       timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
     });
-  } catch (error) { return refused(reasonFor(error)); }
+  } catch (error) {
+    // Preparation no longer goes through queueCommand's error reporting.
+    // Preserve the provider diagnostic, but not on a different open script.
+    if (current()) setSaveStatus(error.message || "Logged clip audio is unavailable.");
+    return refused(reasonFor(error));
+  }
   if (!canEditAccount()) return refused("denied");
   if (!current() || !selectedDropPlacement(scriptDocument, snapshot)) return refused("stale-selection");
   if (prepared.ok !== true || typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) {

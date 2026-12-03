@@ -1250,11 +1250,16 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
       placement: { kind: string; rowId: string; expectedRowVersion: number; expectedSequenceVersion: number;
         startTokenId: string; endTokenId: string }; preparedReceipt?: string };
     let initial: Intent | undefined;
+    let unavailable = false;
     const placements: Intent[] = [];
     let arrived = () => {};
     const started = new Promise<void>(resolve => { arrived = resolve; });
     const held = new Promise<void>(resolve => { release = resolve; });
     await editor.route("**/authoring/research-clip-audio-prepare", async route => {
+      if (unavailable) {
+        await route.fulfill({ status: 503, json: { error: "Synthetic audio preparation unavailable." } });
+        return;
+      }
       initial = route.request().postDataJSON() as Intent;
       arrived();
       await held;
@@ -1290,9 +1295,22 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
     const placement = { kind: "selected_words", rowId: basis.id, expectedRowVersion: basis.version,
       expectedSequenceVersion: basis.primaryVisualSequence.version,
       startTokenId: basis.tokens[0]!.id, endTokenId: basis.tokens[0]!.id };
-    editor.once("dialog", dialog => void dialog.accept());
-    const pending = editor.evaluate<{ ok: boolean; reason?: string }>(`import('/app.js').then(app =>
+    const insert = () => editor.evaluate<{ ok: boolean; reason?: string }>(`import('/app.js').then(app =>
       app.queueResearchClipAudioInsert(${JSON.stringify({ researchProjectId, clipId, clipVersion: 1, placement })}))`);
+    if (!stale) {
+      editor.once("dialog", dialog => void dialog.dismiss());
+      expect(await insert()).toEqual({ ok: false, reason: "denied" });
+      expect(initial).toBeUndefined();
+      unavailable = true;
+      editor.once("dialog", dialog => void dialog.accept());
+      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio" });
+      expect(await editor.locator("#save-status").innerText()).toContain("Synthetic audio preparation unavailable.");
+      expect(placements).toHaveLength(0);
+      expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+      unavailable = false;
+    }
+    editor.once("dialog", dialog => void dialog.accept());
+    const pending = insert();
     // Prevent a rejected evaluation from escaping cleanup if an assertion fails while held.
     void pending.catch(() => {});
     await Promise.race([started, pending.then(result => {
@@ -1330,6 +1348,10 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
       await expect.poll(async () => (await saved()).document.rowAudioSpans).toMatchObject([
         { id: initial?.cueId, role: "dialogue", startRowId: basis.id, endRowId: basis.id },
       ]);
+      expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
+      await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+      await editor.locator("#undo").click();
+      await expect.poll(async () => (await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
       expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
     }
   } finally {

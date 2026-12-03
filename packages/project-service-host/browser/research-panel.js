@@ -603,7 +603,6 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       if (generation === started) {
         close();
         if (result.ok) onStatus("Logged clip audio added without picture.");
-        else onStatus("Logged clip audio is unavailable or the script changed.");
       }
     } catch {
       onStatus("Logged clip audio is unavailable or the script changed.");
