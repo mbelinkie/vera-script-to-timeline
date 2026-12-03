@@ -8999,7 +8999,10 @@ describe("browser authoring over the local project service", () => {
         let noteLastEditRequested!: () => void;
         const lastEditRequested = new Promise<void>((resolve) => { noteLastEditRequested = resolve; });
         await page.route("**/authoring/command", async (route) => {
-          const command = route.request().postDataJSON()?.command;
+          const body = route.request().postDataJSON() as {
+            command?: { kind?: string; insertedText?: string };
+          } | null;
+          const command = body?.command;
           if (command?.kind === "edit_narration_text" && command.insertedText === "w") {
             noteLastEditRequested();
             await lastEditGate;
