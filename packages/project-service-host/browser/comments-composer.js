@@ -207,7 +207,7 @@ export function mountCommentComposer({ root, ...options }) {
       for (const item of [...choices, ...unavailable.map(actorId => ({ actorId, label: "Unavailable mention" }))]) {
         const choice = node("label", item.label);
         const check = node("input"); check.type = "checkbox"; check.checked = draft.mentionActorIds.includes(item.actorId);
-        check.disabled = !canSubmit; check.onchange = () => composer.mention(item.actorId, check.checked);
+        check.disabled = !canSubmit; check.onchange = () => { if (!composer.mention(item.actorId, check.checked)) check.checked = !check.checked; };
         choice.prepend(check); root.append(choice);
       }
     }
