@@ -322,6 +322,31 @@ describe("authorized contribution evidence", () => {
     expect(records.filter((record) => record.sourceCursor.stream === "live").some((record) => "liveBasis" in record)).toBe(false);
   });
 
+  it("carries no live basis when the revision it was saved from has no verified materialization", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change((text) => { text.insert(6, "wet "); });
+    await h.collaboration.flush(h.projectId);
+    const materialized = await h.documents.getDocument(h.projectId, h.owner);
+    // Model a stamp whose materialization link cannot be verified.
+    await h.db.exec("ALTER TABLE stt_live_materializations DISABLE TRIGGER tr_stt_live_materialization_immutable");
+    try {
+      await h.db.query("DELETE FROM stt_live_materializations WHERE project_id=$1", [h.projectId]);
+    } finally {
+      await h.db.exec("ALTER TABLE stt_live_materializations ENABLE TRIGGER tr_stt_live_materialization_immutable");
+    }
+    const document = structuredClone(materialized.document);
+    typedText(document, "direct saved prose");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: materialized.revision, clientMutationId: randomUUID(), document,
+    });
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const { records } = await allPages(h, boundary);
+    const direct = records.filter((record) => record.sourceCursor.stream === "document" && record.actorId === h.editor.principalId);
+    expect(direct.length).toBeGreaterThan(0);
+    expect(direct.some((record) => "liveBasis" in record)).toBe(false);
+  });
+
   it("retains other streams when live evidence is oversized and detects a missing application comment event", async () => {
     const h = await project();
     const a = await writer(h, h.owner);

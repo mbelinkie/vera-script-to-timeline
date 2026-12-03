@@ -533,9 +533,19 @@ export class ContributionEvidenceReader {
               // direct authored save. An unchanged stamp can be carried forward.
               gap(page, "document", position, "missing_history");
             } else {
+              // The basis orders live operations before this save only when the
+              // stamp it was saved from is proven by a materialization link at or
+              // before the revision it was saved from. A stamp alone is not proof.
               const basis = before.liveHeadSequence;
-              appendFacts(page, records, "document", position, row, "user", facts,
-                basis > 0 && basis <= liveUpper ? basis : undefined);
+              let verifiedBasis: number | undefined;
+              if (basis > 0 && basis <= liveUpper) {
+                const link = await db.query(
+                  "SELECT 1 FROM stt_live_materializations WHERE project_id=$1 AND live_sequence=$2 AND document_revision<=$3",
+                  [projectId, basis, position - 1],
+                );
+                if (link.rows.length > 0) verifiedBasis = basis;
+              }
+              appendFacts(page, records, "document", position, row, "user", facts, verifiedBasis);
             }
           } catch (error) {
             gap(page, "document", position, error instanceof EvidenceLimitError ? "payload_limit" : "invalid_history");
