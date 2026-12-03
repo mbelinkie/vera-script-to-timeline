@@ -13,6 +13,7 @@ import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
 import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
+import { validateGraphicContentsV2 } from "../src/graphic-provenance-compiler.js";
 import type { CompilerDependenciesV2, LowerThirdValuesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
@@ -232,6 +233,24 @@ describe("EV24 Table build guard", () => {
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (!compiled.ok) expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: id(330) }));
+  });
+
+  it("still reports the Table beside a missing narration audio binding", () => {
+    const { doc, deps, overlay } = tableFixture();
+    deps.narrationTimingMaps[0]!.audio = undefined as never;
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) return;
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN", "TABLE_BUILD_UNAVAILABLE"]));
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+  });
+
+  it("does not treat a Table payload as a graphic revision for provenance", () => {
+    const { doc, deps, overlay } = tableFixture();
+    deps.occurrenceResolutions.push({ ...structuredClone(deps.occurrenceResolutions[0]!), payloadId: overlay.payload.payloadId, graphicContentClass: "manual" } as never);
+    const found = validateGraphicContentsV2(doc, deps);
+    expect(found.map((item) => item.code)).toContain("GRAPHIC_PROVENANCE_UNEXPECTED");
+    expect(found.map((item) => item.code)).not.toContain("GRAPHIC_PROVENANCE_INCOMPLETE");
   });
 
   it("leaves a document without a Table unchanged", () => {

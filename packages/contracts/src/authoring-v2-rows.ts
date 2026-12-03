@@ -19,6 +19,7 @@ import {
   LEGACY_VISUAL_HOLD_MS, NEW_VISUAL_HOLD_MS, preserveWordlessHoldV2,
   promoteWordlessNarrationV2, toNarratedPlacementV2, wordlessPlacementsV2,
 } from "./authoring-v2-wordless.js";
+import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { spliceNarrationTextV2 } from "./authoring-v2-narration-text.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
@@ -3331,7 +3332,7 @@ export function deserializeAuthoringDocumentV2(json: string): { ok: true; docume
   const validation = validateScriptDocumentV2(document);
   // A stale match is recoverable authoring state after concurrent cue removal;
   // retain it for an explicit clear and let the compiler refuse to guess.
-  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", "TABLE_TEXT_INVALID", "TABLE_DATA_EMPTY", "TABLE_DATA_RAGGED", "TABLE_LAYOUT_LIMIT_EXCEEDED", "TABLE_HIGHLIGHT_ROW_INVALID", "TABLE_COLUMN_WIDTHS_INVALID", "TABLE_HIGHLIGHT_WORD_INVALID"].includes(item.code));
+  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES].includes(item.code));
   return fatal.length ? { ok: false, diagnostics: fatal } : { ok: true, document: document as ScriptDocumentV2 };
 }
 

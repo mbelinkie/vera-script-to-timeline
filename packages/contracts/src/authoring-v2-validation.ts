@@ -24,6 +24,7 @@ import type {
 } from "./authoring-v2.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { ev24TableProblems } from "./ev24-table.js";
+import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
@@ -304,7 +305,7 @@ export function validateScriptDocumentV2(
       ...item,
       // Parked authoring may be unfinished, but corrupt row intent and wall
       // exclusivity are never safe to import or later place in the Draft.
-      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code) ? {} : { severity: "warning" as const }),
+      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", ...TABLE_FATAL_CODES].includes(item.code) ? {} : { severity: "warning" as const }),
       jsonPath: item.jsonPath.replace("/activeDraft/blocks", `${path}/rows`).replace("/activeDraft/supportingItems", `${path}/supportingItems`),
     })));
   }
@@ -1250,21 +1251,30 @@ function validateTable(
   for (const problem of ev24TableProblems(values)) at(problem.path, problem.code, problem.message);
   const word = values.highlightWord;
   if (!word) return;
-  // The word must be a current spoken token of this row between the overlay's own start and end words.
+  // The word must be a current spoken token of this row between the overlay's own start and end.
   const tokens = block.tokens;
   const index = tokens.findIndex((token) => token.id === word.tokenId);
-  // A word start (onset) includes its own word; an audible end includes its word; the opposite edges do not.
-  const edge = (point: PointAnchor | undefined, startEdge: boolean): number | null => {
-    if (!point || (point.kind !== "word" && point.kind !== "audible_word_end") || point.anchor.blockId !== block.id) return null;
+  const events = new Map(block.overlayEvents.map((event) => [event.id, event]));
+  // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
+  type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
+  const bound = (point: PointAnchor | undefined, edge: "start" | "end", visited: ReadonlySet<string>): Bound => {
+    if (!point) return "unresolved";
+    if (point.kind === "event_edge") {
+      const target = events.get(point.eventId);
+      if (!target || visited.has(target.id)) return "invalid";
+      return bound(target.timing[point.edge], point.edge, new Set([...visited, target.id]));
+    }
+    if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
+    if (point.anchor.blockId !== block.id) return "invalid";
     const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
-    if (at < 0) return -1;
-    const includesOwnWord = startEdge ? point.kind === "word" : point.kind === "audible_word_end";
-    return startEdge ? (includesOwnWord ? at : at + 1) : (includesOwnWord ? at : at - 1);
+    return at < 0 ? "invalid" : { at, side: point.kind === "word" ? "before" : "after" };
   };
-  const start = edge(timing.start, true);
-  const end = edge(timing.end, false);
-  const inRange = index >= 0 && (start === null || start >= 0 && index >= start) && (end === null || end >= 0 && index <= end);
-  if (!isWordAnchorCurrentV2(word, block) || word.blockId !== block.id || !inRange || (start === null && end === null)) {
+  const first = bound(timing.start, "start", new Set([eventId]));
+  const last = bound(timing.end, "end", new Set([eventId]));
+  const lowest = first === "unresolved" ? 0 : first === "invalid" ? Infinity : first.side === "before" ? first.at : first.at + 1;
+  const highest = last === "unresolved" ? tokens.length - 1 : last === "invalid" ? -1 : last.side === "after" ? last.at : last.at - 1;
+  const inRange = index >= lowest && index <= highest;
+  if (!isWordAnchorCurrentV2(word, block) || word.blockId !== block.id || !inRange || (first === "unresolved" && last === "unresolved")) {
     at("/highlightWord", "TABLE_HIGHLIGHT_WORD_INVALID",
       "The highlight word must be a word of this narration row that sits inside the table's own range. Choose another word or clear it.");
   }

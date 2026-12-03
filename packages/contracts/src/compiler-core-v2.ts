@@ -727,6 +727,10 @@ function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] 
   return diagnostics;
 }
 
+function tableCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
+  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+}
+
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
   const wellFormed = (text: string): boolean => Buffer.from(text, "utf8").toString("utf8") === text;
   for (const block of document.activeDraft.blocks) {
@@ -2776,9 +2780,9 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
 
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
-  if (!validated.ok) return validated;
+  // A saved Table stays visible beside any input or planning precondition that stops the build first.
+  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
-  const tableBlockers = tableBuildDiagnostics(document);
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
@@ -2907,10 +2911,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const manifestJson = canonicalJson(manifest); const reportJson = canonicalJson(report);
     return { ok: true, manifest, report, manifestJson, reportJson };
   } catch (error) {
-    // A saved Table must stay visible even when another precondition (such as a transition) stops planning first.
-    const table = tableBlockers[0];
-    if (table) return fail({ code: table.code, message: table.message, ...(table.entity.id ? { entityId: table.entity.id } : {}) });
-    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
+    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) }, ...tableCompileDiagnostics(document));
   }
 }
 

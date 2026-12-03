@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
+  applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2, TableValuesV2 } from "@vera/contracts/v2";
 import {
@@ -127,12 +127,22 @@ describe("Table graphic in the script format", () => {
     ["a highlight word after the range", (v: Record<string, unknown>) => { v.highlightWord = wordAnchor(4); }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
     ["a highlight word whose token is gone", (v: Record<string, unknown>) => { v.highlightWord = { ...wordAnchor(2), tokenId: tokenId(42) }; }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
     ["a highlight word whose quoted word differs", (v: Record<string, unknown>) => { v.highlightWord = { ...wordAnchor(2), quotedWord: "other" }; }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
-  ])("refuses %s with a plain message and the JSON path", (_name, change, code, jsonPath) => {
+  ])("refuses %s with a plain message and the JSON path", (name, change, code, jsonPath) => {
     const doc = withValues(change);
     const found = diagnosticsOf(doc).find((item) => item.code === code);
     expect(found, JSON.stringify(diagnosticsOf(doc))).toBeDefined();
     expect(found).toMatchObject({ jsonPath, blockId: tableIds.row, entityId: tableIds.overlay });
-    expect(found!.message.length).toBeGreaterThan(20);
+    const expected: Record<string, string> = {
+      "seven columns in Single": "7 columns", "fourteen body rows in Single": "14 data rows",
+      "one column in Two Groups": "2 to 3 columns", "four columns in Two Groups": "4 columns",
+      "twenty-seven body rows in Two Groups": "27 data rows", "auto with 14 rows and 4 columns": "14 data rows",
+      "auto with 27 rows": "27 data rows", "a ragged rectangle": "Row 4 has 2 cells",
+      "a header with no body rows": "no data rows", "a highlighted row that does not exist": "row 6 does not exist",
+      "column widths that do not match the columns": "2 column widths for 3 columns",
+      "an unpaired surrogate in a cell": "cell 2 of row 3", "an unpaired surrogate in a header": "cell 1 of row 1",
+      "an unpaired surrogate in the title": "table title",
+    };
+    expect(found!.message).toContain(expected[name] ?? "highlight word");
     expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
   });
 
@@ -194,5 +204,53 @@ describe("Table highlight word respects which edge bounds the range", () => {
   it("excludes the first word when the range starts after its audible end", () => {
     expect(edged("audible_word_end", "audible_word_end", 1)).toBe(true);
     expect(edged("audible_word_end", "audible_word_end", 2)).toBe(false);
+  });
+});
+
+describe("Table highlight word range through event edges and parked rows", () => {
+  const second = (end: unknown) => ({
+    id: "00000000-0000-4000-8000-0000000a0020",
+    payload: { kind: "visual", payloadId: "00000000-0000-4000-8000-0000000a0021", pictureKind: "graphic",
+      source: { kind: "graphic_revision", graphicId: tableIds.graphic, revisionId: tableIds.revision },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+    timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(0) }, end },
+    version: 1,
+  });
+  const edgeDoc = (index: number) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    // The Table ends where the other overlay starts its end at the onset of delta.
+    row.overlayEvents.push(second({ kind: "word", anchor: wordAnchor(3) }) as never);
+    (overlayOf(doc).timing as { end: unknown }).end = { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: "end" };
+    return doc;
+  };
+  it("resolves an event-edge end to the referenced overlay's edge", () => {
+    expect(diagnosticsOf(edgeDoc(2))).toEqual([]);
+    for (const outside of [3, 4]) {
+      expect(diagnosticsOf(edgeDoc(outside)).map((item) => item.code), `word ${outside}`).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    }
+  });
+  it("refuses an event-edge cycle", () => {
+    const doc = edgeDoc(2);
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    (row.overlayEvents[1]!.timing as { end: unknown }).end = { kind: "event_edge", eventId: tableIds.overlay, edge: "end" };
+    expect(diagnosticsOf(doc).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
+  it("refuses making the highlight word a stage direction", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const result = applyRowEditV2(doc, 0, { kind: "make_stage_direction", blockId: tableIds.row, startOffset: 11, endOffset: 16 });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.diagnostics)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
+  it("keeps an invalid Table in a parked Stash row an error, not a warning", () => {
+    const doc = withValues((v) => { v.highlightWord = { ...wordAnchor(2), quotedWord: "other" }; });
+    const row = doc.activeDraft.blocks[0]!;
+    doc.activeDraft.blocks = [];
+    doc.stash = [{ id: "00000000-0000-4000-8000-0000000a0030", rows: [row], supportingItems: [] }] as never;
+    const found = validateScriptDocumentV2(doc).diagnostics.filter((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.every((item) => item.severity !== "warning")).toBe(true);
   });
 });
