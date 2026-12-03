@@ -18,6 +18,10 @@ from .media_preparation import MediaInspection, MediaTools, inspect_media, wire
 
 Json = dict[str, Any]
 
+_TRANSCRIPT_CLOCK_UUID = bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+_AUDIO_OFFSET_UUID = bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
+_CLOCK_BOX_SIZE = 56
+
 
 def cut_identity(snapshot: Json) -> Json:
     selection = snapshot["loggedSelection"]
@@ -183,7 +187,7 @@ def verified_transcript_clock(
     expected = (
         (56).to_bytes(4, "big")
         + b"uuid"
-        + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+        + _TRANSCRIPT_CLOCK_UUID
         + hashlib.sha256(canonical).digest()
     )
     try:
@@ -201,6 +205,37 @@ def verified_transcript_clock(
     except OSError:
         return None
     return clock
+
+
+def cut_commits_transcript_clock(video: Path) -> bool:
+    """Whether the cut's EOF carries a producer clock commitment (presence only).
+
+    Bounded to the producer's fixed 56-byte EOF box; the digest is never
+    trusted here, `verified_transcript_clock` remains the authority. A known
+    audio-offset box at EOF counts as incomplete committed-clock evidence.
+    Raises OSError/ValueError on any read problem: failure is not absence.
+    """
+    import stat
+
+    initial = _file_identity(video.stat(follow_symlinks=False))
+    with os.fdopen(
+        os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
+            raise ValueError("Research cut changed during clock inspection")
+        tail_size = min(info.st_size, _CLOCK_BOX_SIZE)
+        stream.seek(-tail_size, os.SEEK_END)
+        tail = stream.read(tail_size)
+        if (
+            len(tail) != tail_size
+            or _file_identity(os.fstat(stream.fileno())) != initial
+        ):
+            raise ValueError("Research cut changed during clock inspection")
+    return len(tail) == _CLOCK_BOX_SIZE and tail[8:24] in (
+        _TRANSCRIPT_CLOCK_UUID,
+        _AUDIO_OFFSET_UUID,
+    )
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:

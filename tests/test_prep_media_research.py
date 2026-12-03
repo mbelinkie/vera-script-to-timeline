@@ -181,6 +181,8 @@ def _generated_audio_cut(
     audio_seconds: float | None = 3.25,
     tagged_video: bool = True,
     sample_rate: int = 48000,
+    committed_clock: bool = True,
+    offset_box_first: bool = False,
 ) -> Path:
     from vera_timeline_agent.research_cut_binding import cut_identity
 
@@ -244,12 +246,20 @@ def _generated_audio_cut(
     }
     canonical = json.dumps(clock, sort_keys=True, separators=(",", ":")).encode()
     with video.open("ab") as stream:
-        stream.write(
-            (56).to_bytes(4, "big")
-            + b"uuid"
-            + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
-            + hashlib.sha256(canonical).digest()
-        )
+        if offset_box_first:
+            stream.write(
+                (56).to_bytes(4, "big")
+                + b"uuid"
+                + bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
+                + bytes(32)
+            )
+        if committed_clock:
+            stream.write(
+                (56).to_bytes(4, "big")
+                + b"uuid"
+                + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+                + hashlib.sha256(canonical).digest()
+            )
     clock["mediaSha256"] = hashlib.sha256(video.read_bytes()).hexdigest()
     srt = folder / f"{CLIP_ID}.en.srt"
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nGenerated caption\n")
@@ -904,5 +914,92 @@ def test_logged_cut_refuses_timestamp_shortfall_despite_aac_padding(
     assert Fraction(media.audio_samples, rate) >= wanted_end
     output = tmp_path / "selection.wav"
     with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+def _drop_manifest_clock(cut: Path) -> None:
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    del record["transcriptClock"]
+    manifest.write_text(json.dumps(record))
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_missing_committed_clock(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    _drop_manifest_clock(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(
+        adapter.ResearchCutError, match="manifest has no transcriptClock"
+    ):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_orphan_offset_box_without_clock(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated",
+        snapshot,
+        committed_clock=False,
+        offset_box_first=True,
+    )
+    _drop_manifest_clock(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(
+        adapter.ResearchCutError, match="manifest has no transcriptClock"
+    ):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_manifest_clock_without_commitment(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, committed_clock=False)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_genuine_legacy_cut_keeps_clip_relative_mapping(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, committed_clock=False)
+    _drop_manifest_clock(cut)
+    before = (cut / f"{CLIP_ID}.mp4").read_bytes()
+    result = adapter.prepare_logged_clip_audio(
+        snapshot, cut, tmp_path / "selection.wav"
+    )
+    assert (result["firstSample"], result["endSample"]) == (0, 144000)
+    assert (cut / f"{CLIP_ID}.mp4").read_bytes() == before
+
+
+@pytest.mark.slow
+def test_committed_clock_with_offset_box_first_uses_nonzero_origin(
+    tmp_path: Path,
+) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, offset_box_first=True)
+    result = adapter.prepare_logged_clip_audio(
+        snapshot, cut, tmp_path / "selection.wav"
+    )
+    assert (result["firstSample"], result["endSample"]) == (6000, 150000)
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_clock_digest_mismatch(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["transcriptClock"]["firstFrame"] = {"numerator": 12, "denominator": 1}
+    manifest.write_text(json.dumps(record))
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()

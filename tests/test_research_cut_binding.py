@@ -648,3 +648,51 @@ def test_cached_numbered_research_cut_reaches_delivery(
         start = int(clip.source_range.start_time.value)
         duration = int(clip.source_range.duration.value)
         assert decoded_numbers[start : start + duration] == expected
+
+
+def _tail_box(uuid_hex: str) -> bytes:
+    return (56).to_bytes(4, "big") + b"uuid" + bytes.fromhex(uuid_hex) + bytes(32)
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (b"x" * 100 + _tail_box("8a4266a98b524776bd451c894db33d53"), True),
+        (
+            _tail_box("c30e9fa558be458a9873487a4c1824c6")
+            + _tail_box("8a4266a98b524776bd451c894db33d53"),
+            True,
+        ),
+        (b"x" * 100 + _tail_box("c30e9fa558be458a9873487a4c1824c6"), True),
+        (b"x" * 100 + _tail_box("00" * 16), False),
+        (b"x" * 10, False),
+        (b"", False),
+        # A marker earlier in the payload is not an EOF commitment.
+        (_tail_box("8a4266a98b524776bd451c894db33d53") + b"y" * 80, False),
+    ],
+)
+def test_cut_commits_transcript_clock_detects_eof_marker(
+    tmp_path: Path, payload: bytes, expected: bool
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(payload)
+    assert cut_commits_transcript_clock(video) is expected
+
+
+def test_cut_commits_transcript_clock_refuses_unreadable_or_symlink(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(tmp_path / "missing.mp4")
+    target = tmp_path / "target.mp4"
+    target.write_bytes(b"x" * 100)
+    link = tmp_path / "link.mp4"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(link)
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(tmp_path)

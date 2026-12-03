@@ -165,6 +165,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     from .music_input import inspect_music
     from .research_cut_binding import (
         copy_cut,
+        cut_commits_transcript_clock,
         verified_transcript_clock,
         verify_cut,
     )
@@ -209,7 +210,18 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         # stronger transcript-clock binding exists, use that actual source
         # origin rather than assuming the first decoded frame is at the
         # requested export start.
-        if "transcriptClock" in manifest:
+        try:
+            committed = cut_commits_transcript_clock(video)
+        except (OSError, ValueError) as error:
+            raise ResearchCutError(
+                "Logged clip source clock could not be inspected."
+            ) from error
+        if committed and "transcriptClock" not in manifest:
+            raise ResearchCutError(
+                "Logged clip commits to a source clock but the manifest has "
+                "no transcriptClock."
+            )
+        if committed or "transcriptClock" in manifest:
             clock = verified_transcript_clock(cut, snapshot, media)
             if clock is None:
                 raise ResearchCutError(
