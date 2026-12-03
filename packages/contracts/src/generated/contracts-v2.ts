@@ -100,6 +100,7 @@ export type OverlayEventV2 = {
   payload: NarratedVisualPayloadV2;
   timing: TimedPlacement;
   quoteBox?: QuoteBoxV2;
+  lowerThird?: LowerThirdV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -502,6 +503,7 @@ export type TimelineEventV2 = {
     | "primary_visual"
     | "overlay_visual"
     | "quote_box"
+    | "lower_third"
     | "still_credit"
     | "source_audio"
     | "music"
@@ -554,6 +556,7 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  lowerThird?: LowerThirdV2;
   /**
    * Row-local ownership of one continuous Research quote still.
    *
@@ -1172,6 +1175,74 @@ export interface QuoteBoxV2 {
   templateRevision: string;
   backgroundPayloadId: string;
 }
+/**
+ * An editable occurrence of the pinned EV24 Lower Third.
+ */
+export interface LowerThirdV2 {
+  templateRevision: string;
+  values: LowerThirdValuesV2;
+}
+export interface LowerThirdValuesV2 {
+  country:
+    | "albania"
+    | "andorra"
+    | "armenia"
+    | "australia"
+    | "austria"
+    | "azerbaijan"
+    | "belarus"
+    | "belgium"
+    | "bosnia-and-herzegovina"
+    | "bulgaria"
+    | "canada"
+    | "croatia"
+    | "cyprus"
+    | "czechia"
+    | "denmark"
+    | "estonia"
+    | "finland"
+    | "france"
+    | "georgia"
+    | "germany"
+    | "greece"
+    | "hungary"
+    | "iceland"
+    | "ireland"
+    | "israel"
+    | "italy"
+    | "latvia"
+    | "lithuania"
+    | "luxembourg"
+    | "malta"
+    | "moldova"
+    | "monaco"
+    | "montenegro"
+    | "morocco"
+    | "netherlands"
+    | "north-macedonia"
+    | "norway"
+    | "poland"
+    | "portugal"
+    | "romania"
+    | "russia"
+    | "san-marino"
+    | "serbia"
+    | "serbia-and-montenegro"
+    | "slovakia"
+    | "slovenia"
+    | "spain"
+    | "sweden"
+    | "switzerland"
+    | "turkiye"
+    | "ukraine"
+    | "united-kingdom"
+    | "yugoslavia"
+    | "otis";
+  year?: number;
+  topLineOverride: string | null;
+  bottomLineOverride: string | null;
+  badgeOverrideAssetId: string | null;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -1643,6 +1714,10 @@ export interface CompilerDependenciesV2 {
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
+  /**
+   * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
+   */
+  lowerThirdTemplateRevision?: string | null;
   /**
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
@@ -2396,6 +2471,7 @@ export interface EventResultV2 {
     | "primary_visual"
     | "overlay_visual"
     | "quote_box"
+    | "lower_third"
     | "still_credit"
     | "source_audio"
     | "music"
@@ -2449,7 +2525,11 @@ export interface BuildDiagnosticV2 {
     | "MUSIC_SPAN_INVALID"
     | "MUSIC_SETTINGS_UNSUPPORTED"
     | "QUOTE_BOX_TEMPLATE_MISSING"
-    | "QUOTE_BOX_TEMPLATE_MISMATCH";
+    | "QUOTE_BOX_TEMPLATE_MISMATCH"
+    | "LOWER_THIRD_TEMPLATE_MISSING"
+    | "LOWER_THIRD_TEMPLATE_MISMATCH"
+    | "LOWER_THIRD_TOO_SHORT"
+    | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE";
   message: string;
   entity: EntityReferenceV2;
   evidence:

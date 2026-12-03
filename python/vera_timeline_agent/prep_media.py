@@ -38,7 +38,7 @@ from .prep_media_research_still import (
     materialize_research_quote_picture,
     materialize_research_still,
 )
-from .quote_box_inputs import freeze_quote_box_inputs
+from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .research_cut_binding import (
     bind_narrated_research_cut,
     bind_research_cut,
@@ -371,6 +371,7 @@ def prepare_project(
             raise ValueError("Compiler inputs belong to a different frozen script")
     authored_digest = _compiler_hash(raw_document)
     freeze_quote_box_inputs(raw_document, dependencies)
+    freeze_lower_third_inputs(raw_document, dependencies)
     freeze_still_credit_inputs(raw_document, dependencies)
 
     def validated_document() -> Json:
