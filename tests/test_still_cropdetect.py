@@ -142,6 +142,18 @@ def test_accepts_picture_at_the_informative_luma_threshold(rect: CropRect) -> No
     assert detect_still_crop(pixels, "pc") == StillCropAssessment(rect, None)
 
 
+@pytest.mark.parametrize("transpose", [False, True], ids=["letterbox", "pillarbox"])
+def test_detects_bars_when_half_the_picture_is_dim(transpose: bool) -> None:
+    rect = CropRect(0, 8, 160, 84)
+    pixels = _still(rect)
+    pixels[rect.y : rect.bottom, :80] = 28
+    if transpose:
+        pixels = pixels.T
+        rect = CropRect(rect.y, rect.x, rect.height, rect.width)
+
+    assert detect_still_crop(pixels, "pc") == StillCropAssessment(rect, None)
+
+
 @pytest.mark.parametrize("gradient", [False, True], ids=["dark", "near-black-gradient"])
 def test_refuses_dark_active_picture(gradient: bool) -> None:
     pixels = _still(picture=INFORMATIVE_LUMA_DELTA - 1)

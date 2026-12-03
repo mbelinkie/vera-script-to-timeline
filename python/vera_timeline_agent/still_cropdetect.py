@@ -58,14 +58,17 @@ def detect_still_crop(
     # A small intrusion into a bar should be visible to the guard check.
     rows = np.flatnonzero(np.mean(luma, axis=1) >= picture_threshold)
     columns = np.flatnonzero(np.mean(luma, axis=0) >= picture_threshold)
-    # On a dim picture the bars can pull the perpendicular line means down.
-    if rows.size and not columns.size:
-        columns = np.flatnonzero(
-            np.mean(luma[rows[0] : rows[-1] + 1], axis=0) >= picture_threshold
-        )
-    elif columns.size and not rows.size:
+    # Bars can pull dim picture lines below the threshold even when brighter
+    # lines pass. Use the initial spans so either orientation is treated alike.
+    initial_rows = rows
+    if columns.size and (columns[0] > 0 or columns[-1] < width - 1):
         rows = np.flatnonzero(
             np.mean(luma[:, columns[0] : columns[-1] + 1], axis=1) >= picture_threshold
+        )
+    if initial_rows.size and (initial_rows[0] > 0 or initial_rows[-1] < height - 1):
+        columns = np.flatnonzero(
+            np.mean(luma[initial_rows[0] : initial_rows[-1] + 1], axis=0)
+            >= picture_threshold
         )
     if not rows.size or not columns.size:
         return StillCropAssessment(refusal_reason="too_dark")
