@@ -25,12 +25,12 @@ async function fixture() {
   document.activeDraft.blocks = [row];
   const selection = { researchProjectId, sourceId: id(940003), sourceVersion: 2, itemId, itemVersion: 3,
     title: "Generated audio", startMs: 0, endMs: 2000, playbackHash: hash };
-  const state = { sourceVersion: 2, prepared: 0 };
+  const state = { sourceVersion: 2, prepared: 0, reads: 0 };
   const catalog: AuthoringResearchAccess["catalog"] = {
-    projects: () => Promise.resolve([{ id: researchProjectId, name: "Synthetic" }]),
+    projects: () => { state.reads++; return Promise.resolve([{ id: researchProjectId, name: "Synthetic" }]); },
     clips: () => Promise.resolve([]), clip: () => Promise.resolve(researchCandidate()),
-    audioPreparationSelection: () => Promise.resolve({ role: "sound_effect", mimeType: "audio/wav",
-      selection: { ...selection, sourceVersion: state.sourceVersion } }),
+    audioPreparationSelection: () => { state.reads++; return Promise.resolve({ role: "sound_effect", mimeType: "audio/wav",
+      selection: { ...selection, sourceVersion: state.sourceVersion } }); },
     musicPlayback: () => { state.prepared++; return Promise.resolve(Buffer.from([1, 2, 3])); },
   };
   const authorizeTimelineProject = vi.fn(() => Promise.resolve());
@@ -74,20 +74,27 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
     try {
       const prepared = await f.send("research-stash-audio-prepare", f.capture);
       expect(prepared.status).toBe(200);
-      const receipt = prepared.body.preparedReceipt!;
-      expect(receipt).toEqual(expect.any(String));
-      // The commit never prepares again, and never trusts an unsealed receipt.
+      const prepareReceipt = prepared.body.preparedReceipt!;
+      expect(prepareReceipt).toEqual(expect.any(String));
+      // A prepare receipt is not a commit receipt: catalog revalidation is a separate step.
+      expect((await f.send("research-stash", { ...f.capture, preparedReceipt: prepareReceipt })).status).toBe(422);
+      f.state.sourceVersion++;
+      expect((await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepareReceipt })).status).toBe(409);
+      f.state.sourceVersion--;
+      const verified = await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepareReceipt });
+      expect(verified.status).toBe(200);
+      const receipt = verified.body.preparedReceipt!;
+      // The commit never prepares or reads Research again, and never trusts an unsealed receipt.
       const preparations = f.state.prepared;
+      const reads = f.state.reads;
       expect((await f.send("research-stash", { ...f.capture, preparedReceipt: "forged" })).status).toBe(422);
       expect((await f.send("research-stash", { ...f.capture, preparedReceipt: receipt, role: "ambience" })).status).toBe(422);
       expect((await f.send("research-stash", { ...f.capture, preparedReceipt: receipt,
         location: { ...f.capture.location, noteRowId: null } })).status).toBe(409);
-      f.state.sourceVersion++;
-      expect((await f.send("research-stash", { ...f.capture, preparedReceipt: receipt })).status).toBe(409);
-      f.state.sourceVersion--;
       const captured = await f.send("research-stash", { ...f.capture, preparedReceipt: receipt });
       expect(captured.body.ok, JSON.stringify(captured.body)).toBe(true);
       expect(f.state.prepared).toBe(preparations);
+      expect(f.state.reads).toBe(reads);
       const saved = captured.body.document.stashResearchItems![0]!;
       expect(saved).toMatchObject({ kind: "audio", role: "effects", source: { researchSelection: { itemId } } });
 
@@ -96,7 +103,12 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
         placement: f.placement, acknowledgeNarrationOverlap: true };
       const placePrepared = await f.send("research-stash-audio-prepare", placeBase);
       expect(placePrepared.status).toBe(200);
-      const placeReceipt = placePrepared.body.preparedReceipt!;
+      f.state.sourceVersion++;
+      expect((await f.send("research-stash-audio-verify", { ...placeBase, preparedReceipt: placePrepared.body.preparedReceipt })).status).toBe(409);
+      f.state.sourceVersion--;
+      const placeVerified = await f.send("research-stash-audio-verify", { ...placeBase, preparedReceipt: placePrepared.body.preparedReceipt });
+      expect(placeVerified.status).toBe(200);
+      const placeReceipt = placeVerified.body.preparedReceipt!;
       // A changed destination or saved item is refused; the Stash item stays.
       const moved = { ...placeBase, preparedReceipt: placeReceipt,
         placement: { ...f.placement, endTokenId: f.row.tokens[0]!.id } };
@@ -108,15 +120,53 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
       expect((await f.send("research-stash", { ...placeBase, document: edited, preparedReceipt: placeReceipt,
         placement: { ...f.placement, expectedRowVersion: editedRow.version } })).status).toBe(409);
       expect((await f.send("research-stash", { ...placeBase, preparedReceipt: placeReceipt, cueId: id(940011) })).status).toBe(422);
-      f.state.sourceVersion++;
-      expect((await f.send("research-stash", { ...placeBase, preparedReceipt: placeReceipt })).status).toBe(409);
-      f.state.sourceVersion--;
       const placed = await f.send("research-stash", { ...placeBase, preparedReceipt: placeReceipt });
       expect(placed.body.ok, JSON.stringify(placed.body)).toBe(true);
       expect(placed.body.document.stashResearchItems).toBeUndefined();
       expect(placed.body.document.rowAudioSpans).toHaveLength(1);
       // A capture receipt is not a placement receipt.
       expect((await f.send("research-stash", { ...placeBase, preparedReceipt: receipt })).status).toBe(422);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a placement receipt bound to the saved item's Stash location", async () => {
+    const f = await fixture();
+    try {
+      const captured = await f.send("research-stash", f.capture);
+      const saved = captured.body.document.stashResearchItems![0]!;
+      expect(saved.noteRowId).toBe(f.note.id);
+      const base = { ...f.common, action: "place", document: captured.body.document,
+        expectedDocumentRevision: captured.body.document.rowEditRevision, itemId: saved.id, cueId: id(940010),
+        placement: f.placement, acknowledgeNarrationOverlap: true };
+      const prepared = await f.send("research-stash-audio-prepare", base);
+      const verified = await f.send("research-stash-audio-verify", { ...base, preparedReceipt: prepared.body.preparedReceipt });
+      const receipt = verified.body.preparedReceipt!;
+      // Detached while preparing: the late placement must not consume it from its new location.
+      const detached = structuredClone(captured.body.document);
+      detached.stashResearchItems![0]!.noteRowId = null;
+      const late = await f.send("research-stash", { ...base, document: detached, preparedReceipt: receipt });
+      expect(late.status).toBe(409);
+      expect((await f.send("research-stash", { ...base, preparedReceipt: receipt })).body.ok).toBe(true);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("binds a capture receipt to the Stash note it was prepared for", async () => {
+    const f = await fixture();
+    try {
+      const prepared = await f.send("research-stash-audio-prepare", f.capture);
+      const verified = await f.send("research-stash-audio-verify", { ...f.capture, preparedReceipt: prepared.body.preparedReceipt });
+      const receipt = verified.body.preparedReceipt!;
+      const rewritten = structuredClone(f.document);
+      const stashed = rewritten.stash!.flatMap(bundle => bundle.rows).find(row => row.id === f.note.id)!;
+      expect(stashed.type).toBe("narration");
+      if (stashed.type === "narration") { stashed.version++; stashed.text += " rewritten"; }
+      const late = await f.send("research-stash", { ...f.capture, document: rewritten, preparedReceipt: receipt });
+      expect(late.status).toBe(409);
+      expect((await f.send("research-stash", { ...f.capture, preparedReceipt: receipt })).body.ok).toBe(true);
     } finally {
       await rm(f.directory, { recursive: true, force: true });
     }
