@@ -4,50 +4,81 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   PAGE_REVISION_SCHEMA, PageRevisionError, activeRegionBoxes, applyPageEdit, applyRevisionToPlacement, classifyStoredPlacement,
-  commitRefresh, oneBoxFromLines, pageHead, pinNewPlacement, readPageHistory, readPagePlacementPin, readPageRevision,
-  resolvePinnedRevision, type PageHistory, type RefreshCommit, type RefreshReview,
+  commitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
+  readPageRevision, refreshConfirmationDigest, resolvePinnedRevision, type ExplicitApply, type PageHistory,
+  type PagePlacementPin, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview,
 } from "../src/page-revision.js";
 import { buildBaseHistory, capture, digest, ids, revenueLines } from "./page-revision-scenario.js";
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "page-revision");
 const file = (name: string) => join(dir, name);
 const T = "2026-12-02T09:00:00.000Z";
+const json = <V>(v: V): V => JSON.parse(JSON.stringify(v)) as V;
 
-interface RefreshFixture {
-  description: string;
-  history: PageHistory;
-  review: RefreshReview;
-  commit: RefreshCommit;
-  expect: { ok: boolean; reason?: string; revision?: number; removedRegionIds?: string[]; unresolvedRegionIds?: string[] };
+const movedLines = revenueLines.map((l) => ({ ...l, y: l.y - 10 }));
+const qualLines = [{ x: 100, y: 510, width: 620, height: 25 }, { x: 100, y: 538, width: 400, height: 25 }];
+const redrawBox = { x: 820, y: 210, width: 300, height: 200 };
+
+function reviewFor(history: PageHistory): RefreshReview {
+  return {
+    baseHead: pageHead(history),
+    capture: capture(ids.cap2, "b"),
+    regions: [
+      { regionId: ids.rRevenueText, outcome: "remapped", lineBoxes: movedLines, wordRange: { start: 40, end: 59 }, evidenceId: ids.evidence },
+      { regionId: ids.rRevenueBox, outcome: "missing" },
+      { regionId: ids.rQual, outcome: "carried_over", lineBoxes: qualLines },
+      { regionId: ids.rTop, outcome: "missing" },
+    ],
+  };
+}
+const goodDecisions: RefreshDecision[] = [
+  { regionId: ids.rRevenueText, decision: "accept" },
+  { regionId: ids.rRevenueBox, decision: "redraw", box: redrawBox },
+  { regionId: ids.rQual, decision: "accept" },
+  { regionId: ids.rTop, decision: "remove" },
+];
+function commitFor(review: RefreshReview, decisions: RefreshDecision[] = goodDecisions, over: Partial<RefreshCommit> = {}): RefreshCommit {
+  return { action: "save", expected: review.baseHead, capture: review.capture,
+    confirmationDigest: refreshConfirmationDigest(review, decisions), decisions, ...over };
 }
 
-const normalReview: RefreshReview = {
-  baseHead: { revision: 8, revisionHash: "" },
-  capture: capture(ids.cap2, "b"),
-  regions: [
-    { regionId: ids.rRevenueText, outcome: "carried_over", box: { x: 100, y: 190, width: 620, height: 80 }, lineBoxes: revenueLines.map((l) => ({ ...l, y: l.y - 10 })) },
-    { regionId: ids.rRevenueBox, outcome: "remapped", box: { x: 820, y: 210, width: 300, height: 200 }, evidenceId: ids.evidence },
-    { regionId: ids.rQual, outcome: "carried_over", box: { x: 90, y: 500, width: 640, height: 70 }, lineBoxes: [{ x: 100, y: 510, width: 620, height: 25 }, { x: 100, y: 538, width: 400, height: 25 }] },
-    { regionId: ids.rTop, outcome: "missing" },
-  ],
-};
-
-function fixtures(): Record<string, RefreshFixture> {
+interface RefreshFixture {
+  description: string; history: PageHistory; review: RefreshReview; commit: RefreshCommit;
+  expect: { ok: boolean; reason?: string; revision?: number };
+}
+function fixtures(): Record<string, unknown> {
   const history = buildBaseHistory();
-  const head = pageHead(history);
-  const review = { ...normalReview, baseHead: head };
+  const review = reviewFor(history);
+  const refreshed = commitFor(review);
+  const conflicting = { ...review, capture: capture(ids.cap2, "b") };
+  const bad = commitFor(conflicting, goodDecisions, { capture: capture(ids.cap2, "c") });
+  const done = commitRefresh(history, review, refreshed, T);
+  if (!done.ok) throw new Error(done.reason);
   return {
-    "normal-refresh.json": {
-      description: "Reviewed refresh: two groups carry over, Top comment is missing and removed; one atomic revision.",
-      history, review, commit: { action: "save", expected: head, captureRasterDigest: digest("b"), decisions: [{ regionId: ids.rTop, decision: "remove" }] },
-      expect: { ok: true, revision: head.revision + 1, removedRegionIds: [ids.rTop] },
-    },
-    "conflicting-refresh.json": {
-      description: "Conflicting capture/hash: the confirmed digest differs from the reviewed capture. Previous revision stays intact.",
-      history, review, commit: { action: "save", expected: head, captureRasterDigest: digest("c"), decisions: [{ regionId: ids.rTop, decision: "remove" }] },
-      expect: { ok: false, reason: "capture_conflict" },
-    },
+    "normal-refresh.json": { description: "Reviewed refresh: found text accepted, drawn box redrawn, Top comment removed; one atomic revision.",
+      history, review, commit: refreshed, expect: { ok: true, revision: 9 } },
+    "conflicting-refresh.json": { description: "Conflicting capture/hash: the confirmed capture differs from the reviewed one. Previous revision stays intact.",
+      history, review: conflicting, commit: bad, expect: { ok: false, reason: "capture_conflict" } },
+    "saved-build.json": { description: "Consumer records beside a Page: a Build pinned to revision 8, a separate Quote and a shared source thread. Refresh never touches them.",
+      sourceId: ids.source, history,
+      build: { buildId: "00000000-0000-4000-8000-0000000009b1", pagePin: pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] }) },
+      quotes: [{ id: "00000000-0000-4000-8000-0000000007a1", sourceId: ids.source, text: "A separate quote logged in Text view." }],
+      threads: [{ sourceId: ids.source, comments: [{ id: "c1", author: "Maya", text: "Check the revenue figure." }] }],
+      afterRefresh: done.history.revisions.length },
   };
+}
+
+function tamper(mutate: (last: PageRevision) => void, index = 7): PageHistory {
+  const h = json(buildBaseHistory());
+  const rev = h.revisions[index]!;
+  mutate(rev);
+  rev.revisionHash = pageRevisionHash(rev); // rehashed so only the structural guard can catch it
+  for (let i = index + 1; i < h.revisions.length; i++) {
+    const next = h.revisions[i]!;
+    next.parentHash = h.revisions[i - 1]!.revisionHash;
+    next.revisionHash = pageRevisionHash(next);
+  }
+  return h;
 }
 
 describe("conformance fixtures", () => {
@@ -57,7 +88,7 @@ describe("conformance fixtures", () => {
         mkdirSync(dir, { recursive: true });
         writeFileSync(file(name), `${JSON.stringify(fixture, null, 2)}\n`);
       }
-      expect(JSON.parse(readFileSync(file(name), "utf8"))).toEqual(JSON.parse(JSON.stringify(fixture)));
+      expect(JSON.parse(readFileSync(file(name), "utf8"))).toEqual(json(fixture));
     }
   });
 
@@ -73,12 +104,15 @@ describe("conformance fixtures", () => {
       { groupId: ids.topComment, regionId: ids.rTop, reason: "missing_on_capture" },
       { groupId: ids.topComment, reason: "missing_on_capture" },
     ]);
-    const revenue = result.revision.groups[0]!;
-    expect(revenue.regions.map((r) => r.id)).toEqual([ids.rRevenueText, ids.rRevenueBox]);
-    expect(revenue.regions[0]!.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rRevenueText, outcome: "carried_over" });
-    expect(revenue.regions[1]!.remap).toMatchObject({ outcome: "remapped", evidenceId: ids.evidence });
-    expect(revenue.regions[0]!.lineBoxes![0]!.y).toBe(190);
-    expect(readPageHistory(JSON.parse(JSON.stringify(result.history)))).toEqual(result.history);
+    const [text, box] = result.revision.groups[0]!.regions;
+    expect(text!.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rRevenueText, outcome: "remapped", evidenceId: ids.evidence });
+    expect(text!.lineBoxes).toEqual(movedLines);
+    expect(text!.wordRange).toEqual({ start: 40, end: 59 });
+    expect(text!.box).toEqual(oneBoxFromLines(movedLines, result.revision.capture));
+    expect(box).toEqual({ id: ids.rRevenueBox, kind: "box", shape: "box", box: redrawBox });
+    const qual = result.revision.groups[1]!.regions[0]!;
+    expect(qual.wordRange).toBeUndefined();
+    expect(readPageHistory(json(result.history))).toEqual(result.history);
     expect(result.history.revisions.slice(0, 8)).toEqual(history.revisions);
   });
 
@@ -88,7 +122,26 @@ describe("conformance fixtures", () => {
     const result = commitRefresh(history, f.review, f.commit, T);
     expect(result).toMatchObject({ ok: false, reason: f.expect.reason });
     expect(result.history).toBe(history);
-    expect(pageHead(result.history).revision).toBe(8);
+  });
+
+  it("a saved Build keeps its revision; same-source Quote and comments are untouched by refresh and edits", () => {
+    const f = JSON.parse(readFileSync(file("saved-build.json"), "utf8")) as {
+      history: PageHistory; build: { pagePin: PagePlacementPin };
+      quotes: { sourceId: string }[]; threads: { sourceId: string }[];
+    };
+    const before = JSON.stringify({ q: f.quotes, t: f.threads, b: f.build });
+    let history = readPageHistory(f.history);
+    const review = reviewFor(history);
+    const refreshed = commitRefresh(history, review, commitFor(review), T);
+    if (!refreshed.ok) throw new Error(refreshed.reason);
+    const edited = applyPageEdit(refreshed.history, pageHead(refreshed.history), { kind: "rename_group", groupId: ids.revenue, name: "Renamed" }, T);
+    if (!edited.ok) throw new Error(edited.reason);
+    history = edited.history;
+    const pin = readPagePlacementPin(f.build.pagePin);
+    expect(resolvePinnedRevision(history, pin)).toEqual(readPageRevision(f.history.revisions[7]));
+    expect(resolvePinnedRevision(history, pin)?.capture.captureId).toBe(ids.cap1);
+    expect(JSON.stringify({ q: f.quotes, t: f.threads, b: f.build })).toBe(before);
+    expect([...f.quotes, ...f.threads].every((x) => x.sourceId === history.revisions[0]!.sourceId)).toBe(true);
   });
 });
 
@@ -96,139 +149,278 @@ describe("Page edits (Research autosave)", () => {
   it("round-trips mixed regions, ordered groups and stable ids through rename, reorder and removal", () => {
     const history = buildBaseHistory();
     expect(history.revisions).toHaveLength(8);
-    let head = history.revisions[7]!;
+    const head = history.revisions[7]!;
     expect(head.groups.map((g) => [g.id, g.name])).toEqual([[ids.revenue, "Revenue figures"], [ids.qualification, "Qualification"], [ids.topComment, "Top comment"]]);
     expect(head.groups[0]!.regions.map((r) => r.kind)).toEqual(["text", "box"]);
-    expect(head.groups[0]!.regions[0]!.lineBoxes).toHaveLength(2);
-
     const shape = applyPageEdit(history, pageHead(history), { kind: "set_region_shape", groupId: ids.revenue, regionId: ids.rRevenueText, shape: "box" }, T);
     if (!shape.ok) throw new Error(shape.reason);
     const textRegion = shape.revision.groups[0]!.regions[0]!;
     expect(activeRegionBoxes(textRegion)).toEqual([textRegion.box]);
-    expect(textRegion.lineBoxes).toEqual(revenueLines); // switching back restores line geometry
+    expect(textRegion.lineBoxes).toEqual(revenueLines);
     expect(textRegion.box).toEqual({ x: 90, y: 190, width: 620, height: 82 });
-
     const removed = applyPageEdit(shape.history, pageHead(shape.history), { kind: "remove_group", groupId: ids.topComment }, T);
     if (!removed.ok) throw new Error(removed.reason);
     expect(removed.revision.removals).toEqual([{ groupId: ids.topComment, reason: "author" }]);
-    head = removed.revision;
-    expect(head.groups.map((g) => g.id)).toEqual([ids.revenue, ids.qualification]);
-    const reread = readPageHistory(JSON.parse(JSON.stringify(removed.history)));
+    const reread = readPageHistory(json(removed.history));
     expect(reread).toEqual(removed.history);
     expect(reread.revisions.every((r) => r.sourceId === ids.source && r.pageId === ids.page)).toBe(true);
   });
 
-  it("refuses a stale head and leaves history unchanged", () => {
+  it("edits a region's geometry or moves it atomically, keeping its id", () => {
     const history = buildBaseHistory();
-    const stale = { revision: 7, revisionHash: history.revisions[6]!.revisionHash };
-    const result = applyPageEdit(history, stale, { kind: "rename_group", groupId: ids.revenue, name: "x" }, T);
-    expect(result).toMatchObject({ ok: false, reason: "stale_head" });
-    expect(result.history).toBe(history);
+    const lines = [{ x: 100, y: 300, width: 500, height: 30 }];
+    const geo = applyPageEdit(history, pageHead(history), { kind: "set_region_geometry", groupId: ids.revenue, regionId: ids.rRevenueText, lineBoxes: lines }, T);
+    if (!geo.ok) throw new Error(geo.reason);
+    const region = geo.revision.groups[0]!.regions[0]!;
+    expect(region).toMatchObject({ id: ids.rRevenueText, lineBoxes: lines, box: oneBoxFromLines(lines, geo.revision.capture) });
+    expect(region.wordRange).toBeUndefined();
+    const drawn = applyPageEdit(geo.history, pageHead(geo.history), { kind: "set_region_geometry", groupId: ids.revenue, regionId: ids.rRevenueBox, box: { x: 1, y: 1, width: 5, height: 5 } }, T);
+    expect(drawn.ok).toBe(true);
+    expect(applyPageEdit(history, pageHead(history), { kind: "set_region_geometry", groupId: ids.revenue, regionId: ids.rRevenueBox, lineBoxes: lines }, T)).toMatchObject({ reason: "invalid_edit" });
+    const moved = applyPageEdit(history, pageHead(history), { kind: "move_region", groupId: ids.revenue, regionId: ids.rRevenueBox, toGroupId: ids.qualification, index: 0 }, T);
+    if (!moved.ok) throw new Error(moved.reason);
+    expect(moved.revision.groups[1]!.regions.map((r) => r.id)).toEqual([ids.rRevenueBox, ids.rQual]);
+    expect(moved.revision.removals).toEqual([]);
   });
 
-  it("rejects bad reorders, unknown targets and silent id loss", () => {
+  it("restores an ordered snapshot in one Undo step, with no partial states", () => {
+    const history = buildBaseHistory();
+    const snapshot = json(history.revisions[7]!.groups);
+    const removed = applyPageEdit(history, pageHead(history), { kind: "remove_group", groupId: ids.revenue }, T);
+    if (!removed.ok) throw new Error(removed.reason);
+    const undone = applyPageEdit(removed.history, pageHead(removed.history), { kind: "restore_snapshot", groups: snapshot }, T);
+    if (!undone.ok) throw new Error(undone.reason);
+    expect(undone.revision.revision).toBe(10);
+    expect(undone.revision.groups).toEqual(history.revisions[7]!.groups);
+    expect([...undone.revision.restores].sort()).toEqual([ids.revenue, ids.rRevenueText, ids.rRevenueBox].sort());
+    expect(readPageHistory(json(undone.history))).toEqual(undone.history);
+  });
+
+  it("refuses a stale head field-by-field and leaves history unchanged", () => {
+    const history = buildBaseHistory();
+    const edit = { kind: "rename_group" as const, groupId: ids.revenue, name: "x" };
+    const head = pageHead(history);
+    for (const stale of [{ ...head, revision: 7 }, { ...head, revisionHash: history.revisions[6]!.revisionHash }]) {
+      const result = applyPageEdit(history, stale, edit, T);
+      expect(result).toMatchObject({ ok: false, reason: "stale_head" });
+      expect(result.history).toBe(history);
+    }
+  });
+
+  it("rejects bad reorders, unknown targets and id reuse", () => {
     const history = buildBaseHistory();
     const head = pageHead(history);
-    expect(applyPageEdit(history, head, { kind: "reorder_groups", order: [ids.revenue] }, T)).toMatchObject({ ok: false, reason: "invalid_edit" });
-    expect(applyPageEdit(history, head, { kind: "remove_region", groupId: ids.revenue, regionId: ids.rTop }, T)).toMatchObject({ ok: false, reason: "unknown_target" });
-    const tampered = JSON.parse(JSON.stringify(history)) as PageHistory;
-    const last = tampered.revisions[7]!;
-    last.groups.pop(); // silent loss of a group, rehashed so only the removal rule can catch it
-    expect(() => readPageHistory(tampered)).toThrow(PageRevisionError);
+    expect(applyPageEdit(history, head, { kind: "reorder_groups", order: [ids.revenue] }, T)).toMatchObject({ reason: "invalid_edit" });
+    expect(applyPageEdit(history, head, { kind: "remove_region", groupId: ids.revenue, regionId: ids.rTop }, T)).toMatchObject({ reason: "unknown_target" });
+    const removed = applyPageEdit(history, head, { kind: "remove_group", groupId: ids.topComment }, T);
+    if (!removed.ok) throw new Error(removed.reason);
+    const reuse = applyPageEdit(removed.history, pageHead(removed.history), { kind: "add_group", groupId: ids.topComment, name: "Unrelated" }, T);
+    expect(reuse).toMatchObject({ ok: false, reason: "invalid_edit" });
   });
 
-  it("keeps comments and quotes out of revisions (same-source items stay separate)", () => {
+  it("keeps comments and quotes out of revisions", () => {
     const keys = new Set<string>();
     JSON.stringify(buildBaseHistory(), (key, value: unknown) => { keys.add(key); return value; });
     expect([...keys].filter((k) => /comment|quote|thread/iu.test(k))).toEqual([]);
     expect(oneBoxFromLines([{ x: 5, y: 5, width: 10, height: 10 }], { width: 100, height: 100 })).toEqual({ x: 0, y: 0, width: 25, height: 25 });
   });
+
+  it("saved revisions are immutable at runtime", () => {
+    const history = buildBaseHistory();
+    const pin = pinNewPlacement(history, { placementId: ids.placementA });
+    const rev = resolvePinnedRevision(history, pin)!;
+    expect(() => { rev.groups[0]!.regions[0]!.box.x = 0; }).toThrow(TypeError);
+    expect(() => { history.revisions.pop(); }).toThrow(TypeError);
+    expect(Object.isFrozen(rev.capture)).toBe(true);
+  });
+});
+
+describe("history validation guards (each rehashed so only the guard can fail it)", () => {
+  const cases: [string, (r: PageRevision) => void, RegExp][] = [
+    ["chain continuity", (r) => { r.parentHash = digest("9"); }, /parent hash/u],
+    ["page identity", (r) => { r.pageId = ids.placementA; }, /identity never change/u],
+    ["source identity", (r) => { r.sourceId = ids.placementA; }, /identity never change/u],
+    ["raster identity per capture id", (r) => { r.capture.rasterDigest = digest("f"); }, /two different rasters/u],
+    ["geometry bounds", (r) => { r.groups[0]!.regions[1]!.box = { x: 1900, y: 0, width: 100, height: 10 }; }, /inside the capture/u],
+    ["one box encloses its lines", (r) => { r.groups[0]!.regions[0]!.box = { x: 100, y: 200, width: 10, height: 10 }; }, /enclose/u],
+    ["explicit group removal", (r) => { r.groups.pop(); }, /explicit removal/u],
+    ["explicit region removal", (r) => { r.groups[0]!.regions.pop(); }, /explicit removal/u],
+    ["removal names the exact parent group", (r) => { r.groups[0]!.regions.pop(); r.removals = [{ groupId: ids.qualification, regionId: ids.rRevenueBox, reason: "author" }]; }, /exact parent group/u],
+    ["removal of something still present", (r) => { r.removals = [{ groupId: ids.revenue, reason: "author" }]; }, /still present/u],
+    ["unrelated id reuse without restore", (r) => { r.groups[0]!.id = ids.cap3; }, /explicit removal|restore/u],
+    ["restore of an id never removed", (r) => { r.restores = [ids.revenue]; }, /previously removed|removal/u],
+    ["numbering gap", (r) => { r.revision = 12; r.parentRevision = 11; }, /parent|numbered/u],
+  ];
+  it.each(cases)("rejects %s", (_name, mutate, message) => {
+    expect(() => readPageHistory(tamper(mutate))).toThrow(message);
+  });
+
+  it("rejects a tombstoned id reused by a later revision without restore", () => {
+    const history = buildBaseHistory();
+    const removed = applyPageEdit(history, pageHead(history), { kind: "remove_group", groupId: ids.topComment }, T);
+    if (!removed.ok) throw new Error(removed.reason);
+    const h = json(removed.history);
+    const next = json(h.revisions[8]!);
+    next.revision = 10; next.parentRevision = 9; next.parentHash = h.revisions[8]!.revisionHash; next.removals = [];
+    next.groups.push({ id: ids.topComment, name: "Unrelated", regions: [] });
+    next.revisionHash = pageRevisionHash(next);
+    h.revisions.push(next);
+    expect(() => readPageHistory(h)).toThrow(/explicit restore/u);
+    next.restores = [ids.topComment];
+    next.revisionHash = pageRevisionHash(next);
+    expect(readPageHistory(h).revisions).toHaveLength(10);
+  });
+
+  it("rejects hash, schema and field tampering", () => {
+    const rev = json(buildBaseHistory().revisions[0]!);
+    expect(() => readPageRevision({ ...rev, schema: "vera.page-revision.v2" })).toThrow(/Unsupported/u);
+    expect(() => readPageRevision({ ...rev, groups: [{ id: ids.revenue, name: "x", regions: [] }] })).toThrow(/hash/u);
+    expect(() => readPageRevision({ ...rev, savedAt: "nope" })).toThrow(PageRevisionError);
+    expect(rev.schema).toBe(PAGE_REVISION_SCHEMA);
+  });
 });
 
 describe("reviewed refresh failure modes", () => {
   const history = buildBaseHistory();
-  const head = pageHead(history);
-  const review = { ...normalReview, baseHead: head };
-  const ok: RefreshCommit = { action: "save", expected: head, captureRasterDigest: digest("b"), decisions: [{ regionId: ids.rTop, decision: "remove" }] };
+  const review = reviewFor(history);
+  const ok = commitFor(review);
 
   it("cancel leaves the previous revision", () => {
     const result = commitRefresh(history, review, { ...ok, action: "cancel" }, T);
     expect(result).toMatchObject({ ok: false, reason: "cancelled" });
     expect(result.history).toBe(history);
   });
-  it("stale confirmation leaves the previous revision", () => {
+  it("stale confirmation (either field, on the commit or the review) leaves the previous revision", () => {
+    const head = pageHead(history);
+    for (const expected of [{ ...head, revision: 7 }, { ...head, revisionHash: digest("1") }]) {
+      expect(commitRefresh(history, review, { ...ok, expected }, T)).toMatchObject({ reason: "stale_head" });
+    }
     const moved = applyPageEdit(history, head, { kind: "rename_group", groupId: ids.revenue, name: "Renamed" }, T);
     if (!moved.ok) throw new Error(moved.reason);
     const result = commitRefresh(moved.history, review, ok, T);
     expect(result).toMatchObject({ ok: false, reason: "stale_head" });
     expect(result.history).toBe(moved.history);
+    expect(commitRefresh(history, { ...review, baseHead: { ...head, revision: 7 } }, ok, T)).toMatchObject({ reason: "stale_head" });
   });
-  it("an undecided missing region blocks the save", () => {
-    const result = commitRefresh(history, review, { ...ok, decisions: [] }, T);
-    expect(result).toMatchObject({ ok: false, reason: "unresolved_regions", unresolvedRegionIds: [ids.rTop] });
+  it("a second review on the same raster cannot reuse the first confirmation", () => {
+    const other = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { ...o, lineBoxes: [{ x: 5, y: 5, width: 50, height: 20 }] } as typeof o : o) };
+    expect(commitRefresh(history, other, ok, T)).toMatchObject({ ok: false, reason: "review_changed" });
+    const newCaptureId = { ...review, capture: { ...review.capture, captureId: ids.cap3 } };
+    expect(commitRefresh(history, newCaptureId, ok, T)).toMatchObject({ ok: false, reason: "capture_conflict" });
+    // Decision order is not significant: the digest sorts by region.
+    expect(commitRefresh(history, review, commitFor(review, [...goodDecisions].reverse()), T).ok).toBe(true);
+    expect(commitRefresh(history, review, { ...ok, decisions: goodDecisions.slice(1) }, T)).toMatchObject({ reason: "review_changed" });
   });
-  it("ambiguous remaps never auto-resolve and a redraw becomes a manual box with the same id", () => {
+  it("capture conflicts: differing exact capture, reused id with another raster, unchanged capture", () => {
+    expect(commitRefresh(history, review, { ...ok, capture: capture(ids.cap2, "c") }, T)).toMatchObject({ reason: "capture_conflict" });
+    const sameIdOtherRaster = { ...review, capture: capture(ids.cap1, "z") };
+    expect(commitRefresh(history, sameIdOtherRaster, commitFor(sameIdOtherRaster), T)).toMatchObject({ reason: "capture_conflict" });
+    const same = { ...review, capture: capture(ids.cap1, "a") };
+    expect(commitRefresh(history, same, commitFor(same), T)).toMatchObject({ reason: "capture_unchanged" });
+  });
+  it("every region needs an explicit decision, including found text", () => {
+    const none = goodDecisions.filter((d) => d.regionId !== ids.rQual);
+    expect(commitRefresh(history, review, commitFor(review, none), T)).toMatchObject({ reason: "unresolved_regions", unresolvedRegionIds: [ids.rQual] });
+    const none2 = goodDecisions.filter((d) => d.regionId !== ids.rTop);
+    expect(commitRefresh(history, review, commitFor(review, none2), T)).toMatchObject({ reason: "unresolved_regions", unresolvedRegionIds: [ids.rTop] });
+  });
+  it("a found text region can be explicitly removed or redrawn", () => {
+    const decisions = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "remove" } : d);
+    const removed = commitRefresh(history, review, commitFor(review, decisions), T);
+    if (!removed.ok) throw new Error(removed.reason);
+    expect(removed.revision.groups.map((g) => g.id)).toEqual([ids.revenue]);
+    expect(removed.revision.removals).toContainEqual({ groupId: ids.qualification, regionId: ids.rQual, reason: "author" });
+    const redrawn = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "redraw", box: redrawBox } : d);
+    const result = commitRefresh(history, review, commitFor(review, redrawn), T);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.revision.groups[1]!.regions[0]).toEqual({ id: ids.rQual, kind: "box", shape: "box", box: redrawBox });
+  });
+  it("decision integrity: accept on missing, unknown region, duplicates, off-capture redraw", () => {
+    const bad = (decisions: RefreshDecision[]) => commitRefresh(history, review, commitFor(review, decisions), T);
+    expect(bad(goodDecisions.map((d) => d.regionId === ids.rTop ? { regionId: ids.rTop, decision: "accept" } : d))).toMatchObject({ reason: "invalid_decision" });
+    expect(bad([...goodDecisions, { regionId: ids.cap3, decision: "remove" }])).toMatchObject({ reason: "invalid_decision" });
+    expect(bad([...goodDecisions, { regionId: ids.rTop, decision: "remove" }])).toMatchObject({ reason: "invalid_decision" });
+    expect(bad(goodDecisions.map((d) => d.regionId === ids.rTop ? { regionId: ids.rTop, decision: "redraw", box: { x: 1900, y: 0, width: 100, height: 10 } } : d))).toMatchObject({ reason: "invalid_review" });
+  });
+  it("review integrity: incomplete, duplicate, auto-remapped drawn box, line geometry off the new capture", () => {
+    const run = (r: RefreshReview) => commitRefresh(history, r, commitFor(r), T);
+    expect(run({ ...review, regions: review.regions.slice(1) })).toMatchObject({ reason: "invalid_review" });
+    expect(run({ ...review, regions: [...review.regions.slice(1), review.regions[1]!] })).toMatchObject({ reason: "invalid_review" });
+    const autoBox = { ...review, regions: review.regions.map((o) => o.regionId === ids.rRevenueBox ? { regionId: ids.rRevenueBox, outcome: "remapped" as const, lineBoxes: movedLines } : o) };
+    expect(run(autoBox)).toMatchObject({ reason: "invalid_review" });
+    const off = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { regionId: ids.rQual, outcome: "carried_over" as const, lineBoxes: [{ x: 1900, y: 0, width: 100, height: 10 }] } : o) };
+    expect(run(off)).toMatchObject({ reason: "invalid_review" });
+  });
+  it("ambiguous remaps never auto-resolve", () => {
     const ambiguous = { ...review, regions: review.regions.map((o) => o.regionId === ids.rQual ? { regionId: ids.rQual, outcome: "ambiguous" as const } : o) };
-    expect(commitRefresh(history, ambiguous, ok, T)).toMatchObject({ ok: false, reason: "unresolved_regions", unresolvedRegionIds: [ids.rQual] });
-    const redraw = commitRefresh(history, ambiguous, { ...ok, decisions: [...ok.decisions, { regionId: ids.rQual, decision: "redraw", box: { x: 80, y: 480, width: 700, height: 100 } }] }, T);
-    if (!redraw.ok) throw new Error(redraw.reason);
-    const qual = redraw.revision.groups.find((g) => g.id === ids.qualification)!.regions[0]!;
-    expect(qual).toEqual({ id: ids.rQual, kind: "box", shape: "box", box: { x: 80, y: 480, width: 700, height: 100 } });
-  });
-  it("rejects incomplete reviews, same capture and a reused capture id with a different raster", () => {
-    expect(commitRefresh(history, { ...review, regions: review.regions.slice(1) }, ok, T)).toMatchObject({ reason: "invalid_review" });
-    expect(commitRefresh(history, { ...review, capture: capture(ids.cap1, "a") }, { ...ok, captureRasterDigest: digest("a") }, T)).toMatchObject({ reason: "capture_unchanged" });
-    expect(commitRefresh(history, { ...review, capture: capture(ids.cap1, "z") }, { ...ok, captureRasterDigest: digest("z") }, T)).toMatchObject({ reason: "capture_conflict" });
+    expect(commitRefresh(history, ambiguous, commitFor(ambiguous), T)).toMatchObject({ reason: "invalid_decision" });
+    const decided = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "remove" } : d);
+    expect(commitRefresh(history, ambiguous, commitFor(ambiguous, decided), T).ok).toBe(true);
   });
 });
 
 describe("placement pins", () => {
   const base = buildBaseHistory();
   const refreshed = (() => {
-    const head = pageHead(base);
-    const r = commitRefresh(base, { ...normalReview, baseHead: head }, { action: "save", expected: head, captureRasterDigest: digest("b"), decisions: [{ regionId: ids.rTop, decision: "remove" }] }, T);
+    const review = reviewFor(base);
+    const r = commitRefresh(base, review, commitFor(review), T);
     if (!r.ok) throw new Error(r.reason);
     return r.history;
   })();
+  const pinA = (cued: string[] = []) => pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: cued });
+  const apply = (pin: PagePlacementPin, over: Partial<ExplicitApply> = {}): ExplicitApply => ({
+    kind: "explicit_apply", placementId: pin.placementId, expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash },
+    toRevision: 9, authorized: true, comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 }, ...over });
 
   it("new placements pin the latest revision; existing pins and old Builds are untouched by a refresh", () => {
-    const oldPin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
-    expect(oldPin.revision).toBe(8);
+    const oldPin = pinA([ids.topComment]);
     const frozen = JSON.stringify(oldPin);
     const newPin = pinNewPlacement(refreshed, { placementId: ids.placementB, cuedGroupIds: [ids.revenue] });
-    expect(newPin.revision).toBe(9);
-    expect(newPin.captureId).toBe(ids.cap2);
+    expect(newPin).toMatchObject({ revision: 9, captureId: ids.cap2 });
     expect(JSON.stringify(oldPin)).toBe(frozen);
     expect(resolvePinnedRevision(refreshed, oldPin)?.capture.captureId).toBe(ids.cap1);
     expect(() => pinNewPlacement(refreshed, { placementId: ids.placementC, cuedGroupIds: [ids.topComment] })).toThrow(PageRevisionError);
+    expect(() => pinNewPlacement(base, { placementId: ids.placementC, cuedGroupIds: [ids.revenue, ids.revenue] })).toThrow(PageRevisionError);
   });
 
   it("an existing placement changes only through an authorized explicit apply", () => {
-    const pin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
-    const apply = { kind: "explicit_apply" as const, placementId: ids.placementA, toRevision: 9, authorized: true };
-    expect(applyRevisionToPlacement(refreshed, pin, { ...apply, authorized: false })).toEqual({ ok: false, reason: "not_authorized" });
-    expect(applyRevisionToPlacement(refreshed, pin, { ...apply, placementId: ids.placementB })).toEqual({ ok: false, reason: "placement_mismatch" });
-    expect(applyRevisionToPlacement(refreshed, pin, apply)).toEqual({ ok: false, reason: "comparison_required" });
-    expect(applyRevisionToPlacement(refreshed, pin, { ...apply, toRevision: 8 })).toEqual({ ok: false, reason: "already_pinned" });
-    expect(applyRevisionToPlacement(refreshed, pin, { ...apply, toRevision: 99 })).toEqual({ ok: false, reason: "unknown_revision" });
-    const done = applyRevisionToPlacement(refreshed, pin, { ...apply, comparedCapture: true });
+    const pin = pinA([ids.revenue]);
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { authorized: false }))).toEqual({ ok: false, reason: "not_authorized" });
+    expect(applyRevisionToPlacement(refreshed, pin, { ...apply(pin), kind: "other" } as unknown as ExplicitApply)).toEqual({ ok: false, reason: "not_authorized" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { placementId: ids.placementB }))).toEqual({ ok: false, reason: "placement_mismatch" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { toRevision: 8 }))).toEqual({ ok: false, reason: "already_pinned" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { toRevision: 99 }))).toEqual({ ok: false, reason: "unknown_revision" });
+    const done = applyRevisionToPlacement(refreshed, pin, apply(pin));
     if (!done.ok) throw new Error(done.reason);
     expect(done.pin).toMatchObject({ revision: 9, captureId: ids.cap2, cuedGroupIds: [ids.revenue] });
     expect(pin.revision).toBe(8);
   });
 
-  it("a missing cued group blocks the apply until the cue is removed", () => {
-    const pin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
-    const apply = { kind: "explicit_apply" as const, placementId: ids.placementA, toRevision: 9, authorized: true, comparedCapture: true };
-    expect(applyRevisionToPlacement(refreshed, pin, apply)).toEqual({ ok: false, reason: "cued_group_missing", missingGroupIds: [ids.topComment] });
-    expect(applyRevisionToPlacement(refreshed, { ...pin, cuedGroupIds: [] }, apply).ok).toBe(true);
+  it("a different capture needs the exact reviewed pair, bound to the current pin", () => {
+    const pin = pinA([ids.revenue]);
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { comparison: undefined }))).toEqual({ ok: false, reason: "comparison_required" });
+    for (const comparison of [{ fromCaptureId: ids.cap3, toCaptureId: ids.cap2 }, { fromCaptureId: ids.cap1, toCaptureId: ids.cap3 }]) {
+      expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { comparison }))).toEqual({ ok: false, reason: "comparison_required" });
+    }
+    const moved = applyRevisionToPlacement(refreshed, pin, apply(pin));
+    if (!moved.ok) throw new Error(moved.reason);
+    // An outstanding approval for the old pin cannot apply to the placement after it moved on.
+    expect(applyRevisionToPlacement(refreshed, moved.pin, apply(pin, { toRevision: 8 }))).toEqual({ ok: false, reason: "stale_pin" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 8, revisionHash: digest("1") } }))).toEqual({ ok: false, reason: "stale_pin" });
   });
 
-  it("a tampered or unknown pinned revision is not silently resolved", () => {
-    const pin = pinNewPlacement(base, { placementId: ids.placementA });
+  it("a missing cued group blocks the apply until the cue is removed", () => {
+    const pin = pinA([ids.topComment]);
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin))).toEqual({ ok: false, reason: "cued_group_missing", missingGroupIds: [ids.topComment] });
+    const uncued = { ...pin, cuedGroupIds: [] };
+    expect(applyRevisionToPlacement(refreshed, uncued, apply(uncued)).ok).toBe(true);
+  });
+
+  it("a tampered, foreign-page or unknown pinned revision is not silently resolved", () => {
+    const pin = pinA();
     expect(resolvePinnedRevision(base, { ...pin, revisionHash: digest("e") })).toBeUndefined();
-    expect(applyRevisionToPlacement(base, { ...pin, revisionHash: digest("e") }, { kind: "explicit_apply", placementId: ids.placementA, toRevision: 7, authorized: true }))
-      .toEqual({ ok: false, reason: "pinned_revision_missing" });
+    expect(resolvePinnedRevision(base, { ...pin, pageId: ids.placementC })).toBeUndefined();
+    expect(applyRevisionToPlacement(base, { ...pin, revisionHash: digest("e") }, apply(pin, { toRevision: 7 }))).toEqual({ ok: false, reason: "pinned_revision_missing" });
   });
 });
 
@@ -238,15 +430,14 @@ describe("old records and versioning", () => {
     const before = JSON.stringify(legacy);
     const result = classifyStoredPlacement(legacy);
     expect(result).toEqual({ kind: "legacy", placement: legacy });
+    expect(result.kind === "legacy" && result.placement === legacy).toBe(true);
     expect(JSON.stringify(legacy)).toBe(before);
   });
-  it("reads a stored pin and refuses unknown schema versions instead of guessing", () => {
-    const pin = pinNewPlacement(buildBaseHistory(), { placementId: ids.placementA });
+  it("reads a stored pin and refuses unknown or malformed pins instead of guessing", () => {
+    const pin = pinNewPlacement(buildBaseHistory(), { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
     expect(classifyStoredPlacement({ id: "x", pagePin: pin })).toEqual({ kind: "pinned", pin });
     expect(() => readPagePlacementPin({ ...pin, schema: "vera.page-placement-pin.v2" })).toThrow(/Unsupported/u);
-    const rev = buildBaseHistory().revisions[0]!;
-    expect(() => readPageRevision({ ...rev, schema: "vera.page-revision.v2" })).toThrow(/Unsupported/u);
-    expect(() => readPageRevision({ ...rev, groups: [{ id: ids.revenue, name: "x", regions: [] }] })).toThrow(/hash/u);
-    expect(rev.schema).toBe(PAGE_REVISION_SCHEMA);
+    expect(() => readPagePlacementPin({ ...pin, cuedGroupIds: [ids.revenue, ids.revenue] })).toThrow(PageRevisionError);
+    expect(() => readPagePlacementPin({ ...pin, pageId: "nope" })).toThrow(PageRevisionError);
   });
 });

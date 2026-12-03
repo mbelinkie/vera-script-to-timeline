@@ -38,22 +38,33 @@ pins is opt-in, per placement.
 
 ## Behaviour
 
-- **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit (add, rename,
-  reorder, shape, remove). It needs the head the editor saw; if Research moved on it returns
-  `stale_head` and the same history object.
-- **Reviewed refresh.** `commitRefresh` takes the review (each saved region `carried_over`, `remapped`,
-  `missing` or `ambiguous` on the new capture, per #41's proposals) and the author's commit. Missing or
-  ambiguous regions need an explicit `remove` or `redraw` (a manual box with the same region id). The
-  new capture, geometry and version land in one revision, or nothing does. Cancel, a moved head, a
-  digest that differs from the reviewed capture, a capture id reused for a different raster, an
-  unchanged capture, an incomplete review or an undecided region all return the previous history.
-  OCR/remap never auto-confirms.
-- **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must exist in it.
-- **Existing placements** change only via `applyRevisionToPlacement` with an authorized
-  `explicit_apply` naming that placement. A different capture also needs `comparedCapture`; a cued
-  group missing from the target blocks the apply (remove the cue, or edit groups in Research, which
-  saves a newer revision). No other function takes a pin as something to change, so a refresh cannot
-  alter other placements or earlier Builds.
+- **Immutability.** Histories and revisions are deeply frozen when read or saved; pin resolution returns
+  the frozen stored revision, so a later Build read cannot see changed pixels under the same hash.
+- **Stable ids.** An id leaves a revision only through a removal naming its exact parent group. A removed
+  id is reserved for the whole history: it can return only in a revision that lists it in `restores`
+  (explicit Undo) as the same kind of thing, so a deleted group id cannot be reused by an unrelated group.
+- **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit: add/rename/
+  reorder/remove, `set_region_shape`, `set_region_geometry` and `move_region` (both keep the region id),
+  and `restore_snapshot` (one-step Undo of an ordered snapshot). It needs the head the editor saw; if
+  Research moved on it returns `stale_head` and the same history object. Undo is a new revision.
+- **Reviewed refresh.** `commitRefresh` takes the review (each saved text region `carried_over`,
+  `remapped`, `missing` or `ambiguous` on the new capture, per #41, with new-capture line boxes and
+  optional word range) and the author's commit: the head, the exact capture reference, every decision
+  and `refreshConfirmationDigest(review, decisions)`. **Every region needs one explicit decision**: a found
+  text region is `accept`ed (new lines replace the old; the word range is replaced or cleared and the one
+  box is derived from the new lines), `remove`d or `redraw`n; a missing/ambiguous region and every drawn
+  box (no evidence exists on a new capture) must be `remove`d or `redraw`n (a manual box, same id). The new
+  capture, geometry and version land in one revision or not at all. Cancel, a moved head, a different
+  capture or digest, a reused capture id with another raster, an unchanged capture, a changed review or
+  decision set, an undecided or disallowed decision, or invalid geometry all return the previous
+  history. OCR/remap never auto-confirms.
+- **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.
+- **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
+  that names the placement and the pin the author saw (`expectedPin`; otherwise `stale_pin`). A different
+  capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
+  target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
+  Research, which saves a newer revision). No other function changes a pin, so a refresh cannot alter
+  other placements or earlier Builds.
 
 ## Ownership
 
