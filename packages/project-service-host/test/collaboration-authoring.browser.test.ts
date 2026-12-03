@@ -1,24 +1,36 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { Socket } from "node:net";
+import { join } from "node:path";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Request } from "playwright";
 import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
-const sync = (page: Page) => page.locator(".collaboration-panel__sync");
+const syncText = (page: Page) => page.locator(".collaboration-panel__sync")
+  .evaluateAll(([label]) => label?.textContent);
 const presence = (page: Page) => page.locator(".collaboration-panel__presence");
 const narration = (page: Page) => page.locator("[data-narration-editor]").first();
 const retry = (page: Page) => page.locator(".collaboration-panel__retry");
 const saved = (page: Page) => expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
-const status = (page: Page, text: string) => expect.poll(() => sync(page).innerText(), { timeout: 15_000 }).toBe(text);
+const status = (page: Page, text: string) => expect.poll(() => syncText(page), { timeout: 15_000 }).toBe(text);
 const peer = (page: Page, actor: string, activity: string) => expect.poll(() => presence(page).getAttribute("aria-label"),
   { timeout: 15_000 }).toContain(`${actor} ${activity}`);
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
 
 // Use an actual insertion at a collapsed selection, as in the live authoring
 // suite. Locator.fill replaces the entire contenteditable selection, which
 // makes concurrent prepend/append operations competing whole-row replacements.
-async function insertAt(page: Page, offset: number, text: string) {
-  await narration(page).evaluate((root, edit) => {
+async function insertAt(page: Page, offset: number, text: string, row = 0) {
+  await page.locator("[data-narration-editor]").nth(row).evaluate((root, edit) => {
     (root as HTMLElement).focus();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let remaining = edit.offset;
@@ -34,27 +46,22 @@ async function insertAt(page: Page, offset: number, text: string) {
   }, { offset, text });
 }
 
-async function actorPage(browser: Browser, h: Fixture, who: string) {
+async function actorContext(browser: Browser, h: Fixture, who: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin,
     httpOnly: true, sameSite: "Strict" }]);
-  await context.addInitScript(() => {
-    const NativeSocket = window.WebSocket;
-    window.WebSocket = class extends NativeSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        const disconnect = () => this.close();
-        window.addEventListener("test-panel-disconnect", disconnect, { once: true });
-        this.addEventListener("close", () => window.removeEventListener("test-panel-disconnect", disconnect));
-      }
-    };
-  });
+  return context;
+}
+
+async function trackedPage(context: BrowserContext) {
   const page = await context.newPage();
   const errors: string[] = [];
   const sockets = new Set<string>();
   let peak = 0;
   let opened = 0;
+  let tickets = 0;
   page.on("pageerror", error => errors.push(error.message));
+  page.on("request", request => { if (request.url().endsWith("/collaboration-ticket")) tickets += 1; });
   page.on("websocket", socket => {
     if (!socket.url().endsWith("/collaboration")) return;
     const id = String(++opened);
@@ -62,32 +69,198 @@ async function actorPage(browser: Browser, h: Fixture, who: string) {
     peak = Math.max(peak, sockets.size);
     socket.on("close", () => sockets.delete(id));
   });
-  await page.goto(`${h.origin}/?project=${h.projectId}`);
-  await status(page, "Synced");
-  await saved(page);
-  return { page, context, errors, sockets, peak: () => peak, opened: () => opened };
+  return { page, errors, sockets, peak: () => peak, opened: () => opened, tickets: () => tickets };
 }
 
-async function switchProject(page: Page, projectId: string, title: string) {
+async function actorPage(browser: Browser, h: Fixture, who: string, projectId = h.projectId) {
+  const context = await actorContext(browser, h, who);
+  const tab = await trackedPage(context);
+  await tab.page.goto(`${h.origin}/?project=${projectId}`);
+  await status(tab.page, "Synced");
+  await saved(tab.page);
+  return { ...tab, context };
+}
+
+function actorSockets(h: Fixture, who: string) {
+  const sockets = new Set<Socket>();
+  h.host.server.on("upgrade", (request: IncomingMessage, socket: Duplex) => {
+    if (request.headers.cookie !== h.cookies[who] || !(socket instanceof Socket)) return;
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  return sockets;
+}
+
+async function submitProject(page: Page, projectId: string) {
   await page.evaluate(id => {
     const input = document.querySelector<HTMLInputElement>("#open-script-link")!;
     input.value = id;
     input.form!.requestSubmit();
   }, projectId);
-  await expect.poll(() => page.locator("#script-title").innerText(), { timeout: 15_000 }).toBe(title);
+}
+
+async function expectProject(page: Page, title: string) {
+  await expect.poll(() => page.locator("#script-title").innerText(), { timeout: 10_000 }).toBe(title);
   await status(page, "Synced");
   await saved(page);
   expect(await page.locator(".collaboration-panel").count()).toBe(1);
 }
 
-it("#782 mounts verified presence, retries a server-refused edit, and recovers across projects and a host restart", async () => {
+async function addProject(h: Fixture, title: string, twoRows = false) {
+  const projectId = randomUUID();
+  const document = structuredClone(h.document);
+  Object.assign(document, { id: randomUUID(), projectId, title });
+  const first = document.activeDraft.blocks[0]!;
+  if (twoRows && first.type === "narration") {
+    const second: typeof first = { ...first, id: randomUUID(), orderKey: "a1",
+      tokens: first.tokens.map(token => ({ ...token, id: randomUUID() })),
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{ id: randomUUID(), version: 1,
+        kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+        payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" }] } };
+    document.activeDraft.blocks.push(second);
+  }
+  await h.documents.createProject(h.actors.owner!, { projectId, title, clientRequestId: randomUUID(), document });
+  await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+  return projectId;
+}
+
+it("keeps the access-ended screen when removal aborts the first projection", async () => {
   const h = await accountFixture();
+  const browser = await chromium.launch();
+  const projectionGate = gate();
+  try {
+    const { page, errors, sockets } = await trackedPage(await actorContext(browser, h, "viewer"));
+    await page.route("**/authoring/projection", async route => {
+      await projectionGate.promise;
+      await route.abort();
+    });
+    const projection = page.waitForRequest("**/authoring/projection");
+    await page.goto(`${h.origin}/?project=${h.projectId}`);
+    const request = await projection;
+    await expect.poll(() => sockets.size).toBe(1);
+    const failed = page.waitForEvent("requestfailed", candidate => candidate === request);
+    expect((await h.request(`/authoring/projects/${h.projectId}/members/${h.actors.viewer!.principalId}`,
+      "owner", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }) })).status).toBe(200);
+    await page.locator("#account-access-ended").waitFor({ state: "visible" });
+    projectionGate.release();
+    await failed;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await page.locator("#authoring-view").isHidden()).toBe(true);
+    expect(await page.locator("#script-rows [data-row-id]").count()).toBe(0);
+    expect(await page.locator(".collaboration-panel").count()).toBe(0);
+    await expect.poll(() => sockets.size).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    projectionGate.release();
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it("drops old presence and late projections when project opens overlap", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  const projectionGate = gate();
+  try {
+    const title = "Another synthetic live script";
+    const nextProject = await addProject(h, title);
+    const editor = await actorPage(browser, h, "editor");
+    const nextProjection = (request: Request) => request.url().endsWith("/authoring/projection") &&
+      (request.postDataJSON() as { document: { projectId: string } }).document.projectId === nextProject;
+    await editor.page.route("**/authoring/projection", async route => {
+      if (nextProjection(route.request())) await projectionGate.promise;
+      await route.continue();
+    });
+    const initial = editor.page.waitForRequest(nextProjection);
+    await submitProject(editor.page, nextProject);
+    await initial;
+    await expect.poll(() => editor.opened()).toBe(2);
+    await submitProject(editor.page, h.projectId);
+    await expect.poll(() => editor.opened()).toBe(3);
+    await expectProject(editor.page, h.document.title);
+    projectionGate.release();
+    const owner = await actorPage(browser, h, "owner");
+    await peer(owner.page, h.actors.editor!.principalId, "is present");
+    expect(new URL(editor.page.url()).searchParams.get("project")).toBe(h.projectId);
+    await expect.poll(() => editor.sockets.size).toBe(1);
+    await submitProject(editor.page, nextProject);
+    await expectProject(editor.page, title);
+    await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
+    expect(await presence(editor.page).isHidden()).toBe(true);
+    expect(editor.errors).toEqual([]);
+  } finally {
+    projectionGate.release();
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it.each(["blur", "peer redraw"])("clears selected card presence after %s", async loss => {
+  const h = await accountFixture();
+  const editorBrowser = await chromium.launch();
+  const ownerBrowser = await chromium.launch();
+  try {
+    const projectId = await addProject(h, "Synthetic two-row script", true);
+    const owner = await actorPage(ownerBrowser, h, "owner", projectId);
+    const editor = await actorPage(editorBrowser, h, "editor", projectId);
+    const editorId = h.actors.editor!.principalId;
+    const card = editor.page.locator("#script-rows .visual-card[data-slot-id]").first();
+    await card.focus();
+    await peer(owner.page, editorId, "selected");
+    if (loss === "blur") {
+      await card.evaluate(root => (root as HTMLElement).blur());
+    } else {
+      const second = editor.page.locator("[data-narration-editor]").nth(1);
+      await insertAt(owner.page, 0, "Peer changes row two. ", 1);
+      await expect.poll(() => second.innerText()).toBe("Peer changes row two. hello");
+      expect(await card.evaluate(root => document.activeElement === root)).toBe(false);
+    }
+    await peer(owner.page, editorId, "is present");
+  } finally {
+    await Promise.all([editorBrowser.close(), ownerBrowser.close()]);
+    await h.stop();
+  }
+}, 90_000);
+
+it("announces an accepted row edit from its verified actor even after they blur", async () => {
+  const h = await accountFixture();
+  const editorBrowser = await chromium.launch();
+  const ownerBrowser = await chromium.launch();
+  try {
+    const owner = await actorPage(ownerBrowser, h, "owner");
+    const editor = await actorPage(editorBrowser, h, "editor");
+    const editorId = h.actors.editor!.principalId;
+    const refuse = vi.spyOn(ProjectCollaborationService.prototype, "applyUpdate")
+      .mockRejectedValueOnce(new Error("Synthetic temporary storage failure"));
+    try {
+      await insertAt(editor.page, 0, "Accepted edit. ");
+      await status(editor.page, "Sync failed");
+      await editor.page.locator("#script-title").focus();
+      await peer(owner.page, editorId, "is present");
+      expect(await narration(owner.page).innerText()).toBe("hello");
+    } finally { refuse.mockRestore(); }
+    const announcement = `${editorId} edited Accepted edit. hello · just now`;
+    await retry(editor.page).click();
+    await peer(owner.page, editorId, "edited Accepted edit. hello · just now");
+    expect(await owner.page.locator(".collaboration-panel__live").textContent()).toContain(announcement);
+    await peer(owner.page, editorId, "is present");
+  } finally {
+    await Promise.all([editorBrowser.close(), ownerBrowser.close()]);
+    await h.stop();
+  }
+}, 90_000);
+
+it("#782 mounts verified presence, retries a refused edit, and recovers two tabs across transport loss and host restart", async () => {
+  const h = await accountFixture();
+  const evidence = process.env.VERA_915_EVIDENCE_DIR;
+  const editorWires = actorSockets(h, "editor");
   let ownerBrowser: Browser | undefined;
   let editorBrowser: Browser | undefined;
   try {
+    if (evidence) await mkdir(evidence, { recursive: true });
     // Independent Chromium instances keep both real editing surfaces visible.
     ownerBrowser = await chromium.launch();
-    editorBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch({ channel: "chromium" });
     const owner = await actorPage(ownerBrowser, h, "owner");
     const editor = await actorPage(editorBrowser, h, "editor");
     const ownerId = h.actors.owner!.principalId;
@@ -126,6 +299,7 @@ it("#782 mounts verified presence, retries a server-refused edit, and recovers a
       expect(button.x + button.width).toBeLessThanOrEqual(viewport.width);
       expect(await editor.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       expect(await presence(editor.page).getAttribute("aria-label")).toContain(ownerId);
+      if (evidence) await editor.page.screenshot({ path: join(evidence, `${viewport.width}x${viewport.height}.png`) });
     }
     await retry(editor.page).click();
     await status(editor.page, "Synced");
@@ -134,72 +308,111 @@ it("#782 mounts verified presence, retries a server-refused edit, and recovers a
     expect(await retry(editor.page).isHidden()).toBe(true);
     expect(editor.opened()).toBe(1);
 
-    // A closed transport and actual offline browser keep local changes visible.
-    await editor.context.setOffline(true);
-    await editor.page.evaluate(() => window.dispatchEvent(new Event("test-panel-disconnect")));
-    await status(editor.page, "Offline");
-    await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
-    await insertAt(editor.page, edit.length, " Offline text.");
-    await status(editor.page, "Offline · changes kept here");
-    expect(await first.innerText()).toBe(edit + " Offline text.");
-    await insertAt(owner.page, 0, "Peer text. ");
-    await saved(owner.page);
-    expect(await narration(owner.page).innerText()).toBe("Peer text. " + edit);
-    await editor.context.setOffline(false);
-    await status(editor.page, "Synced");
+    const second = await trackedPage(editor.context);
+    await second.page.goto(`${h.origin}/?project=${h.projectId}`);
+    await status(second.page, "Synced");
+    // Playwright normally emulates document focus on every page. Use Chromium's
+    // actual window focus so both tabs cannot report a foreground selection.
+    for (const page of [editor.page, second.page]) {
+      const cdp = await editor.context.newCDPSession(page);
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    }
+    await editor.page.bringToFront();
+    await expect.poll(() => second.page.evaluate(() => document.hasFocus())).toBe(false);
+    const restoreNetwork = gate();
+    await editor.context.route("**/collaboration-ticket", async route => {
+      await restoreNetwork.promise;
+      await route.continue();
+    });
+    // Blackhole traffic to both tabs below WebSocket. With no incoming ping,
+    // neither Chromium connection can pong. The host must detect the timeout.
+    const outage = [...editorWires];
+    expect(outage).toHaveLength(2);
+    try {
+      outage.forEach(socket => socket.cork());
+      await expect.poll(() => editorWires.size, { timeout: 27_000 }).toBe(0);
+      const offlineScreen = (page: Page) => page.evaluate(() => ({
+        sync: document.querySelector(".collaboration-panel__sync")?.textContent,
+        notice: document.querySelector<HTMLElement>("#account-notice")?.hidden ? null :
+          document.querySelector("#account-notice-title")?.textContent,
+        accessEnded: document.querySelector<HTMLElement>("#account-access-ended")?.hidden === false,
+      }));
+      await expect.poll(() => Promise.all([editor.page, second.page].map(offlineScreen)), { timeout: 15_000 }).toEqual([
+        { sync: "Offline", notice: null, accessEnded: false },
+        { sync: "Offline", notice: null, accessEnded: false },
+      ]);
+      await expect.poll(() => [editor.tickets(), second.tickets()]).toEqual([2, 2]);
+      expect(editor.sockets.size + second.sockets.size).toBe(0);
+      await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
+      await expect.poll(() => editor.page.evaluate(() => ({
+        focused: document.hasFocus(),
+        editable: Boolean(document.querySelector("[data-narration-editor]")),
+      }))).toEqual({ focused: true, editable: true });
+      await insertAt(editor.page, edit.length, " Offline text.");
+      await status(editor.page, "Offline · changes kept here");
+      expect(await first.innerText()).toBe(edit + " Offline text.");
+      await insertAt(owner.page, 0, "Peer text. ");
+      await saved(owner.page);
+      expect(await narration(owner.page).innerText()).toBe("Peer text. " + edit);
+
+      // Switch tabs back-to-back while both reconnect tickets are still in flight.
+      await second.page.bringToFront();
+      await second.page.locator("#script-rows .visual-card[data-slot-id]").first().focus();
+      await editor.page.bringToFront();
+      await first.focus();
+      await editor.page.keyboard.press("End");
+    } finally {
+      restoreNetwork.release();
+      outage.forEach(socket => socket.destroy());
+    }
+    // A background tab can process the ticket response later than the foreground
+    // tab. Sample both panels without waiting for a locator to appear.
+    await expect.poll(() => Promise.all([editor.page, second.page].map(syncText)), { timeout: 75_000 })
+      .toEqual(["Synced", "Synced"]);
     await saved(editor.page);
     const combined = "Peer text. " + edit + " Offline text.";
-    await expect.poll(() => narration(owner.page).innerText()).toBe(combined);
     await expect.poll(() => first.innerText()).toBe(combined);
+    await expect.poll(() => narration(owner.page).innerText()).toBe(combined);
+    await expect.poll(() => narration(second.page).innerText()).toBe(combined);
     await expect.poll(() => presence(owner.page).getAttribute("aria-label")).toContain(editorId);
+    const editorMentions = async () => (await presence(owner.page).getAttribute("aria-label") ?? "")
+      .split(editorId).length - 1;
+    expect(await editorMentions()).toBe(1);
+    expect([editor.tickets(), second.tickets()]).toEqual([2, 2]);
+    expect([editor.opened(), second.opened()]).toEqual([2, 2]);
+    expect([editor.peak(), second.peak()]).toEqual([1, 1]);
+    expect(editorWires.size).toBe(2);
+    const recovery = [editor, second].map(tab => ({ ticketRequests: tab.tickets(), sockets: tab.opened(), peak: tab.peak() }));
+
+    // A later card selection in the background tab must not survive the switch.
+    await second.page.bringToFront();
+    await second.page.locator("#script-rows .visual-card[data-slot-id]").first().focus();
+    await editor.page.bringToFront();
+    await expect.poll(() => second.page.evaluate(() => document.hasFocus())).toBe(false);
+    await first.focus();
+    await editor.page.keyboard.press("End");
+    await peer(owner.page, editorId, "is editing");
+    expect(await editorMentions()).toBe(1);
+    await editor.page.locator("#script-title").focus();
+    await peer(owner.page, editorId, "is present");
+    await second.page.close();
+    // Closing a tab can detach Playwright before its websocket close event.
+    // The host socket set also proves cleanup after the browser target is gone.
+    await expect.poll(() => [editor.sockets.size, editorWires.size]).toEqual([1, 1]);
+    const socketsAfterTabClose = editorWires.size;
+    await peer(owner.page, editorId, "is present");
+
     await editor.page.locator("#undo").click();
     await expect.poll(() => narration(owner.page).innerText()).toBe("Peer text. " + edit);
     await saved(editor.page);
     const final = "Peer text. " + edit;
     const persisted = await h.documents.getDocument(h.projectId, h.actors.owner!);
     expect(persisted.document.activeDraft.blocks[0]).toMatchObject({ text: final });
-
-    const nextProject = randomUUID();
-    const nextDocument = { ...h.document, id: randomUUID(), projectId: nextProject, title: "Another synthetic live script" };
-    await h.documents.createProject(h.actors.editor!, { projectId: nextProject, title: nextDocument.title,
-      clientRequestId: randomUUID(), document: nextDocument });
-    for (let cycle = 0; cycle < 2; cycle++) {
-      await switchProject(editor.page, nextProject, nextDocument.title);
-      await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
-      expect(await presence(editor.page).isHidden()).toBe(true);
-      await switchProject(editor.page, h.projectId, h.document.title);
-      await peer(owner.page, editorId, "is present");
-      await expect.poll(() => first.innerText()).toBe(final);
-    }
-    await expect.poll(() => editor.sockets.size).toBe(1);
-    expect(editor.peak()).toBeLessThanOrEqual(2); // A closing socket may overlap its successor.
     expect(owner.opened()).toBe(1);
-
-    // Two tabs of the same verified actor must not appear as two people.
-    // Switch the active tab and observe real awareness from both connections.
-    const secondTab = await editor.context.newPage();
-    secondTab.on("pageerror", error => editor.errors.push(error.message));
-    await secondTab.goto(`${h.origin}/?project=${h.projectId}`);
-    await status(secondTab, "Synced");
-    await saved(secondTab);
-    await secondTab.bringToFront();
-    await secondTab.locator("#script-rows .visual-card[data-slot-id]").first().focus();
-    await peer(owner.page, editorId, "selected");
-    const editorMentions = async () => (await presence(owner.page).getAttribute("aria-label") ?? "")
-      .split(editorId).length - 1;
-    expect(await editorMentions()).toBe(1);
-    await editor.page.bringToFront();
-    await first.focus();
-    await editor.page.keyboard.press("End");
-    await peer(owner.page, editorId, "is editing");
-    expect(await editorMentions()).toBe(1);
-    await secondTab.close();
-    await peer(owner.page, editorId, "is editing");
-    expect(await editorMentions()).toBe(1);
-    await expect.poll(() => editor.sockets.size).toBe(1);
-    expect(owner.opened()).toBe(1);
-    expect([...owner.errors, ...editor.errors]).toEqual([]);
+    expect([...owner.errors, ...editor.errors, ...second.errors]).toEqual([]);
     await editor.context.close();
+    await expect.poll(() => editorWires.size).toBe(0);
+    const socketsAfterContextClose = editorWires.size;
     await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
     await owner.context.close();
 
@@ -223,14 +436,22 @@ it("#782 mounts verified presence, retries a server-refused edit, and recovers a
     expect(await viewer.page.locator(".collaboration-panel").count()).toBe(0);
     await expect.poll(() => presence(reopened.page).isHidden()).toBe(true);
     expect([...reopened.errors, ...viewer.errors]).toEqual([]);
+    if (evidence) {
+      await writeFile(join(evidence, "service-outcome.json"), JSON.stringify({
+        persisted: { revision: persisted.revision, digest: persisted.digest, narration: final },
+        sameHeadAfterRestart: true, viewerRemovalStatus: response.status,
+        recovery, socketsAfterTabClose, socketsAfterContextClose,
+      }, null, 2) + "\n");
+    }
   } finally {
     await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
-}, 120_000);
+}, 300_000);
 
 it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffered text after recovery", async () => {
   const h = await accountFixture();
+  const editorWires = actorSockets(h, "editor");
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
@@ -270,7 +491,9 @@ it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffer
         await route.continue();
       }
     });
-    await editor.page.evaluate(() => window.dispatchEvent(new Event("test-panel-disconnect")));
+    expect(editorWires.size).toBe(1);
+    const [editorWire] = editorWires;
+    editorWire!.destroy();
     await status(editor.page, "Sync failed");
     expect(refused).toBeGreaterThan(0);
     expect(allowed).toBe(0);

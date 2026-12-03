@@ -82,6 +82,7 @@ let pendingCreate;
 let saveTimer;
 let saving = false;
 let opening = false;
+let openRequest;
 let conflicted = false;
 let lastQuoteTarget = null;
 let selectedDropDrag;
@@ -224,6 +225,9 @@ function closeLiveAuthoring() {
   collaborationPanel = undefined;
   projectLifetime?.abort();
   projectLifetime = undefined;
+  clearTimeout(projectionTimer);
+  projectionGeneration += 1;
+  cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
   liveReadReady = false;
@@ -249,7 +253,7 @@ function mountLivePanel(binding, signal) {
     if (signal.aborted || binding !== liveAuthoring || accountHold) return;
     const row = target?.closest?.("[data-row-id]");
     const state = {};
-    if (!document.hidden && !sortingTrial && row && root.contains(row)) {
+    if (!document.hidden && document.hasFocus() && !sortingTrial && row && root.contains(row)) {
       state.selectedRowId = row.dataset.rowId;
       const card = target.closest(".visual-card[data-slot-id]");
       if (card?.dataset.slotId) state.selectedCardId = card.dataset.slotId;
@@ -269,12 +273,15 @@ function mountLivePanel(binding, signal) {
   const onSelection = () => {
     if (document.activeElement?.matches("[data-narration-editor]")) announce(document.activeElement);
   };
-  const onVisibility = () => announce(document.activeElement);
+  const resamplePresence = () => announce(document.activeElement);
   document.addEventListener("focusin", onTarget, { signal });
+  document.addEventListener("focusout", event => announce(event.relatedTarget), { signal });
   document.addEventListener("click", onTarget, { signal });
   document.addEventListener("selectionchange", onSelection, { signal });
-  document.addEventListener("visibilitychange", onVisibility, { signal });
-  return panel;
+  document.addEventListener("visibilitychange", resamplePresence, { signal });
+  window.addEventListener("focus", resamplePresence, { signal });
+  window.addEventListener("blur", () => announce(null), { signal });
+  return { ...panel, resamplePresence };
 }
 
 function adoptCommandDocument(basis, next, label, { draftEdit, continueUndo, groupTyping } = {}) {
@@ -652,10 +659,13 @@ async function showScript(projectId) {
   }
   activeProjectId = projectId;
   await accountPanel.setProject(projectId);
+  lifetime.signal.throwIfAborted();
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
   accountWriteSession = "";
   if (accountPanel.accountMode() && canEditAccount()) {
-    ({ writeSessionId: accountWriteSession } = await api(`/${projectId}/write-session`, "POST", {}));
+    const { writeSessionId } = await api(`/${projectId}/write-session`, "POST", {});
+    lifetime.signal.throwIfAborted();
+    accountWriteSession = writeSessionId;
   }
   sortingTrial = null;
   setSortingMode(false);
@@ -665,7 +675,6 @@ async function showScript(projectId) {
     api(`/${projectId}`), api(`/${projectId}/document`), api(`/${projectId}/visual-hold-default`),
   ]);
   lifetime.signal.throwIfAborted();
-  scriptDocument = savedScript.document;
   if (accountPanel.accountMode()) {
     const binding = await openLiveAuthoring({ ...accountAccess, projectId,
       csrfToken: accountPanel.headers()["X-VERA-CSRF"] }, generationForProject, {
@@ -678,7 +687,9 @@ async function showScript(projectId) {
     lifetime.signal.throwIfAborted();
     liveAuthoring = binding;
     liveSavedHead = { projectId, revision: savedScript.revision, digest: savedScript.digest };
-    binding.subscribe(() => observeLiveAuthoring(binding));
+  } else {
+    // Local commands can supersede the initial projection while it loads.
+    scriptDocument = savedScript.document;
   }
   lastQuoteTarget = null;
   projectVisualHoldMs = milliseconds;
@@ -691,15 +702,17 @@ async function showScript(projectId) {
   // selects words, composes text or reaches for an Add row control.
   const generation = ++projectionGeneration;
   clearTimeout(projectionTimer);
-  visualProjection = null;
+  let projection = null;
   try {
-    const projection = await fetchProjection(scriptDocument);
-    if (generation !== projectionGeneration) return;
-    visualProjection = projection;
+    projection = await fetchProjection(savedScript.document);
   } catch {
     // Projection is derived decoration; an unavailable service must not block
     // access to the saved script.
   }
+  lifetime.signal.throwIfAborted();
+  if (generation !== projectionGeneration) return;
+  if (liveAuthoring) scriptDocument = savedScript.document;
+  visualProjection = projection;
   undoStack.length = 0;
   typingGroup = null;
   lastSplit = null;
@@ -725,8 +738,10 @@ async function showScript(projectId) {
   home.hidden = true;
   authoring.hidden = false;
   if (liveAuthoring) {
-    collaborationPanel = mountLivePanel(liveAuthoring, lifetime.signal);
-    observeLiveAuthoring(liveAuthoring);
+    const binding = liveAuthoring;
+    binding.subscribe(() => observeLiveAuthoring(binding));
+    collaborationPanel = mountLivePanel(binding, lifetime.signal);
+    observeLiveAuthoring(binding);
   }
   setSaveStatus("Saved");
   if (accountPanel.accountMode()) updateAccountAccess({ role: accountRole });
@@ -800,6 +815,7 @@ function renderEditor() {
     rowsCleanup = undefined;
     renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet });
     selectedDropDrag?.afterRedraw();
+    collaborationPanel?.resamplePresence();
     return;
   }
   const requestedFocus = structuralFocus;
@@ -934,6 +950,7 @@ function renderEditor() {
       row?.querySelector("[data-visual-action-trigger]") ??
       row?.querySelector(".visual-card"))?.focus();
     selectedDropDrag?.afterRedraw();
+    collaborationPanel?.resamplePresence();
     return;
   }
   const targetRowId = requestedFocus?.rowId ?? rowId;
@@ -971,6 +988,7 @@ function renderEditor() {
     (divider?.querySelector("[data-row-transition]") ?? divider?.querySelector("[data-row-add]"))?.focus();
   }
   selectedDropDrag?.afterRedraw();
+  collaborationPanel?.resamplePresence();
 }
 
 async function stashGroup(rowIds) {
@@ -4196,16 +4214,22 @@ function showOpenError(error) {
 }
 
 async function openScript(projectId) {
-  if (opening || pendingExtras || sortingTrial?.acceptance) return;
+  if (pendingExtras || sortingTrial?.acceptance) return;
+  if (opening && (!accountPanel.accountMode() || !openRequest || openRequest.projectId === projectId)) return;
   occurrenceFootage?.close(false);
   opening = true;
+  const request = openRequest = { projectId };
   occurrenceFootage?.update();
   homeStatus.textContent = "Opening script…";
-  try { await showScript(projectId); } catch (error) { showOpenError(error); }
+  try { await showScript(projectId); }
+  catch (error) { if (openRequest === request && !accountEnded) showOpenError(error); }
   finally {
-    opening = false;
-    updatePrompterControls();
-    occurrenceFootage?.update();
+    if (openRequest === request) {
+      openRequest = undefined;
+      opening = false;
+      updatePrompterControls();
+      occurrenceFootage?.update();
+    }
   }
 }
 

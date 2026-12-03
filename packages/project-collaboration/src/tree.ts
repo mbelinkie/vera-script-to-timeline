@@ -477,14 +477,36 @@ export function readRoot(doc: Y.Doc): JsonObject {
   return projectRows(readFields(doc.getMap(ROOT_KEY), ROOT_SHAPE));
 }
 
-export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined {
+function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
   let node: unknown = doc.getMap(ROOT_KEY);
   for (const key of ["document", "activeDraft", "blocks", rowId]) {
     node = node instanceof Y.Map ? (node as YMap).get(key) : undefined;
   }
   if (!(node instanceof Y.Map) || node.has(STASH_BUNDLE)) return undefined;
-  const text = (node as YMap).get("text");
+  return node as YMap;
+}
+
+export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined {
+  const text = findDraftRow(doc, rowId)?.get("text");
   return text instanceof Y.Text ? text : undefined;
+}
+
+/** Observe the visible Draft row affected by the current Yjs transaction. */
+export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void): () => void {
+  const root = doc.getMap(ROOT_KEY);
+  const observe = (events: Y.YEvent<Y.AbstractType<unknown>>[]): void => {
+    for (const event of events) {
+      const [document, draft, blocks, rowId] = event.path;
+      if (document !== "document" || draft !== "activeDraft" || blocks !== "blocks") continue;
+      const candidates = typeof rowId === "string" ? [rowId] : event.changes.keys.keys();
+      for (const id of candidates) {
+        const row = findDraftRow(doc, id);
+        if (row && row.get("type") !== "section") { edited(id); return; }
+      }
+    }
+  };
+  root.observeDeep(observe);
+  return () => root.unobserveDeep(observe);
 }
 
 // ---- applying a JSON change to Yjs ------------------------------------------
