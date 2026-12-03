@@ -427,6 +427,52 @@ def inspect_logged_cut_audio(path: Path, *, tools: MediaTools) -> MediaInspectio
     )
 
 
+def _audio_tick(value: Any) -> int:
+    if type(value) is int:
+        return value
+    if (
+        isinstance(value, str)
+        and value.isascii()
+        and (value.isdecimal() or (value.startswith("-") and value[1:].isdecimal()))
+    ):
+        return int(value)
+    raise ValueError("missing or invalid integer audio timestamp")
+
+
+def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
+    """Exclusive file-PTS end of the selected timestamped MP4 audio stream.
+
+    Never derived from decoded sample counts: AAC output may include padding.
+    """
+    try:
+        base = Fraction(audio["time_base"])
+        if not 0 < base <= Fraction(1, 1000) or not frames:
+            raise ValueError("invalid audio timebase or empty frames")
+        start = _audio_tick(audio["start_pts"])
+        duration = _audio_tick(audio["duration_ts"])
+        first_pts = _audio_tick(frames[0]["pts"])
+        last_pts = _audio_tick(frames[-1]["pts"])
+        if duration <= 0 or last_pts < first_pts:
+            raise ValueError("invalid audio extent")
+        end_tick = start + duration
+        if end_tick <= last_pts:
+            raise ValueError("stream ends before terminal decoded frame")
+        last = frames[-1]
+        terminal = last.get("duration")
+        if terminal is None or terminal == "N/A":
+            terminal = last.get("pkt_duration")
+        if terminal is not None and terminal != "N/A":
+            ticks = _audio_tick(terminal)
+            if ticks <= 0:
+                raise ValueError("invalid terminal audio duration")
+            end_tick = min(end_tick, last_pts + ticks)
+        return end_tick * base
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
+        raise MediaPreparationError(
+            "unsupported_audio_offset", "timestamped audio end could not be verified"
+        ) from error
+
+
 def _inspect_media_checked(
     path: Path,
     *,

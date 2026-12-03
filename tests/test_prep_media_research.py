@@ -892,7 +892,9 @@ def test_logged_cut_refuses_timestamp_shortfall_despite_aac_padding(
     assert media.audio is not None and media.audio_origin is not None
     rate = int(media.audio["sample_rate"])
     base = Fraction(media.audio["time_base"])
-    stream_end = (int(media.audio["start_pts"]) + int(media.audio["duration_ts"])) * base
+    stream_end = (
+        int(media.audio["start_pts"]) + int(media.audio["duration_ts"])
+    ) * base
     # Saved window ends 3 s after a 125 ms committed lead-in.
     wanted_end = Fraction(25, 8)
     timestamped = stream_end - media.audio_origin

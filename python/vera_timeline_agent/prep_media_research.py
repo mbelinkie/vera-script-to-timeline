@@ -160,6 +160,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         MediaPreparationError,
         MediaTools,
         inspect_logged_cut_audio,
+        logged_audio_timestamp_end,
     )
     from .music_input import inspect_music
     from .research_cut_binding import (
@@ -224,8 +225,19 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
             source_at_audio_origin = start + media.audio_origin
         offset_start = start - source_at_audio_origin
         offset_end = end - source_at_audio_origin
-        if offset_start < 0 or offset_end > Fraction(
-            media.audio_samples, int(media.audio["sample_rate"])
+        try:
+            timestamped_end = logged_audio_timestamp_end(
+                media.audio, media.audio_frames
+            )
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip timestamped audio end could not be verified."
+            ) from error
+        if (
+            offset_start < 0
+            or media.audio_origin + offset_end > timestamped_end
+            or offset_end
+            > Fraction(media.audio_samples, int(media.audio["sample_rate"]))
         ):
             raise ResearchCutError(
                 "Logged clip audio does not cover the exact saved window."

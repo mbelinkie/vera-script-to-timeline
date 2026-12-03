@@ -116,3 +116,66 @@ def test_unqualified_conversion_and_fractional_target_handle_refuse() -> None:
             duration=Fraction(1),
             pre_handle=Fraction(1, 100),
         )
+
+
+def test_logged_timestamp_end_excludes_aac_padding() -> None:
+    from vera_timeline_agent.media_preparation import logged_audio_timestamp_end
+
+    audio = {"start_pts": 0, "duration_ts": 149760, "time_base": "1/48000"}
+    frames = [
+        {"pts": 0, "duration": 1024, "nb_samples": 1024},
+        {"pts": 149504, "duration": 256, "nb_samples": 1024},
+    ]
+    end = logged_audio_timestamp_end(audio, frames)
+    assert end == Fraction(78, 25)
+    assert Fraction(150000, 48000) > end
+
+
+def test_logged_timestamp_end_nonzero_origin_older_duration_and_caps() -> None:
+    from vera_timeline_agent.media_preparation import logged_audio_timestamp_end
+
+    audio = {"start_pts": 441, "duration_ts": 44100, "time_base": "1/44100"}
+    frames = [
+        {"pts": 441, "pkt_duration": 1024},
+        {"pts": 44000, "pkt_duration": 541},
+    ]
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(101, 100)
+    # A longer stream label is capped by the terminal frame timestamp.
+    audio["duration_ts"] = 44110
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(101, 100)
+    # A shorter stream label wins over a longer terminal frame.
+    audio["duration_ts"] = 43600
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(44041, 44100)
+    # Equality at the end is representable exactly.
+    assert logged_audio_timestamp_end(
+        {"start_pts": "0", "duration_ts": "48000", "time_base": "1/48000"},
+        [{"pts": 47000, "duration": "N/A", "pkt_duration": "N/A"}],
+    ) == Fraction(1)
+
+
+@pytest.mark.parametrize(
+    "audio",
+    [
+        {"start_pts": 0, "duration_ts": 0, "time_base": "1/48000"},
+        {"start_pts": 0, "duration_ts": "N/A", "time_base": "1/48000"},
+        {"start_pts": 0, "duration_ts": 1.5, "time_base": "1/48000"},
+        {"start_pts": 0, "duration_ts": True, "time_base": "1/48000"},
+        {"start_pts": 0, "duration_ts": 100, "time_base": "0/1"},
+        {"start_pts": 0, "duration_ts": 100, "time_base": "1/10"},
+        {"start_pts": 0, "duration_ts": 100},
+        {"start_pts": 0, "duration_ts": 10, "time_base": "1/48000"},
+    ],
+)
+def test_logged_timestamp_end_refuses_unverifiable_stream(audio: dict) -> None:
+    from vera_timeline_agent.media_preparation import (
+        MediaPreparationError,
+        logged_audio_timestamp_end,
+    )
+
+    frames = [{"pts": 0, "duration": 1024}, {"pts": 50, "duration": 10}]
+    with pytest.raises(MediaPreparationError):
+        logged_audio_timestamp_end(audio, frames)
+    with pytest.raises(MediaPreparationError):
+        logged_audio_timestamp_end(
+            {"start_pts": 0, "duration_ts": 99, "time_base": "1/48000"}, []
+        )
