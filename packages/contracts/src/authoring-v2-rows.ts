@@ -1464,13 +1464,18 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   return null;
 }
 
-function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>, musicOnly = false): boolean {
+function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>, forMusicCreation = false): boolean {
   const activeRows = document.activeDraft.blocks.filter((block): block is Row => block.type !== "section");
   const places = locations(document);
   return (document.rowAudioSpans ?? []).some((span) => {
-    if (musicOnly && (span.role ?? "music") !== "music") return false;
+    if (forMusicCreation && (span.role ?? "music") !== "music") return false;
     if (selected.has(span.startRowId) || selected.has(span.endRowId)) return true;
-    if ([span.timing?.timelineIn, span.timing?.timelineOut].some((point) =>
+    const timelineOut = span.timing?.timelineOut;
+    // Only creation uses half-open occupancy: an end pin at a row's start
+    // does not occupy that row, but still references it for structural edits.
+    const endReference = forMusicCreation && timelineOut?.kind === "row_edge" && timelineOut.edge === "start"
+      ? undefined : timelineOut;
+    if ([span.timing?.timelineIn, endReference].some((point) =>
       point?.kind === "word" ? selected.has(point.anchor.blockId) : point?.kind === "row_edge" && selected.has(point.blockId))) return true;
     const samePlace = places.find((part) => part.rows.some((row) => row.id === span.startRowId) && part.rows.some((row) => row.id === span.endRowId));
     if (samePlace) {
