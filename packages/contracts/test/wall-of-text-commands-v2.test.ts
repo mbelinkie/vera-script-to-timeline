@@ -198,7 +198,7 @@ describe("#969 exclusive movement and history", () => {
     if (slot.kind !== "content") throw new Error("Expected content");
     slot.id = id(97004);
     slot.payload = { ...other.payload, pictureKind: "intentional_placeholder",
-      source: { kind: "intentional_placeholder", text: "Narrated" }, sourceUsage: null, payloadId: id(97005) };
+      source: { kind: "intentional_placeholder", text: "Narrated" }, audioPolicy: "mute", sourceUsage: null, payloadId: id(97005) };
     const empty = structuredClone(blank);
     empty.id = id(97006);
     empty.orderKey = "d";
