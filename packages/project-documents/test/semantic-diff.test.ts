@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { NarrationBlockV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
-import { compareDocuments } from "../src/semantic-diff.js";
+import { compareDocuments, compareStructuredDocuments } from "../src/semantic-diff.js";
 import { documentFor } from "./helpers.js";
 
 function narration(id = randomUUID()): NarrationBlockV2 {
@@ -138,4 +138,65 @@ describe("deterministic typed semantic comparison", () => {
     expect(() => compareDocuments({ ...a, activeDraft: { blocks: [row, row], supportingItems: [] } }, a))
       .toThrow("Duplicate semantic identity");
   });
+});
+
+it("preserves stable locations and values across mixed checkpoint edits", () => {
+  const before = documentFor(randomUUID());
+  const firstSection = { type: "section" as const, id: randomUUID(), title: "First", orderKey: "a", version: 1 };
+  const secondSection = { ...firstSection, id: randomUUID(), title: "Second", orderKey: "b" };
+  const row = narration();
+  const destination = narration();
+  const removed = narration();
+  const citation = supporting();
+  row.overlayEvents.push({
+    id: randomUUID(), version: 1,
+    payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "clip",
+      source: { kind: "media_reference", mediaReferenceId: randomUUID() }, sourceUsage: null, audioPolicy: "mute" },
+    timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
+      blockId: row.id, tokenId: row.tokens[0]!.id, affinity: "before", quotedWord: "Hello", anchorVersion: 1,
+    } } },
+  });
+  before.activeDraft.blocks = [firstSection, row, removed, secondSection, destination];
+  before.activeDraft.supportingItems = [citation];
+
+  const after = structuredClone(before);
+  const moved = structuredClone(row);
+  moved.text = "Changed";
+  moved.tokens[0] = { ...moved.tokens[0]!, value: "Changed", endOffset: 7 };
+  const [visual] = moved.overlayEvents.splice(0);
+  const newSource = { kind: "media_reference" as const, mediaReferenceId: randomUUID() };
+  const newTiming = { kind: "timed" as const, durationMs: 1800, start: { kind: "word" as const, anchor: {
+    blockId: destination.id, tokenId: destination.tokens[0]!.id,
+    affinity: "before" as const, quotedWord: "Hello", anchorVersion: 1,
+  } } };
+  after.activeDraft.blocks = [firstSection, secondSection, moved, { ...destination, overlayEvents: [
+    { ...visual!, payload: { ...visual!.payload, source: newSource }, timing: newTiming },
+  ] }];
+  after.activeDraft.supportingItems = [];
+
+  const changes = compareStructuredDocuments(before, after);
+  expect(changes).toHaveLength(5);
+  expect(changes.find((change) => change.entityId === row.id)).toMatchObject({
+    surface: "draft_block", kind: "modified", moved: true, fields: ["text", "tokens"],
+    before: { location: { parentId: firstSection.id }, value: { text: "Hello" } },
+    after: { location: { parentId: secondSection.id }, value: { text: "Changed" } },
+  });
+  expect(changes.find((change) => change.entityId === visual!.payload.payloadId)).toMatchObject({
+    surface: "visual", kind: "modified", moved: true, fields: ["payload", "timing"],
+    before: { location: { parentId: row.id }, value: visual },
+    after: { location: { parentId: destination.id }, value: { payload: { source: newSource }, timing: newTiming } },
+  });
+  for (const id of [removed.id, removed.primaryVisualSequence!.slots[0]!.id, citation.id]) {
+    expect(changes.find((change) => change.entityId === id)).toMatchObject({
+      kind: "removed", moved: false, before: { value: { id } }, after: null,
+    });
+  }
+  expect(compareStructuredDocuments(before, after)).toEqual(changes);
+  expect(compareStructuredDocuments(after, after)).toEqual([]);
+
+  const reordered = { ...after, activeDraft: { ...after.activeDraft,
+    blocks: [firstSection, secondSection, after.activeDraft.blocks[3]!, moved] } };
+  expect(compareStructuredDocuments(after, reordered)).toMatchObject(
+    Array.from({ length: 2 }, () => ({ kind: "reordered", moved: true, fields: [] })),
+  );
 });

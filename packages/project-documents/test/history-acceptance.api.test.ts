@@ -216,6 +216,45 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(await history()).toEqual(baselineHistory);
     expect(await head()).toEqual(baselineHead);
 
+    const secondCheckpointId = randomUUID();
+    await send(id + "/checkpoints", "POST", "editor", 201, {
+      checkpointId: secondCheckpointId, clientMutationId: randomUUID(),
+      name: "Saved producer revision", sourceRevision: 2,
+    });
+    const secondPath = id + "/checkpoints/" + secondCheckpointId;
+    const secondSnapshot = await send<CheckpointView>(secondPath, "GET", "viewer", 200);
+    const compare = path + "/compare";
+    const comparison = await send(compare, "GET", "viewer", 200);
+    expect(comparison).toMatchObject({
+      from: { checkpointId, name: create.name, sourceRevision: 1, sourceDigest: first.digest },
+      to: { revision: 2, digest: second.digest },
+      changes: [{ surface: "document", kind: "modified", fields: ["title"],
+        before: { value: { title: "Editor revision" } }, after: { value: { title: "Producer revision" } } }],
+    });
+    expect(await send(secondPath + "/compare", "GET", "viewer", 200)).toMatchObject({
+      from: { checkpointId: secondCheckpointId, name: "Saved producer revision", sourceRevision: 2 },
+      to: { revision: 2, digest: second.digest }, changes: [],
+    });
+    expect(await send(compare, "GET", "viewer", 200)).toEqual(comparison);
+    expect(await send(id + "/checkpoints/" + randomUUID() + "/compare", "GET", "viewer", 404))
+      .toEqual({ error: "not_found" });
+    expect(await head()).toEqual(baselineHead);
+    expect(await history()).toEqual(baselineHistory);
+    expect(await checkpoint()).toEqual(approvedCheckpoint);
+    expect(await send(secondPath, "GET", "viewer", 200)).toEqual(secondSnapshot);
+
+    const secondSummary: CheckpointSummary = {
+      checkpointId: secondSnapshot.checkpointId, name: secondSnapshot.name,
+      sourceRevision: secondSnapshot.sourceRevision, sourceDigest: secondSnapshot.sourceDigest,
+      documentId: secondSnapshot.documentId, createdBy: secondSnapshot.createdBy,
+      createdAt: secondSnapshot.createdAt, approval: null,
+    };
+    const savedList = {
+      ...approvedList,
+      checkpoints: [secondSummary, ...approvedList.checkpoints]
+        .sort((a, b) => b.checkpointId.localeCompare(a.checkpointId)),
+    };
+
     async function restoreAs(actor: "owner" | "editor", actorId: string, expectedRevision: number) {
       const input = { expectedRevision, clientMutationId: randomUUID() };
       const receipt = await send<MutationReceipt>(path + "/restore", "POST", actor, 200, input);
@@ -238,7 +277,7 @@ it("proves attributed history and checkpoint invariants through the public API",
       });
       assertIso(restored.attribution.createdAt);
       expect(await checkpoint()).toEqual(approvedCheckpoint);
-      expect(await list()).toEqual(approvedList);
+      expect(await list()).toEqual(savedList);
       return { receipt, input, restored };
     }
     const restored = await restoreAs("editor", h.editor.principalId, 2);
@@ -252,7 +291,7 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(await head()).toEqual(afterHead);
     expect(await history()).toEqual(afterRestore);
     expect(await checkpoint()).toEqual(approvedCheckpoint);
-    expect(await list()).toEqual(approvedList);
+    expect(await list()).toEqual(savedList);
     expect(await send(path + "/restore", "POST", "editor", 200, restored.input))
       .toEqual({ ...restored.receipt, duplicateDelivery: true });
     await send(path + "/restore", "POST", "viewer", 403, {
@@ -261,12 +300,20 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(await head()).toEqual(afterHead);
     expect(await history()).toEqual(afterRestore);
     expect(await checkpoint()).toEqual(approvedCheckpoint);
-    expect(await list()).toEqual(approvedList);
+    expect(await list()).toEqual(savedList);
     expect(await detail(3)).toEqual(restored.restored);
     for (const before of oldDetails) expect(await detail(before.revision)).toEqual(before);
 
     const later = await put("owner", 3, "Another edit after restore");
     expect(later.revision).toBe(4);
+    expect(await send(compare, "GET", "viewer", 200)).toMatchObject({
+      to: { revision: 4, digest: later.digest },
+    });
+    expect(await send(secondPath + "/compare", "GET", "viewer", 200)).toMatchObject({
+      from: { sourceRevision: 2, sourceDigest: second.digest },
+      to: { revision: 4, digest: later.digest },
+    });
+    expect(comparison).toMatchObject({ to: { revision: 2, digest: second.digest } });
     const laterDetail = await detail(4);
     expect(laterDetail.document.title).toBe("Another edit after restore");
     expect(later.digest).not.toBe(frozen.sourceDigest);
@@ -289,7 +336,7 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(await history()).toEqual(laterHistory);
     expect(await detail(4)).toEqual(laterDetail);
     expect(await checkpoint()).toEqual(approvedCheckpoint);
-    expect(await list()).toEqual(approvedList);
+    expect(await list()).toEqual(savedList);
     // An old restore receipt must not roll back an intervening edit.
     expect(await send(path + "/restore", "POST", "editor", 200, restored.input))
       .toEqual({ ...restored.receipt, duplicateDelivery: true });
@@ -299,7 +346,7 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(await head()).toEqual(laterHead);
     expect(await history()).toEqual(laterHistory);
     expect(await checkpoint()).toEqual(approvedCheckpoint);
-    expect(await list()).toEqual(approvedList);
+    expect(await list()).toEqual(savedList);
     const ownerRestore = await restoreAs("owner", h.owner.principalId, 4);
     const finalHistory = await history();
     expect(finalHistory.revisions).toEqual([
@@ -333,6 +380,7 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(otherList.checkpoints).toEqual([]);
     const wrong = otherId + "/checkpoints/" + checkpointId;
     expect(await send(wrong, "GET", "owner", 404)).toEqual({ error: "not_found" });
+    expect(await send(wrong + "/compare", "GET", "owner", 404)).toEqual({ error: "not_found" });
     expect(await send(wrong + "/approve", "POST", "owner", 404, { clientMutationId: randomUUID() }))
       .toEqual({ error: "not_found" });
     expect(await send(wrong + "/restore", "POST", "owner", 404, {
@@ -346,10 +394,14 @@ it("proves attributed history and checkpoint invariants through the public API",
       expect(await detail(before.revision)).toEqual(before);
     }
     expect(await checkpoint()).toEqual(approvedCheckpoint);
-    expect(await list()).toEqual(approvedList);
+    expect(await list()).toEqual(savedList);
     expect(await head()).toEqual({
       projectId: initial.projectId, revision: 5, digest: frozen.sourceDigest, document: frozen.document,
     });
+    // A divergent head row cannot be presented as the verified saved revision.
+    await h.db.query("UPDATE stt_document_heads SET document_json=$2 WHERE project_id=$1",
+      [initial.projectId, JSON.stringify(initial.document)]);
+    expect(await send(compare, "GET", "viewer", 503)).toEqual({ error: "service_unavailable" });
   } finally {
     await h.db.close();
   }

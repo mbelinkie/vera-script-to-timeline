@@ -329,11 +329,15 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         queryFields(url, []);
         return response(200, await deps.documents.getDocumentRevision(id, principal, numericParam(history[2])));
       }
-      const checkpoint = /^\/v1\/projects\/([^/]+)\/checkpoints(?:\/([^/]+)(?:\/(approve|restore))?)?$/u.exec(path);
+      const checkpoint = /^\/v1\/projects\/([^/]+)\/checkpoints(?:\/([^/]+)(?:\/(approve|restore|compare))?)?$/u.exec(path);
       if (checkpoint) {
         const id = checkpoint[1]!;
         const checkpointId = checkpoint[2];
         const operation = checkpoint[3];
+        if (request.method === "GET" && operation === "compare") {
+          queryFields(url, []);
+          return response(200, await deps.documents.compareCheckpointToHead(id, principal, checkpointId!));
+        }
         if (request.method === "GET" && !operation) {
           if (checkpointId) {
             queryFields(url, []);

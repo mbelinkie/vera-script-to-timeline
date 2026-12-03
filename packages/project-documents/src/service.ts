@@ -27,7 +27,7 @@ import {
   sha256,
 } from "./model.js";
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
-import { compareDocuments, type SemanticChange } from "./semantic-diff.js";
+import { compareDocuments, compareStructuredDocuments, type SemanticChange, type StructuredChange } from "./semantic-diff.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
@@ -208,6 +208,12 @@ export interface CheckpointSummary {
 export interface CheckpointView extends CheckpointSummary {
   projectId: string;
   document: ScriptDocumentV2;
+}
+export interface CheckpointComparisonView {
+  projectId: string;
+  from: Pick<CheckpointSummary, "checkpointId" | "name" | "sourceRevision" | "sourceDigest" | "documentId">;
+  to: DocumentRevisionSummary;
+  changes: readonly StructuredChange[];
 }
 export interface CheckpointPage {
   projectId: string;
@@ -924,6 +930,32 @@ export class ProjectDocumentService {
     const checkpointId = requireUuid(checkpointIdInput);
     return await this.authorized(projectId, principal, "view_history", async (db) =>
       await this.selectCheckpoint(db, projectId, checkpointId));
+  }
+
+  async compareCheckpointToHead(
+    projectIdInput: string, principal: PrincipalRef, checkpointIdInput: string,
+  ): Promise<CheckpointComparisonView> {
+    const projectId = requireUuid(projectIdInput);
+    const checkpointId = requireUuid(checkpointIdInput);
+    return await this.authorized(projectId, principal, "view_history", async (db) => {
+      const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " JOIN stt_document_heads h ON h.project_id=r.project_id AND h.revision=r.revision" +
+          " AND h.document_id=r.document_id AND h.content_digest=r.content_digest" +
+          " AND h.document_json=r.document_json WHERE h.project_id=$1",
+        [projectId],
+      );
+      if (!result.rows[0]) throw unavailable();
+      const head = verifiedRevision(projectId, result.rows[0]);
+      const { name, sourceRevision, sourceDigest, documentId } = checkpoint;
+      if (head.document.id !== documentId) throw unavailable();
+      return {
+        projectId, from: { checkpointId, name, sourceRevision, sourceDigest, documentId },
+        to: head.attribution,
+        changes: sourceRevision === head.revision ? [] : compareStructuredDocuments(checkpoint.document, head.document),
+      };
+    });
   }
 
   async listCheckpoints(

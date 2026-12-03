@@ -83,32 +83,161 @@ function compareEntities<T extends { id: string }>(
   return result;
 }
 
-/** Stable surface-then-ID ordering, including typed nested visual/anchor field names. */
-export function compareDocuments(before: ScriptDocumentV2, after: ScriptDocumentV2): SemanticChange[] {
+function documentFields(document: ScriptDocumentV2) {
+  const { title, scriptSettings, stash, stashSections, stashOutline, stashGroups, stashResearchItems,
+    rowTransitions, rowAudioSpans, rowReferences } = document;
+  return { title, scriptSettings, stash, stashSections, stashOutline, stashGroups, stashResearchItems,
+    rowTransitions, rowAudioSpans, rowReferences };
+}
+
+function requireSameDocument(before: ScriptDocumentV2, after: ScriptDocumentV2): void {
   if (before.id !== after.id || before.projectId !== after.projectId) {
     throw new ProjectDocumentInputError("Cannot compare different documents.");
   }
-  const documentFields = changedFields(
-    {
-      title: before.title, scriptSettings: before.scriptSettings,
-      stash: before.stash, stashSections: before.stashSections,
-      stashOutline: before.stashOutline, stashGroups: before.stashGroups, stashResearchItems: before.stashResearchItems,
-      rowTransitions: before.rowTransitions, rowAudioSpans: before.rowAudioSpans,
-      rowReferences: before.rowReferences,
-    },
-    {
-      title: after.title, scriptSettings: after.scriptSettings,
-      stash: after.stash, stashSections: after.stashSections,
-      stashOutline: after.stashOutline, stashGroups: after.stashGroups, stashResearchItems: after.stashResearchItems,
-      rowTransitions: after.rowTransitions, rowAudioSpans: after.rowAudioSpans,
-      rowReferences: after.rowReferences,
-    },
-  );
+}
+
+/** Stable surface-then-ID ordering for the text summary. */
+export function compareDocuments(before: ScriptDocumentV2, after: ScriptDocumentV2): SemanticChange[] {
+  requireSameDocument(before, after);
+  const fields = changedFields(documentFields(before), documentFields(after));
   return [
-    ...(documentFields.length ? [{ surface: "document" as const, entityId: before.id,
-      kind: "modified" as const, fields: documentFields }] : []),
+    ...(fields.length ? [{ surface: "document" as const, entityId: before.id,
+      kind: "modified" as const, fields }] : []),
     ...compareEntities("draft_block", before.activeDraft.blocks, after.activeDraft.blocks),
     ...compareEntities("supporting_item",
       before.activeDraft.supportingItems, after.activeDraft.supportingItems),
   ];
+}
+
+type StructuredSurface = SemanticSurface | "visual" | "anchor" | "audio_cue";
+
+interface ChangeSide {
+  readonly location: {
+    readonly parentId: string | null;
+    readonly collection: string;
+    readonly index: number;
+  };
+  readonly value: Readonly<Record<string, unknown>>;
+}
+
+export interface StructuredChange {
+  readonly surface: StructuredSurface;
+  readonly entityId: string;
+  readonly kind: SemanticKind;
+  readonly moved: boolean;
+  readonly fields: readonly string[];
+  readonly before: ChangeSide | null;
+  readonly after: ChangeSide | null;
+}
+
+interface LocatedEntity extends ChangeSide {
+  readonly id: string;
+  readonly surface: StructuredSurface;
+}
+
+function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
+  const result: LocatedEntity[] = [];
+  function add(surface: StructuredSurface, id: string, parentId: string | null,
+    collection: string, index: number, value: Record<string, unknown>) {
+    result.push({ id, surface, location: { parentId, collection, index }, value });
+  }
+
+  const { rowAudioSpans, ...properties } = documentFields(document);
+  add("document", document.id, null, "document", 0, properties);
+  rowAudioSpans?.forEach((cue, index) => add("audio_cue", cue.id, document.id, "rowAudioSpans", index, { ...cue }));
+  let sectionId: string | null = null;
+  for (const [index, block] of document.activeDraft.blocks.entries()) {
+    const value: Record<string, unknown> = { ...block };
+    const rowId = block.id;
+    if (block.type === "narration") {
+      block.primaryVisualSequence?.slots.forEach((slot, slotIndex) => {
+        const id = slot.kind === "content" && slot.payload.kind !== "on_camera" ? slot.payload.payloadId : slot.id;
+        add("visual", id, rowId, "primaryVisualSequence", slotIndex, { ...slot });
+      });
+      block.overlayEvents.forEach((event, eventIndex) =>
+        add("visual", event.payload.payloadId, rowId, "overlayEvents", eventIndex, event));
+      block.unattachedVisuals?.forEach((visual, visualIndex) =>
+        add("visual", visual.payload.payloadId, rowId, "unattachedVisuals", visualIndex, { ...visual }));
+      block.annotations?.forEach((annotation, annotationIndex) =>
+        add("anchor", annotation.id, rowId, "annotations", annotationIndex, { ...annotation }));
+      block.performanceBeats?.forEach((beat, beatIndex) =>
+        add("anchor", beat.id, rowId, "performanceBeats", beatIndex, { ...beat }));
+      for (const key of ["primaryVisualSequence", "overlayEvents", "unattachedVisuals", "annotations", "performanceBeats"]) {
+        delete value[key];
+      }
+    }
+    const visualRow = block.type === "visual_only" ? block :
+      block.type === "narration" ? block.attachedFootage?.clip : undefined;
+    if (visualRow) {
+      const { payload, visualOnlyTiming, additionalVisuals, researchClip, frameBinding } = visualRow;
+      const collection = block.type === "visual_only" ? "visualOnly" : "attachedFootage";
+      [{ payload, visualOnlyTiming, researchClip, frameBinding }, ...(additionalVisuals ?? []) ]
+        .forEach((visual, visualIndex) => add("visual", visual.payload.payloadId, rowId, collection, visualIndex, visual));
+      for (const key of ["payload", "visualOnlyTiming", "additionalVisuals", "researchClip", "frameBinding", "attachedFootage"]) {
+        delete value[key];
+      }
+    }
+    const isSection = block.type === "section";
+    add("draft_block", rowId, isSection ? null : sectionId, isSection ? "sections" : "rows", index, value);
+    if (isSection) sectionId = rowId;
+  }
+  document.activeDraft.supportingItems.forEach((item, index) =>
+    add("supporting_item", item.id, document.id, "supportingItems", index, item));
+  return result;
+}
+
+function collectionKey({ surface, location }: LocatedEntity): string {
+  return JSON.stringify([surface, location.parentId, location.collection]);
+}
+
+function collections(entities: LocatedEntity[]): Map<string, LocatedEntity[]> {
+  const groups = new Map<string, LocatedEntity[]>();
+  for (const entity of entities) {
+    const key = collectionKey(entity);
+    const group = groups.get(key) ?? [];
+    group.push(entity);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+function entityKey({ surface, id }: Pick<LocatedEntity, "surface" | "id">): string {
+  return JSON.stringify([surface, id]);
+}
+
+function changeSide(entity: LocatedEntity): ChangeSide {
+  return { location: entity.location, value: entity.value };
+}
+
+/** Anchors without their own ID (such as a visual boundary) keep their owning
+ * entity's identity and field. A move and an edit can coexist on one entity.
+ */
+export function compareStructuredDocuments(before: ScriptDocumentV2, after: ScriptDocumentV2): StructuredChange[] {
+  requireSameDocument(before, after);
+  const left = snapshotEntities(before);
+  const right = snapshotEntities(after);
+  const rightGroups = collections(right);
+  const reordered = new Set<string>();
+  for (const [key, group] of collections(left)) {
+    for (const id of relativeOrderChanges(group, rightGroups.get(key) ?? [])) {
+      reordered.add(entityKey({ surface: group[0]!.surface, id }));
+    }
+  }
+  const oldById = byId(left.map((item) => ({ id: entityKey(item), item })));
+  const newById = byId(right.map((item) => ({ id: entityKey(item), item })));
+  const changes: StructuredChange[] = [];
+  for (const key of [...new Set([...oldById.keys(), ...newById.keys()])].sort(byCodeUnit)) {
+    const old = oldById.get(key)?.item;
+    const next = newById.get(key)?.item;
+    const { surface, id: entityId } = (old ?? next)!;
+    const fields = old && next ? changedFields(old.value, next.value)
+      .filter((field) => field !== "version" && field !== "orderKey") : [];
+    const moved = !!(old && next && (reordered.has(key) || collectionKey(old) !== collectionKey(next) ||
+      (surface === "supporting_item" && old.value.orderKey !== next.value.orderKey)));
+    if (old && next && !moved && !fields.length) continue;
+    changes.push({ surface, entityId, fields, moved,
+      kind: !old ? "added" : !next ? "removed" : fields.length ? "modified" : "reordered",
+      before: old ? changeSide(old) : null, after: next ? changeSide(next) : null });
+  }
+  return changes;
 }
