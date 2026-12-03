@@ -436,7 +436,7 @@ const VISUAL_KINDS = new Set([
   "set_visual_range", "set_on_camera_framing", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
-  "add_visual_to_wordless_row", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
+  "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
 ]);
 
@@ -531,7 +531,12 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
     case "add_visual_to_wordless_row":
       if (!exact(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || !uuid(value.slotId) ||
-          (value.visualType !== "onscreen_placeholder" && value.visualType !== "need_to_find")) return null;
+          (value.visualType !== "onscreen_placeholder" && value.visualType !== "need_to_find" &&
+            value.visualType !== "wall_of_text")) return null;
+      break;
+    case "set_wall_of_text_copy":
+      if (!exact(value, ["kind", "rowId", "payloadId", "text"]) ||
+          !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.text !== "string") return null;
       break;
     case "move_wordless_visual": {
       const keys = ["kind", "sourceRowId", "payloadId", "destinationRowId"];
