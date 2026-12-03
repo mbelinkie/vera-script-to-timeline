@@ -146,8 +146,8 @@ def test_logged_timestamp_end_nonzero_origin_older_duration_and_caps() -> None:
     audio["duration_ts"] = 44551
     assert logged_audio_timestamp_end(audio, frames) == Fraction(44541, 44100)
     # A shorter stream label wins over a longer terminal frame.
-    audio["duration_ts"] = 44100
-    assert logged_audio_timestamp_end(audio, frames) == Fraction(1)
+    audio["duration_ts"] = 44200
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(44200, 44100)
     # Equality at the end is representable exactly.
     assert logged_audio_timestamp_end(
         {"start_pts": "0", "duration_ts": "48000", "time_base": "1/48000"},
@@ -195,3 +195,23 @@ def test_logged_timestamp_end_refuses_unverifiable_stream(
         logged_audio_timestamp_end(
             {"start_pts": 0, "duration_ts": 99, "time_base": "1/48000"}, []
         )
+
+
+def test_logged_timestamp_end_fragmented_delayed_start_is_not_cut_short() -> None:
+    from vera_timeline_agent.media_preparation import (
+        MediaPreparationError,
+        logged_audio_timestamp_end,
+    )
+
+    # Real ffprobe output for fragmented AAC with a delayed start: duration_ts
+    # is measured from start_pts, so the end is start + duration (151168).
+    audio = {"start_pts": 3744, "duration_ts": 147424, "time_base": "1/48000"}
+    frames: list[dict[str, Any]] = [
+        {"pts": 3744, "duration": 1024},
+        {"pts": 150176, "duration": 992},
+    ]
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(151168, 48000)
+    # Without terminal duration the bound stays conservative: refuse, not guess.
+    frames[-1]["duration"] = "N/A"
+    with pytest.raises(MediaPreparationError):
+        logged_audio_timestamp_end(audio, frames)

@@ -454,11 +454,13 @@ def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
         last_pts = _audio_tick(frames[-1]["pts"])
         if duration <= 0 or last_pts < first_pts:
             raise ValueError("invalid audio extent")
-        # MOV/MP4 stream duration is measured from time zero and already includes
-        # any leading empty edit, so start_pts must not be added again.
-        end_tick = min(duration, start + duration)
-        if end_tick <= last_pts:
-            raise ValueError("stream ends before terminal decoded frame")
+        # Depending on the container, duration_ts either already includes a
+        # leading offset (empty edit) or is measured from start_pts (fragmented
+        # MP4 with a delayed start). Never add start_pts blindly: the stream
+        # label is either of the two candidates, and the terminal decoded frame
+        # end decides between them when it matches one exactly.
+        candidates = {duration, start + duration}
+        end_tick = min(candidates)
         last = frames[-1]
         terminal = last.get("duration")
         if terminal is None or terminal == "N/A":
@@ -467,7 +469,14 @@ def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
             ticks = _audio_tick(terminal)
             if ticks <= 0:
                 raise ValueError("invalid terminal audio duration")
-            end_tick = min(end_tick, last_pts + ticks)
+            terminal_end = last_pts + ticks
+            end_tick = (
+                terminal_end
+                if terminal_end in candidates
+                else min(end_tick, terminal_end)
+            )
+        if end_tick <= last_pts:
+            raise ValueError("stream ends before terminal decoded frame")
         return end_tick * base
     except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
         raise MediaPreparationError(
