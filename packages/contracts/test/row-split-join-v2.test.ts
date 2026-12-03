@@ -576,7 +576,11 @@ describe("#579 split/join review regressions", () => {
     });
     const [a, b, c] = [250, 251, 252].map((row) => rowOf(row, `Words in ${row}`));
     const crossing = documentOf([a!, b!], { activeDraft: { blocks: [a!, b!], supportingItems: [gap(254, 250, 251)] } });
-    expectRefused(crossing, { kind: "join_rows", rowId: rowId(251), direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
+    // #925: a Draft editor note whose gap is joined away becomes Unplaced instead of refusing the join.
+    const crossed = apply(crossing, { kind: "join_rows", rowId: rowId(251), direction: "previous", words: null });
+    expect(crossed.activeDraft.supportingItems[0]!.placement).toMatchObject({ kind: "unplaced" });
+    expectRefused(documentOf([a!, b!], { activeDraft: { blocks: [a!, b!], supportingItems: [{ ...gap(254, 250, 251), role: "reference" as const }] } }),
+      { kind: "join_rows", rowId: rowId(251), direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
 
     const trailingGap = gap(255, 251, 252);
     const beforeSplit = documentOf([a!, b!, c!], { activeDraft: { blocks: [a!, b!, c!], supportingItems: [trailingGap] } });
@@ -712,5 +716,86 @@ describe("#579 what still points at a split or joined row", () => {
       status: "attached", quotedText: "r2c r2d",
       anchor: { kind: "text", blockId: NEW_ROW, startTokenId: tokenId(B, 2), endTokenId: tokenId(B, 3) },
     });
+  });
+});
+
+describe("#925 Draft notes and citations through split and join", () => {
+  type Item = ScriptDocumentV2["activeDraft"]["supportingItems"][number];
+  const wordAt = (row: NarrationBlockV2, index: number) => ({
+    blockId: row.id, tokenId: row.tokens[index]!.id, affinity: "before" as const, quotedWord: row.tokens[index]!.value, anchorVersion: row.version,
+  });
+  const rangeOf = (row: NarrationBlockV2, from: number, to: number) => ({
+    blockId: row.id, startTokenId: row.tokens[from]!.id, endTokenId: row.tokens[to]!.id,
+    startAffinity: "before" as const, endAffinity: "after" as const, quotedText: row.tokens.slice(from, to + 1).map((token) => token.value).join(" "),
+    anchorVersion: row.version,
+  });
+  const note = (value: number, placement: Item["placement"], extra: Partial<Item> = {}): Item => ({
+    id: id(value), version: 3, orderKey: `support-${value}`, role: "editor_note", content: "Check this", placement, ...extra,
+  });
+  const withItems = (blocks: NarrationBlockV2[], supportingItems: Item[]) =>
+    documentOf(blocks, { activeDraft: { blocks, supportingItems } });
+  const unplaced = (item: Item, prior: unknown, reason: string): Item => {
+    const { displayAttachment: _display, ...rest } = item;
+    return { ...rest, version: item.version + 1, placement: { kind: "unplaced", reason, sourceOrderKey: item.orderKey, priorAnchor: prior } } as Item;
+  };
+
+  it("keeps the entity ID of a word, range and outside gap that survive, and leaves historical evidence alone", () => {
+    const [a, b, c] = [260, 261, 262].map((row) => rowOf(row, `one two three four ${row}`));
+    const gap = { kind: "between_blocks" as const, beforeBlockId: b!.id, afterBlockId: c!.id };
+    const items = [
+      note(9501, { kind: "point", anchor: { kind: "word", anchor: wordAt(b!, 2) } }, { displayAttachment: { kind: "word", anchor: wordAt(b!, 2) } }),
+      note(9502, { kind: "range", range: rangeOf(b!, 2, 3) }, { role: "citation" }),
+      note(9503, { kind: "point", anchor: gap }),
+      // A prior anchor naming the very rows being split and joined is evidence, not a live reference.
+      note(9504, { kind: "unplaced", reason: "Earlier loss", sourceOrderKey: "support-9504", priorAnchor: rangeOf(b!, 1, 3) }),
+      note(9505, { kind: "unplaced", reason: "Earlier gap loss", sourceOrderKey: "support-9505", priorAnchor: { kind: "between_blocks", beforeBlockId: a!.id, afterBlockId: b!.id } }),
+    ];
+    const initial = withItems([a!, b!, c!], items);
+    const split = apply(initial, { kind: "split_row", rowId: b!.id, newRowId: NEW_ROW, at: { beforeTokenId: b!.tokens[2]!.id } });
+    const after = split.activeDraft.supportingItems;
+    expect(after.map((item) => item.id)).toEqual(items.map((item) => item.id));
+    expect(after[0]!.placement).toMatchObject({ kind: "point", anchor: { kind: "word", anchor: { blockId: NEW_ROW, tokenId: b!.tokens[2]!.id } } });
+    expect(after[1]!.placement).toMatchObject({ kind: "range", range: { blockId: NEW_ROW } });
+    expect(after[2]!.placement).toEqual({ kind: "point", anchor: { ...gap, beforeBlockId: NEW_ROW } });
+    expect(after[3]).toEqual(items[3]);
+    expect(after[4]).toEqual(items[4]);
+    const joined = apply(split, { kind: "join_rows", rowId: b!.id, direction: "next", words: null });
+    expect(joined.activeDraft.supportingItems.slice(3)).toEqual(items.slice(3));
+    expect(joined.activeDraft.supportingItems.slice(0, 3).map((item) => item.version)).toEqual([3, 3, 3]);
+  });
+
+  it("turns a joined-away gap into one Unplaced record carrying the raw prior gap", () => {
+    const [a, b, c] = [270, 271, 272].map((row) => rowOf(row, `alpha beta ${row}`));
+    const prior = { kind: "between_blocks" as const, beforeBlockId: a!.id, afterBlockId: b!.id };
+    const item = note(9511, { kind: "point", anchor: prior }, { displayAttachment: prior });
+    const kept = note(9512, { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: b!.id, afterBlockId: c!.id } });
+    const joined = apply(withItems([a!, b!, c!], [item, kept]), { kind: "join_rows", rowId: b!.id, direction: "previous", words: null });
+    expect(joined.activeDraft.supportingItems).toHaveLength(2);
+    expect(joined.activeDraft.supportingItems[0]).toEqual(unplaced(item, prior, "The anchored Draft gap was removed by a structural edit."));
+    expect(joined.activeDraft.supportingItems[1]!.placement).toEqual({ kind: "point", anchor: { kind: "between_blocks", beforeBlockId: a!.id, afterBlockId: c!.id } });
+  });
+
+  it("turns a cited range split across two rows into one Unplaced record, not a guess", () => {
+    const [a, b] = [280, 281].map((row) => rowOf(row, `one two three four ${row}`));
+    const range = rangeOf(b!, 1, 3);
+    const citationItem = note(9521, { kind: "range", range }, { role: "citation" });
+    const word = note(9522, { kind: "point", anchor: { kind: "word", anchor: wordAt(b!, 0) } });
+    const split = apply(withItems([a!, b!], [citationItem, word]), { kind: "split_row", rowId: b!.id, newRowId: NEW_ROW, at: { beforeTokenId: b!.tokens[2]!.id } });
+    expect(split.activeDraft.supportingItems[0]).toEqual(unplaced(citationItem, range, "The anchored Draft words were divided by a structural edit."));
+    expect(split.activeDraft.supportingItems[1]).toEqual(word);
+    // Joining selected words that cut a range also leaves exactly one record.
+    const joined = apply(withItems([a!, b!], [citationItem]), {
+      kind: "join_rows", rowId: b!.id, direction: "previous", words: { startTokenId: b!.tokens[0]!.id, endTokenId: b!.tokens[2]!.id },
+    });
+    expect(joined.activeDraft.supportingItems).toEqual([unplaced(citationItem, range, "The anchored Draft words were divided by a structural edit.")]);
+  });
+
+  it("keeps refusing roles it does not own", () => {
+    const [a, b] = [290, 291].map((row) => rowOf(row, `one two ${row}`));
+    const prior = { kind: "between_blocks" as const, beforeBlockId: a!.id, afterBlockId: b!.id };
+    const reference = note(9531, { kind: "point", anchor: prior }, { role: "reference" });
+    expectRefused(withItems([a!, b!], [reference]), { kind: "join_rows", rowId: b!.id, direction: "previous", words: null }, "ROW_REFERENCE_REVIEW_REQUIRED");
+    const picture = note(9532, { kind: "range", range: rangeOf(b!, 0, 1) }, { role: "reference" });
+    expectRefused(withItems([a!, b!], [picture]), { kind: "split_row", rowId: b!.id, newRowId: NEW_ROW, at: { beforeTokenId: b!.tokens[1]!.id } }, "ROW_REFERENCE_REVIEW_REQUIRED");
   });
 });
