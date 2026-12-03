@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -187,3 +188,123 @@ def test_a_copy_for_a_different_selection_is_refused(
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     code, out = _run(monkeypatch, capsys, root)
     assert (code, out) == (4, "")
+
+
+def _real_cut(
+    folder: Path, *, manifest_clock: Json | None, committed_clock: Json | None
+) -> str:
+    """A disposable real 8-frame 24000/1001 MP4 with the clock committed at its end."""
+    folder.mkdir(parents=True)
+    video = folder / f"{CLIP_ID}.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-nostdin",
+            "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24000/1001",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+            "-frames:v", "8", "-shortest",
+            "-vf", "scale=out_color_matrix=bt709,setsar=1",
+            "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            "-color_range", "tv", "-g", "1", "-c:a", "aac", "-movflags", "+faststart",
+            str(video),
+        ],
+        check=True,
+    )  # fmt: skip
+    if committed_clock is not None:
+        with video.open("ab") as stream:
+            stream.write(_trailer(committed_clock))
+    (folder / f"{CLIP_ID}.en.srt").write_bytes(
+        b"1\n00:00:00,500 --> 00:00:00,900\nCaption\n"
+    )
+    digest = hashlib.sha256(video.read_bytes()).hexdigest()
+    record: Json = {
+        **cut_identity(SNAPSHOT),
+        "artifacts": [
+            {
+                "name": path.name,
+                "byteSize": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+            for path in (video, folder / f"{CLIP_ID}.en.srt")
+        ],
+    }
+    if manifest_clock is not None:
+        record["transcriptVersionId"] = manifest_clock["transcriptVersionId"]
+        record["transcriptClock"] = {**manifest_clock, "mediaSha256": digest}
+    (folder / f"{CLIP_ID}.json").write_text(json.dumps(record))
+    return digest
+
+
+def _read_real(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    manifest_clock: Json | None,
+    committed_clock: Json | None,
+) -> Json:
+    root = tmp_path / "media"
+    parent = root / "Research Clips" / CLIP_ID / "3"
+    digest = _real_cut(
+        parent / "placeholder",
+        manifest_clock=manifest_clock,
+        committed_clock=committed_clock,
+    )
+    (parent / "placeholder").rename(parent / digest)
+    before = _tree(root)
+    code, out = _run(monkeypatch, capsys, root)
+    assert code == 0
+    assert _tree(root) == before
+    result: Json = json.loads(out)
+    return result
+
+
+def test_a_real_cut_with_a_committed_clock_and_decoded_cadence_returns_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = _read_real(
+        tmp_path, monkeypatch, capsys, manifest_clock=CLOCK, committed_clock=CLOCK
+    )
+    assert result["binding"]["loggedEndFrame"] == 8
+    assert result["transcriptClock"]["firstFrame"] == CLOCK["firstFrame"]
+    assert result["transcriptClock"]["frameCount"] == 8
+
+
+def test_a_clock_whose_commitment_is_not_in_the_decoded_media_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    forged = {**CLOCK, "firstFrame": {"numerator": 6, "denominator": 24000}}
+    # The manifest claims a different origin than the one committed in the MP4.
+    result = _read_real(
+        tmp_path, monkeypatch, capsys, manifest_clock=forged, committed_clock=CLOCK
+    )
+    assert result["transcriptClock"] is None
+
+
+def test_a_clock_without_any_commitment_in_the_media_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = _read_real(
+        tmp_path, monkeypatch, capsys, manifest_clock=CLOCK, committed_clock=None
+    )
+    assert result["transcriptClock"] is None
+
+
+def test_a_clock_that_disagrees_with_the_decoded_cadence_or_frame_count_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for index, wrong in enumerate(
+        [
+            {**CLOCK, "frameDuration": {"numerator": 1, "denominator": 25}},
+            {**CLOCK, "frameCount": 9},
+        ]
+    ):
+        result = _read_real(
+            tmp_path / str(index),
+            monkeypatch,
+            capsys,
+            manifest_clock=wrong,
+            committed_clock=wrong,
+        )
+        assert result["transcriptClock"] is None
