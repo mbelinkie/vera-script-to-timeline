@@ -427,6 +427,102 @@ def inspect_logged_cut_audio(path: Path, *, tools: MediaTools) -> MediaInspectio
     )
 
 
+_MAX_MOOV_BYTES = 64 * 1024 * 1024
+
+
+def _mp4_children(buf: bytes, start: int, end: int) -> list[tuple[bytes, int, int]]:
+    out: list[tuple[bytes, int, int]] = []
+    offset = start
+    while offset < end:
+        if offset + 8 > end:
+            raise ValueError("truncated MP4 box")
+        size = int.from_bytes(buf[offset : offset + 4], "big")
+        kind = bytes(buf[offset + 4 : offset + 8])
+        header = 8
+        if size == 1:
+            size = int.from_bytes(buf[offset + 8 : offset + 16], "big")
+            header = 16
+        elif size == 0:
+            size = end - offset
+        if size < header or offset + size > end:
+            raise ValueError("malformed MP4 box")
+        out.append((kind, offset + header, offset + size))
+        offset += size
+    return out
+
+
+def audio_track_ends_in_empty_edit(path: Path) -> bool:
+    """Whether the sole audio track's edit list ends with an empty edit.
+
+    An empty edit after the last media edit is silence, not audio; decoded and
+    timestamped ends can still include it, so coverage must be refused. Reads
+    only moov (bounded) and fails closed on anything malformed.
+    """
+    try:
+        with path.open("rb") as stream:
+            size = path.stat().st_size
+            offset = 0
+            moov: bytes | None = None
+            while offset + 8 <= size:
+                stream.seek(offset)
+                header = stream.read(16)
+                box = int.from_bytes(header[:4], "big")
+                body = 8
+                if box == 1:
+                    box = int.from_bytes(header[8:16], "big")
+                    body = 16
+                elif box == 0:
+                    box = size - offset
+                if box < body or offset + box > size:
+                    raise ValueError("malformed MP4 box")
+                if header[4:8] == b"moov":
+                    if box > _MAX_MOOV_BYTES:
+                        raise ValueError("moov too large")
+                    stream.seek(offset + body)
+                    moov = stream.read(box - body)
+                    break
+                offset += box
+        if moov is None:
+            raise ValueError("no moov box")
+        audio: list[bytes] = []
+        for kind, start, end in _mp4_children(moov, 0, len(moov)):
+            if kind != b"trak":
+                continue
+            trak = {k: (a, b) for k, a, b in _mp4_children(moov, start, end)}
+            mdia = trak.get(b"mdia")
+            if mdia is None:
+                continue
+            handler = {k: (a, b) for k, a, b in _mp4_children(moov, *mdia)}.get(b"hdlr")
+            if handler is None or moov[handler[0] + 8 : handler[0] + 12] != b"soun":
+                continue
+            edts = trak.get(b"edts")
+            elst = (
+                {k: (a, b) for k, a, b in _mp4_children(moov, *edts)}.get(b"elst")
+                if edts
+                else None
+            )
+            audio.append(moov[elst[0] : elst[1]] if elst else b"")
+        if len(audio) != 1:
+            raise ValueError("expected exactly one audio track")
+        edits = audio[0]
+        if not edits:
+            return False
+        version = edits[0]
+        count = int.from_bytes(edits[4:8], "big")
+        width = {0: 12, 1: 20}[version]
+        if count == 0 or len(edits) != 8 + count * width:
+            raise ValueError("malformed edit list")
+        last = edits[8 + (count - 1) * width : 8 + count * width]
+        media_time = int.from_bytes(
+            last[4:8] if version == 0 else last[8:16], "big", signed=True
+        )
+        return media_time == -1
+    except (OSError, ValueError, KeyError, IndexError) as error:
+        raise MediaPreparationError(
+            "unsupported_audio_offset", "audio edit list could not be verified"
+        ) from error
+
+
 def _audio_tick(value: Any) -> int:
     if type(value) is int:
         return value

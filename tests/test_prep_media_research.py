@@ -1043,3 +1043,68 @@ def test_logged_cut_accepts_window_ending_exactly_at_audio_timestamp_end(
     assert (result["firstSample"], result["endSample"]) == (6000, 150000)
     with wave.open(str(output), "rb") as stream:
         assert stream.getnframes() == 144000
+
+
+def _append_trailing_empty_edit(video: Path) -> None:
+    """Add a 5 ms empty edit after the audio track's last edit (test fixture)."""
+    import struct
+
+    data = bytearray(video.read_bytes())
+
+    def kids(start: int, end: int) -> list[tuple[bytes, int, int]]:
+        out = []
+        i = start
+        while i < end:
+            size, kind = struct.unpack(">I4s", data[i : i + 8])
+            out.append((kind, i, i + size))
+            i += size
+        return out
+
+    moov = next(k for k in kids(0, len(data)) if k[0] == b"moov")
+    traks = [k for k in kids(moov[1] + 8, moov[2]) if k[0] == b"trak"]
+    trak = traks[1]
+    edts = next(k for k in kids(trak[1] + 8, trak[2]) if k[0] == b"edts")
+    elst = next(k for k in kids(edts[1] + 8, edts[2]) if k[0] == b"elst")
+    assert data[elst[1] + 8] == 0
+    count = struct.unpack(">I", data[elst[1] + 12 : elst[1] + 16])[0]
+    mvhd = next(k for k in kids(moov[1] + 8, moov[2]) if k[0] == b"mvhd")
+    timescale = struct.unpack(">I", data[mvhd[1] + 20 : mvhd[1] + 24])[0]
+    empty = struct.pack(">iiI", timescale // 200, -1, 0x10000)
+    data[elst[2] : elst[2]] = empty
+    for box in (elst, edts, trak, moov):
+        start = box[1]
+        data[start : start + 4] = struct.pack(
+            ">I", struct.unpack(">I", data[start : start + 4])[0] + len(empty)
+        )
+    data[elst[1] + 12 : elst[1] + 16] = struct.pack(">I", count + 1)
+    video.write_bytes(data)
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_trailing_empty_audio_edit(tmp_path: Path) -> None:
+    from vera_timeline_agent.media_preparation import audio_track_ends_in_empty_edit
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated",
+        snapshot,
+        audio_seconds=3.2,
+        committed_clock=False,
+    )
+    _drop_manifest_clock(cut)
+    video = cut / f"{CLIP_ID}.mp4"
+    assert audio_track_ends_in_empty_edit(video) is False
+    _append_trailing_empty_edit(video)
+    assert audio_track_ends_in_empty_edit(video) is True
+    # Re-commit artifact hashes for the intentionally changed MP4 bytes.
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    for artifact in record["artifacts"]:
+        if artifact["name"] == video.name:
+            artifact["byteSize"] = video.stat().st_size
+            artifact["sha256"] = hashlib.sha256(video.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(record))
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="empty edit"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()

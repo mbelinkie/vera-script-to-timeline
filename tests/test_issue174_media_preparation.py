@@ -215,3 +215,11 @@ def test_logged_timestamp_end_fragmented_delayed_start_is_not_cut_short() -> Non
     frames[-1]["duration"] = "N/A"
     with pytest.raises(MediaPreparationError):
         logged_audio_timestamp_end(audio, frames)
+
+
+def test_logged_timestamp_end_fragmented_review_numbers() -> None:
+    from vera_timeline_agent.media_preparation import logged_audio_timestamp_end
+
+    audio = {"start_pts": 3744, "duration_ts": 154624, "time_base": "1/48000"}
+    frames = [{"pts": 3744, "duration": 1024}, {"pts": 157344, "duration": 1024}]
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(158368, 48000)

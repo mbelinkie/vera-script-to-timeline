@@ -232,11 +232,45 @@ def cut_commits_transcript_clock(video: Path) -> bool:
             or _file_identity(os.fstat(stream.fileno())) != initial
         ):
             raise ValueError("Research cut changed during clock inspection")
-    return (
-        len(tail) == _CLOCK_BOX_SIZE
-        and tail[:8] == _CLOCK_BOX_SIZE.to_bytes(4, "big") + b"uuid"
-        and tail[8:24] in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID)
-    )
+        if not (
+            len(tail) == _CLOCK_BOX_SIZE
+            and tail[:8] == _CLOCK_BOX_SIZE.to_bytes(4, "big") + b"uuid"
+            and tail[8:24] in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID)
+        ):
+            return False
+        # The bytes could also sit inside another box's payload (for example a
+        # trailing free box); only a top-level box boundary is a commitment.
+        boundary = _is_top_level_box_start(stream, info.st_size - _CLOCK_BOX_SIZE)
+        if _file_identity(os.fstat(stream.fileno())) != initial:
+            raise ValueError("Research cut changed during clock inspection")
+        return boundary
+
+
+_MAX_TOP_LEVEL_BOXES = 100_000
+
+
+def _is_top_level_box_start(stream: Any, target: int) -> bool:
+    """Walk top-level MP4 box headers; raise ValueError on malformed structure."""
+    end = os.fstat(stream.fileno()).st_size
+    offset = 0
+    for _ in range(_MAX_TOP_LEVEL_BOXES):
+        if offset == target:
+            return True
+        if offset > target or offset + 8 > end:
+            return False
+        stream.seek(offset)
+        header = stream.read(16)
+        size = int.from_bytes(header[:4], "big")
+        if size == 1:
+            if len(header) < 16:
+                raise ValueError("Malformed MP4 box header")
+            size = int.from_bytes(header[8:16], "big")
+        elif size == 0:
+            return False  # box extends to EOF; cannot start at the target
+        if size < 8 or offset + size > end:
+            raise ValueError("Malformed MP4 box header")
+        offset += size
+    raise ValueError("Too many top-level MP4 boxes")
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:

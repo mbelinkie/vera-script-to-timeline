@@ -654,39 +654,42 @@ def _tail_box(uuid_hex: str) -> bytes:
     return (56).to_bytes(4, "big") + b"uuid" + bytes.fromhex(uuid_hex) + bytes(32)
 
 
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+
+_HEAD = _box(b"ftyp", b"isom" + bytes(8)) + _box(b"free", b"x" * 40)
+_CLOCK_UUID = "8a4266a98b524776bd451c894db33d53"
+_OFFSET_UUID = "c30e9fa558be458a9873487a4c1824c6"
+
+
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        (b"x" * 100 + _tail_box("8a4266a98b524776bd451c894db33d53"), True),
-        (
-            _tail_box("c30e9fa558be458a9873487a4c1824c6")
-            + _tail_box("8a4266a98b524776bd451c894db33d53"),
-            True,
-        ),
-        (b"x" * 100 + _tail_box("c30e9fa558be458a9873487a4c1824c6"), True),
-        (b"x" * 100 + _tail_box("00" * 16), False),
+        (_HEAD + _tail_box(_CLOCK_UUID), True),
+        (_HEAD + _tail_box(_OFFSET_UUID) + _tail_box(_CLOCK_UUID), True),
+        (_HEAD + _tail_box(_OFFSET_UUID), True),
+        (_HEAD + _tail_box("00" * 16), False),
+        (_HEAD, False),
         # Right payload bytes under a non-uuid box type (free) is no commitment.
         (
-            b"x" * 100
+            _HEAD
             + (56).to_bytes(4, "big")
             + b"free"
-            + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+            + bytes.fromhex(_CLOCK_UUID)
             + bytes(32),
             False,
         ),
-        # Right type and payload under a wrong size header.
+        # A lookalike nested inside a final free box is not at a box boundary.
         (
-            b"x" * 100
-            + (57).to_bytes(4, "big")
-            + b"uuid"
-            + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
-            + bytes(32),
+            _HEAD
+            + _box(
+                b"free", b"y" * 4 + _tail_box(_CLOCK_UUID)[:0] + _tail_box(_CLOCK_UUID)
+            ),
             False,
         ),
-        (b"x" * 10, False),
-        (b"", False),
-        # A marker earlier in the payload is not an EOF commitment.
-        (_tail_box("8a4266a98b524776bd451c894db33d53") + b"y" * 80, False),
+        # A marker earlier in the file is not an EOF commitment.
+        (_HEAD + _tail_box(_CLOCK_UUID) + _box(b"free", b"y" * 80), False),
     ],
 )
 def test_cut_commits_transcript_clock_detects_eof_marker(
@@ -697,6 +700,18 @@ def test_cut_commits_transcript_clock_detects_eof_marker(
     video = tmp_path / "cut.mp4"
     video.write_bytes(payload)
     assert cut_commits_transcript_clock(video) is expected
+
+
+def test_cut_commits_transcript_clock_refuses_malformed_structure(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    # Marker-shaped tail after bytes that are not a valid box sequence.
+    video.write_bytes(b"x" * 100 + _tail_box(_CLOCK_UUID))
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
 
 
 def test_cut_commits_transcript_clock_refuses_unreadable_or_symlink(

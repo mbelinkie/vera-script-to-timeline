@@ -159,6 +159,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     from .media_preparation import (
         MediaPreparationError,
         MediaTools,
+        audio_track_ends_in_empty_edit,
         inspect_logged_cut_audio,
         logged_audio_timestamp_end,
     )
@@ -237,6 +238,17 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
             source_at_audio_origin = start + media.audio_origin
         offset_start = start - source_at_audio_origin
         offset_end = end - source_at_audio_origin
+        try:
+            trailing_silence = audio_track_ends_in_empty_edit(video)
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip audio edit list could not be verified."
+            ) from error
+        if trailing_silence:
+            raise ResearchCutError(
+                "Logged clip audio ends in an empty edit and does not cover "
+                "the exact saved window."
+            )
         try:
             timestamped_end = logged_audio_timestamp_end(
                 media.audio, media.audio_frames
