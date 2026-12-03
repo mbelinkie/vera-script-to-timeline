@@ -3442,6 +3442,15 @@ describe("pure v2 compiler", () => {
       readGolden("undefined-preview-forced.report", forced.reportJson);
     }
 
+    // #971: a forced-preview slate is a non-clip predecessor, not a planner refusal.
+    const walled = structuredClone(previewDoc);
+    walled.activeDraft.blocks.push({
+      type: "visual_only", id: id(310), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(311), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    expect(planWallCountdownsV2(walled, previewDeps, 72)).toEqual({ ok: true, entries: [] });
+
     const releaseDeps = structuredClone(previewDeps);
     releaseDeps.build.buildClass = "release";
     const release = compileTimelineV2(previewDoc, releaseDeps);

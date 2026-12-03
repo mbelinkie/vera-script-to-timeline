@@ -2673,7 +2673,8 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles, undefined, true);
-    const blocking = resolved.diagnostics.filter(item => item.severity === "blocking" || item.severity === "error");
+    // The compiler tolerates VISUAL_UNDEFINED (forced Preview emits a slate), so the planner does too.
+    const blocking = resolved.diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error") && item.code !== "VISUAL_UNDEFINED");
     if (blocking.length) return fail(...blocking.map(item => ({
       code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
     })));
