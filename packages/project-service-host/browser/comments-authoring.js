@@ -68,6 +68,10 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       if (action) parent.append(action.root);
     },
     actionPending: threadId => activeActions.has(threadId),
+    hasReplyDraft: threadId => {
+      const { draft } = drafts.get(keyOf({ kind: "reply", threadId }))?.controller.snapshot() ?? {};
+      return draft?.kind === "reply" && !!draft.body?.trim();
+    },
     // Unposted discussions must stay reachable even when their target is gone.
     listDrafts: () => [...drafts.values()].flatMap(entry => {
       const { draft } = entry.controller.snapshot();
@@ -130,6 +134,16 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     pendingRefresh = true;
     queueMicrotask(() => { pendingRefresh = false; publish(); });
   }
+  function syncComposers() {
+    const next = composerContext();
+    for (const entry of drafts.values()) {
+      if (!same(entry.basis, next) || entry.directory !== directory) {
+        const quiet = entry.directory === directory && entry.basis &&
+          same({ ...entry.basis, liveSequence: 0 }, { ...next, liveSequence: 0 });
+        entry.basis = next; entry.directory = directory; entry.controller.setContext(next, { quiet: !!quiet });
+      }
+    }
+  }
   function publish() {
     for (const [id, entry] of activeActions) {
       const state = entry.controller.snapshot();
@@ -139,12 +153,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
         entry.acceptedRevision = undefined;
       }
     }
-    const next = composerContext();
-    for (const entry of drafts.values()) {
-      if (!same(entry.basis, next) || entry.directory !== directory) {
-        entry.basis = next; entry.directory = directory; entry.controller.setContext(next);
-      }
-    }
+    syncComposers();
     const active = doc.activeElement;
     const caret = active?.matches("textarea") ? [active.selectionStart, active.selectionEnd] : null;
     panel.update({ view, error: failure, canComment: !!context.canComment, canEdit: !!context.canEdit });
@@ -198,6 +207,9 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     const switched = key !== projectKey;
     const accessChanged = switched || next.canComment !== context.canComment || next.canEdit !== context.canEdit;
     const changed = !same(context, next);
+    // A collaborator's synced edit only advances liveSequence. Rebuilding the
+    // panel would detach the focused control and cut off IME composition.
+    const sequenceOnly = changed && !accessChanged && same({ ...context, liveSequence: 0 }, { ...next, liveSequence: 0 });
     if (accessChanged) {
       requestEpoch++; inFlight?.abort.abort(); inFlight = null;
       captureEpoch++; currentCapture = selected = null; directory = [];
@@ -210,7 +222,8 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     context = next;
     toggle.hidden = !context.canComment;
     if (!context.canComment) { view = null; close(); }
-    if (changed) { publish(); void refresh(); }
+    if (sequenceOnly) { syncComposers(); paint(); void refresh(); }
+    else if (changed) { publish(); void refresh(); }
   }
 
   function selectionAtDOM() {

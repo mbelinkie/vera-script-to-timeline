@@ -196,7 +196,7 @@ export function mountCommentsPanel({ root, ...initial }) {
             node("span", thread.attachment.quotedText || last?.body || "No comments yet"),
             node("span", thread.messages.length + (thread.messages.length === 1 ? " comment" : " comments") +
               (last ? " · last " + labelForActor(last.actorId) : "") +
-              (drafts.get(threadKey(thread.id))?.trim() ? " · Draft" : ""), "comments-panel__status"));
+              (drafts.get(threadKey(thread.id))?.trim() || props.hasReplyDraft?.(thread.id) ? " · Draft" : ""), "comments-panel__status"));
           group.append(item);
         }
       }

@@ -16,7 +16,8 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   const snapshot = () => copy({ draft, status, view: context.view, choices: context.canComment ? choices() : [],
     canSubmit: !!draft && !!allowed(draft.kind) && !["sending", "retry", "refreshing", "refresh-required", "unauthorized"].includes(status) });
   const notify = () => onChange(snapshot());
-  function setContext(next) {
+  // quiet: a bare liveSequence advance must not re-render and drop focus.
+  function setContext(next, { quiet = false } = {}) {
     const switched = next.projectId !== context.projectId;
     const lost = (context.canComment && !next.canComment) || (context.canEdit && !next.canEdit);
     if (switched || lost) {
@@ -35,7 +36,7 @@ export function createCommentComposer({ client, selection, directory, makeId = (
       // A new authorized snapshot is required before resuming a rejected draft.
       status = pending ? "retry" : "confirm";
     }
-    notify();
+    if (!quiet || switched || lost) notify();
   }
   function capture() {
     const value = selection();

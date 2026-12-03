@@ -645,3 +645,38 @@ it("#786 review: a discussion queued during a Sorting move stays in view after m
     }), wait).toBe(true);
   });
 }, 180_000);
+
+it("#786 a collaborator's synced edit does not rebuild the panel or drop keyboard focus", async () => {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    const seed = { ...h.document, title: "Synthetic comments focus fixture" };
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document: seed });
+    for (let i = 0; i < 2; i++) browsers.push(await chromium.launch());
+    const viewer = await actor(browsers[0]!, h, "viewer");
+    const editor = await actor(browsers[1]!, h, "editor");
+    await selectWords(viewer.page.locator(".narration-text").first());
+    const add = viewer.page.locator("[data-comment-selection]:visible");
+    await expect.poll(() => add.count(), wait).toBe(1);
+    await viewer.page.keyboard.press("Tab");
+    await viewer.page.keyboard.press("Enter");
+    const mention = panel(viewer.page).getByRole("checkbox", { name: h.actors.editor!.principalId, exact: true });
+    await expect.poll(() => mention.isVisible(), wait).toBe(true);
+    await mention.focus();
+    await mention.evaluate(el => { (el as HTMLElement & { __kept?: boolean }).__kept = true; });
+    const narration = editor.page.locator("[data-narration-editor]").first();
+    const before = await viewer.page.locator(".narration-text").first().innerText();
+    await selectWords(narration, "x", 1);
+    await saved(editor.page);
+    await expect.poll(async () => (await viewer.page.locator(".narration-text").first().innerText()) !== before, wait).toBe(true);
+    // Give the sync-triggered publish time to run.
+    await viewer.page.waitForTimeout(500);
+    expect(await viewer.page.evaluate(() => {
+      const el = document.activeElement as (HTMLElement & { __kept?: boolean }) | null;
+      return { kept: el?.__kept === true, inPanel: !!el?.closest("#comments-panel") };
+    })).toEqual({ kept: true, inPanel: true });
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}, 120_000);
