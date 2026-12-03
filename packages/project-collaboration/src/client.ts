@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { LiveStatus } from "./service.js";
-import { applyRootChange, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -20,6 +20,27 @@ export interface ClientOptions {
 }
 
 const REMOTE = "remote";
+
+function canDeleteUndoItem(doc: Y.Doc, item: Y.Item): boolean {
+  if (item.deleted || item.parentSub !== "version" || !(item.parent instanceof Y.Map)) {
+    return true;
+  }
+  const document: unknown = doc.getMap(ROOT_KEY).get("document");
+  if (!(document instanceof Y.Map)) return true;
+  const draft: unknown = document.get("activeDraft");
+  if (!(draft instanceof Y.Map)) return true;
+  const blocks: unknown = draft.get("blocks");
+  if (!(blocks instanceof Y.Map) || item.parent.parent !== blocks) return true;
+  const row = item.parent as Y.Map<unknown>;
+  const id = row.get("id");
+  if (typeof id !== "string" || blocks.get(id) !== row) return true;
+  const version = row.get("version");
+  // For a surviving direct row version, normal redo has already tried to
+  // restore the previous value. If a remote conflict prevented restoration,
+  // don't delete the last valid bookkeeping value (#907/#952).
+  // The row entity itself can still be removed by Undo.
+  return !(typeof version === "number" && Number.isSafeInteger(version) && version > 0);
+}
 
 function base64ToBytes(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
@@ -43,6 +64,7 @@ export class CollaborationClient {
   failure: string | undefined;
 
   private readonly origin = {};
+  private readonly carryOrigin = {};
   private readonly listeners = new Set<() => void>();
   private transport: ClientTransport | undefined;
   private loaded = false;
@@ -59,12 +81,13 @@ export class CollaborationClient {
     this.undoManager = new Y.UndoManager(this.doc.getMap(ROOT_KEY), {
       trackedOrigins: new Set([this.origin]),
       captureTimeout: options.undoCaptureMs ?? 500,
-      // Row fields are Y.Map keys with one winner per key. Without this, Undo
-      // cannot restore a key a peer changed concurrently, so the winner's Undo
-      // deleted it outright (e.g. a row's `version`) and the merged script
-      // stayed unstorable until another edit. Row text is Y.Text, so peers'
-      // text edits are never overwritten.
-      ignoreRemoteMapChanges: true,
+      // Keep Yjs's default peer-map protection; only preserve a surviving
+      // required Draft row version if ordinary replay cannot restore it.
+      deleteFilter: (item) => canDeleteUndoItem(this.doc, item),
+    });
+    // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
+    this.undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      carryRestoredTokenIds(this.doc, stackItem.deletions, this.carryOrigin);
     });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === REMOTE) {
@@ -96,6 +119,11 @@ export class CollaborationClient {
     if (!this.handshaken) return "syncing";
     if (this.batch.length) return "local changes";
     return this.ackedSeq >= this.localSeq ? "synced" : "syncing";
+  }
+
+  /** The current transport has successfully applied its first document update. */
+  get hasCompletedHandshake(): boolean {
+    return this.transport !== undefined && this.handshaken;
   }
 
   /** True when the visible tree agrees with its accepted collaboration status. */
