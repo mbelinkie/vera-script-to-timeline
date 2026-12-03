@@ -48,20 +48,28 @@ describe("Table graphic in the script format", () => {
     expect(diagnosticsOf(withValues((v) => { v.tableData = [["A", ""], ["", ""]]; v.highlightRows = []; }))).toEqual([]);
   });
 
-  it("refuses a table together with a quote box or lower third", () => {
-    for (const other of [
-      { quoteBox: { researchQuoteId: tableIds.row, displayText: "q", speakerName: "", speakerTitle: "", citationText: "c", italicSpan: null, templateRevision: "r", backgroundPayloadId: tableIds.payload } },
-      { lowerThird: { templateRevision: TABLE_REVISION, values: { country: "otis", year: 2024, topLineOverride: null, bottomLineOverride: null, badgeOverrideAssetId: null } } },
-    ]) {
-      const doc = tableDocument();
-      Object.assign(overlayOf(doc), other);
-      expect(validateScriptDocumentV2(doc).valid).toBe(false);
-    }
+  it.each([
+    ["a quote box", { quoteBox: { researchQuoteId: tableIds.row, displayText: "q", speakerName: "", speakerTitle: "", citationText: "c", italicSpan: null, templateRevision: "r", backgroundPayloadId: tableIds.payload } }],
+    ["a lower third", { lowerThird: { templateRevision: TABLE_REVISION, values: { country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: null, badgeOverrideAssetId: null } } }],
+  ])("refuses a table together with %s", (_name, other) => {
+    const alone = tableDocument();
+    delete (overlayOf(alone) as Record<string, unknown>).table;
+    Object.assign(overlayOf(alone), other);
+    expect(validateScriptDocumentV2(alone).valid, JSON.stringify(validateScriptDocumentV2(alone).diagnostics)).toBe(true);
+    const both = tableDocument();
+    Object.assign(overlayOf(both), other);
+    expect(validateScriptDocumentV2(both).valid).toBe(false);
   });
 
   it("requires the table to sit on a muted graphic revision overlay like the other EV24 graphics", () => {
+    const picture = { kind: "visual", payloadId: tableIds.payload, pictureKind: "image",
+      source: { kind: "media_reference", mediaReferenceId: tableIds.graphic }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" };
+    const control = tableDocument();
+    delete overlayOf(control).table;
+    overlayOf(control).payload = picture;
+    expect(validateScriptDocumentV2(control).valid, JSON.stringify(validateScriptDocumentV2(control).diagnostics)).toBe(true);
     const doc = tableDocument();
-    (overlayOf(doc).payload as Record<string, unknown>).pictureKind = "image";
+    overlayOf(doc).payload = picture;
     expect(validateScriptDocumentV2(doc).valid).toBe(false);
   });
 

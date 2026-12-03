@@ -205,7 +205,8 @@ describe("EV24 Table build guard", () => {
     expect(blocker).toMatchObject({ severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table" } });
     expect(blocker!.message).toContain("Table");
     expect(blocker!.message).toMatch(/not available|unavailable/i);
-    expect(compiled.report.diagnostics.map((item) => item.code)).not.toContain("SOURCE_MAPPING_MISMATCH");
+    // The Table is the only blocker: it is not mistaken for a picture needing an occurrence binding.
+    expect(compiled.report.diagnostics.map((item) => item.code)).toEqual(["TABLE_BUILD_UNAVAILABLE"]);
     expect(compiled.manifest.events.some((event) => String(event.kind) === "table")).toBe(false);
     expect(compiled.manifest.events.some((event) => event.provenance?.payloadId === overlay.payload.payloadId)).toBe(false);
   });
