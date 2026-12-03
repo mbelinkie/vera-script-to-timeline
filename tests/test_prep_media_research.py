@@ -1017,3 +1017,29 @@ def test_logged_cut_refuses_clock_media_hash_mismatch(tmp_path: Path) -> None:
     with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_accepts_window_ending_exactly_at_audio_timestamp_end(
+    tmp_path: Path,
+) -> None:
+    from fractions import Fraction
+
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        inspect_logged_cut_audio,
+        logged_audio_timestamp_end,
+    )
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, audio_seconds=3.125)
+    media = inspect_logged_cut_audio(cut / f"{CLIP_ID}.mp4", tools=MediaTools())
+    assert media.audio is not None and media.audio_origin is not None
+    end = logged_audio_timestamp_end(media.audio, media.audio_frames)
+    # Saved window ends exactly where the timestamped audio ends.
+    assert end - media.audio_origin == Fraction(25, 8)
+    output = tmp_path / "selection.wav"
+    result = adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert (result["firstSample"], result["endSample"]) == (6000, 150000)
+    with wave.open(str(output), "rb") as stream:
+        assert stream.getnframes() == 144000

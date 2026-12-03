@@ -232,9 +232,10 @@ def cut_commits_transcript_clock(video: Path) -> bool:
             or _file_identity(os.fstat(stream.fileno())) != initial
         ):
             raise ValueError("Research cut changed during clock inspection")
-    return len(tail) == _CLOCK_BOX_SIZE and tail[8:24] in (
-        _TRANSCRIPT_CLOCK_UUID,
-        _AUDIO_OFFSET_UUID,
+    return (
+        len(tail) == _CLOCK_BOX_SIZE
+        and tail[:8] == _CLOCK_BOX_SIZE.to_bytes(4, "big") + b"uuid"
+        and tail[8:24] in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID)
     )
 
 

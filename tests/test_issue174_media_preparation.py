@@ -135,23 +135,36 @@ def test_logged_timestamp_end_excludes_aac_padding() -> None:
 def test_logged_timestamp_end_nonzero_origin_older_duration_and_caps() -> None:
     from vera_timeline_agent.media_preparation import logged_audio_timestamp_end
 
-    audio = {"start_pts": 441, "duration_ts": 44100, "time_base": "1/44100"}
+    # MOV stream duration is measured from zero (it includes the start offset).
+    audio = {"start_pts": 441, "duration_ts": 44541, "time_base": "1/44100"}
     frames = [
         {"pts": 441, "pkt_duration": 1024},
         {"pts": 44000, "pkt_duration": 541},
     ]
-    assert logged_audio_timestamp_end(audio, frames) == Fraction(101, 100)
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(44541, 44100)
     # A longer stream label is capped by the terminal frame timestamp.
-    audio["duration_ts"] = 44110
-    assert logged_audio_timestamp_end(audio, frames) == Fraction(101, 100)
+    audio["duration_ts"] = 44551
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(44541, 44100)
     # A shorter stream label wins over a longer terminal frame.
-    audio["duration_ts"] = 43600
-    assert logged_audio_timestamp_end(audio, frames) == Fraction(44041, 44100)
+    audio["duration_ts"] = 44100
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(1)
     # Equality at the end is representable exactly.
     assert logged_audio_timestamp_end(
         {"start_pts": "0", "duration_ts": "48000", "time_base": "1/48000"},
         [{"pts": 47000, "duration": "N/A", "pkt_duration": "N/A"}],
     ) == Fraction(1)
+
+
+def test_logged_timestamp_end_does_not_double_count_leading_empty_edit() -> None:
+    from vera_timeline_agent.media_preparation import logged_audio_timestamp_end
+
+    # Real ffprobe output for AAC behind a 10 ms leading empty edit: the stream
+    # starts at 480 and its duration already runs to the presentation end 150720.
+    audio = {"start_pts": 480, "duration_ts": 150720, "time_base": "1/48000"}
+    frames = [{"pts": 480, "duration": "N/A"}, {"pts": 150464, "duration": "N/A"}]
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(150720, 48000)
+    frames[-1]["duration"] = 256
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(150720, 48000)
 
 
 @pytest.mark.parametrize(

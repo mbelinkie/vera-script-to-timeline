@@ -454,7 +454,9 @@ def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
         last_pts = _audio_tick(frames[-1]["pts"])
         if duration <= 0 or last_pts < first_pts:
             raise ValueError("invalid audio extent")
-        end_tick = start + duration
+        # MOV/MP4 stream duration is measured from time zero and already includes
+        # any leading empty edit, so start_pts must not be added again.
+        end_tick = min(duration, start + duration)
         if end_tick <= last_pts:
             raise ValueError("stream ends before terminal decoded frame")
         last = frames[-1]
