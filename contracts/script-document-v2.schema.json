@@ -321,6 +321,19 @@
         }
       }
     },
+    "StashResearchAudioV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sectionId", "noteRowId", "kind", "role", "source"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "sectionId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/EntityId" }] },
+        "noteRowId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/EntityId" }] },
+        "kind": { "const": "audio" },
+        "role": { "enum": ["music", "ambience", "effects", "dialogue"] },
+        "source": { "$ref": "#/$defs/RowAudioSourceV2" }
+      }
+    },
     "StashResearchItemV2": {
       "oneOf": [
         {
@@ -328,6 +341,9 @@
         },
         {
           "$ref": "#/$defs/StashResearchStillV2"
+        },
+        {
+          "$ref": "#/$defs/StashResearchAudioV2"
         }
       ]
     },

@@ -82,6 +82,7 @@ let pendingCreate;
 let saveTimer;
 let saving = false;
 let opening = false;
+let openRequest;
 let conflicted = false;
 let lastQuoteTarget = null;
 let selectedDropDrag;
@@ -114,7 +115,20 @@ function queueResearchStash(body, expected, label) {
   }, label, { structural: true, researchStash: true, expectedProjectId: expected.projectId });
 }
 
-function captureLibraryResearch(source, location, expected = editorDocument()) {
+async function captureLibraryResearch(source, location, expected = editorDocument()) {
+  if (source.kind === "audio") {
+    const role = source.role ? libraryAudioRole(source.role) : await chooseAudioRole();
+    if (!role) return false;
+    return queueResearchStash({ action: "capture_audio", researchProjectId: source.researchProjectId,
+      itemId: source.itemId, itemVersion: source.itemVersion, sourceVersion: source.sourceVersion,
+      role, location }, expected, "Add Research item to Stash");
+  }
+  if (source.kind === "clip_audio") {
+    if (!window.confirm("Confirm you have rights to acquire and use this logged cut as audio only.")) return false;
+    return queueResearchStash({ action: "capture_clip_audio", researchProjectId: source.researchProjectId,
+      clipId: source.itemId, clipVersion: source.itemVersion, authorizationConfirmed: true, location },
+    expected, "Add Research item to Stash");
+  }
   return queueResearchStash({ action: source.kind === "quote" ? "capture_quote" : "capture_still",
     researchProjectId: source.researchProjectId, itemId: source.itemId, itemVersion: source.itemVersion,
     location }, expected, "Add Research item to Stash");
@@ -134,6 +148,25 @@ function captureQuoteBox(request) {
 }
 
 function placeSavedResearch(item, placement, expected) {
+  if (item.kind === "audio") {
+    if (placement.pointOnly && ["ambience", "dialogue"].includes(item.role)) {
+      setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");
+      return Promise.resolve(false);
+    }
+    const clip = Boolean(item.source.researchClipAudio);
+    if (item.role === "dialogue" && !window.confirm(clip
+      ? "Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced."
+      : "Dialogue will play over the existing narration. Confirm overlap without changing narration or picture.")) return Promise.resolve(false);
+    const cueId = crypto.randomUUID();
+    stashNarrationTarget = null;
+    clearAudioTarget();
+    return queueResearchStash((latest) => {
+      const target = placement(latest);
+      if (target.kind !== "selected_words") throw new Error("Select current spoken words for audio.");
+      return { action: "place", itemId: item.id, placement: target, cueId,
+        acknowledgeNarrationOverlap: item.role === "dialogue", ...(clip ? { authorizationConfirmed: true } : {}) };
+    }, expected, "Place saved Research item");
+  }
   return queueResearchStash((latest) => {
     const target = placement(latest);
     if (item.kind === "still" && !["selected_words", "unattached"].includes(target.kind)) throw new Error("Choose current narration for the saved still.");
@@ -156,7 +189,7 @@ function openResearchStashPicker(kind, location, from) {
   } else {
     researchStillPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
-    void researchPanel.open({ from });
+    void researchPanel.open({ from, kind: kind === "audio" ? "audio" : "quotes" });
   }
 }
 
@@ -192,6 +225,9 @@ function closeLiveAuthoring() {
   collaborationPanel = undefined;
   projectLifetime?.abort();
   projectLifetime = undefined;
+  clearTimeout(projectionTimer);
+  projectionGeneration += 1;
+  cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
   liveReadReady = false;
@@ -217,7 +253,7 @@ function mountLivePanel(binding, signal) {
     if (signal.aborted || binding !== liveAuthoring || accountHold) return;
     const row = target?.closest?.("[data-row-id]");
     const state = {};
-    if (!document.hidden && !sortingTrial && row && root.contains(row)) {
+    if (!document.hidden && document.hasFocus() && !sortingTrial && row && root.contains(row)) {
       state.selectedRowId = row.dataset.rowId;
       const card = target.closest(".visual-card[data-slot-id]");
       if (card?.dataset.slotId) state.selectedCardId = card.dataset.slotId;
@@ -237,12 +273,15 @@ function mountLivePanel(binding, signal) {
   const onSelection = () => {
     if (document.activeElement?.matches("[data-narration-editor]")) announce(document.activeElement);
   };
-  const onVisibility = () => announce(document.activeElement);
+  const resamplePresence = () => announce(document.activeElement);
   document.addEventListener("focusin", onTarget, { signal });
+  document.addEventListener("focusout", event => announce(event.relatedTarget), { signal });
   document.addEventListener("click", onTarget, { signal });
   document.addEventListener("selectionchange", onSelection, { signal });
-  document.addEventListener("visibilitychange", onVisibility, { signal });
-  return panel;
+  document.addEventListener("visibilitychange", resamplePresence, { signal });
+  window.addEventListener("focus", resamplePresence, { signal });
+  window.addEventListener("blur", () => announce(null), { signal });
+  return { ...panel, resamplePresence };
 }
 
 function adoptCommandDocument(basis, next, label, { draftEdit, continueUndo, groupTyping } = {}) {
@@ -324,7 +363,7 @@ function updateAccountAccess(access) {
   if (access.membershipVersion !== undefined) accountAccess = access;
   if (access.denied && !accountEnded) {
     accountEnded = true; accountHold = true; accountGeneration += 1;
-    clearTimeout(saveTimer); clearTimeout(renderTimer);
+    clearTimeout(saveTimer); cancelScheduledRender();
     home.hidden = true; authoring.hidden = true;
     element("account-notice").hidden = true;
     element("account-access-ended").hidden = false;
@@ -332,7 +371,7 @@ function updateAccountAccess(access) {
   } else if (access.unavailable || access.changed || accountRole === "viewer" && previous && previous !== "viewer") {
     if (!accountHold) accountGeneration += 1;
     accountHold = true;
-    clearTimeout(saveTimer); clearTimeout(renderTimer);
+    clearTimeout(saveTimer); cancelScheduledRender();
     const notice = element("account-notice");
     element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" :
       accountRole === "viewer" ? "You’re now a Viewer" : "Your editing access changed";
@@ -620,10 +659,13 @@ async function showScript(projectId) {
   }
   activeProjectId = projectId;
   await accountPanel.setProject(projectId);
+  lifetime.signal.throwIfAborted();
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
   accountWriteSession = "";
   if (accountPanel.accountMode() && canEditAccount()) {
-    ({ writeSessionId: accountWriteSession } = await api(`/${projectId}/write-session`, "POST", {}));
+    const { writeSessionId } = await api(`/${projectId}/write-session`, "POST", {});
+    lifetime.signal.throwIfAborted();
+    accountWriteSession = writeSessionId;
   }
   sortingTrial = null;
   setSortingMode(false);
@@ -633,7 +675,6 @@ async function showScript(projectId) {
     api(`/${projectId}`), api(`/${projectId}/document`), api(`/${projectId}/visual-hold-default`),
   ]);
   lifetime.signal.throwIfAborted();
-  scriptDocument = savedScript.document;
   if (accountPanel.accountMode()) {
     const binding = await openLiveAuthoring({ ...accountAccess, projectId,
       csrfToken: accountPanel.headers()["X-VERA-CSRF"] }, generationForProject, {
@@ -646,7 +687,9 @@ async function showScript(projectId) {
     lifetime.signal.throwIfAborted();
     liveAuthoring = binding;
     liveSavedHead = { projectId, revision: savedScript.revision, digest: savedScript.digest };
-    binding.subscribe(() => observeLiveAuthoring(binding));
+  } else {
+    // Local commands can supersede the initial projection while it loads.
+    scriptDocument = savedScript.document;
   }
   lastQuoteTarget = null;
   projectVisualHoldMs = milliseconds;
@@ -659,15 +702,17 @@ async function showScript(projectId) {
   // selects words, composes text or reaches for an Add row control.
   const generation = ++projectionGeneration;
   clearTimeout(projectionTimer);
-  visualProjection = null;
+  let projection = null;
   try {
-    const projection = await fetchProjection(scriptDocument);
-    if (generation !== projectionGeneration) return;
-    visualProjection = projection;
+    projection = await fetchProjection(savedScript.document);
   } catch {
     // Projection is derived decoration; an unavailable service must not block
     // access to the saved script.
   }
+  lifetime.signal.throwIfAborted();
+  if (generation !== projectionGeneration) return;
+  if (liveAuthoring) scriptDocument = savedScript.document;
+  visualProjection = projection;
   undoStack.length = 0;
   typingGroup = null;
   lastSplit = null;
@@ -693,8 +738,10 @@ async function showScript(projectId) {
   home.hidden = true;
   authoring.hidden = false;
   if (liveAuthoring) {
-    collaborationPanel = mountLivePanel(liveAuthoring, lifetime.signal);
-    observeLiveAuthoring(liveAuthoring);
+    const binding = liveAuthoring;
+    binding.subscribe(() => observeLiveAuthoring(binding));
+    collaborationPanel = mountLivePanel(binding, lifetime.signal);
+    observeLiveAuthoring(binding);
   }
   setSaveStatus("Saved");
   if (accountPanel.accountMode()) updateAccountAccess({ role: accountRole });
@@ -768,6 +815,7 @@ function renderEditor() {
     rowsCleanup = undefined;
     renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet });
     selectedDropDrag?.afterRedraw();
+    collaborationPanel?.resamplePresence();
     return;
   }
   const requestedFocus = structuralFocus;
@@ -902,6 +950,7 @@ function renderEditor() {
       row?.querySelector("[data-visual-action-trigger]") ??
       row?.querySelector(".visual-card"))?.focus();
     selectedDropDrag?.afterRedraw();
+    collaborationPanel?.resamplePresence();
     return;
   }
   const targetRowId = requestedFocus?.rowId ?? rowId;
@@ -939,6 +988,7 @@ function renderEditor() {
     (divider?.querySelector("[data-row-transition]") ?? divider?.querySelector("[data-row-add]"))?.focus();
   }
   selectedDropDrag?.afterRedraw();
+  collaborationPanel?.resamplePresence();
 }
 
 async function stashGroup(rowIds) {
@@ -1327,6 +1377,15 @@ async function previewReselect(command) {
   return parts.join(" ");
 }
 
+function cancelScheduledRender() {
+  clearTimeout(renderTimer);
+  // A cancelled timer cannot clear its own handle. Release the scheduler so
+  // a fresh authoritative script can render after explicit discard/reopen.
+  renderTimer = undefined;
+  renderRequested = false;
+  forceRender = false;
+}
+
 function scheduleRender(force = false) {
   renderRequested = true;
   forceRender ||= force === true;
@@ -1451,7 +1510,7 @@ async function authoringVisualPost(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(path === "research-clip-audio-insert" ? 2_300_000 : path === "research-replace" ? 250_000 : 12_000),
+    signal: AbortSignal.timeout(path === "research-clip-audio-insert" ? 2_300_000 : ["research-replace", "research-audio-insert"].includes(path) ? 250_000 : 12_000),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
@@ -1754,6 +1813,13 @@ export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion
 /** Use the exact selected word bounds, independent of the logged source window. */
 export function queueResearchClipAudioInsert({ researchProjectId, clipId, clipVersion, placement }) {
   const projectId = activeProjectId;
+  const target = selectedNarrationTarget() ?? lastQuoteTarget;
+  if (!placement && target?.selected) placement = quotePlacementFromSelection(target);
+  clearAudioTarget();
+  if (!placement) {
+    setSaveStatus("Select current spoken words before placing clip audio.");
+    return Promise.resolve(false);
+  }
   if (sortingTrial || !window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
     return Promise.resolve(false);
   }
@@ -1764,6 +1830,76 @@ export function queueResearchClipAudioInsert({ researchProjectId, clipId, clipVe
     return { researchProjectId, clipId, clipVersion, cueId, placement: target,
       authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
   }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true, expectedProjectId: projectId });
+}
+
+/** Choose a role for this occurrence, without changing the Research item. */
+function chooseAudioRole() {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", "Choose audio role for this use");
+    const heading = document.createElement("h2");
+    heading.textContent = "Choose audio role for this use";
+    dialog.append(heading);
+    let chosen = null;
+    for (const [role, label] of [["effects", "Sound effect"], ["ambience", "Ambience"],
+      ["dialogue", "Dialogue"], ["music", "Music"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.onclick = () => { chosen = role; dialog.close(); };
+      dialog.append(button);
+    }
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => dialog.close();
+    dialog.append(cancel);
+    dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+function clearAudioTarget() {
+  lastQuoteTarget = null;
+  selectedDropDrag?.reset();
+  document.getSelection()?.removeAllRanges();
+}
+const libraryAudioRole = (role) => ({ sound_effect: "effects", ambience: "ambience", speech: "dialogue", music: "music" })[role];
+async function queueResearchAudioInsert(item, placement) {
+  const projectId = activeProjectId;
+  const target = selectedNarrationTarget() ?? lastQuoteTarget;
+  if (!placement && target) placement = audioPlacementFromTarget(target);
+  if (!placement || sortingTrial || !canEditAccount()) {
+    setSaveStatus("Select current spoken words before placing audio.");
+    clearAudioTarget();
+    return false;
+  }
+  const role = item.role ? libraryAudioRole(item.role) :
+    await chooseAudioRole();
+  clearAudioTarget();
+  if (!role || activeProjectId !== projectId) return false;
+  if (placement.pointOnly && (role === "ambience" || role === "dialogue")) {
+    setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");
+    return false;
+  }
+  if (role === "dialogue" && !window.confirm("Dialogue will play over the existing narration. Confirm overlap without changing narration or picture.")) return false;
+  const cueId = crypto.randomUUID();
+  // Named Music uses the exact existing #772 command and DTO projection.
+  if (item.role === "music" && item.status === "candidate") {
+    const { researchProjectId, itemId, itemVersion, sourceId, sourceVersion, title, startMs, endMs, playbackHash } = item;
+    return queueCommand((latest) => {
+      const selected = typeof placement === "function" ? placement(latest) : placement;
+      if (selected?.kind !== "selected_words") throw new Error("Select current spoken words.");
+      return { kind: "create_row_audio_span", cueId, rowId: selected.rowId, expectedRowVersion: selected.expectedRowVersion,
+        selection: { researchProjectId, itemId, itemVersion, sourceId, sourceVersion, title, startMs, endMs, playbackHash } };
+    }, "Add audio bed", { structural: true, expectedProjectId: projectId });
+  }
+  return queueCommand((latest) => {
+    const selected = typeof placement === "function" ? placement(latest) : placement;
+    if (selected?.kind !== "selected_words") throw new Error("Select current spoken words.");
+    return { researchProjectId: item.researchProjectId, itemId: item.itemId, itemVersion: item.itemVersion,
+      role, sourceVersion: item.sourceVersion, cueId, placement: selected, acknowledgeNarrationOverlap: role === "dialogue" };
+  }, "Place Research audio", { structural: true, research: true, researchAudio: true, expectedProjectId: projectId });
 }
 
 /** Resolves selected words only after earlier typing has produced current IDs. */
@@ -1865,7 +2001,7 @@ function openLibraryAtCaret(snapshot, from) {
   stashPickerLocation = null;
   stashPanel.close(false);
   void researchPanel.open({ quick: true, from, placement: quotePlacementFromSelection(snapshot),
-    stillPlacement: stillPlacementFromTarget(snapshot) });
+    stillPlacement: stillPlacementFromTarget(snapshot), audioPlacement: audioPlacementFromTarget(snapshot) });
 }
 
 function selectedNarrationTarget() {
@@ -1950,9 +2086,9 @@ function mountSelectedDropDragging(root) {
     canEditAccount() && !sortingTrial && !pendingExtras && !editRefused && !conflicted);
   const panelVisible = (panel) => !element(panel).hidden && !element(panel).inert;
   const sourceFor = (node) => {
-    const library = node?.closest?.("#footage-panel [data-footage-drag], #footage-panel [data-quote-place-id]");
+    const library = node?.closest?.("#footage-panel [data-footage-drag], #footage-panel [data-quote-place-id], #footage-panel [data-audio-drag]");
     if (library) return { node: library, panel: "footage-panel",
-      mime: library.hasAttribute("data-footage-drag") ? "application/x-vera-research-clip" : "application/x-vera-research-quote" };
+      mime: library.hasAttribute("data-audio-drag") ? "application/x-vera-research-audio" : library.hasAttribute("data-footage-drag") ? "application/x-vera-research-clip" : "application/x-vera-research-quote" };
     const item = node?.closest?.("#stash-panel [data-stash-row-id]");
     if (!item || node.closest(".stash-attached-footage, button, input, textarea, select")) return null;
     const entry = stashActions.view().flatMap((section) => section.entries)
@@ -2149,6 +2285,19 @@ function quotePlacementFromSelection(snapshot) {
   };
 }
 
+function audioPlacementFromTarget(snapshot) {
+  if (snapshot.selected) return quotePlacementFromSelection(snapshot);
+  return Object.assign((latest) => {
+    const target = quotePlacementFromSelection(snapshot)(latest);
+    const row = latest.activeDraft.blocks.find((item) => item.id === snapshot.rowId);
+    const words = row.tokens.filter((token) => token.spoken !== false && Number.isSafeInteger(token.startOffset));
+    const word = words.find((token) => token.endOffset > snapshot.selection.start) ?? words.at(-1);
+    if (!word) throw new Error("Choose a current spoken word for audio.");
+    return { kind: "selected_words", rowId: target.rowId, expectedRowVersion: target.expectedRowVersion,
+      expectedSequenceVersion: target.expectedSequenceVersion, startTokenId: word.id, endTokenId: word.id };
+  }, { pointOnly: true });
+}
+
 function quoteRowEndPlacement(rowId) {
   return (latest) => {
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
@@ -2273,6 +2422,7 @@ function mountResearchDragging(root) {
   };
   const destinationNode = (event) => event.target.closest?.("[data-row-gap], .script-row[data-row-kind='narration']");
   const draggingFootage = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-clip");
+  const draggingAudio = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-audio");
   const draggingStill = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-still");
   const draggingSavedResearch = (event) => [...(event.dataTransfer?.types ?? [])].includes(savedResearchDragType);
   const draggingQuote = (event) => [...(event.dataTransfer?.types ?? [])].includes("application/x-vera-research-quote") || draggingSavedResearch(event);
@@ -2335,6 +2485,33 @@ function mountResearchDragging(root) {
       selection: { start: offset, end: offset }, selected: false,
     }) };
   };
+  const audioPointDestination = (event) => {
+    if (selectedDropDrag.dragging() || quoteSelection?.selected) return null;
+    const editor = event.target.closest?.("[data-narration-editor]");
+    const rowNode = editor?.closest(".script-row[data-row-kind='narration']");
+    const row = scriptDocument?.activeDraft?.blocks.find((item) => item.id === rowNode?.dataset.rowId);
+    const token = row?.type === "narration" && editor && narrationTokenAtPoint(row, editor, event.clientX, event.clientY);
+    if (!token || !rowNode || editor.textContent !== row.text || composingRows.has(row.id)) return null;
+    const snapshot = { rowId: row.id, text: row.text, rowVersion: row.version,
+      sequenceVersion: row.primaryVisualSequence?.version,
+      selection: { start: token.startOffset, end: token.startOffset }, selected: false };
+    return { target: rowNode, placement: audioPlacementFromTarget(snapshot) };
+  };
+  const savedAudioDestination = (event, item) => {
+    const editor = event.target.closest?.("[data-narration-editor]");
+    const rowNode = editor?.closest(".script-row[data-row-kind='narration']");
+    if (!rowNode) return null;
+    // Saved-card dragstart stops bubbling inside Stash; its pointerdown
+    // captures the same selected narration before the card takes focus.
+    const selection = quoteSelection ?? stashNarrationTarget;
+    if (selection?.rowId === rowNode.dataset.rowId && selection.selected &&
+        pointInQuoteRects(selection.rects, event.clientX, event.clientY)) {
+      return { target: rowNode, mode: "attach", placement: audioPlacementFromTarget(selection) };
+    }
+    if (["ambience", "dialogue"].includes(item.role)) return null;
+    const point = audioPointDestination(event);
+    return point && { ...point, mode: "attach" };
+  };
   const stillDestination = (event) => {
     const rowNode = event.target.closest?.(".script-row[data-row-kind='narration']");
     if (!rowNode) return null;
@@ -2368,7 +2545,7 @@ function mountResearchDragging(root) {
     (target.matches("[data-row-gap]") ? target : target.querySelector(".narration-cell"))?.append(cue);
   };
   const captureQuoteSelection = (event) => {
-    quoteSelection = (draggingSavedResearch(event) || draggingStill(event)) ? selectedNarrationTarget() ?? (draggingSavedResearch(event) ? stashNarrationTarget : lastQuoteTarget) : null;
+    quoteSelection = (draggingSavedResearch(event) || draggingStill(event) || draggingAudio(event)) ? selectedNarrationTarget() ?? (draggingSavedResearch(event) ? stashNarrationTarget : lastQuoteTarget) : null;
   };
   const rememberQuoteTarget = (event) => {
     const targetNode = event.target?.nodeType === Node.ELEMENT_NODE ? event.target : event.target?.parentElement;
@@ -2380,7 +2557,7 @@ function mountResearchDragging(root) {
     if (target?.matches("#open-footage")) {
       lastQuoteTarget = selectedNarrationTarget();
     } else if (target?.matches("#footage-panel")) {
-      lastQuoteTarget = targetNode.closest("[data-quote-place-id], [data-still-place-id]")
+      lastQuoteTarget = targetNode.closest("[data-quote-place-id], [data-still-place-id], [data-audio-item], [data-audio-selected], [data-clip-audio-place]")
         ? selectedNarrationTarget() ?? lastQuoteTarget : null;
     } else lastQuoteTarget = null;
   };
@@ -2403,12 +2580,21 @@ function mountResearchDragging(root) {
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       return;
     }
-    const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
+    const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event) || draggingAudio(event)) && exactDestination(event);
     if (exact) {
       clear();
       event.preventDefault();
       event.stopPropagation();
       if (event.dataTransfer) event.dataTransfer.dropEffect = exact.placement ? "copy" : "none";
+      return;
+    }
+    if (draggingAudio(event)) {
+      const next = audioPointDestination(event);
+      if (!next) { clear(); return; }
+      event.preventDefault();
+      event.stopPropagation();
+      showCue(next.target, "attach", "audio");
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       return;
     }
     if (draggingStill(event)) {
@@ -2422,7 +2608,7 @@ function mountResearchDragging(root) {
     }
     if (draggingQuote(event)) {
       const saved = draggingSavedResearch(event) ? savedSource() : null;
-      const next = saved?.kind === "still" ? stillDestination(event) : quoteDestination(event);
+      const next = saved?.kind === "audio" ? savedAudioDestination(event, saved) : saved?.kind === "still" ? stillDestination(event) : quoteDestination(event);
       if (draggingSavedResearch(event)) {
         savedPreview = null;
         if (!saved || !next) { clear(); return; }
@@ -2462,7 +2648,7 @@ function mountResearchDragging(root) {
         target: replacement.target }, "Replace footage", { structural: true, replaceResearch: basis });
       return;
     }
-    const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event)) && exactDestination(event);
+    const exact = (!draggingSavedResearch(event) && draggingQuote(event) || draggingFootage(event) || draggingAudio(event)) && exactDestination(event);
     if (exact) {
       clear();
       quoteSelection = null;
@@ -2474,16 +2660,31 @@ function mountResearchDragging(root) {
         id === source.node.dataset.quotePlaceId ? researchPanel.dropQuote(id) : null;
       const clip = draggingFootage(event) && source.mime === "application/x-vera-research-clip" &&
         id === source.node.dataset.footageDrag ? researchPanel.dropClip(id) : null;
-      if (!exact.placement || (!quote && !clip)) {
+      const audio = draggingAudio(event) && source.mime === "application/x-vera-research-audio" &&
+        id === source.node.dataset.audioDrag ? researchPanel.dropAudio(id) : null;
+      if (!exact.placement || (!quote && !clip && !audio)) {
         setSaveStatus("The selected words or Library item changed. Choose them again.");
         return;
       }
       lastQuoteTarget = null;
       const placement = exactPlacement(snapshot);
-      const attempt = quote ? queueResearchQuoteInsert({ quote, placement }) :
+      const attempt = audio ? queueResearchAudioInsert(audio, placement) : quote ? queueResearchQuoteInsert({ quote, placement }) :
         queueResearchClipInsert({ researchProjectId: clip.projectId, clipId: clip.id,
           clipVersion: clip.version, placement });
       void attempt.then((success) => { if (success) researchPanel.update(); });
+      return;
+    }
+    if (draggingAudio(event)) {
+      const next = audioPointDestination(event);
+      const audio = researchPanel.dropAudio(event.dataTransfer?.getData("application/x-vera-research-audio"));
+      clear();
+      quoteSelection = null;
+      if (!next || !audio) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void queueResearchAudioInsert(audio, next.placement).then((success) => {
+        if (success) researchPanel.update();
+      });
       return;
     }
     if (draggingStill(event)) {
@@ -2500,7 +2701,7 @@ function mountResearchDragging(root) {
     }
     if (draggingQuote(event)) {
       const source = draggingSavedResearch(event) ? savedSource() : null;
-      const next = source?.kind === "still" ? stillDestination(event) : quoteDestination(event);
+      const next = source?.kind === "audio" ? savedAudioDestination(event, source) : source?.kind === "still" ? stillDestination(event) : quoteDestination(event);
       if (draggingSavedResearch(event)) {
         const expected = researchStashDrag?.model;
         clear();
@@ -3597,7 +3798,7 @@ function queueCommand(command, label, options = {}) {
       typingGroup = null;
       const prior = scriptDocument;
       const quote = options.researchQuote === true;
-      const path = options.researchClipAudio ? "research-clip-audio-insert" : options.researchStash ? "research-stash" : quote ? "research-quote-insert" :
+      const path = options.researchAudio ? "research-audio-insert" : options.researchClipAudio ? "research-clip-audio-insert" : options.researchStash ? "research-stash" : quote ? "research-quote-insert" :
         options.researchStill ? "research-still-insert" : "research-insert";
       const result = await authoringVisualPost(path, {
         timelineProjectId: options.expectedProjectId, document: prior,
@@ -4013,16 +4214,22 @@ function showOpenError(error) {
 }
 
 async function openScript(projectId) {
-  if (opening || pendingExtras || sortingTrial?.acceptance) return;
+  if (pendingExtras || sortingTrial?.acceptance) return;
+  if (opening && (!accountPanel.accountMode() || !openRequest || openRequest.projectId === projectId)) return;
   occurrenceFootage?.close(false);
   opening = true;
+  const request = openRequest = { projectId };
   occurrenceFootage?.update();
   homeStatus.textContent = "Opening script…";
-  try { await showScript(projectId); } catch (error) { showOpenError(error); }
+  try { await showScript(projectId); }
+  catch (error) { if (openRequest === request && !accountEnded) showOpenError(error); }
   finally {
-    opening = false;
-    updatePrompterControls();
-    occurrenceFootage?.update();
+    if (openRequest === request) {
+      openRequest = undefined;
+      opening = false;
+      updatePrompterControls();
+      occurrenceFootage?.update();
+    }
   }
 }
 
@@ -4253,7 +4460,8 @@ stashPanel = mountStashPanel({
   captureResearch: captureLibraryResearch,
   placeResearch: (item, gap, model) => {
     const selection = selectedNarrationTarget() ?? stashNarrationTarget;
-    const placement = item.kind === "still" ? selection && !gap ? stillPlacementFromTarget(selection) : null :
+    const placement = item.kind === "audio" ? selection && !gap ? audioPlacementFromTarget(selection) : null :
+      item.kind === "still" ? selection && !gap ? stillPlacementFromTarget(selection) : null :
       gap ? quoteGapPlacement(gap) : selection ? quotePlacementFromSelection(selection) : null;
     if (!placement) {
       setSaveStatus("Choose current narration or spoken words first.");
@@ -4292,10 +4500,21 @@ researchPanel = mountResearchPanel({
   getDocument: editorDocument,
   insert: (clip, placement) => queueResearchClipInsert({ researchProjectId: clip.projectId,
     clipId: clip.id, clipVersion: clip.version, placement }),
+  insertKeptAudio: queueResearchAudioInsert,
+  getAudioPlacement: () => {
+    const target = selectedNarrationTarget() ?? lastQuoteTarget;
+    return target ? audioPlacementFromTarget(target) : null;
+  },
   insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
     clipId: clip.id, clipVersion: clip.version, placement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
+  stashAudio: (item) => addPickerResearch({ ...item, kind: "audio" }),
+  dragAudio: (event, item) => startResearchStashDrag(event, { ...item, kind: "audio" }, "footage-panel"),
+  stashClipAudio: (clip) => addPickerResearch({ kind: "clip_audio", researchProjectId: clip.projectId,
+    itemId: clip.id, itemVersion: clip.version }),
+  dragClipAudio: (event, clip) => startResearchStashDrag(event, { kind: "clip_audio", researchProjectId: clip.projectId,
+    itemId: clip.id, itemVersion: clip.version }, "footage-panel"),
   stashQuote: (quote) => addPickerResearch({ kind: "quote", researchProjectId: quote.researchProjectId,
     itemId: quote.itemId, itemVersion: quote.itemVersion }),
   dragQuote: (event, quote) => startResearchStashDrag(event, { kind: "quote",
@@ -4304,7 +4523,7 @@ researchPanel = mountResearchPanel({
   dragStill: (event, still) => startResearchStashDrag(event, { kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }, "footage-panel"),
   gapChoices: availableGaps, rowChoices: availableNarrationRows,
   onStatus: (message) => setSaveStatus(message),
-  onClose: () => { stashPickerLocation = null; },
+  onClose: () => { stashPickerLocation = null; lastQuoteTarget = null; },
 });
 researchStillPanel = mountResearchStillPanel({
   root: element("research-still-panel"),

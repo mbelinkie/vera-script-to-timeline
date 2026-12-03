@@ -703,7 +703,18 @@ class StashResearchStillV2(TypedDict):
     still: ResearchStillSnapshotV2
 
 
-type StashResearchItemV2 = StashResearchQuoteV2 | StashResearchStillV2
+class StashResearchAudioV2(TypedDict):
+    id: EntityId
+    sectionId: EntityId | None
+    noteRowId: EntityId | None
+    kind: Literal["audio"]
+    role: Literal["music", "ambience", "effects", "dialogue"]
+    source: RowAudioSourceV2
+
+
+type StashResearchItemV2 = (
+    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
+)
 
 
 class ScriptSettings(TypedDict):

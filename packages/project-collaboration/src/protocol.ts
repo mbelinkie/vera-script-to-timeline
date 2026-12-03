@@ -1,7 +1,7 @@
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 
-import type { LiveStatus } from "./service.js";
+import type { AcceptedEdit, LiveStatus } from "./service.js";
 
 /**
  * Wire format: one binary message, a type number then its payload.
@@ -31,6 +31,8 @@ export interface StatusMessage {
   canEdit: boolean;
   /** Highest numbered update from this connection that is durably stored. */
   ackedSeq: number;
+  /** A visible Draft row changed in the update just accepted by the service. */
+  acceptedEdit?: AcceptedEdit;
 }
 
 export interface RefusedMessage { code: string; seq: number }

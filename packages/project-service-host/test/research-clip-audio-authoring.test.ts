@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+import { researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { createAuthoringHandler, type AuthoringResearchAccess } from "../src/authoring.js";
+import { writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 
 const origin = "http://127.0.0.1:42117";
 const id = (value: number) => `20000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
@@ -19,6 +21,9 @@ describe("#800 logged clip audio intent", () => {
     try {
       const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
       const document = fixture.document;
+      const stash = researchStashFixture(false);
+      document.stash = stash.doc.stash!;
+      document.stashOutline = stash.doc.stashOutline!;
       const row = document.activeDraft.blocks[0] as NarrationBlockV2;
       const candidate = {
         id: clipId, projectId: researchId, catalogVideoId: id(3), version: 7,
@@ -38,14 +43,7 @@ describe("#800 logged clip audio intent", () => {
       };
       const config = { projectId: document.projectId, mediaRoot: directory, exportRoot: directory,
         preparedInputs: directory, cwd: directory, python: join(directory, "worker") };
-      const hash = "sha256:" + "a".repeat(64);
-      const setWorker = async () => writeFile(config.python, `#!/usr/bin/env node
-const fs = require("node:fs");
-const request = JSON.parse(fs.readFileSync(0, "utf8"));
-if (request.action !== "prepare_clip_audio") process.exit(4);
-if (${state.workerExit}) process.exit(${state.workerExit});
-console.log(JSON.stringify({durationSamples:96000,source:{mediaReferenceId:${JSON.stringify(id(10))},artifactId:${JSON.stringify(id(11))},artifactVersion:1,contentHash:${JSON.stringify(hash)},researchClipAudio:{snapshot:request.pin,cutHash:${JSON.stringify(hash)},probeHash:${JSON.stringify(hash)},sourceAudioHash:${JSON.stringify(hash)},streamIndex:1,firstSample:6000,endSample:102000}}}));
-`, { mode: 0o700 });
+      const setWorker = () => writeLoggedClipAudioWorker(config.python, state.workerExit);
       await setWorker();
       await writeFile(join(directory, "compiler-dependencies.json"), JSON.stringify({
         document: { projectId: document.projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
@@ -74,6 +72,40 @@ console.log(JSON.stringify({durationSamples:96000,source:{mediaReferenceId:${JSO
           timelineIn: { anchor: { tokenId: row.tokens[0]!.id, affinity: "before" } },
           timelineOut: { anchor: { tokenId: row.tokens[1]!.id, affinity: "after" } } },
         source: { researchClipAudio: { snapshot: { clipId, clipVersion: 7 }, firstSample: 6000, endSample: 102000 } } }]);
+      const send = (payload: unknown) => host.handle(new Request(origin + "/authoring/research-stash", {
+        method: "POST", headers: { ...headers, "x-vera-session": sessionProof }, body: JSON.stringify(payload),
+      }));
+      const capture = { action: "capture_clip_audio", timelineProjectId: document.projectId, document,
+        expectedDocumentRevision: body.expectedDocumentRevision, researchProjectId: researchId, clipId, clipVersion: 7,
+        authorizationConfirmed: true, location: { sectionId: null, noteRowId: stash.note.id, afterItemId: null } };
+      expect((await send({ ...capture, authorizationConfirmed: false }))?.status).toBe(400);
+      const captured = await (await send(capture))!.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(captured.ok, JSON.stringify(captured)).toBe(true);
+      const saved = captured.document.stashResearchItems![0]!;
+      expect(saved).toMatchObject({ kind: "audio", role: "dialogue", noteRowId: stash.note.id,
+        source: result.document.rowAudioSpans![0]!.source });
+      expect(captured.document.activeDraft).toEqual(document.activeDraft);
+      expect(captured.document.rowAudioSpans).toBeUndefined();
+      const place = { action: "place", timelineProjectId: document.projectId, document: captured.document,
+        expectedDocumentRevision: captured.document.rowEditRevision, itemId: saved.id, cueId: body.cueId,
+        placement: body.placement, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
+      expect((await send({ ...place, acknowledgeNarrationOverlap: false }))?.status).toBe(400);
+      expect((await send({ ...place, placement: { ...body.placement, expectedRowVersion: row.version + 1 } }))?.status).toBe(409);
+      state.visible = false;
+      expect((await send(place))?.status).toBe(403);
+      state.visible = true;
+      state.change = true;
+      state.reads = 0;
+      expect((await send(place))?.status).toBe(409);
+      state.change = false;
+      state.reads = 0;
+      const placed = await (await send(place))!.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(placed.ok, JSON.stringify(placed)).toBe(true);
+      expect(placed.document.stashResearchItems).toBeUndefined();
+      expect(placed.document.rowAudioSpans).toEqual(result.document.rowAudioSpans);
+      expect(placed.document.stash).toEqual(document.stash);
+      expect(placed.document.rowEditRevision).toBe(captured.document.rowEditRevision! + 1);
+      expect(captured.document.stashResearchItems).toEqual([saved]);
       expect((await post({ clipVersion: 6 }))?.status).toBe(409);
       expect((await post({ authorizationConfirmed: false }))?.status).toBe(400);
       expect((await post({ acknowledgeNarrationOverlap: false }))?.status).toBe(400);
