@@ -544,6 +544,7 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type DraftSupportingItemCommandV2,
   type PlaceRowAudioV2,
   type StashFootageCommandV2,
   type StashGroupCommandV2,
@@ -563,4 +564,4 @@ export {
 } from "./authoring-v2-placement.js";
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
-export { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";

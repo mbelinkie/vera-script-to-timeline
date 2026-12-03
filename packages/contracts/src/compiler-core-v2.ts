@@ -497,6 +497,21 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
   return { sources, events, diagnostics, markers };
 }
 
+/** Active walls have no build representation until the Wall of Text build is implemented. */
+function unsupportedWallOfText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
+  for (const [index, block] of document.activeDraft.blocks.entries()) {
+    if (block.type === "visual_only" && block.payload.pictureKind === "wall_of_text") {
+      return {
+        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
+        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
+        jsonPath: `/activeDraft/blocks/${index}/payload`,
+        entityId: block.payload.payloadId,
+      };
+    }
+  }
+  return null;
+}
+
 /** Never time an unresolved logged clip as a default still or a preview slate. */
 function unresolvedResearchMedia(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
   for (const [index, block] of document.activeDraft.blocks.entries()) {
@@ -2587,6 +2602,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   if (!validateDependencies(dependenciesInput)) return fail(...schemaDiagnostics(validateDependencies.errors, "DEPENDENCIES"));
   const document = documentInput as ScriptDocumentV2;
   const dependencies = dependenciesInput;
+  const wallProblem = unsupportedWallOfText(document);
+  if (wallProblem) return fail(wallProblem);
   const musicProblem = musicBindingProblem(document, dependencies);
   if (musicProblem) return fail(musicProblem);
   const unresolved = unresolvedResearchMedia(document);
@@ -2813,6 +2830,8 @@ export function resolveMediaRequirementsV2(documentInput: unknown, input: MediaR
   if (!validation.valid) return { ok: false, diagnostics: validation.diagnostics.map((item) => ({ code: item.code, message: item.message, jsonPath: item.jsonPath, ...(item.entityId ? { entityId: item.entityId } : {}) })) };
   try {
     const document = documentInput as ScriptDocumentV2;
+    const wallProblem = unsupportedWallOfText(document);
+    if (wallProblem) return { ok: false, diagnostics: [wallProblem] };
     const unresolved = unresolvedResearchMedia(document);
     if (unresolved) return { ok: false, diagnostics: [unresolved] };
     const malformedText = malformedFrozenText(document);

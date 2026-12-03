@@ -157,6 +157,7 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
     kind === "cleanup_blank_stash_note" ? ["clearText"] : kind === "detach_stash_footage" ? ["destination"] :
     kind === "place_stash_rows" ? ["includeDescendants"] : kind === "stash_rows" ? ["destination"] :
     kind === "delete_rows" ? ["stashBranch"] :
+    kind === "join_rows" ? ["destinationRowId"] :
     kind === "trim_research_clip" ? (value.edge === "range" ? ["startFrame", "endFrame"] :
       value.edge === "in" || value.edge === "out" ? ["frame"] : []) :
       kind === "move_wordless_visual" ? ["destinationSlotId", "replacementPayloadId", "expectedDestinationSequenceVersion"] : [];

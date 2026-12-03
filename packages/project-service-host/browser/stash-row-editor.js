@@ -247,6 +247,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       remove.type = "button";
       remove.textContent = "Remove from group";
       remove.setAttribute("aria-label", `Remove ${row.text || "saved row"} from group`);
+      // Keep the current editor focused until the pointer click is delivered.
+      // Its blur refresh can otherwise replace this button mid-click.
+      remove.addEventListener("mousedown", (event) => event.preventDefault());
       remove.addEventListener("click", () => removeRow(row.id));
       controls.append(insert, remove);
       rowElement.append(controls);
@@ -381,8 +384,28 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
 
   function removeRow(rowId) {
     if (!session?.groupId || pending) return;
+    const removing = session;
+    // An in-flight text command returns a complete staged document. Remove
+    // against that accepted document, not a snapshot it can overwrite.
+    const task = queued.then(async () => {
+      if (session !== removing || pending) return false;
+      const current = getDocument();
+      if (current?.projectId !== removing.projectId ||
+          (current?.rowEditRevision ?? 0) !== removing.expectedRevision) {
+        status.textContent = "The saved rows changed while you were editing. Reopen them before continuing.";
+        return false;
+      }
+      return await removeStagedRow(rowId, removing);
+    });
+    queued = task.catch((error) => {
+      if (session === removing) status.textContent = error?.message || "The saved row could not be removed.";
+      return false;
+    });
+  }
+
+  async function removeStagedRow(rowId, removing) {
     const row = allStageRows().find((member) => member.id === rowId);
-    if (!row) return;
+    if (!row) return false;
     const staged = clone(stageDocument);
     staged.activeDraft.blocks = staged.activeDraft.blocks.filter((block) => block.id !== rowId);
     const sourceBundle = session.originalBundles.find((bundle) => bundle.rows.some((member) => member.id === rowId));
@@ -415,10 +438,12 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       }
     }
     stageDocument = staged;
-    void refreshProjection().then(() => render());
+    await refreshProjection();
+    if (session !== removing) return false;
     render();
     status.textContent = "Row removed from the staged group. Save to keep the change.";
     add.focus();
+    return true;
   }
 
   function closeNow() {

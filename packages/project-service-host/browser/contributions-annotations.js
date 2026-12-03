@@ -115,7 +115,8 @@ export function mountContributionAnnotations({
     highlight = null;
     layer.replaceChildren();
   };
-  const targets = entry => entry.parts.filter(part => !entry.parts.some(other =>
+  const targets = (entry, includeAddedRowWords = false) => entry.parts.filter(part =>
+    (includeAddedRowWords && part.collection === "row" && part.interval && part.part.startsWith("word:")) || !entry.parts.some(other =>
     other !== part && other.state === "current" && other.part === "entity" &&
     other.semanticId === part.semanticId && other.collection === part.collection))
     .map(part => targetFor(entry, part)).filter(Boolean)
@@ -140,6 +141,30 @@ export function mountContributionAnnotations({
     const element = isRange ? value.commonAncestorContainer :
       value instanceof win.Element ? value : null;
     return element?.isConnected && element.ownerDocument === doc ? value : null;
+  }
+
+  // A row outline describes the addition, but its fill must not claim text
+  // that is outside the contributor's surviving, resolved word ranges.
+  function mixedAddedRow(entry, row, words) {
+    if (!words.length) return !!entry.summary;
+    if (!(row instanceof win.Element)) return true;
+    let editor = null, uncovered;
+    for (const { value: range } of words) {
+      if (!(range instanceof win.Range)) continue;
+      const ancestor = range.commonAncestorContainer;
+      const editable = (ancestor.nodeType === 1 ? ancestor : ancestor.parentElement)?.closest("[contenteditable]");
+      if (!editable?.isContentEditable || !row.contains(editable) || (editor && editor !== editable)) return true;
+      if (!editor) {
+        editor = editable;
+        uncovered = editor.textContent.split("");
+      }
+      const prefix = doc.createRange();
+      prefix.selectNodeContents(editor);
+      prefix.setEnd(range.startContainer, range.startOffset);
+      const start = prefix.toString().length;
+      uncovered.fill(" ", start, start + range.toString().length);
+    }
+    return !editor || /\S/.test(uncovered.join(""));
   }
 
   function bounds(value) {
@@ -172,8 +197,18 @@ export function mountContributionAnnotations({
     if (!enabled()) return;
     const ranges = [];
     for (const entry of entries) {
-      for (const target of targets(entry)) {
-        const value = resolve(entry, target), box = bounds(value);
+      const resolved = targets(entry, true).map(target => ({ target, value: resolve(entry, target) }));
+      const mixedRows = new Map();
+      for (const { target, value } of resolved) {
+        if (target.part.collection !== "row" || target.part.part !== "entity") continue;
+        const words = resolved.filter(item => item.target.part.collection === "row" && item.target.id === target.id &&
+          item.target.part.interval && item.target.part.part.startsWith("word:"));
+        mixedRows.set(target.id, mixedAddedRow(entry, value, words));
+      }
+      for (const { target, value } of resolved) {
+        const mixed = target.part.collection === "row" ? mixedRows.get(target.id) : undefined;
+        if (mixed === false && target.part.interval && target.part.part.startsWith("word:")) continue;
+        const box = bounds(value);
         if (!box || box.direction) {
           const direction = box?.direction ?? "other";
           const list = destinations.get(direction) ?? [];
@@ -187,7 +222,8 @@ export function mountContributionAnnotations({
         mark.dataset.part = target.part.part;
         mark.dataset.reference = entry.id;
         mark.classList.toggle("contribution-move", target.part.part === "location");
-        mark.classList.toggle("contribution-whole", ["entity", "payload"].includes(target.part.part));
+        mark.classList.toggle("contribution-whole", ["entity", "payload"].includes(target.part.part) &&
+          !(target.part.part === "entity" && mixed));
         Object.assign(mark.style, { top: box.top+"px", left: box.left+"px",
           width: box.width+"px", height: box.height+"px" });
         layer.append(mark);

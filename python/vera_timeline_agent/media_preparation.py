@@ -403,12 +403,45 @@ def inspect_media(
     audio_stream_index: int | None,
     tools: MediaTools,
 ) -> MediaInspection:
+    return _inspect_media_checked(
+        path,
+        video_stream_index=video_stream_index,
+        audio_stream_index=audio_stream_index,
+        tools=tools,
+        require_picture_profile=True,
+    )
+
+
+def inspect_logged_cut_audio(path: Path, *, tools: MediaTools) -> MediaInspection:
+    """Inspect the Research cutter's fixed streams for audio and source timing.
+
+    The returned picture metadata is raw, not qualified for visual insertion.
+    Actual decoded video cadence is still required for the committed source clock.
+    """
+    return _inspect_media_checked(
+        path,
+        video_stream_index=0,
+        audio_stream_index=1,
+        tools=tools,
+        require_picture_profile=False,
+    )
+
+
+def _inspect_media_checked(
+    path: Path,
+    *,
+    video_stream_index: int,
+    audio_stream_index: int | None,
+    tools: MediaTools,
+    require_picture_profile: bool,
+) -> MediaInspection:
     try:
         return _inspect_media(
             path,
             video_stream_index=video_stream_index,
             audio_stream_index=audio_stream_index,
             tools=tools,
+            require_picture_profile=require_picture_profile,
         )
     except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
         raise MediaPreparationError(
@@ -422,6 +455,7 @@ def _inspect_media(
     video_stream_index: int,
     audio_stream_index: int | None,
     tools: MediaTools,
+    require_picture_profile: bool,
 ) -> MediaInspection:
     content_hash = file_hash(path)
     summary = json.loads(
@@ -493,67 +527,8 @@ def _inspect_media(
         )
     frames = [f for f in probe["frames"] if f["stream_index"] == video_stream_index]
     video = dict(video)
-    # Matroska can omit stream colour fields while the decoded bitstream retains them.
-    for field, allowed in (
-        ("color_space", {"bt709", "bt470bg", "smpte170m"}),
-        ("color_primaries", {"bt709", "bt470bg", "smpte170m"}),
-        ("color_transfer", {"bt709", "smpte170m", "gamma22", "gamma28"}),
-        ("color_range", {"tv", "pc"}),
-    ):
-        values = {frame.get(field) for frame in frames}
-        if len(values) != 1 or not values <= allowed:
-            raise MediaPreparationError(
-                "unsupported_profile", "decoded SDR metadata missing or changes"
-            )
-        value = next(iter(values))
-        if video.get(field) not in {None, "unknown", value}:
-            raise MediaPreparationError(
-                "unsupported_profile", "stream/decoded colour metadata conflict"
-            )
-        video[field] = value
-    if (
-        video.get("codec_name") not in {"h264", "hevc"}
-        or video.get("pix_fmt") not in {"yuv420p", "yuvj420p"}
-        or video.get("field_order") != "progressive"
-        or video.get("sample_aspect_ratio") != "1:1"
-        or not 0 < video["width"] <= 3840
-        or not 0 < video["height"] <= 2160
-        or video["width"] % 2
-        or video["height"] % 2
-        or video.get("color_space") not in {"bt709", "bt470bg", "smpte170m"}
-        or video.get("color_primaries") not in {"bt709", "bt470bg", "smpte170m"}
-        or video.get("color_transfer")
-        not in {"bt709", "smpte170m", "gamma22", "gamma28"}
-        or video.get("color_range") not in {"tv", "pc"}
-        or video.get("side_data_list")
-        or "timecode" in video.get("tags", {})
-        or "timecode" in probe["format"].get("tags", {})
-    ):
-        raise MediaPreparationError(
-            "unsupported_profile",
-            "progressive 8-bit square-pixel qualified SDR required",
-        )
-    if any(
-        frame.get("width") != video["width"]
-        or frame.get("height") != video["height"]
-        or frame.get("pix_fmt") != video["pix_fmt"]
-        or frame.get("sample_aspect_ratio") != "1:1"
-        for frame in frames
-    ):
-        raise MediaPreparationError(
-            "unsupported_profile", "decoded geometry/profile changes"
-        )
-    if any(
-        f.get("side_data_list")
-        and any(
-            s.get("side_data_type") != "H.26[45] User Data Unregistered SEI message"
-            for s in f["side_data_list"]
-        )
-        for f in frames
-    ):
-        raise MediaPreparationError(
-            "unsupported_profile", "unhandled decoded picture side data"
-        )
+    if require_picture_profile:
+        _qualify_picture_profile(video, frames, probe)
     try:
         rate = Fraction(video["avg_frame_rate"])
         time_base = Fraction(video["time_base"])
@@ -660,6 +635,70 @@ def _inspect_media(
         audio_residual,
         audio_drift,
     )
+
+
+def _qualify_picture_profile(video: Json, frames: list[Json], probe: Json) -> None:
+    # Matroska can omit stream colour fields while the decoded bitstream retains them.
+    for field, allowed in (
+        ("color_space", {"bt709", "bt470bg", "smpte170m"}),
+        ("color_primaries", {"bt709", "bt470bg", "smpte170m"}),
+        ("color_transfer", {"bt709", "smpte170m", "gamma22", "gamma28"}),
+        ("color_range", {"tv", "pc"}),
+    ):
+        values = {frame.get(field) for frame in frames}
+        if len(values) != 1 or not values <= allowed:
+            raise MediaPreparationError(
+                "unsupported_profile", "decoded SDR metadata missing or changes"
+            )
+        value = next(iter(values))
+        if video.get(field) not in {None, "unknown", value}:
+            raise MediaPreparationError(
+                "unsupported_profile", "stream/decoded colour metadata conflict"
+            )
+        video[field] = value
+    if (
+        video.get("codec_name") not in {"h264", "hevc"}
+        or video.get("pix_fmt") not in {"yuv420p", "yuvj420p"}
+        or video.get("field_order") != "progressive"
+        or video.get("sample_aspect_ratio") != "1:1"
+        or not 0 < video["width"] <= 3840
+        or not 0 < video["height"] <= 2160
+        or video["width"] % 2
+        or video["height"] % 2
+        or video.get("color_space") not in {"bt709", "bt470bg", "smpte170m"}
+        or video.get("color_primaries") not in {"bt709", "bt470bg", "smpte170m"}
+        or video.get("color_transfer")
+        not in {"bt709", "smpte170m", "gamma22", "gamma28"}
+        or video.get("color_range") not in {"tv", "pc"}
+        or video.get("side_data_list")
+        or "timecode" in video.get("tags", {})
+        or "timecode" in probe["format"].get("tags", {})
+    ):
+        raise MediaPreparationError(
+            "unsupported_profile",
+            "progressive 8-bit square-pixel qualified SDR required",
+        )
+    if any(
+        frame.get("width") != video["width"]
+        or frame.get("height") != video["height"]
+        or frame.get("pix_fmt") != video["pix_fmt"]
+        or frame.get("sample_aspect_ratio") != "1:1"
+        for frame in frames
+    ):
+        raise MediaPreparationError(
+            "unsupported_profile", "decoded geometry/profile changes"
+        )
+    if any(
+        f.get("side_data_list")
+        and any(
+            s.get("side_data_type") != "H.26[45] User Data Unregistered SEI message"
+            for s in f["side_data_list"]
+        )
+        for f in frames
+    ):
+        raise MediaPreparationError(
+            "unsupported_profile", "unhandled decoded picture side data"
+        )
 
 
 @dataclass(frozen=True)

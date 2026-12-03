@@ -776,13 +776,46 @@ export function mountMusicBrackets(root, model, command) {
     }
     return best;
   }
+  const audioRoleName = role => ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[role];
+  // Sort a copy by the same document-order targets used by the markers, not
+  // by the order in which the writer happened to place the sounds.
+  const pointOrder = (point, rowId) => {
+    const index = targets.findIndex(target => samePoint(target.point, point));
+    if (index >= 0) return index;
+    const fallback = targets.findIndex(target => target.point.kind === "row_edge" &&
+      target.point.blockId === rowId && target.point.edge === "start");
+    return fallback >= 0 ? fallback : Infinity;
+  };
+  const anchorLabel = point => {
+    if (point?.kind === "word") return `“${point.anchor.quotedWord}”`;
+    if (point?.kind === "row_edge") return targets.find(target => samePoint(target.point, point))?.label ?? `row ${point.edge}`;
+    if (point?.kind === "frame") return `frame ${point.frame}`;
+    return "";
+  };
+  const placedAudio = spans.filter(item => item.role && item.role !== "music").sort((a, b) => {
+    const startA = pointOrder(a.timing?.timelineIn ?? a.timing?.timelineOut, a.startRowId);
+    const startB = pointOrder(b.timing?.timelineIn ?? b.timing?.timelineOut, b.startRowId);
+    const endA = pointOrder(a.timing?.timelineOut ?? a.timing?.timelineIn, a.endRowId);
+    const endB = pointOrder(b.timing?.timelineOut ?? b.timing?.timelineIn, b.endRowId);
+    return startA - startB || endA - endB;
+  });
+  const audioNames = new Map();
+  const labelCounts = new Map();
   const controls = element(doc, "div", "row-audio-controls");
-  for (const span of spans.filter(item => item.role && item.role !== "music")) {
-    const role = ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[span.role];
+  for (const span of placedAudio) {
+    const role = audioRoleName(span.role);
+    const source = span.source.researchSelection?.title || span.source.researchClipAudio?.snapshot.video.title;
+    const start = anchorLabel(span.timing?.timelineIn);
+    const end = anchorLabel(span.timing?.timelineOut);
+    const anchor = start && end ? `${start} to ${end}` : start || end || "an unplaced anchor";
+    const base = `${source ? role + ": " + source : role} at ${anchor}`;
+    const count = (labelCounts.get(base) ?? 0) + 1;
+    labelCounts.set(base, count);
+    const name = count === 1 ? base : `${base} (${count})`;
+    audioNames.set(span.id, name);
     const panel = element(doc, "section", "row-audio-control");
     panel.dataset.audioOccurrence = span.id;
-    const title = span.source.researchSelection?.title || role;
-    panel.append(element(doc, "strong", "", title === role ? role : role + ": " + title));
+    panel.append(element(doc, "strong", "", name));
     const submitEdit = (edit, label) => command({ kind: "edit_saved_row_audio", cueId: span.id,
       expectedRevision: model.rowEditRevision ?? 0, edit }, label);
     function editForm(label, fields, makeEdit) {
@@ -836,8 +869,8 @@ export function mountMusicBrackets(root, model, command) {
   spans.forEach(span => {
     // Keep the existing Music names and selectors independent of other roles.
     const music = (span.role ?? "music") === "music";
-    const role = ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[span.role];
-    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : role + " cue";
+    const role = audioRoleName(span.role);
+    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : audioNames.get(span.id);
     const timing = span.timing ?? (music ? { timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
       timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } } : {});
     for (const endpoint of ["timelineIn", "timelineOut"]) {
@@ -1298,6 +1331,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const typingSession = newId();
   let typingBoundary = 0;
   let expectedCaret = null;
+  let pendingEdgeSpace = null;
   let visualMenuOpen = false;
 
   if (watchLiveText) liveSelections.set(editor, (text) => {
@@ -1448,10 +1482,40 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", {
-    sourceText: oldText = editor.textContent ?? "", mayRebase = true, composition = false,
+    sourceText: oldText = editor.textContent ?? "", mayRebase = true, composition = false, edgeTyping = false,
   } = {}) {
-    if (startOffset < 0 || endOffset < startOffset || endOffset > oldText.length) return;
+    if (startOffset < 0 || endOffset < startOffset || endOffset > oldText.length) {
+      pendingEdgeSpace = null;
+      return;
+    }
     const priorRow = localRow;
+    const pending = pendingEdgeSpace;
+    pendingEdgeSpace = null;
+    let trailingSeparator = 0;
+    let committedSeparator = false;
+    if (edgeTyping && startOffset === endOffset && oldText === priorRow.text) {
+      // Keep the saved brackets tight: a space typed at an inner edge is
+      // editor-only until a word can be inserted with it in one model splice.
+      if (insertedText === " ") {
+        const run = directionRuns(priorRow).find(({ openOffset, closeOffset }) =>
+          startOffset === openOffset + 1 || startOffset === closeOffset);
+        if (run) {
+          pendingEdgeSpace = { text: oldText, offset: startOffset, opening: startOffset === run.openOffset + 1 };
+          if (editor.textContent !== oldText) renderEditor(editor, priorRow);
+          expectedCaret = startOffset;
+          setCaret(editor, startOffset);
+          savedSelection = null;
+          updateActions();
+          return;
+        }
+      } else if (pending?.text === oldText && pending.offset === startOffset && /\S/u.test(insertedText)) {
+        insertedText = pending.opening ? insertedText + " " : " " + insertedText;
+        // At the opening bracket, subsequent letters belong BEFORE the space.
+        trailingSeparator = pending.opening ? 1 : 0;
+        committedSeparator = true;
+        typingBoundary += 1;
+      }
+    }
     const delimiterOffset = directionDelimiterAt(priorRow, startOffset, endOffset, oldText);
     if (delimiterOffset !== null && insertedText === "") {
       typingBoundary += 1;
@@ -1485,7 +1549,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     knownText = localRow.text;
     renderEditor(editor, localRow);
     const localEdit = normalizedTextEdit(priorRow, startOffset, endOffset, insertedText);
-    expectedCaret = Math.min(localEdit.startOffset + localEdit.insertedText.length, localRow.text.length);
+    expectedCaret = Math.min(localEdit.startOffset + localEdit.insertedText.length - trailingSeparator, localRow.text.length);
     setCaret(editor, expectedCaret);
     savedSelection = null;
     updateActions();
@@ -1504,16 +1568,21 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
         localRow = accepted;
         knownText = accepted.text;
         if (redraw) renderEditor(editor, accepted);
-        if (document.activeElement === editor && (redraw || caret !== expectedCaret)) {
-          expectedCaret = caret;
-          setCaret(editor, caret);
+        const nextCaret = caret - trailingSeparator;
+        if (pendingEdgeSpace && (redraw || nextCaret !== pendingEdgeSpace.offset)) pendingEdgeSpace = null;
+        if (document.activeElement === editor && (redraw || nextCaret !== expectedCaret)) {
+          expectedCaret = nextCaret;
+          setCaret(editor, nextCaret);
         }
       },
     };
-    return dispatch({
+    const result = dispatch({
       kind: "edit_narration_text", rowId: priorRow.id, startOffset, endOffset, insertedText, editId: newId(),
     }, nextText === "" ? "Cleared narration" : label, priorRow,
     { ...(liveText && { liveText }), ...(label === "Edit narration" && { typingSession, typingBoundary }) });
+    // The combined separator and first character are one independent Undo.
+    if (committedSeparator) typingBoundary += 1;
+    return result;
   }
 
   function fallbackInput(event) {
@@ -1527,19 +1596,29 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
         caret.startOffset === caret.endOffset && caret.startOffset >= inserted.length) {
       const at = caret.startOffset - inserted.length;
       if (nextText === oldText.slice(0, at) + inserted + oldText.slice(at)) {
-        replaceText(at, at, inserted, "Edit narration", { sourceText: oldText });
+        replaceText(at, at, inserted, "Edit narration", { sourceText: oldText, edgeTyping: true });
         return;
       }
     }
     const edit = changedRange(oldText, nextText);
-    replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", { sourceText: oldText, mayRebase: false });
+    replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", {
+      sourceText: oldText, mayRebase: false, edgeTyping: event.inputType === "insertText",
+    });
+  }
+
+  function paragraphBreakOffset(row, offset) {
+    return row.tokens.find((token) => token.startOffset < offset && offset < token.endOffset)?.startOffset ?? offset;
   }
 
   function paragraphBreak(range) {
     if (!range || editingBlocked) return;
-    // At the first character Return only offers the Tab hint (S03 D114).
-    if (range.startOffset === 0 && range.endOffset === 0) return;
-    void replaceText(range.startOffset, range.endOffset, "\n", "New paragraph");
+    let { startOffset, endOffset } = range;
+    if (startOffset === endOffset) {
+      startOffset = endOffset = paragraphBreakOffset(localRow, startOffset);
+      // At the first character Return only offers the Tab hint (S03 D114).
+      if (startOffset === 0) return;
+    }
+    void replaceText(startOffset, endOffset, "\n", "New paragraph");
   }
 
   function pastePlainText(text) {
@@ -1627,7 +1706,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       if (offset === before.text.length) return null;
       end += Array.from(before.text.slice(offset))[0].length;
     } else if (input.kind === "paragraph") {
-      if (!offset) return null;
+      start = end = paragraphBreakOffset(before, offset);
+      if (!start) return null;
       text = "\n";
     } else if (input.kind === "paste") {
       text = pasteParagraphBlocks(text).join("\n\n");
@@ -1730,7 +1810,13 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       if (!reselectEditor && event.key === "Escape") cancelReselect?.();
       event.preventDefault(); return;
     }
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) typingBoundary += 1;
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+      typingBoundary += 1;
+      if (!composing && !event.isComposing) pendingEdgeSpace = null;
+    }
+    if (!composing && !event.isComposing &&
+        (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") ||
+         ["Escape", "Enter", "Tab", "Backspace", "Delete"].includes(event.key))) pendingEdgeSpace = null;
     if (event.key === "Escape") return leaveText(event);
     if (pendingSplit && !composing && !event.isComposing && !event.altKey && !event.metaKey && !event.ctrlKey) {
       const kind = event.key === "Backspace" ? "backspace" : event.key === "Delete" ? "delete"
@@ -1781,6 +1867,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     }
     if (composing || event.isComposing) return;
     const type = event.inputType || "";
+    if (type !== "insertText") pendingEdgeSpace = null;
     if (type === "insertLineBreak" || type === "insertParagraph") {
       event.preventDefault();
       paragraphBreak(targetRange(event, editor));
@@ -1815,7 +1902,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       }
     }
     event.preventDefault();
-    replaceText(range.startOffset, range.endOffset, insertedText);
+    replaceText(range.startOffset, range.endOffset, insertedText, "Edit narration", { edgeTyping: type === "insertText" });
   }
 
   function onCompositionStart() {
@@ -1846,7 +1933,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
         changedRange(compositionText, nextText);
       knownText = compositionText;
       replaceText(edit.startOffset, edit.endOffset, edit.insertedText, "Edit narration", {
-        sourceText: compositionText, mayRebase: Boolean(exact), composition: true,
+        sourceText: compositionText, mayRebase: Boolean(exact), composition: true, edgeTyping: Boolean(exact),
       });
     }
     typingBoundary += 1;
@@ -1854,6 +1941,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function onPaste(event) {
+    pendingEdgeSpace = null;
     event.preventDefault();
     if (reselect) return;
     const plain = event.clipboardData?.getData("text/plain");
@@ -1973,6 +2061,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function onBlur() {
+    pendingEdgeSpace = null;
     hint.hidden = true;
     const rowElement = root.closest("[data-row-id]");
     const requestIfExternal = () => {
@@ -1988,7 +2077,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
 
   function onSelectionChange() {
     if (reselect) { reselectEditor?.updateSelection(); actions.hidden = true; return; }
-    if (composing || selectionGuard || !selectionInside(editor, document.getSelection())) return;
+    if (composing || selectionGuard) return;
+    if (pendingEdgeSpace) {
+      const caret = targetRange({}, editor);
+      if (caret?.startOffset !== pendingEdgeSpace.offset || caret.endOffset !== pendingEdgeSpace.offset) pendingEdgeSpace = null;
+    }
+    if (!selectionInside(editor, document.getSelection())) return;
     const selection = rangeSelection(editor);
     if (!selection) {
       const focusInEditor = document.activeElement === editor || editor.contains(document.activeElement);

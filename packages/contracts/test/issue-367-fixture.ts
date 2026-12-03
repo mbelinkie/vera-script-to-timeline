@@ -55,6 +55,7 @@ export function researchNestedNote(n: number): NarrationBlockV2 {
   delete note.plainDirection;
   note.tokens.forEach((token) => { token.spoken = true; });
   const source = researchOccurrence(n + 20, false);
+  if (source.payload.source.kind !== "unresolved_visual") throw new Error("Expected unresolved Research source");
   const slot = note.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content") throw new Error("Expected base content slot");
   slot.payload = {
@@ -87,9 +88,11 @@ export function researchMirroredNote(n: number, resolved = true): NarrationBlock
   const slot = note.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content") throw new Error("Expected base slot");
   const selected = clip.visualOnlyTiming.selectedSourceRange;
+  const { pictureKind, source } = clip.payload;
+  if (pictureKind === "wall_of_text" || source.kind === "wall_of_text") throw new Error("Expected Research clip");
   slot.payload = {
-    kind: "visual", payloadId: researchId(n + 30), pictureKind: clip.payload.pictureKind,
-    source: structuredClone(clip.payload.source),
+    kind: "visual", payloadId: researchId(n + 30), pictureKind,
+    source: structuredClone(source),
     sourceUsage: selected ? { sourceInFrame: selected.startFrame } : null,
     audioPolicy: "mute",
     ...(clip.payload.framingPolicy !== undefined ? { framingPolicy: clip.payload.framingPolicy } : {}),
@@ -169,4 +172,41 @@ export function researchStillFixture(n: number, projectId = researchId(710002), 
     entry.kind === "content" && entry.payload.kind === "visual" && entry.payload.researchStill);
   if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing still payload");
   return { doc: result.document, row: placed, still, payload: slot.payload };
+}
+
+/** Saved Dialogue-only placement of a generated logged clip. */
+export function researchClipAudioFixture(n: number) {
+  const { doc } = researchStashFixture(false);
+  delete doc.stash;
+  delete doc.stashOutline;
+  const row = researchNote(n);
+  delete row.plainDirection;
+  row.tokens.forEach((token) => { token.spoken = true; });
+  doc.activeDraft.blocks = [row];
+  const snapshot = researchOccurrence(n + 20, false).researchClip!;
+  const hash = `sha256:${"a".repeat(64)}`;
+  const span: NonNullable<ScriptDocumentV2["rowAudioSpans"]>[number] = {
+    id: researchId(n + 30), startRowId: row.id, endRowId: row.id, role: "dialogue",
+    source: {
+      mediaReferenceId: researchId(n + 31), artifactId: researchId(n + 32),
+      artifactVersion: 1, contentHash: hash,
+      researchClipAudio: {
+        snapshot, cutHash: hash, probeHash: hash, sourceAudioHash: hash,
+        streamIndex: 1, firstSample: 6000,
+        endSample: 6000 + (snapshot.loggedSelection.exportEndMs - snapshot.loggedSelection.exportStartMs) * 48,
+      },
+    },
+    settings: { gainDb: -6, narrationOverlapAcknowledged: true },
+    timing: {
+      sourceInFrame: 0, sourceOutFrame: 96,
+      timelineIn: { kind: "word", anchor: {
+        blockId: row.id, tokenId: row.tokens[0]!.id, affinity: "before", quotedWord: "Look", anchorVersion: 1,
+      } },
+      timelineOut: { kind: "word", anchor: {
+        blockId: row.id, tokenId: row.tokens[1]!.id, affinity: "after", quotedWord: "closer", anchorVersion: 1,
+      } },
+    },
+  };
+  doc.rowAudioSpans = [span];
+  return { doc, row, span, snapshot };
 }

@@ -63,6 +63,11 @@ export function usedResearchLibraryItems(
   };
   delete activeOnly.stash;
   delete activeOnly.stashOutline;
+  // The source list follows the start row of each audio span, not its end row.
+  if (activeOnly.rowAudioSpans) {
+    const activeRowIds = new Set(activeOnly.activeDraft.blocks.map((block) => block.id));
+    activeOnly.rowAudioSpans = activeOnly.rowAudioSpans.filter((span) => activeRowIds.has(span.startRowId));
+  }
   for (const block of activeOnly.activeDraft.blocks) {
     if (block.type !== "narration") continue;
     for (const event of block.overlayEvents) {

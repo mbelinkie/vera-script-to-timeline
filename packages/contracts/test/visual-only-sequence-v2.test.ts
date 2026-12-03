@@ -8,7 +8,7 @@ import { projectPrimarySequenceV2 } from "../src/authoring-v2-projection.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import { createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import { indexResearchClipUsageV2 } from "../src/research-clip-usage-v2.js";
-import type { CompilerDependenciesV2, NarrationBlockV2, RowAudioSpanIntentV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
+import type { CompilerDependenciesV2, NarratedVisualPayloadV2, NarrationBlockV2, RowAudioSpanIntentV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 import { researchOccurrence } from "./issue-367-fixture.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -69,6 +69,12 @@ function musicCue(cueId: number, rowId: string): RowAudioSpanIntentV2 {
   };
 }
 
+function narratedStill(payload: VisualOnlyBlockV2["payload"]): NarratedVisualPayloadV2 {
+  const { pictureKind, source } = payload;
+  if (pictureKind !== "image" || source.kind !== "media_reference") throw new Error("Expected media still fixture");
+  return { ...payload, pictureKind, source, audioPolicy: "mute", sourceUsage: null };
+}
+
 describe("#585 visuals-only ordered cards", () => {
   function narratedDestination(legacy: VisualOnlyBlockV2, twoStills = false): NarrationBlockV2 {
     const row: NarrationBlockV2 = {
@@ -82,7 +88,7 @@ describe("#585 visuals-only ordered cards", () => {
       primaryVisualSequence: { id: id(74606), version: 1, slots: [{
         id: id(74607), version: 1, kind: "content", relation: { kind: "base" },
         boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval",
-        payload: { ...legacy.payload, payloadId: id(74608), audioPolicy: "mute", sourceUsage: null },
+        payload: { ...narratedStill(legacy.payload), payloadId: id(74608) },
       }] },
     };
     if (twoStills) row.primaryVisualSequence!.slots.push({
@@ -90,7 +96,7 @@ describe("#585 visuals-only ordered cards", () => {
       boundaryBefore: { kind: "spoken_word", anchor: {
         blockId: row.id, tokenId: id(74605), affinity: "before", quotedWord: "two", anchorVersion: 1,
       } }, playoutPolicy: "match_structural_interval",
-      payload: { ...legacy.payload, payloadId: id(74611), audioPolicy: "mute", sourceUsage: null },
+      payload: { ...narratedStill(legacy.payload), payloadId: id(74611) },
     });
     return row;
   }
@@ -364,13 +370,13 @@ describe("#585 visuals-only ordered cards", () => {
       primaryVisualSequence: { id: id(7258), version: 1, slots: [{
         id: id(7259), version: 1, kind: "content", relation: { kind: "base" },
         boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval",
-        payload: { ...stills[0], audioPolicy: "mute", sourceUsage: null },
+        payload: narratedStill(stills[0]),
       }, {
         id: id(7260), version: 1, kind: "content", relation: { kind: "sequential" },
         boundaryBefore: { kind: "spoken_word", anchor: {
           blockId: visualRow.id, tokenId: id(7257), affinity: "before", quotedWord: "two", anchorVersion: 1,
         } }, playoutPolicy: "match_structural_interval",
-        payload: { ...stills[1], audioPolicy: "mute", sourceUsage: null },
+        payload: narratedStill(stills[1]),
       }] },
     };
     dependencies.occurrenceResolutions.splice(1, 1);

@@ -1,0 +1,23 @@
+{
+  "persisted": {
+    "revision": 4,
+    "digest": "sha256:ae1a1be02e8d238f5b08dd26fc956b51bdd284419c0e7bd1a01b8a389c0e23c6",
+    "narration": "Peer text. hello Retry from editor."
+  },
+  "sameHeadAfterRestart": true,
+  "viewerRemovalStatus": 200,
+  "recovery": [
+    {
+      "ticketRequests": 2,
+      "sockets": 2,
+      "peak": 1
+    },
+    {
+      "ticketRequests": 2,
+      "sockets": 2,
+      "peak": 1
+    }
+  ],
+  "socketsAfterTabClose": 1,
+  "socketsAfterContextClose": 0
+}

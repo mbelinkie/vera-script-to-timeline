@@ -63,6 +63,13 @@ export function footageUsage(model) {
       if (row && !visited.has(row.id)) { visit(row, "stash"); visited.add(row.id); }
     }
   } else for (const row of parked) visit(row, "stash");
+  // Match the canonical index: clip audio is a separate use on its Draft start row.
+  const rowsById = new Map((model?.activeDraft?.blocks ?? []).map((row) => [row.id, row]));
+  for (const span of model?.rowAudioSpans ?? []) {
+    const row = rowsById.get(span.startRowId);
+    if (!row || row.type === "section") continue;
+    add(span.source?.researchClipAudio?.snapshot, row.id, span.id, "script");
+  }
   return [...entries.values()];
 }
 
@@ -215,7 +222,7 @@ const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(ite
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
-  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, onClose }) {
+  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, stashAudio, dragAudio, stashClipAudio, dragClipAudio, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
   const closeButton = root.querySelector("[data-footage-close]");
@@ -590,6 +597,19 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
         }
       });
       card.append(audioOnly);
+      if (stashClipAudio) {
+        const stash = make(doc, "button", "footage-item__preview", "Add audio only to Stash");
+        stash.type = "button";
+        stash.disabled = committing;
+        stash.setAttribute("aria-label", "Add audio only to Stash: " + titleText);
+        stash.addEventListener("click", () => void stashClipAudio(clip));
+        stash.draggable = true;
+        stash.addEventListener("dragstart", (event) => {
+          dragClipAudio?.(event, clip);
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+        });
+        card.append(stash);
+      }
     }
     results.append(card);
   };
@@ -599,9 +619,11 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     const started = generation;
     render();
     try {
-      const success = await insertAudio(clip, placement);
-      if (generation === started) close();
-      if (success) onStatus("Logged clip audio added without picture.");
+      const result = await insertAudio(clip, placement);
+      if (generation === started) {
+        close();
+        if (result.ok) onStatus("Logged clip audio added without picture.");
+      }
     } catch {
       onStatus("Logged clip audio is unavailable or the script changed.");
     } finally {
@@ -865,6 +887,12 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
         action.type = "button";
         action.addEventListener("click", () => void commitKeptAudio(current));
         audioAction.append(action);
+        if (stashAudio) {
+          const stash = make(doc, "button", "footage-item__preview", "Add audio to Stash");
+          stash.type = "button";
+          stash.addEventListener("click", () => void stashAudio(current));
+          audioAction.append(stash);
+        }
       }
       render();
     } catch (error) {
@@ -909,6 +937,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       title.dataset.audioDrag = item.itemId;
       title.addEventListener("dragstart", (event) => {
         event.dataTransfer?.setData("application/x-vera-research-audio", item.itemId);
+        dragAudio?.(event, item);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
       });
     }
@@ -1216,7 +1245,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       if (visible && quotesNextOffset !== null) void loadMoreQuotes({ auto: true, searchRequest: quoteSearchGeneration });
     }, 180);
   };
-  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, seed = "", from = openButton, onClose = null } = {}) => {
+  const open = async ({ quick = false, placement = null, stillPlacement = null, audioPlacement = null, seed = "", kind = null, from = openButton, onClose = null } = {}) => {
     onOpen?.();
     player.hide();
     opener = from;
@@ -1230,7 +1259,8 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       setKind("footage");
       search.value = "";
       showUsed.checked = true;
-    } else if (quick) setKind("all");
+    } else if (kind) setKind(kind);
+    else if (quick) setKind("all");
     visible = true;
     root.hidden = false;
     openButton.setAttribute("aria-expanded", "true");

@@ -3,7 +3,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
-import type { LiveStatus } from "./service.js";
+import type { AcceptedEdit, LiveStatus } from "./service.js";
 import { applyRootChange, carryRestoredTokenIds, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
@@ -57,6 +57,7 @@ export class CollaborationClient {
   /** Undo and redo cover only this person's own changes in this session. */
   readonly undoManager: Y.UndoManager;
   status: LiveStatus | undefined;
+  acceptedEdit: AcceptedEdit | undefined;
   actorId: string | undefined;
   canEdit = false;
   roster: RosterEntry[] = [];
@@ -180,6 +181,7 @@ export class CollaborationClient {
     awarenessProtocol.removeAwarenessStates(this.awareness, others, REMOTE);
     for (const id of others) this.awareness.meta.delete(id);
     this.roster = [];
+    this.acceptedEdit = undefined;
     this.notify();
   }
 
@@ -214,6 +216,7 @@ export class CollaborationClient {
         this.undoManager.clear();
       }
       this.status = message.body.status;
+      this.acceptedEdit = message.body.acceptedEdit;
       this.awaitingRemoteStatus = false;
       this.actorId = message.body.actorId;
       this.canEdit = message.body.canEdit;
