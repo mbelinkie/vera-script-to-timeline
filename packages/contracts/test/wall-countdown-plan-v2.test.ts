@@ -251,3 +251,71 @@ describe("Wall countdown visible composition and lifecycle", () => {
     }
   });
 });
+
+describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
+  const withoutOverlay = () => {
+    const value = fixture("root-child-overlay-return");
+    narration(value.document).overlayEvents = [];
+    value.dependencies.occurrenceResolutions = value.dependencies.occurrenceResolutions.filter(item => item.owner.kind !== "overlay_event");
+    value.dependencies.preparedMedia = value.dependencies.preparedMedia.filter(item => item.requirementKey !== "prep:overlay");
+    return value;
+  };
+
+  it("keeps a visible presenter cutaway slate in the visible-suffix calculation", () => {
+    const { document, dependencies } = withoutOverlay();
+    const manifest = readyCompile(document, dependencies);
+    const root = manifest.events.find(event => event.trackRole === "primary_root")!;
+    const slate = manifest.events.find(event => event.kind === "placeholder")!;
+    expect(slate.recordRange).toEqual({ startFrame: 24, endFrame: 48 });
+    const row = wall();
+    document.activeDraft.blocks.push(row);
+    expectPlan(document, dependencies, 72, [entry(row, root.eventId, 48, 96, 72)]);
+  });
+
+  it("refuses an unresolved cutaway in an ordinary Preview instead of bridging over it", () => {
+    const { document, dependencies } = withoutOverlay();
+    const slot = narration(document).primaryVisualSequence!.slots[1]!;
+    if (slot.kind !== "content") throw new Error("fixture expects a cutaway slot");
+    slot.payload = { kind: "undefined", payloadId: "00000000-0000-4000-8000-0000000093f1", description: "Pick" };
+    document.activeDraft.blocks.push(wall());
+    expectRefusal(document, dependencies, 72, "VISUAL_UNDEFINED");
+  });
+
+  it("refuses a missing overlay role even when the compiler falls back to a named track", () => {
+    const { document, dependencies } = fixture("root-child-overlay-return");
+    dependencies.tracks.push({ id: "media-needs", kind: "video", index: 7, name: "Needs" });
+    dependencies.roles.overlayTrackIds = [];
+    document.activeDraft.blocks.push(wall());
+    expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
+  });
+
+  it("refuses two top-track pictures ending at the wall cut", () => {
+    const { document, dependencies } = fixture("root-child-overlay-return");
+    const first = narration(document).overlayEvents[0]!;
+    first.timing.durationMs = 3000;
+    const second = structuredClone(first);
+    second.id = "00000000-0000-4000-8000-0000000094a1";
+    second.payload.payloadId = "00000000-0000-4000-8000-0000000094a2";
+    if (second.payload.source.kind !== "media_reference") throw new Error("fixture overlay needs media");
+    second.payload.source.mediaReferenceId = "00000000-0000-4000-8000-0000000094a3";
+    narration(document).overlayEvents.push(second);
+    const occurrence = structuredClone(dependencies.occurrenceResolutions.find(item => item.owner.kind === "overlay_event")!);
+    occurrence.payloadId = second.payload.payloadId;
+    occurrence.mediaReferenceId = second.payload.source.mediaReferenceId;
+    if (occurrence.owner.kind !== "overlay_event") throw new Error("overlay owner expected");
+    occurrence.owner.overlayEventId = second.id;
+    occurrence.preparedMediaRequirementKey = "prep:overlay-2";
+    dependencies.occurrenceResolutions.push(occurrence);
+    const binding = structuredClone(dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!);
+    binding.requirementKey = "prep:overlay-2";
+    binding.originalSource.mediaReferenceId = second.payload.source.mediaReferenceId;
+    binding.requestedRange.duration = { numerator: 3, denominator: 1 };
+    binding.verification.decodedFrameCount = 72;
+    dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!.requestedRange.duration = { numerator: 3, denominator: 1 };
+    dependencies.preparedMedia.find(item => item.requirementKey === "prep:overlay")!.verification.decodedFrameCount = 72;
+    dependencies.preparedMedia.push(binding);
+    document.activeDraft.blocks.push(wall());
+    const result = planWallCountdownsV2(document, dependencies, 72);
+    expect(JSON.stringify(result)).toContain("TRACK_ROLE_COLLISION");
+  });
+});

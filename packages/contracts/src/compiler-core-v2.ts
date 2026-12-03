@@ -2673,8 +2673,10 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles, undefined, true);
-    // The compiler tolerates VISUAL_UNDEFINED (forced Preview emits a slate), so the planner does too.
-    const blocking = resolved.diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error") && item.code !== "VISUAL_UNDEFINED");
+    // The compiler tolerates VISUAL_UNDEFINED only for a slot that emitted a forced-Preview slate.
+    const slatedSlots = new Set(resolved.events.filter(event => event.kind === "placeholder").map(event => event.provenance.slotId));
+    const blocking = resolved.diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error")
+      && !(item.code === "VISUAL_UNDEFINED" && item.entity.id && slatedSlots.has(item.entity.id)));
     if (blocking.length) return fail(...blocking.map(item => ({
       code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
     })));
@@ -2709,6 +2711,11 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
       const startFrame = pictures.reduce((start, event) =>
         trackIndices.get(event.trackId)! > trackIndex && event.recordRange.endFrame <= cut
           ? Math.max(start, event.recordRange.endFrame) : start, predecessor.recordRange.startFrame);
+      // Another picture on the same track inside the range makes the visible composition ambiguous.
+      if (pictures.some(event => event !== predecessor && trackIndices.get(event.trackId) === trackIndex
+          && event.recordRange.startFrame < cut && event.recordRange.endFrame > startFrame)) {
+        return fail({ code: "TRACK_ROLE_COLLISION", message: "Overlapping pictures on one track make the countdown range ambiguous.", entityId: row.block.id });
+      }
       const placement = countdownPlacementV2({ startFrame, endFrame: cut }, cut, countdownAssetFrames);
       if (placement) entries.push({ wallRowId: row.block.id, wallPayloadId: row.block.payload.payloadId,
         predecessorEventId: predecessor.eventId, ...placement });
