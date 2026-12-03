@@ -115,19 +115,62 @@ function queueResearchStash(body, expected, label) {
   }, label, { structural: true, researchStash: true, expectedProjectId: expected.projectId });
 }
 
-async function captureLibraryResearch(source, location, expected = editorDocument()) {
+/** Audio Stash actions prepare outside the shared edit queue, like direct clip
+ * audio, with the host/worker budget; only the sealed-receipt commit is queued. */
+async function queueResearchStashAudio(build, expected, label, clip) {
+  if (!expected || sortingTrial || editorDocument() !== expected) {
+    setSaveStatus("The script or Stash changed. Close the picker and choose again.");
+    return false;
+  }
+  const projectId = expected.projectId;
+  const generation = accountGeneration;
+  const lifetime = projectLifetime;
+  const live = liveAuthoring;
+  const current = () => activeProjectId === projectId && scriptDocument?.projectId === projectId &&
+    generation === accountGeneration && lifetime === projectLifetime && !lifetime?.signal.aborted &&
+    live === liveAuthoring && !sortingTrial && !conflicted && !editRefused;
+  // Let queued typing commit its token IDs, without reserving a queue slot.
+  await commandQueue;
+  if (!canEditAccount() || !current()) {
+    setSaveStatus("The script or Stash changed. Choose again.");
+    return false;
+  }
+  const basis = scriptDocument;
+  let intent;
+  let prepared;
+  try {
+    intent = build(basis);
+    prepared = await authoringVisualPost("research-stash-audio-prepare", {
+      timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
+    }, clip ? 2_300_000 : 250_000);
+  } catch (error) {
+    if (current()) setSaveStatus(error.message || "Research audio is unavailable.");
+    return false;
+  }
+  if (!current() || typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) {
+    if (current()) setSaveStatus("Research audio is unavailable.");
+    return false;
+  }
+  return queueCommand((latest) => {
+    if (!current()) throw new Error("The script or Stash changed. Choose again.");
+    // The host revalidates the item, source, destination and Stash location.
+    return { ...(typeof build === "function" ? build(latest) : intent), preparedReceipt: prepared.preparedReceipt };
+  }, label, { structural: true, researchStash: true, expectedProjectId: projectId, clipAudioCurrent: current });
+}
+
+export async function captureLibraryResearch(source, location, expected = editorDocument()) {
   if (source.kind === "audio") {
     const role = source.role ? libraryAudioRole(source.role) : await chooseAudioRole();
     if (!role) return false;
-    return queueResearchStash({ action: "capture_audio", researchProjectId: source.researchProjectId,
+    return queueResearchStashAudio(() => ({ action: "capture_audio", researchProjectId: source.researchProjectId,
       itemId: source.itemId, itemVersion: source.itemVersion, sourceVersion: source.sourceVersion,
-      role, location }, expected, "Add Research item to Stash");
+      role, location }), expected, "Add Research item to Stash", false);
   }
   if (source.kind === "clip_audio") {
     if (!window.confirm("Confirm you have rights to acquire and use this logged cut as audio only.")) return false;
-    return queueResearchStash({ action: "capture_clip_audio", researchProjectId: source.researchProjectId,
-      clipId: source.itemId, clipVersion: source.itemVersion, authorizationConfirmed: true, location },
-    expected, "Add Research item to Stash");
+    return queueResearchStashAudio(() => ({ action: "capture_clip_audio", researchProjectId: source.researchProjectId,
+      clipId: source.itemId, clipVersion: source.itemVersion, authorizationConfirmed: true, location }),
+    expected, "Add Research item to Stash", true);
   }
   return queueResearchStash({ action: source.kind === "quote" ? "capture_quote" : "capture_still",
     researchProjectId: source.researchProjectId, itemId: source.itemId, itemVersion: source.itemVersion,
@@ -147,7 +190,7 @@ function captureQuoteBox(request) {
     .then((ok) => { if (ok && activeProjectId === expected.projectId) stashPanel.open(); return ok; });
 }
 
-function placeSavedResearch(item, placement, expected) {
+export function placeSavedResearch(item, placement, expected) {
   if (item.kind === "audio") {
     if (placement.pointOnly && ["ambience", "dialogue"].includes(item.role)) {
       setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");
@@ -160,12 +203,12 @@ function placeSavedResearch(item, placement, expected) {
     const cueId = crypto.randomUUID();
     stashNarrationTarget = null;
     clearAudioTarget();
-    return queueResearchStash((latest) => {
+    return queueResearchStashAudio((latest) => {
       const target = placement(latest);
       if (target.kind !== "selected_words") throw new Error("Select current spoken words for audio.");
       return { action: "place", itemId: item.id, placement: target, cueId,
         acknowledgeNarrationOverlap: item.role === "dialogue", ...(clip ? { authorizationConfirmed: true } : {}) };
-    }, expected, "Place saved Research item");
+    }, expected, "Place saved Research item", clip);
   }
   return queueResearchStash((latest) => {
     const target = placement(latest);
@@ -1503,14 +1546,14 @@ async function applyBrowserCommand(document, command, splitProof, expectedSequen
   return result;
 }
 
-async function authoringVisualPost(path, body) {
+async function authoringVisualPost(path, body, timeoutMs) {
   await connecting;
   try { sessionProof = localStorage.getItem(sessionKey) ?? sessionProof; } catch { /* Keep enrolled proof. */ }
   const response = await accountFetch(`/authoring/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(path === "research-clip-audio-prepare" ? 2_300_000 : ["research-replace", "research-audio-insert"].includes(path) ? 250_000 : 12_000),
+    signal: AbortSignal.timeout(timeoutMs ?? (path === "research-clip-audio-prepare" ? 2_300_000 : ["research-replace", "research-audio-insert"].includes(path) ? 250_000 : 12_000)),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
@@ -2987,7 +3030,7 @@ export function beginSortingTrial() {
     projectId: activeProjectId, revision: documentRevision, digest: documentDigest,
     baseline: scriptDocument, document: scriptDocument, projection: visualProjection,
     operations: [], history: [], movedRowIds: [], expanded: new Set(), busy: false, pending: 0, queue: Promise.resolve(),
-    rebasing: false, conflict: null, attemptedKey: null,
+    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null,
   };
   typingGroup = null;
   clearPreparedPrompter();
@@ -3048,8 +3091,15 @@ function conflictRows(trial, rowIds) {
 
 async function rebaseSortingTrial(trial) {
   if (!sortingHeadMoved(trial) || !liveHeadReady()) return;
+  const key = sortingHeadKey();
+  const previousRetry = trial.rebaseRetry;
+  // A different saved head can be tried immediately; repeated failures on the
+  // same head must wait even if another live status or trial action arrives.
+  if (previousRetry?.key === key && previousRetry.timer !== null) return;
+  clearTimeout(previousRetry?.timer);
+  trial.rebaseRetry = null;
   const head = { baseline: scriptDocument, revision: documentRevision, digest: documentDigest };
-  trial.attemptedKey = sortingHeadKey();
+  trial.attemptedKey = key;
   const sameHead = () => sortingTrial === trial && Boolean(liveAuthoring) && scriptDocument === head.baseline &&
     documentRevision === head.revision && documentDigest === head.digest;
   const clash = sortingConflict(trial.baseline, head.baseline, trial.operations);
@@ -3068,6 +3118,16 @@ async function rebaseSortingTrial(trial) {
     }
     // The host's head is not the one this page last saw. The next live status retries.
     if (error.status === 409) return;
+    const delay = previousRetry?.key === key ? Math.min(previousRetry.delay * 2, 30_000) : 1_000;
+    const retry = { key, delay, timer: null };
+    trial.rebaseRetry = retry;
+    retry.timer = setTimeout(() => {
+      retry.timer = null;
+      // A discarded/replaced trial or superseded head must never issue a retry.
+      if (trial.rebaseRetry !== retry || !sortingHeadMoved(trial) || sortingHeadKey() !== key) return;
+      trial.attemptedKey = null;
+      scheduleSortingRebase();
+    }, delay);
     throw error;
   }
   const projection = result.projection ?? await fetchProjection(result.document).catch(() => null);
@@ -3087,7 +3147,8 @@ async function rebaseSortingTrial(trial) {
 function scheduleSortingRebase() {
   const trial = sortingTrial;
   if (!trial || trial.rebasing || trial.busy || !sortingHeadMoved(trial) || !liveHeadReady() ||
-      trial.attemptedKey === sortingHeadKey()) return;
+      trial.attemptedKey === sortingHeadKey() ||
+      (trial.rebaseRetry?.key === sortingHeadKey() && trial.rebaseRetry.timer !== null)) return;
   trial.rebasing = true;
   trial.pending++;
   if (!trial.conflict) sortingStatus("Merging a collaborator's change into this trial…");
