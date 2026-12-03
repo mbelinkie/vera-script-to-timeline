@@ -32,8 +32,9 @@ share only `sourceId`, which never changes across revisions.
 
 ## Old records
 
-A placement with no `pagePin` is `legacy`: `classifyStoredPlacement` returns the same object and nothing
-migrates or rewrites it. Old Builds keep the capture/revision references they already hold. Adopting
+A placement with no `pagePin` is `legacy`: `classifyStoredPlacement(placement, placementId)` returns the same
+object and nothing migrates or rewrites it. A present pin must name the containing placement's id, so a pin
+copied onto another placement is refused rather than resolving the first placement's revision. Old Builds keep the capture/revision references they already hold. Adopting
 pins is opt-in, per placement.
 
 ## Behaviour

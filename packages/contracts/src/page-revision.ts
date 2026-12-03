@@ -789,9 +789,13 @@ export type StoredPlacementPage =
 
 /**
  * Old placements carry no `pagePin`. They load unchanged as `legacy` (the same object, never
- * rewritten or migrated here). A present pin must be valid; an unknown pin schema is refused.
+ * rewritten or migrated here). A present pin must be valid and name `placementId`, the id of the
+ * placement that contains it (so a pin copied from another placement never resolves that one's
+ * revision); an unknown pin schema is refused.
  */
-export function classifyStoredPlacement(placement: unknown): StoredPlacementPage {
+export function classifyStoredPlacement(placement: unknown, placementId: string): StoredPlacementPage {
   if (!record(placement) || placement.pagePin === undefined) return { kind: "legacy", placement };
-  return { kind: "pinned", pin: readPagePlacementPin(placement.pagePin) };
+  const pin = readPagePlacementPin(placement.pagePin);
+  if (pin.placementId !== placementId) return fail("A stored Page pin belongs to placement " + pin.placementId + ", not this one.");
+  return { kind: "pinned", pin };
 }

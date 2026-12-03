@@ -564,16 +564,16 @@ describe("placement pins", () => {
 
 describe("old records and versioning", () => {
   it("placements without a pin load unchanged as legacy (same object)", () => {
-    const legacy = JSON.parse(readFileSync(join(dir, "legacy-placement.json"), "utf8")) as unknown;
+    const legacy = JSON.parse(readFileSync(join(dir, "legacy-placement.json"), "utf8")) as { placementId: string };
     const before = JSON.stringify(legacy);
-    const result = classifyStoredPlacement(legacy);
+    const result = classifyStoredPlacement(legacy, legacy.placementId);
     expect(result).toEqual({ kind: "legacy", placement: legacy });
     expect(result.kind === "legacy" && result.placement === legacy).toBe(true);
     expect(JSON.stringify(legacy)).toBe(before);
   });
   it("reads a stored pin and refuses unknown or malformed pins instead of guessing", () => {
     const pin = pinNewPlacement(buildBaseHistory(), { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
-    expect(classifyStoredPlacement({ id: "x", pagePin: pin })).toEqual({ kind: "pinned", pin });
+    expect(classifyStoredPlacement({ placementId: ids.placementA, pagePin: pin }, ids.placementA)).toEqual({ kind: "pinned", pin });
     expect(() => readPagePlacementPin({ ...pin, schema: "vera.page-placement-pin.v2" })).toThrow(/Unsupported/u);
     expect(() => readPagePlacementPin({ ...pin, cuedGroupIds: [ids.revenue, ids.revenue] })).toThrow(PageRevisionError);
     expect(() => readPagePlacementPin({ ...pin, pageId: "nope" })).toThrow(PageRevisionError);
@@ -866,5 +866,16 @@ describe("round 5: remap markers (F4)", () => {
     const back = json(history);
     const undo = applyPageEdit(readPageHistory(back), pageHead(history), { kind: "restore_revision", revision: 9, revisionHash: history.revisions[8]!.revisionHash }, T);
     expect(undo.ok).toBe(true);
+  });
+});
+
+describe("round 5: stored placements (F5)", () => {
+  it("F5: a stored pin must belong to the placement that contains it; a swapped pin is refused", () => {
+    const history = buildBaseHistory();
+    const pinOfA = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
+    expect(classifyStoredPlacement({ placementId: ids.placementA, pagePin: pinOfA }, ids.placementA)).toEqual({ kind: "pinned", pin: pinOfA });
+    expect(() => classifyStoredPlacement({ placementId: ids.placementB, pagePin: pinOfA }, ids.placementB)).toThrow(/belongs to placement/u);
+    const legacy = { placementId: ids.placementB };
+    expect(classifyStoredPlacement(legacy, ids.placementB)).toEqual({ kind: "legacy", placement: legacy });
   });
 });
