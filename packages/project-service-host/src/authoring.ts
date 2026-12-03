@@ -722,6 +722,9 @@ export function createAuthoringHandler(
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
+  // A verified receipt is the only kind the queued commit accepts, so catalog
+  // revalidation (several Research reads) runs outside the edit queue.
+  const verifiedStashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash-verified");
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
@@ -808,7 +811,8 @@ export function createAuthoringHandler(
     const isStillInsert = path === "/research-still-insert" && request.method === "POST";
     const isQuoteInsert = path === "/research-quote-insert" && request.method === "POST";
     const isResearchStashAudioPrepare = path === "/research-stash-audio-prepare" && request.method === "POST";
-    const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
+    const isResearchStashAudioVerify = path === "/research-stash-audio-verify" && request.method === "POST";
+    const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare || isResearchStashAudioVerify) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const allowed = accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
@@ -1303,18 +1307,23 @@ export function createAuthoringHandler(
       const stillAction = body.action === "capture_still" || body.action === "place" && body.item.kind === "still";
       const audioAction = body.action === "capture_audio" || body.action === "capture_clip_audio" || body.action === "place_audio";
       const suppliedReceipt = (body as { preparedReceipt?: unknown }).preparedReceipt;
-      if (!audioAction && (isResearchStashAudioPrepare || suppliedReceipt !== undefined)) {
+      if (!audioAction && (isResearchStashAudioPrepare || isResearchStashAudioVerify || suppliedReceipt !== undefined)) {
         return researchResponse(400, { error: "invalid_research_stash" });
       }
+      if (isResearchStashAudioVerify && (typeof suppliedReceipt !== "string" || !audioAction)) {
+        return researchResponse(400, { error: "invalid_research_stash" });
+      }
+      // The queued commit trusts the verified receipt and reads nothing from Research.
+      const commitsVerified = audioAction && suppliedReceipt !== undefined && !isResearchStashAudioPrepare && !isResearchStashAudioVerify;
       try {
         const catalog = research.catalog;
-        if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
+        if (!commitsVerified && !(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         let result: RowEditResultV2;
         const hashOf = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
         if ((body.action === "capture_audio" || body.action === "capture_clip_audio" || body.action === "place_audio") &&
-            (isResearchStashAudioPrepare || suppliedReceipt !== undefined)) {
+            (isResearchStashAudioPrepare || isResearchStashAudioVerify || suppliedReceipt !== undefined)) {
           if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
             return researchResponse(503, { error: "Verified Research audio is unavailable." });
           }
@@ -1330,12 +1339,16 @@ export function createAuthoringHandler(
             const { row, tokens, first, last } = currentResearchAudioWords(document, body.placement);
             identity = hashOf([body.timelineProjectId, document.id, body.action, body.item.id, body.item.source, role, body.cueId]);
             selection = hashOf([row.id, row.version, row.primaryVisualSequence?.version, row.text,
-              body.placement.startTokenId, body.placement.endTokenId, tokens.slice(first, last + 1).map(t => [t.id, t.value])]);
+              body.placement.startTokenId, body.placement.endTokenId, tokens.slice(first, last + 1).map(t => [t.id, t.value]),
+              // The saved item's own Stash location: a detach or move while preparing changes it.
+              body.item.sectionId, body.item.noteRowId]);
           } else {
-            const noteRow = document.activeDraft.blocks.find(block => block.id === body.location.noteRowId);
+            // The destination note lives in document.stash, with its outline entry.
+            const noteRow = document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === body.location.noteRowId);
+            const noteEntry = document.stashOutline?.find(entry => entry.rowId === body.location.noteRowId && entry.kind === "note");
             identity = hashOf([body.timelineProjectId, document.id, body.action, body.researchProjectId,
               body.action === "capture_audio" ? [body.itemId, body.itemVersion, body.sourceVersion, role] : [body.clipId, body.clipVersion]]);
-            selection = hashOf([body.location, noteRow?.version ?? null,
+            selection = hashOf([body.location, noteRow ?? null, noteEntry ?? null,
               body.afterItemId === null || !!document.stashResearchItems?.some(({ id }) => id === body.afterItemId)]);
           }
           if (isResearchStashAudioPrepare) {
@@ -1359,30 +1372,37 @@ export function createAuthoringHandler(
             return researchResponse(200, { ok: true, preparedReceipt: stashAudioReceipts.seal({
               identity, selection, source: prepared.source, durationSamples: prepared.durationSamples }) });
           }
-          const receipt = stashAudioReceipts.open(suppliedReceipt);
+          const receipt = (isResearchStashAudioVerify ? stashAudioReceipts : verifiedStashAudioReceipts).open(suppliedReceipt);
           if (!receipt || receipt.identity !== identity) {
             return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
           }
           if (receipt.selection !== selection) {
             return researchResponse(409, { error: "The destination changed. Keep the Stash item and choose again." });
           }
-          // Revalidate the live catalog pin against the sealed source.
-          await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
           const receiptKept = receipt.source.researchSelection;
           const receiptClip = receipt.source.researchClipAudio?.snapshot;
-          if (receiptKept) {
-            const current = await research.catalog.audioPreparationSelection?.(
-              receiptKept.researchProjectId, receiptKept.itemId, receiptKept.itemVersion);
-            if (!current || !isDeepStrictEqual(current.selection, receiptKept)) {
+          if (isResearchStashAudioVerify) {
+            // Own request, own budget, outside the edit queue: revalidate the live catalog pin.
+            await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+            if (receiptKept) {
+              const current = await research.catalog.audioPreparationSelection?.(
+                receiptKept.researchProjectId, receiptKept.itemId, receiptKept.itemVersion);
+              if (!current || !isDeepStrictEqual(current.selection, receiptKept)) {
+                return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+              }
+            } else if (receiptClip) {
+              const live = await readAuthorizedClipAudioPin(research, body.timelineProjectId,
+                receiptClip.researchProjectId, receiptClip.clipId, receiptClip.clipVersion);
+              if (!isDeepStrictEqual(live, receiptClip)) {
+                return researchResponse(409, { error: "The logged clip changed. Choose it again." });
+              }
+            } else return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+            if (body.action === "place_audio" && !isDeepStrictEqual(receipt.source, body.item.source)) {
               return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
             }
-          } else if (receiptClip) {
-            const live = await readAuthorizedClipAudioPin(research, body.timelineProjectId,
-              receiptClip.researchProjectId, receiptClip.clipId, receiptClip.clipVersion);
-            if (!isDeepStrictEqual(live, receiptClip)) {
-              return researchResponse(409, { error: "The logged clip changed. Choose it again." });
-            }
-          } else return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+            return researchResponse(200, { ok: true, preparedReceipt: verifiedStashAudioReceipts.seal({
+              identity, selection, source: receipt.source, durationSamples: receipt.durationSamples }) });
+          }
           if (body.action === "place_audio") {
             if (!isDeepStrictEqual(receipt.source, body.item.source)) {
               return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });

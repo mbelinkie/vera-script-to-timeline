@@ -88,8 +88,9 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     const handler = vi.fn(() => Promise.resolve(new Response("ok")));
     const { port } = await listener(handler);
     const near = String(MAX_PROJECT_API_BODY_BYTES + 4096);
-    expect((await rawRequest(port, "/authoring/research-stash", [], { "Content-Length": near })).status).not.toBe(413);
-    expect((await rawRequest(port, "/authoring/research-stash-audio-verify", [], { "Content-Length": near })).status).not.toBe(413);
+    const body = [Buffer.alloc(MAX_PROJECT_API_BODY_BYTES), Buffer.alloc(4096)];
+    expect((await rawRequest(port, "/authoring/research-stash", body)).status).toBe(200);
+    expect((await rawRequest(port, "/authoring/research-stash-audio-verify", body)).status).toBe(200);
     expect((await rawRequest(port, "/authoring/research-stash", [], {
       "Content-Length": String(MAX_PROJECT_API_BODY_BYTES + 1024 * 1024) })).status).toBe(413);
     expect((await rawRequest(port, "/authoring/research-clip-audio-insert", [], { "Content-Length": near })).status).toBe(413);

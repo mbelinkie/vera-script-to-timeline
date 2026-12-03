@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from "node:stream";
 
 import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
+import { RECEIPT_LIMIT } from "./research-clip-audio-receipt.js";
 
 const SAFE_HEADERS = {
   "Cache-Control": "no-store",
@@ -35,8 +36,16 @@ function validRequestTarget(target: string | undefined): target is string {
   return true;
 }
 
+/** A Stash audio commit carries the full document plus one sealed receipt, so
+ * it may exceed the document budget by that bounded receipt and its JSON key. */
+function bodyLimit(target: string): number {
+  const path = target.split("?", 1)[0];
+  return path === "/authoring/research-stash" || path === "/authoring/research-stash-audio-verify"
+    ? MAX_PROJECT_API_BODY_BYTES + RECEIPT_LIMIT + 1024 : MAX_PROJECT_API_BODY_BYTES;
+}
+
 /** Consume stream in bounded memory; never rely only on Content-Length. */
-function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
+function readBoundedBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
     let bytes = 0;
@@ -49,7 +58,7 @@ function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
     const onData = (chunk: Buffer | string) => {
       const part = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       bytes += part.byteLength;
-      if (bytes > MAX_PROJECT_API_BODY_BYTES) {
+      if (bytes > limit) {
         req.pause();
         cleanup();
         resolve(null);
@@ -110,11 +119,11 @@ export function createQaHttpListener(
         fail(outgoing, 400, "invalid_request");
         return;
       }
-      if (length !== undefined && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
+      if (length !== undefined && Number(length) > bodyLimit(incoming.url)) {
         fail(outgoing, 413, "request_too_large");
         return;
       }
-      const body = await readBoundedBody(incoming);
+      const body = await readBoundedBody(incoming, bodyLimit(incoming.url));
       if (body === null) { fail(outgoing, 413, "request_too_large"); return; }
       if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {
         fail(outgoing, 400, "invalid_request");
