@@ -659,6 +659,36 @@ function supportingRows(item: SupportingItemV2, blocks: Block[], ignoreHistorica
 const recoverableSupportingPlacement = recoverableSupportingPlacementV2;
 const unplaceSupportingItem = unplaceSupportingItemV2;
 
+/** Commands whose Draft structure can leave a note or citation without its exact anchor (#925). */
+const ANCHOR_RECOVERY_COMMANDS: ReadonlySet<string> = new Set([
+  "move_rows", "create_row", "stash_rows", "stash_group_rows", "restore_stash", "restore_stash_rows", "edit_row",
+]);
+
+/**
+ * After a valid structural edit, a Draft note or citation whose exact anchor was
+ * current before and is not now becomes one Unplaced record carrying the raw old
+ * anchor. Nothing is guessed from word text or frames. An item that was already
+ * invalid is left to the ordinary validation. A row edit only recovers overlay edges.
+ */
+function recoverLostDraftAnchors(document: ScriptDocumentV2, working: ScriptDocumentV2, command: RowEditCommandV2): AuthoringDiagnosticV2 | null {
+  const before = new Map(document.activeDraft.supportingItems.map((item) => [item.id, item]));
+  for (const item of working.activeDraft.supportingItems) {
+    if (!recoverableSupportingPlacement(item) || isSupportingPlacementCurrentV2(item, working)) continue;
+    const original = before.get(item.id);
+    if (original && !isSupportingPlacementCurrentV2(original, document)) continue;
+    const placement = item.placement;
+    const kind = placement.kind === "point" ? placement.anchor.kind : "range";
+    if (command.kind === "edit_row" && kind !== "event_edge") continue;
+    const problem = unplaceSupportingItem(item, kind === "between_blocks"
+      ? "The anchored Draft gap was disrupted by a structural edit."
+      : kind === "event_edge"
+        ? "The anchored overlay edge was removed by a structural edit."
+        : "The exact anchored Draft position was changed by a structural edit.");
+    if (problem) return problem;
+  }
+  return null;
+}
+
 function isDraftSupportingCommand(command: RowEditCommandV2): command is DraftSupportingItemCommandV2 {
   return command.kind === "create_draft_supporting_item" || command.kind === "edit_draft_supporting_item" ||
     command.kind === "reattach_draft_supporting_item" || command.kind === "unplace_draft_supporting_item" ||
@@ -3237,6 +3267,10 @@ export function applyRowEditV2(
   if (relationshipProblem) return { ok: false, document, diagnostics: [relationshipProblem] };
   working.rowEditRevision = expectedRevision + 1;
   if (!transitionOnly) invalidateChangedStashSourceLinksV2(document, working);
+  if (ANCHOR_RECOVERY_COMMANDS.has(command.kind)) {
+    const recovery = recoverLostDraftAnchors(document, working, command);
+    if (recovery) return { ok: false, document, diagnostics: [recovery] };
+  }
   const after = validateScriptDocumentV2(working);
   const signature = (document: ScriptDocumentV2, item: AuthoringDiagnosticV2) => {
     if (item.code === "MUSIC_MATCH_INVALID") return JSON.stringify([item.code, item.blockId, item.entityId, item.message]);

@@ -2352,13 +2352,19 @@ describe("authoring v2 whole-row edits", () => {
     const [a, b, c] = [row(500), row(501), row(502)];
     const staleItem = citation(a);
     staleItem.placement = { kind: "point", anchor: { kind: "word", anchor: { ...wordAnchor(a), tokenId: id(9998) } } };
-    const currentItem = { ...citation(b), id: id(520), placement: { kind: "point" as const, anchor: { kind: "between_blocks" as const, beforeBlockId: a.id, afterBlockId: b.id } } };
+    // #925: a Draft note or citation is recovered as Unplaced; other roles still must not slip past validation.
+    const currentItem = { ...citation(b), id: id(520), role: "reference" as const, placement: { kind: "point" as const, anchor: { kind: "between_blocks" as const, beforeBlockId: a.id, afterBlockId: b.id } } };
     const document = documentWith([a, b, c], { supportingItems: [staleItem, currentItem] });
     expect(validateScriptDocumentV2(document).diagnostics.filter((item) => item.code === "STALE_PLACEMENT_ANCHOR")).toHaveLength(1);
     const result = applyRowEditV2(document, 0, { kind: "move_rows", rowIds: [b.id], destination: gap(null, c.id, null) });
     expect(result.ok).toBe(false);
     expect(result.diagnostics.some((item) => item.code === "STALE_PLACEMENT_ANCHOR")).toBe(true);
     expect(result.document).toBe(document);
+    const recoverable = documentWith([a, b, c], { supportingItems: [staleItem, { ...currentItem, role: "citation" }] });
+    const recovered = applyRowEditV2(recoverable, 0, { kind: "move_rows", rowIds: [b.id], destination: gap(null, c.id, null) });
+    expect(recovered.ok, JSON.stringify(recovered.diagnostics)).toBe(true);
+    expect(recovered.document.activeDraft.supportingItems[0]).toEqual(staleItem);
+    expect(recovered.document.activeDraft.supportingItems[1]!.placement.kind).toBe("unplaced");
   });
 
   it("refuses changes within unresolved cross-section and reversed audio coverage", () => {
@@ -2599,5 +2605,88 @@ describe("#802 saved non-Music audio edits", () => {
     expect(session.undo().ok).toBe(true);
     expect(session.document.rowAudioSpans).toEqual(initial.rowAudioSpans);
     expect(session.document.activeDraft).toEqual(initial.activeDraft);
+  });
+});
+
+describe("#925 Draft note and citation anchors through structural authoring edits", () => {
+  const edgeGap = (above: NarrationBlockV2, below: NarrationBlockV2) =>
+    ({ kind: "between_blocks" as const, beforeBlockId: above.id, afterBlockId: below.id });
+  const gapNote = (above: NarrationBlockV2, below: NarrationBlockV2, value: number, role: "editor_note" | "citation" = "editor_note"): SupportingItemV2 => {
+    const anchor = edgeGap(above, below);
+    return { ...citation(above, value), role, placement: { kind: "point", anchor }, displayAttachment: anchor };
+  };
+  const unplacedFrom = (item: SupportingItemV2, reason: string): SupportingItemV2 => {
+    const placement = item.placement;
+    if (placement.kind !== "point" && placement.kind !== "range") throw new Error("Expected a live anchor");
+    const expected = structuredClone(item);
+    delete expected.displayAttachment;
+    return { ...expected, version: item.version + 1, placement: {
+      kind: "unplaced", reason, sourceOrderKey: item.orderKey,
+      priorAnchor: placement.kind === "point" ? placement.anchor : placement.range,
+    } };
+  };
+  const GAP_REASON = "The anchored Draft gap was disrupted by a structural edit.";
+  const run = (document: ScriptDocumentV2, command: RowEditCommandV2) => {
+    const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(validateScriptDocumentV2(result.document).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document))).toEqual({ ok: true, document: result.document });
+    return result.document;
+  };
+
+  it("reorder: a surviving gap and word keep their entity, a disrupted gap becomes one Unplaced record", () => {
+    const [a, b, c, d] = [row(40000), row(40100), row(40200), row(40300)];
+    const kept = gapNote(c, d, 99101);
+    const disrupted = gapNote(a, b, 99102, "citation");
+    const word = citation(b, 99103);
+    const document = documentWith([a, b, c, d], { supportingItems: [kept, disrupted, word] });
+    // Moving the first row to the end leaves c/d adjacent but breaks a/b.
+    const moved = run(document, { kind: "move_rows", rowIds: [a.id], destination: gap(null, d.id, null) });
+    expect(moved.activeDraft.supportingItems).toEqual([kept, unplacedFrom(disrupted, GAP_REASON), word]);
+  });
+
+  it("insert: a row created inside a gap makes that gap's note Unplaced and leaves other gaps alone", () => {
+    const [a, b, c] = [row(41000), row(41100), row(41200)];
+    const inside = gapNote(a, b, 99111);
+    const outside = gapNote(b, c, 99112);
+    const historical: SupportingItemV2 = { ...citation(a, 99113), placement: {
+      kind: "unplaced", reason: "Earlier", sourceOrderKey: "old", priorAnchor: edgeGap(a, b) } };
+    delete historical.displayAttachment;
+    const document = documentWith([a, b, c], { supportingItems: [inside, outside, historical] });
+    const created = run(document, { kind: "create_row", row: row(41300), destination: gap(null, a.id, b.id) });
+    expect(created.activeDraft.supportingItems).toEqual([unplacedFrom(inside, GAP_REASON), outside, historical]);
+  });
+
+  it("Stash: exact anchors inside a whole bundle travel with it and return once; a crossing gap keeps the guarded refusal", () => {
+    const [a, b, c, d] = [row(42000), row(42100), row(42200), row(42300)];
+    const inside = gapNote(b, c, 99122);
+    const word = citation(c, 99123);
+    const outsideWord = citation(d, 99124);
+    const document = documentWith([a, b, c, d], { supportingItems: [inside, word, outsideWord] });
+    const stashed = run(document, { kind: "stash_rows", rowIds: [b.id, c.id], bundleId: id(99120) });
+    expect(stashed.activeDraft.supportingItems).toEqual([outsideWord]);
+    expect(stashed.stash?.[0]?.supportingItems).toEqual([inside, word]);
+    const restored = run(stashed, { kind: "restore_stash", bundleId: id(99120), destination: gap(null, a.id, d.id) });
+    const ids = restored.activeDraft.supportingItems.map((item) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual([inside, word, outsideWord].map((item) => item.id).sort());
+    expect(restored.stash ?? []).toEqual([]);
+    expect(restored.activeDraft.supportingItems.find((item) => item.id === inside.id)).toEqual(inside);
+    const crossing = documentWith([a, b, c, d], { supportingItems: [gapNote(a, b, 99121)] });
+    const before = structuredClone(crossing);
+    const refused = applyRowEditV2(crossing, 0, { kind: "stash_rows", rowIds: [b.id], bundleId: id(99125) });
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics[0]?.code).toBe("ROW_REFERENCE_REVIEW_REQUIRED");
+    expect(crossing).toEqual(before);
+  });
+
+  it("refuses without partial mutation when the base edit is refused", () => {
+    const [a, b] = [row(43000), row(43100)];
+    const document = documentWith([a, b], { supportingItems: [gapNote(a, b, 99131)] });
+    const before = structuredClone(document);
+    const result = applyRowEditV2(document, 0, { kind: "move_rows", rowIds: [a.id], destination: gap(null, a.id, b.id) });
+    expect(result.ok).toBe(false);
+    expect(result.document).toBe(document);
+    expect(document).toEqual(before);
   });
 });
