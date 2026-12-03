@@ -356,7 +356,7 @@ function updateAccountAccess(access) {
   if (access.membershipVersion !== undefined) accountAccess = access;
   if (access.denied && !accountEnded) {
     accountEnded = true; accountHold = true; accountGeneration += 1;
-    clearTimeout(saveTimer); clearTimeout(renderTimer);
+    clearTimeout(saveTimer); cancelScheduledRender();
     home.hidden = true; authoring.hidden = true;
     element("account-notice").hidden = true;
     element("account-access-ended").hidden = false;
@@ -364,7 +364,7 @@ function updateAccountAccess(access) {
   } else if (access.unavailable || access.changed || accountRole === "viewer" && previous && previous !== "viewer") {
     if (!accountHold) accountGeneration += 1;
     accountHold = true;
-    clearTimeout(saveTimer); clearTimeout(renderTimer);
+    clearTimeout(saveTimer); cancelScheduledRender();
     const notice = element("account-notice");
     element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" :
       accountRole === "viewer" ? "You’re now a Viewer" : "Your editing access changed";
@@ -1357,6 +1357,15 @@ async function previewReselect(command) {
   if (afterOc !== beforeOc) parts.push(`On Camera changes from ${beforeOc} to ${afterOc} spoken words.`);
   if (!parts.length) parts.push("The projected On Camera and return coverage remains coherent.");
   return parts.join(" ");
+}
+
+function cancelScheduledRender() {
+  clearTimeout(renderTimer);
+  // A cancelled timer cannot clear its own handle. Release the scheduler so
+  // a fresh authoritative script can render after explicit discard/reopen.
+  renderTimer = undefined;
+  renderRequested = false;
+  forceRender = false;
 }
 
 function scheduleRender(force = false) {
