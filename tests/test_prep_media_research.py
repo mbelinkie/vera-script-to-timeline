@@ -425,6 +425,70 @@ def test_logged_cut_refuses_unsupported_audio_sample_rate(
     assert not output.exists()
 
 
+@pytest.mark.slow
+def test_untagged_logged_cut_refuses_uncommitted_source_clock(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, tagged_video=False)
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    # Keep the MP4 and its verified digest intact, but change its source origin.
+    record["transcriptClock"]["firstFrame"] = {"numerator": 12, "denominator": 1}
+    manifest.write_text(json.dumps(record))
+    output = tmp_path / "selection.wav"
+    with pytest.raises(
+        adapter.ResearchCutError, match="source clock could not be verified"
+    ):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("stream_index", "code", "message"),
+    [
+        (0, "unsupported_vfr_or_timebase", "decoded PTS/duration is not CFR"),
+        (1, "unsupported_audio_offset", "decoded audio discontinuity/drift"),
+    ],
+)
+def test_untagged_logged_cut_refuses_discontinuous_timing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_index: int,
+    code: str,
+    message: str,
+) -> None:
+    from vera_timeline_agent.media_preparation import MediaPreparationError, MediaTools
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, tagged_video=False)
+    original_run = MediaTools.run
+
+    def discontinuous_probe(
+        self: MediaTools, command: list[str], *, timeout: float = 600
+    ) -> bytes:
+        result = original_run(self, command, timeout=timeout)
+        if "-show_frames" not in command:
+            return result
+        probe = json.loads(result)
+        frames = [
+            frame for frame in probe["frames"] if frame["stream_index"] == stream_index
+        ]
+        # Two ticks exceed the video cadence or one-tick audio bound,
+        # while remaining below the separate 1 ms audio drift limit.
+        frames[3]["pts"] += 2
+        return json.dumps(probe).encode()
+
+    monkeypatch.setattr(MediaTools, "run", discontinuous_probe)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="audio is unavailable") as error:
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    cause = error.value.__cause__
+    assert isinstance(cause, MediaPreparationError)
+    assert cause.code == code
+    assert message in str(cause)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("legacy_version", [6, None])
 def test_old_revision_with_identical_selection_is_not_reused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_version: int | None
