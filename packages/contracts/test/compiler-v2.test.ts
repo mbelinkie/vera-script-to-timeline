@@ -4127,9 +4127,13 @@ it("checkpoint B preserves the fixed interval and refuses insufficient selected 
   descriptor.logicalSourceBounds.frameRate = rate;
   descriptor.sourceFrameMap.decodedPackageFrameRate = rate;
   descriptor.sourceFrameMap.packageVideoTimeBase = {numerator:1001, denominator:24000};
+  const { pictureKind, source } = clip.payload;
+  if (pictureKind !== "clip" || source.kind !== "media_reference") throw new Error("Expected resolved clip fixture");
   const run = (startFrame: number, endFrame: number) => {
     slot.payload = {
       ...structuredClone(clip.payload),
+      pictureKind,
+      source: structuredClone(source),
       audioPolicy: "mute",
       researchClip: structuredClone(clip.researchClip!),
       frameBinding: structuredClone(clip.frameBinding!),

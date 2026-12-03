@@ -106,7 +106,10 @@ function restoreClearedNarration(
   const restored = [];
   for (const visual of visuals) {
     const slot = slots.get(visual.payload.payloadId);
-    const { audioPolicy } = visual.payload;
+    const { audioPolicy, pictureKind, source } = visual.payload;
+    if (pictureKind === "wall_of_text" || source.kind === "wall_of_text") {
+      return diagnostic("WALL_OF_TEXT_NOT_EXCLUSIVE", "Move the entire Wall of Text row instead.");
+    }
     const { selectedSourceRange } = visual.visualOnlyTiming;
     // A frozen system default can be discarded when the visual waits for words;
     // custom timing and active music matching cannot.
@@ -116,6 +119,8 @@ function restoreClearedNarration(
     }
     const payload: NarratedVisualPayloadV2 = {
       ...visual.payload,
+      pictureKind,
+      source,
       audioPolicy,
       sourceUsage: selectedSourceRange ? { sourceInFrame: selectedSourceRange.startFrame } : null,
       ...(selectedSourceRange ? { selectedSourceRange } : {}),
@@ -1033,11 +1038,13 @@ function attachedVisualPayloadId(noteId: string, clipId: string, slotId: string)
   return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20)].join("-");
 }
 
-function mirroredAttachmentPayload(noteId: string, clip: VisualOnlyBlockV2, slotId: string): NarratedVisualPayloadV2 {
+function mirroredAttachmentPayload(noteId: string, clip: VisualOnlyBlockV2, slotId: string): NarratedVisualPayloadV2 | null {
+  const { pictureKind, source } = clip.payload;
+  if (pictureKind === "wall_of_text" || source.kind === "wall_of_text") return null;
   const selected = clip.visualOnlyTiming.selectedSourceRange;
   return {
-    kind: "visual", payloadId: attachedVisualPayloadId(noteId, clip.id, slotId), pictureKind: clip.payload.pictureKind,
-    source: structuredClone(clip.payload.source), sourceUsage: selected ? { sourceInFrame: selected.startFrame } : null,
+    kind: "visual", payloadId: attachedVisualPayloadId(noteId, clip.id, slotId), pictureKind,
+    source: structuredClone(source), sourceUsage: selected ? { sourceInFrame: selected.startFrame } : null,
     audioPolicy: clip.payload.audioPolicy === "quiet" ? "quiet" : "mute",
     ...(clip.payload.framingPolicy !== undefined ? { framingPolicy: clip.payload.framingPolicy } : {}),
     ...(clip.payload.displayName !== undefined ? { displayName: clip.payload.displayName } : {}),
@@ -1058,7 +1065,9 @@ export function presentAttachedFootageForSortingV2(note: NarrationBlockV2): bool
   if (!slot || slot.kind !== "content" || slot.relation.kind !== "base" ||
     slot.boundaryBefore.kind !== "row_start" || slot.playoutPolicy !== "match_structural_interval" ||
     slot.payload.kind !== "on_camera" || slot.payload.presenterChoiceId !== null) return false;
-  slot.payload = mirroredAttachmentPayload(note.id, clip, slot.id);
+  const mirror = mirroredAttachmentPayload(note.id, clip, slot.id);
+  if (!mirror) return false;
+  slot.payload = mirror;
   return true;
 }
 
@@ -1070,7 +1079,8 @@ export function parkAttachedFootageForSortingV2(note: NarrationBlockV2): boolean
     slot.relation.kind !== "base" || slot.boundaryBefore.kind !== "row_start" ||
     slot.playoutPolicy !== "match_structural_interval") return false;
   const clip = note.attachedFootage.clip;
-  if (!sameAuthoringJsonV2(slot.payload, mirroredAttachmentPayload(note.id, clip, slot.id))) return false;
+  const mirror = mirroredAttachmentPayload(note.id, clip, slot.id);
+  if (!mirror || !sameAuthoringJsonV2(slot.payload, mirror)) return false;
   slot.payload = { kind: "on_camera", presenterChoiceId: null };
   return true;
 }
@@ -2839,7 +2849,9 @@ export function applyRowEditV2(
               !sameAuthoringJsonV2(slot.payload, mirroredAttachmentPayload(owner.id, clip, slot.id))) {
               return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The active note's visual no longer matches its owned footage.");
             }
-            slot.payload = mirroredAttachmentPayload(owner.id, trimmed, slot.id);
+            const mirror = mirroredAttachmentPayload(owner.id, trimmed, slot.id);
+            if (!mirror) return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The owned footage cannot be represented on narration.");
+            slot.payload = mirror;
           }
         } else {
           const target = stashClip?.type === "visual_only" ? stashClip : activeClip as VisualOnlyBlockV2;

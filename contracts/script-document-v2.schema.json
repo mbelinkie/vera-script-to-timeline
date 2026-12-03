@@ -1001,6 +1001,15 @@
         }
       }
     },
+    "WallOfTextSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "const": "wall_of_text" },
+        "text": { "type": "string" }
+      }
+    },
     "UrlSource": {
       "type": "object",
       "additionalProperties": false,
@@ -2604,11 +2613,15 @@
             "capture",
             "graphic",
             "intentional_placeholder",
-            "unresolved_visual"
+            "unresolved_visual",
+            "wall_of_text"
           ]
         },
         "source": {
-          "$ref": "#/$defs/SourceReference"
+          "oneOf": [
+            { "$ref": "#/$defs/SourceReference" },
+            { "$ref": "#/$defs/WallOfTextSource" }
+          ]
         },
         "audioPolicy": {
           "type": "string",
@@ -2632,6 +2645,25 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": ["pictureKind"],
+            "properties": { "pictureKind": { "const": "wall_of_text" } }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "source": { "$ref": "#/$defs/WallOfTextSource" },
+              "audioPolicy": { "const": "mute" },
+              "framingPolicy": false
+            }
+          },
+          "else": {
+            "type": "object",
+            "properties": { "source": { "$ref": "#/$defs/SourceReference" } }
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -2842,7 +2874,7 @@
         {
           "if": {
             "type": "object",
-            "properties": { "pictureKind": { "not": { "enum": ["image", "clip", "unresolved_visual"] } } },
+            "properties": { "pictureKind": { "not": { "enum": ["image", "clip", "unresolved_visual", "wall_of_text"] } } },
             "required": ["pictureKind"]
           },
           "then": { "properties": { "framingPolicy": true }, "required": ["framingPolicy"] }

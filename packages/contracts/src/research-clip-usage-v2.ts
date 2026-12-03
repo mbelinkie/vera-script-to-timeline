@@ -4,6 +4,7 @@ import type {
   ResearchClipSnapshotV2,
   ResearchFrameBindingV2,
   ScriptDocumentV2,
+  StandaloneVisualPayloadV2,
   VisualOnlyTimingV2,
 } from "./generated/contracts-v2.js";
 import type { ResearchLoggedCandidateInputV2 } from "./authoring-v2-research-snapshot.js";
@@ -94,11 +95,11 @@ export function listSavedResearchClipOccurrencesV2(
       snapshot: ResearchClipSnapshotV2 | undefined,
       kind: ResearchClipLocationKindV2,
       placementId: string,
-      payload: OwnerPayload,
+      payload: Pick<StandaloneVisualPayloadV2, "payloadId" | "source" | "pictureKind">,
       frameBinding: ResearchFrameBindingV2 | undefined,
       selectedSourceRange: SelectedRange | undefined,
     ): void => {
-      if (!snapshot) return;
+      if (!snapshot || payload.pictureKind === "wall_of_text" || payload.source.kind === "wall_of_text") return;
       occurrences.push({
         surface, location: { rowId: row.id, placementId, kind, rowExcerpt: excerpt },
         snapshot, payloadId: payload.payloadId, pictureKind: payload.pictureKind,
