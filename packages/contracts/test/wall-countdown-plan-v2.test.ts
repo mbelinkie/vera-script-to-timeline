@@ -6,7 +6,7 @@ import type { CompilerDependenciesV2, ScriptDocumentV2, VisualOnlyBlockV2 } from
 function fixture(): { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 } {
   return JSON.parse(readFileSync(new URL(
     "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url,
-  ), "utf8"));
+  ), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
 }
 
 function wall(): VisualOnlyBlockV2 {

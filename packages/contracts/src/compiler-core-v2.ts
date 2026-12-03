@@ -46,7 +46,7 @@ import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
 import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-placement.js";
 import { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";
-import type { WordBoundaryAnchorV2 } from "./authoring-v2.js";
+import type { AuthoringDiagnosticV2, WordBoundaryAnchorV2 } from "./authoring-v2.js";
 import { boundaryEvidenceOutputFieldsV2, boundaryEvidenceProblemV2 } from "./narration-boundary-evidence-v2.js";
 import { graphicProvenanceJsonProblem, graphicProvenanceSchemaCode, validateGraphicContentsV2 } from "./graphic-provenance-compiler.js";
 import { isWordAnchorCurrentV2, validateScriptDocumentV2 } from "./authoring-v2-validation.js";
@@ -2613,7 +2613,7 @@ export function editMusicCueSettingsV2(
 /** Shared frozen input validation; only the internal planner may accept active walls. */
 function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput: unknown, wallCountdownPlanning = false):
   | Extract<CompileTimelineResultV2, { ok: false }>
-  | { ok: true; document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 } {
+  | { ok: true; document: ScriptDocumentV2; dependencies: CompilerDependenciesV2; documentDiagnostics: AuthoringDiagnosticV2[] } {
   const provenanceJsonProblem = graphicProvenanceJsonProblem(dependenciesInput);
   if (provenanceJsonProblem) return fail(provenanceJsonProblem);
   const validDocument = validateScriptDocumentV2(documentInput);
@@ -2658,7 +2658,7 @@ function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput:
   if (!wallCountdownPlanning && !document.activeDraft.blocks.some((block) => block.type === "visual_only" || block.type === "narration" && block.state === "active")) return fail({ code: "EMPTY_PROGRAM", message: "The frozen draft has no active duration-bearing blocks.", jsonPath: "/activeDraft/blocks", entityId: document.id });
   const graphicProblems = validateGraphicContentsV2(document, dependencies);
   if (graphicProblems.length) return fail(...graphicProblems);
-  return { ok: true, document, dependencies };
+  return { ok: true, document, dependencies, documentDiagnostics: validDocument.diagnostics };
 }
 
 /** Derive in-memory countdown placements without enabling Wall of Text builds. */
@@ -2712,7 +2712,7 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
   if (!validated.ok) return validated;
-  const { document, dependencies } = validated;
+  const { document, dependencies, documentDiagnostics } = validated;
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
@@ -2736,7 +2736,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
       resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
     }
-    const musicAnchorReviews = new Map(validDocument.diagnostics.flatMap((item) =>
+    const musicAnchorReviews = new Map(documentDiagnostics.flatMap((item) =>
       item.code === "MUSIC_CUE_ANCHOR_REVIEW" && item.entityId ? [[item.entityId, item.message] as const] : []));
     const music = compileMusicSpans(document, dependencies, resolved.timedRows, musicAnchorReviews);
     for (const row of resolved.timedRows) {
