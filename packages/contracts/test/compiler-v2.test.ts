@@ -1611,6 +1611,61 @@ function intentionalSlateBlock(durationOverrideMs?: number): VisualOnlyBlockV2 {
   };
 }
 
+describe("#967 Wall of Text build refusal", () => {
+  const wall = (text: string): VisualOnlyBlockV2 => ({
+    type: "visual_only", id: id(91001), orderKey: "z0", version: 1,
+    payload: {
+      kind: "visual", payloadId: id(91002), pictureKind: "wall_of_text",
+      source: { kind: "wall_of_text", text }, audioPolicy: "mute",
+    },
+    visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+  });
+  const media = (doc: ScriptDocumentV2, deps: CompilerDependenciesV2) => resolveMediaRequirementsV2(doc, {
+    timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
+    sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate,
+  });
+
+  it.each([false, true])("refuses an active wall before emitting any build or media output (mixed: %s)", (mixed) => {
+    const row = wall(mixed ? "First paragraph.\n\nSecond paragraph." : "");
+    const doc = mixed ? document() : visualOnlyDocument(row);
+    const deps = mixed ? dependencies() : visualOnlyDependencies();
+    if (mixed) doc.activeDraft.blocks.push(row);
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const refusal = {
+      ok: false,
+      diagnostics: [{
+        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
+        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
+        jsonPath: `/activeDraft/blocks/${mixed ? 1 : 0}/payload`,
+        entityId: row.payload.payloadId,
+      }],
+    };
+    expect(compileTimelineV2(doc, deps)).toEqual(refusal);
+    expect(media(doc, deps)).toEqual(refusal);
+  });
+
+  it("keeps a stashed wall out of the otherwise unchanged build and media requirements", () => {
+    const baseline = document();
+    const deps = dependencies();
+    const authored = structuredClone(baseline);
+    const row = wall("Parked copy");
+    authored.activeDraft.blocks.push(row);
+    const parked = applyRowEditV2(authored, 0, {
+      kind: "stash_rows", rowIds: [row.id], bundleId: id(91003),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    if (!parked.ok) throw new Error("Invalid wall Stash fixture");
+    expect(parked.document.stash?.[0]?.rows).toEqual([row]);
+    expect(validateScriptDocumentV2(parked.document).valid).toBe(true);
+    const expected = compileTimelineV2(baseline, deps);
+    const expectedNeeds = media(baseline, deps);
+    expect(expected.ok, JSON.stringify(expected)).toBe(true);
+    expect(expectedNeeds.ok, JSON.stringify(expectedNeeds)).toBe(true);
+    expect(compileTimelineV2(parked.document, deps)).toEqual(expected);
+    expect(media(parked.document, deps)).toEqual(expectedNeeds);
+  });
+});
+
 function completeClipBoundaryFixture(words: readonly { value: string; start: { numerator: number; denominator: number }; audibleEnd?: { numerator: number; denominator: number } }[], audioDurationSamples = 576000): { doc: ScriptDocumentV2; deps: CompilerDependenciesV2; tokenIds: string[] } {
   const doc = document();
   const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
@@ -4127,9 +4182,13 @@ it("checkpoint B preserves the fixed interval and refuses insufficient selected 
   descriptor.logicalSourceBounds.frameRate = rate;
   descriptor.sourceFrameMap.decodedPackageFrameRate = rate;
   descriptor.sourceFrameMap.packageVideoTimeBase = {numerator:1001, denominator:24000};
+  const { pictureKind, source } = clip.payload;
+  if (pictureKind !== "clip" || source.kind !== "media_reference") throw new Error("Expected resolved clip fixture");
   const run = (startFrame: number, endFrame: number) => {
     slot.payload = {
       ...structuredClone(clip.payload),
+      pictureKind,
+      source: structuredClone(source),
       audioPolicy: "mute",
       researchClip: structuredClone(clip.researchClip!),
       frameBinding: structuredClone(clip.frameBinding!),

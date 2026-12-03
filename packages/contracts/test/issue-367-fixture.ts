@@ -55,6 +55,7 @@ export function researchNestedNote(n: number): NarrationBlockV2 {
   delete note.plainDirection;
   note.tokens.forEach((token) => { token.spoken = true; });
   const source = researchOccurrence(n + 20, false);
+  if (source.payload.source.kind !== "unresolved_visual") throw new Error("Expected unresolved Research source");
   const slot = note.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content") throw new Error("Expected base content slot");
   slot.payload = {
@@ -87,9 +88,11 @@ export function researchMirroredNote(n: number, resolved = true): NarrationBlock
   const slot = note.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content") throw new Error("Expected base slot");
   const selected = clip.visualOnlyTiming.selectedSourceRange;
+  const { pictureKind, source } = clip.payload;
+  if (pictureKind === "wall_of_text" || source.kind === "wall_of_text") throw new Error("Expected Research clip");
   slot.payload = {
-    kind: "visual", payloadId: researchId(n + 30), pictureKind: clip.payload.pictureKind,
-    source: structuredClone(clip.payload.source),
+    kind: "visual", payloadId: researchId(n + 30), pictureKind,
+    source: structuredClone(source),
     sourceUsage: selected ? { sourceInFrame: selected.startFrame } : null,
     audioPolicy: "mute",
     ...(clip.payload.framingPolicy !== undefined ? { framingPolicy: clip.payload.framingPolicy } : {}),

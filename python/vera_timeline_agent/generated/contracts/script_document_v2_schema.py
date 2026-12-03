@@ -123,6 +123,11 @@ class IntentionalPlaceholderSource(TypedDict):
     text: str
 
 
+class WallOfTextSource(TypedDict):
+    kind: Literal["wall_of_text"]
+    text: str
+
+
 class UrlSource(TypedDict):
     kind: Literal["url"]
     url: str
@@ -596,8 +601,9 @@ class StandaloneVisualPayloadV2(TypedDict):
         "graphic",
         "intentional_placeholder",
         "unresolved_visual",
+        "wall_of_text",
     ]
-    source: SourceReference
+    source: SourceReference | WallOfTextSource
     audioPolicy: Literal["mute", "quiet", "full"]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]

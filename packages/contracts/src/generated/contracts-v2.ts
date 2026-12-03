@@ -220,14 +220,18 @@ export type StandaloneVisualPayloadV2 = {
     | "capture"
     | "graphic"
     | "intentional_placeholder"
-    | "unresolved_visual";
+    | "unresolved_visual"
+    | "wall_of_text";
   source:
-    | MediaReferenceSource
-    | CaptureRevisionSource
-    | GraphicRevisionSource
-    | UnresolvedVisualSource
-    | IntentionalPlaceholderSource
-    | UrlSource;
+    | (
+        | MediaReferenceSource
+        | CaptureRevisionSource
+        | GraphicRevisionSource
+        | UnresolvedVisualSource
+        | IntentionalPlaceholderSource
+        | UrlSource
+      )
+    | WallOfTextSource;
   audioPolicy: "mute" | "quiet" | "full";
   framingPolicy?: "contain" | "cover" | "native";
   /**
@@ -1242,6 +1246,10 @@ export interface StashChecklistV2 {
 }
 export interface AttachedFootageV2 {
   clip: VisualOnlyBlockV2;
+}
+export interface WallOfTextSource {
+  kind: "wall_of_text";
+  text: string;
 }
 export interface UnattachedVisualV2 {
   /**
