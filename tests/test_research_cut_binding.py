@@ -667,6 +667,18 @@ def _tail_box(uuid_hex: str) -> bytes:
         (b"x" * 100 + _tail_box("00" * 16), False),
         (b"x" * 10, False),
         (b"", False),
+        # Same payload bytes under a different box type or size is no commitment.
+        (
+            b"x" * 100
+            + _tail_box("8a4266a98b524776bd451c894db33d53").replace(b"uuid", b"free"),
+            False,
+        ),
+        (
+            b"x" * 100
+            + (57).to_bytes(4, "big")
+            + _tail_box("8a4266a98b524776bd451c894db33d53")[4:],
+            False,
+        ),
         # A marker earlier in the payload is not an EOF commitment.
         (_tail_box("8a4266a98b524776bd451c894db33d53") + b"y" * 80, False),
     ],

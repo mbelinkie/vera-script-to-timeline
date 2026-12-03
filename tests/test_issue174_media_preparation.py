@@ -154,6 +154,19 @@ def test_logged_timestamp_end_nonzero_origin_older_duration_and_caps() -> None:
     ) == Fraction(1)
 
 
+def test_logged_timestamp_end_is_capped_by_the_track_edit_end() -> None:
+    from vera_timeline_agent.media_preparation import logged_audio_timestamp_end
+
+    # A 10 ms empty edit: duration_ts already counts it, so start + duration
+    # (3.140 s) overstates the 3.130 s presentation end.
+    audio = {"start_pts": 480, "duration_ts": 150240, "time_base": "1/48000"}
+    frames = [{"pts": 480, "duration": 1024}, {"pts": 149984, "duration": 1024}]
+    assert logged_audio_timestamp_end(audio, frames) == Fraction(314, 100)
+    assert logged_audio_timestamp_end(
+        audio, frames, edit_end=Fraction(313, 100)
+    ) == Fraction(313, 100)
+
+
 @pytest.mark.parametrize(
     "audio",
     [

@@ -174,6 +174,42 @@ def _byte_cut(folder: Path, snapshot: dict[str, Any], *, content: bytes) -> Path
     return folder
 
 
+def _set_audio_edits(video: Path, empty_ms: int, media_ms: int) -> None:
+    """Rewrite the audio track's edit list: a leading empty edit, then media.
+
+    Presentation ends at empty_ms + media_ms. Assumes the moov box is last.
+    """
+    data = bytearray(video.read_bytes())
+
+    def box(start: int, end: int, kind: bytes) -> list[tuple[int, int]]:
+        found, at = [], start
+        while at < end:
+            size = int.from_bytes(data[at : at + 4], "big")
+            if data[at + 4 : at + 8] == kind:
+                found.append((at, size))
+            at += size
+        return found
+
+    moov = box(0, len(data), b"moov")[0]
+    trak = box(moov[0] + 8, moov[0] + moov[1], b"trak")[1]
+    edts = box(trak[0] + 8, trak[0] + trak[1], b"edts")[0]
+    elst = box(edts[0] + 8, edts[0] + edts[1], b"elst")[0]
+    media_time = int.from_bytes(data[elst[0] + 20 : elst[0] + 24], "big")
+    entries = (
+        empty_ms.to_bytes(4, "big")
+        + (-1).to_bytes(4, "big", signed=True)
+        + (0x10000).to_bytes(4, "big")
+        + media_ms.to_bytes(4, "big")
+        + media_time.to_bytes(4, "big")
+        + (0x10000).to_bytes(4, "big")
+    )
+    new = (40).to_bytes(4, "big") + b"elst" + bytes(4) + (2).to_bytes(4, "big")
+    data[elst[0] : elst[0] + elst[1]] = new + entries
+    for start, size in (moov, trak, edts):
+        data[start : start + 4] = (size + 12).to_bytes(4, "big")
+    video.write_bytes(data)
+
+
 def _generated_audio_cut(
     folder: Path,
     snapshot: dict[str, Any],
@@ -183,6 +219,7 @@ def _generated_audio_cut(
     sample_rate: int = 48000,
     committed_clock: bool = True,
     offset_box_first: bool = False,
+    audio_edit_ms: tuple[int, int] | None = None,
 ) -> Path:
     from vera_timeline_agent.research_cut_binding import cut_identity
 
@@ -229,6 +266,8 @@ def _generated_audio_cut(
     if audio_seconds is not None:
         args += ["-c:a", "aac"]
     subprocess.run([*args, str(video)], check=True)
+    if audio_edit_ms is not None:
+        _set_audio_edits(video, *audio_edit_ms)
     # Verified original-source clock: the decoded cut starts 125 ms before
     # the saved source range. The binding commits the clock to the cut bytes.
     version_id = "00000000-0000-4000-8000-000000000055"
@@ -916,6 +955,55 @@ def test_logged_cut_refuses_timestamp_shortfall_despite_aac_padding(
     with pytest.raises(adapter.ResearchCutError, match="does not cover"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_window_past_leading_empty_edit_presentation_end(
+    tmp_path: Path,
+) -> None:
+    # 10 ms empty edit then media to a 3.130 s presentation end; the saved
+    # window ends at 3.135 s, inside the stream's start + duration_ts bound.
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportEndMs"] = 15010
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, audio_seconds=3.2, audio_edit_ms=(10, 3120)
+    )
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_mp4_track_edit_end_counts_the_leading_empty_edit(tmp_path: Path) -> None:
+    from fractions import Fraction
+
+    from vera_timeline_agent.media_preparation import mp4_track_edit_end
+
+    cut = _generated_audio_cut(
+        tmp_path / "generated",
+        _snapshot(),
+        audio_seconds=3.2,
+        audio_edit_ms=(10, 3120),
+    )
+    video = cut / f"{CLIP_ID}.mp4"
+    assert mp4_track_edit_end(video, 1) == Fraction(313, 100)
+
+
+@pytest.mark.slow
+def test_logged_cut_accepts_window_ending_exactly_at_timestamped_audio_end(
+    tmp_path: Path,
+) -> None:
+    # Presentation (and saved window) end at exactly 3.125 s.
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, audio_seconds=3.2, audio_edit_ms=(10, 3115)
+    )
+    wav = tmp_path / "selection.wav"
+    evidence = adapter.prepare_logged_clip_audio(snapshot, cut, wav)
+    assert evidence["durationSamples"] == 144000
+    with wave.open(str(wav), "rb") as actual:
+        assert actual.getnframes() == 144000
 
 
 def _drop_manifest_clock(cut: Path) -> None:

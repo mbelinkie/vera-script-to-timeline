@@ -161,6 +161,7 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         MediaTools,
         inspect_logged_cut_audio,
         logged_audio_timestamp_end,
+        mp4_track_edit_end,
     )
     from .music_input import inspect_music
     from .research_cut_binding import (
@@ -239,9 +240,11 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         offset_end = end - source_at_audio_origin
         try:
             timestamped_end = logged_audio_timestamp_end(
-                media.audio, media.audio_frames
+                media.audio,
+                media.audio_frames,
+                mp4_track_edit_end(video, int(media.audio["index"])),
             )
-        except MediaPreparationError as error:
+        except (MediaPreparationError, ValueError, OSError) as error:
             raise ResearchCutError(
                 "Logged clip timestamped audio end could not be verified."
             ) from error
