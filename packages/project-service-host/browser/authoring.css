@@ -1648,3 +1648,32 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
   width: 5rem;
   background: #eef1f2;
 }
+
+.visual-card--lower-third {
+  border-style: dashed;
+  border-color: #9a3f7c;
+}
+
+.lower-third-dialog {
+  width: min(28rem, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+}
+
+.lower-third-fields:not([hidden]) {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.lower-third-fields label:not([hidden]) {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.lower-third-fields p {
+  margin: 0;
+}
+
+.lower-third-fields [role="alert"]:empty {
+  display: none;
+}

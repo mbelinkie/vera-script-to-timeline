@@ -1,5 +1,7 @@
 # Issue 61 first review: the YouTube page composite (S16)
 
+The [accepted S15–S18 handoff](final/README.md) records the final revisions and production follow-through. This page retains the first S16 review.
+
 This is the first bounded review that #61's Fable handoff asks for. It covers one thing: a Footage clip shown playing inside a frozen picture of its YouTube watch page. The rest of S15 to S18 follows after Matthew decides the points in the [checklist](#producer-checklist).
 
 Nothing here captures a page, downloads a clip, composites a picture or talks to Resolve. Page text, view counts, access results and the zoom are fixtures.

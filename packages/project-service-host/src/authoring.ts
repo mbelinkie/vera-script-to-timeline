@@ -1,3 +1,6 @@
+import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
+import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
+import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
@@ -38,6 +41,8 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
   return applyRowEditV2(document, expectedRevision, command, undefined, preparedSource);
 }
 
+let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
+
 const ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
@@ -57,6 +62,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
+  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
@@ -365,7 +371,9 @@ function researchStashRequest(value: unknown) {
       (value.document as ScriptDocumentV2).projectId?.toLowerCase() !== value.timelineProjectId.toLowerCase()) return null;
   const common = { timelineProjectId: value.timelineProjectId.toLowerCase(), document: value.document as ScriptDocumentV2,
     expectedDocumentRevision: value.expectedDocumentRevision };
-  const keys = ["action", "timelineProjectId", "document", "expectedDocumentRevision"];
+  const keys = ["action", "timelineProjectId", "document", "expectedDocumentRevision",
+    ...("preparedReceipt" in value ? ["preparedReceipt"] : [])];
+  const preparedReceipt = value.preparedReceipt;
   if (value.action === "place") {
     if (!uuid(value.itemId)) return null;
     const item = common.document.stashResearchItems?.find(({ id }) => id === value.itemId);
@@ -377,7 +385,7 @@ function researchStashRequest(value: unknown) {
         !researchAudioWords(value.placement) || typeof value.acknowledgeNarrationOverlap !== "boolean" ||
         item.role === "dialogue" && value.acknowledgeNarrationOverlap !== true ||
         clip && value.authorizationConfirmed !== true) return null;
-      return { ...common, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId };
+      return { ...common, preparedReceipt, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId };
     }
     if (!exact(value, [...keys, "itemId", "placement"])) return null;
     if (item.kind === "quote") {
@@ -398,7 +406,7 @@ function researchStashRequest(value: unknown) {
     if (!exact(value, [...keys, "location", "researchProjectId", "itemId", "itemVersion", "sourceVersion", "role"]) ||
         !uuid(value.researchProjectId) || !uuid(value.itemId) || !revision(value.itemVersion) || value.itemVersion === 0 ||
         !revision(value.sourceVersion) || value.sourceVersion === 0 || !researchAudioRole(value.role)) return null;
-    return { ...common, action: "capture_audio" as const, location, afterItemId,
+    return { ...common, preparedReceipt, action: "capture_audio" as const, location, afterItemId,
       researchProjectId: value.researchProjectId.toLowerCase(), itemId: value.itemId.toLowerCase(),
       itemVersion: value.itemVersion, sourceVersion: value.sourceVersion, role: value.role };
   }
@@ -406,7 +414,7 @@ function researchStashRequest(value: unknown) {
     if (!exact(value, [...keys, "location", "researchProjectId", "clipId", "clipVersion", "authorizationConfirmed"]) ||
         !uuid(value.researchProjectId) || !uuid(value.clipId) || !revision(value.clipVersion) ||
         value.clipVersion === 0 || value.authorizationConfirmed !== true) return null;
-    return { ...common, action: "capture_clip_audio" as const, location, afterItemId,
+    return { ...common, preparedReceipt, action: "capture_clip_audio" as const, location, afterItemId,
       researchProjectId: value.researchProjectId.toLowerCase(), clipId: value.clipId.toLowerCase(), clipVersion: value.clipVersion };
   }
   if (value.action === "capture_quote_box") {
@@ -719,6 +727,7 @@ export function createAuthoringHandler(
 ) {
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
+  const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
@@ -747,6 +756,14 @@ export function createAuthoringHandler(
   }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
+      try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
+      const schema = { revision: EV24_SETTING_HASH, minimumFrames: EV24_MINIMUM_FRAMES,
+        values: scriptDocumentSchema.$defs.LowerThirdValuesV2, automatic: ev24AutomaticText };
+      return new Response(`export default ${JSON.stringify(schema)};\n`, {
+        headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+      });
+    }
     const asset = request.method === "GET" ? ASSETS.get(url.pathname) : undefined;
     if (asset) {
       const [file, mime] = asset;
@@ -804,7 +821,8 @@ export function createAuthoringHandler(
     const isResearchAudio = path === "/research-audio-insert" && request.method === "POST";
     const isStillInsert = path === "/research-still-insert" && request.method === "POST";
     const isQuoteInsert = path === "/research-quote-insert" && request.method === "POST";
-    const isResearchStash = path === "/research-stash" && request.method === "POST";
+    const isResearchStashAudioPrepare = path === "/research-stash-audio-prepare" && request.method === "POST";
+    const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const allowed = accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
@@ -1298,13 +1316,106 @@ export function createAuthoringHandler(
             body.item.source.researchClipAudio!.snapshot.researchProjectId) : body.researchProjectId;
       const stillAction = body.action === "capture_still" || body.action === "place" && body.item.kind === "still";
       const audioAction = body.action === "capture_audio" || body.action === "capture_clip_audio" || body.action === "place_audio";
+      const suppliedReceipt = (body as { preparedReceipt?: unknown }).preparedReceipt;
+      if (!audioAction && (isResearchStashAudioPrepare || suppliedReceipt !== undefined)) {
+        return researchResponse(400, { error: "invalid_research_stash" });
+      }
       try {
         const catalog = research.catalog;
         if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         let result: RowEditResultV2;
-        if (body.action === "capture_audio" || body.action === "capture_clip_audio") {
+        const hashOf = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+        if ((body.action === "capture_audio" || body.action === "capture_clip_audio" || body.action === "place_audio") &&
+            (isResearchStashAudioPrepare || suppliedReceipt !== undefined)) {
+          if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
+            return researchResponse(503, { error: "Verified Research audio is unavailable." });
+          }
+          const kept = body.action === "place_audio" ? body.item.source.researchSelection : undefined;
+          const clipPin = body.action === "place_audio" ? body.item.source.researchClipAudio?.snapshot : undefined;
+          const role = body.action === "capture_audio" ? body.role : body.action === "capture_clip_audio" ? "dialogue" :
+            (body).item.role;
+          // Bind everything the browser chose, but not the whole-document revision:
+          // unrelated edits may advance it while audio is prepared.
+          let identity: string;
+          let selection: string;
+          if (body.action === "place_audio") {
+            const { row, tokens, first, last } = currentResearchAudioWords(document, body.placement);
+            identity = hashOf([body.timelineProjectId, document.id, body.action, body.item.id, body.item.source, role, body.cueId]);
+            selection = hashOf([row.id, row.version, row.primaryVisualSequence?.version, row.text,
+              body.placement.startTokenId, body.placement.endTokenId, tokens.slice(first, last + 1).map(t => [t.id, t.value])]);
+          } else {
+            const noteRow = document.activeDraft.blocks.find(block => block.id === body.location.noteRowId);
+            identity = hashOf([body.timelineProjectId, document.id, body.action, body.researchProjectId,
+              body.action === "capture_audio" ? [body.itemId, body.itemVersion, body.sourceVersion, role] : [body.clipId, body.clipVersion]]);
+            selection = hashOf([body.location, noteRow?.version ?? null,
+              body.afterItemId === null || !!document.stashResearchItems?.some(({ id }) => id === body.afterItemId)]);
+          }
+          if (isResearchStashAudioPrepare) {
+            let prepared: PreparedResearchMusic;
+            if (body.action === "capture_audio") {
+              prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
+                body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion);
+            } else if (body.action === "capture_clip_audio") {
+              prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
+                body.researchProjectId, body.clipId, body.clipVersion);
+            } else if (kept) {
+              prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
+                kept.researchProjectId, kept.itemId, kept.itemVersion, role, kept.sourceVersion);
+            } else {
+              prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
+                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion);
+            }
+            if (body.action === "place_audio" && !isDeepStrictEqual(prepared.source, body.item.source)) {
+              return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+            }
+            return researchResponse(200, { ok: true, preparedReceipt: stashAudioReceipts.seal({
+              identity, selection, source: prepared.source, durationSamples: prepared.durationSamples }) });
+          }
+          const receipt = stashAudioReceipts.open(suppliedReceipt);
+          if (!receipt || receipt.identity !== identity) {
+            return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+          }
+          if (receipt.selection !== selection) {
+            return researchResponse(409, { error: "The destination changed. Keep the Stash item and choose again." });
+          }
+          // Revalidate the live catalog pin against the sealed source.
+          await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+          const receiptKept = receipt.source.researchSelection;
+          const receiptClip = receipt.source.researchClipAudio?.snapshot;
+          if (receiptKept) {
+            const current = await research.catalog.audioPreparationSelection?.(
+              receiptKept.researchProjectId, receiptKept.itemId, receiptKept.itemVersion);
+            if (!current || !isDeepStrictEqual(current.selection, receiptKept)) {
+              return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+            }
+          } else if (receiptClip) {
+            const live = await readAuthorizedClipAudioPin(research, body.timelineProjectId,
+              receiptClip.researchProjectId, receiptClip.clipId, receiptClip.clipVersion);
+            if (!isDeepStrictEqual(live, receiptClip)) {
+              return researchResponse(409, { error: "The logged clip changed. Choose it again." });
+            }
+          } else return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+          if (body.action === "place_audio") {
+            if (!isDeepStrictEqual(receipt.source, body.item.source)) {
+              return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+            }
+            const destination = currentResearchAudioWords(document, body.placement);
+            const rate = await researchAudioFrameRate(researchMedia, body.timelineProjectId);
+            result = consumePlacedResearchStashAudioV2(document, body.item.id, body.cueId,
+              placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, role, destination, receipt, rate));
+          } else {
+            const pinMatches = body.action === "capture_audio"
+              ? receiptKept?.researchProjectId === body.researchProjectId && receiptKept.itemId === body.itemId &&
+                receiptKept.itemVersion === body.itemVersion && receiptKept.sourceVersion === body.sourceVersion
+              : receiptClip?.researchProjectId === body.researchProjectId && receiptClip.clipId === body.clipId &&
+                receiptClip.clipVersion === body.clipVersion;
+            if (!pinMatches) return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+            result = captureResearchStashItemV2(document, expectedDocumentRevision,
+              { ...body.location, id: randomUUID(), kind: "audio", role, source: receipt.source }, body.afterItemId);
+          }
+        } else if (body.action === "capture_audio" || body.action === "capture_clip_audio") {
           if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
             return researchResponse(503, { error: "Verified Research audio is unavailable." });
           }

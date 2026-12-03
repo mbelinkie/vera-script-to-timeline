@@ -34,6 +34,10 @@ from referencing import Registry, Resource
 
 from vera_timeline_agent import cropdetect, native_image_motion
 from vera_timeline_agent.build_jobs import BuildJobError
+from vera_timeline_agent.lower_third_native import (
+    StudioGraphicError,
+    lower_third_controls,
+)
 from vera_timeline_agent.music_input import inspect_music, music_event_id
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import (
@@ -1016,6 +1020,13 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "quoteBox" in overlay
     }
+    authored_lower_thirds = {
+        (block["id"], overlay["id"]): overlay["lowerThird"]
+        for block in document["activeDraft"]["blocks"]
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "lowerThird" in overlay
+    }
     music_matches: dict[str, tuple[str, str]] = {}
     for block in document["activeDraft"]["blocks"]:
         if block["type"] != "visual_only":
@@ -1059,12 +1070,17 @@ def _validate_manifest_semantics(
                 raise _error(
                     f"primary visual event {event_id} is outside a root or child track"
                 )
-        elif event_kind in {"overlay_visual", "quote_box", "still_credit"}:
+        elif event_kind in {
+            "overlay_visual",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+        }:
             if track_id not in roles.get("overlayTrackIds", []) or role != "overlay":
                 raise _error(
                     f"overlay event {event_id} is outside a configured overlay track"
                 )
-            if event_kind == "quote_box" and (
+            if event_kind in {"quote_box", "lower_third"} and (
                 event_track["index"] != 4
                 or any(
                     event.get(key) is not None
@@ -1077,7 +1093,7 @@ def _validate_manifest_semantics(
                     )
                 )
             ):
-                raise _error(f"quote box {event_id} must be a generated V4 graphic")
+                raise _error(f"{event_kind} {event_id} must be a generated V4 graphic")
             if event_kind == "quote_box":
                 owner = event["provenance"]
                 quote = authored_quotes.pop(
@@ -1087,6 +1103,21 @@ def _validate_manifest_semantics(
                     raise _error(
                         f"quote box {event_id} differs from its authored overlay"
                     )
+            if event_kind == "lower_third":
+                owner = event["provenance"]
+                title = authored_lower_thirds.pop(
+                    (owner["blockId"], owner["overlayEventId"]), None
+                )
+                if title is None or title != event.get("lowerThird"):
+                    raise _error(
+                        f"lower third {event_id} differs from its authored overlay"
+                    )
+                if record_end - record_start < 64:
+                    raise _error(f"lower third {event_id} requires at least 64 frames")
+                try:
+                    lower_third_controls(title)
+                except StudioGraphicError as error:
+                    raise _error(str(error)) from error
         elif event_kind == "placeholder":
             allowed = {
                 root_id,
@@ -1184,7 +1215,7 @@ def _validate_manifest_semantics(
             if event_kind in {"primary_visual", "overlay_visual"}:
                 visual_source_ids.add(source_id)
         elif (
-            event_kind in {"placeholder", "quote_box", "still_credit"}
+            event_kind in {"placeholder", "quote_box", "lower_third", "still_credit"}
             and source_id is not None
         ):
             raise _error(
@@ -1439,6 +1470,8 @@ def _validate_manifest_semantics(
     if expected_credits:
         raise _error("an authored visible still credit is absent from the build")
 
+    if authored_lower_thirds:
+        raise _error("an authored lower third is absent from the build")
     if authored_quotes:
         raise _error("an authored quote box is absent from the build")
     if music_matches:
@@ -2670,12 +2703,12 @@ def _validate_preparations(
     return prepared
 
 
-def _quote_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
+def _fusion_title_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
     try:
         name = native_image_motion.native_still_stem(event_id)
         raw = transparent_graphic_carrier(timeline["width"], timeline["height"])
     except ValueError as error:
-        raise _error(f"invalid quote carrier: {error}") from error
+        raise _error(f"invalid Fusion title carrier: {error}") from error
     return _InputArtifact(
         f"event:{event_id}",
         Path("."),
@@ -2951,8 +2984,8 @@ def _media_artifacts(
         _safe_relative(relative, f"package path for {key}")
         artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
     for event in events.values():
-        if event["kind"] == "quote_box":
-            carrier = _quote_carrier(event["eventId"], manifest["timeline"])
+        if event["kind"] in {"quote_box", "lower_third"}:
+            carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
             artifacts[carrier.key] = carrier
         elif event["kind"] == "still_credit":
             credit = _still_credit_artifact(event, manifest["timeline"])
@@ -3216,7 +3249,7 @@ def _delivery_view(
         provenance = cast(JsonObject, event["provenance"])
         if kind == "script_marker":
             continue
-        if kind in {"placeholder", "quote_box", "still_credit"}:
+        if kind in {"placeholder", "quote_box", "lower_third", "still_credit"}:
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = "still"
@@ -3334,7 +3367,13 @@ def _delivery_view(
                     "startFrame": selected_start,
                     "durationFrames": selected_end - selected_start,
                 }
-        elif kind in {"placeholder", "quote_box", "still_credit", "narration"}:
+        elif kind in {
+            "placeholder",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "narration",
+        }:
             source_range = {
                 "startFrame": 0,
                 "durationFrames": record_end - record_start,
@@ -3466,7 +3505,8 @@ def _validate_delivery_view(
     sources = _unique_by_id(view.get("sources"), "delivery source")
     expected_source_ids = {
         event["eventId"]
-        if event["kind"] in {"placeholder", "quote_box", "still_credit", "source_audio"}
+        if event["kind"]
+        in {"placeholder", "quote_box", "lower_third", "still_credit", "source_audio"}
         else cast(JsonObject, event["provenance"])["sourceId"]
         for event in cast(list[JsonObject], manifest["events"])
         if event["kind"] != "script_marker"
@@ -3483,7 +3523,7 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "still_credit"}
+        if event["kind"] in {"quote_box", "lower_third", "still_credit"}
     }
     source_paths: dict[str, str] = {}
     for source_id, source in sources.items():
@@ -3579,15 +3619,15 @@ def _validate_delivery_view(
                 )
             artifact_map[credit.key] = credit
             continue
-        if event["kind"] == "quote_box":
-            carrier = _quote_carrier(event_id, manifest["timeline"])
+        if event["kind"] in {"quote_box", "lower_third"}:
+            carrier = _fusion_title_carrier(event_id, manifest["timeline"])
             source = sources[event_id]
             if (
                 source["contentHash"] != carrier.content_hash
                 or source["kind"] != "still"
             ):
                 raise _error(
-                    f"quote box {event_id} has a different transparent carrier"
+                    f"Fusion title {event_id} has a different transparent carrier"
                 )
             artifact_map[carrier.key] = carrier
             continue
@@ -3776,6 +3816,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
             else 7,
         ),
         ("quote_box", "video", "V", 4),
+        ("lower_third", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -5259,7 +5300,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             )
     for event in cast(list[JsonObject], manifest.get("events", [])):
         event_id = cast(str, event["eventId"])
-        if event["kind"] in {"quote_box", "still_credit", "placeholder"}:
+        if event["kind"] in {"quote_box", "lower_third", "still_credit", "placeholder"}:
             view_source = sources.get(event_id)
             if view_source is None:
                 raise _error(

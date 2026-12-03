@@ -251,6 +251,7 @@ class TimelineEventV2(TypedDict):
         "primary_visual",
         "overlay_visual",
         "quote_box",
+        "lower_third",
         "still_credit",
         "source_audio",
         "music",
@@ -285,6 +286,7 @@ class TimelineEventV2(TypedDict):
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
     quoteBackgroundParts: NotRequired[list[QuoteBackgroundPart]]
     marker: NotRequired[ScriptMarkerTreatmentV2]
 
