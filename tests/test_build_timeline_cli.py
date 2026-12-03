@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -1454,7 +1455,7 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
     monkeypatch.setattr(
         studio_spike,
         "load_resolve_adapter",
-        lambda observed: (
+        lambda observed, *, scripting_library: (
             SimpleNamespace(
                 resolve=sdk_resolve,
                 connected_facts=lambda: studio_spike.ConnectedFacts(
@@ -1462,6 +1463,8 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
                 ),
             )
             if observed is facts
+            and scripting_library
+            == studio_spike.DEFAULT_APP_PATH / "Contents/Libraries/Fusion/fusionscript.so"
             else None
         ),
     )
@@ -1469,7 +1472,7 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
     monkeypatch.setattr(
         studio_spike,
         "load_resolve_adapter",
-        lambda _facts: (_ for _ in ()).throw(RuntimeError("closed SDK")),
+        lambda _facts, **_kwargs: (_ for _ in ()).throw(RuntimeError("closed SDK")),
     )
     with pytest.raises(NeedsAction, match="DaVinci Resolve Studio is not running"):
         build_timeline_once._external_resolve()
@@ -1536,6 +1539,44 @@ def test_explicit_resolve_app_routes_matching_library_and_refuses_mismatch(
         with pytest.raises(NeedsAction, match="does not match selected app"):
             build_timeline_once._external_resolve(app)
     assert seen == [app]
+
+
+@pytest.mark.parametrize("explicit_app", [False, True])
+def test_default_and_explicit_app_refuse_library_from_another_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit_app: bool
+) -> None:
+    """A RESOLVE_SCRIPT_LIB pointing at another bridge never earns the token."""
+    app = tmp_path / "DaVinci Resolve.app"
+    library = app / "Contents/Libraries/Fusion/fusionscript.so"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"fake test library")
+    other = tmp_path / "other-bundle-fusionscript.so"
+    other.write_bytes(b"another bridge")
+    script = tmp_path / "DaVinciResolveScript.py"
+    script.write_text(
+        "import sys, types\n"
+        "bridge = types.ModuleType('bridge')\n"
+        f"bridge.__file__ = {str(other)!r}\n"
+        "bridge.scriptapp = lambda name: object()\n"
+        "sys.modules[__name__] = bridge\n"
+    )
+    facts = SimpleNamespace(
+        app_installed=True,
+        scripting_module_installed=True,
+        scripting_module_path=str(script),
+        bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
+        bundle_version="21.2.0",
+        bundle_build="21.2.00006",
+        mas_receipt=False,
+    )
+    monkeypatch.setattr(
+        studio_spike, "detect_local_capabilities", lambda **_kwargs: facts
+    )
+    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
+    monkeypatch.setenv("RESOLVE_SCRIPT_LIB", str(other))
+    with pytest.raises(NeedsAction, match="not running or external scripting"):
+        build_timeline_once._external_resolve(app if explicit_app else None)
+    assert os.environ["RESOLVE_SCRIPT_LIB"] == str(other)
 
 
 def test_explicit_resolve_app_refuses_untrusted_bundle_before_connect(

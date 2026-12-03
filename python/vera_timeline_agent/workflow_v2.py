@@ -4049,6 +4049,7 @@ _FIXED_GUARD_REFUSALS = frozenset(
         "this image motion profile requires the measured Studio 21.2 build",
         "72-frame image motion requires the measured Studio 21.2 build",
         "native OTIO treatment lacks qualification on this Studio build",
+        "unsupported connected Resolve edition or build",
     }
 )
 

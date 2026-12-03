@@ -4211,6 +4211,16 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
             "or 21.2.0 build 6",
         ),
+        (
+            ("21.2.0", "7"),
+            [_issue769_opening()],
+            "unsupported connected Resolve edition or build",
+        ),
+        (
+            ("21.2.0", "7"),
+            [_issue769_two_sided()],
+            "unsupported connected Resolve edition or build",
+        ),
     ],
 )
 def test_issue769_other_builds_carry_the_fixed_refusal_to_the_cli(

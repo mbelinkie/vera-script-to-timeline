@@ -516,19 +516,15 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
         or expected is None
     ):
         raise NeedsAction("selected Resolve app has an invalid Studio bundle identity")
-    library: Path | None = None
-    if resolve_app is not None:
-        library = selected / "Contents/Libraries/Fusion/fusionscript.so"
-        if not library.is_file() or library.is_symlink():
-            raise NeedsAction(
-                "selected Resolve app has no matching Fusion scripting library"
-            )
-    try:
-        adapter = (
-            studio_spike.load_resolve_adapter(facts, scripting_library=library)
-            if library is not None
-            else studio_spike.load_resolve_adapter(facts)
+    # Always bind the loaded bridge to the selected bundle (default app too);
+    # load_resolve_adapter refuses a library from any other bundle.
+    library = selected / "Contents/Libraries/Fusion/fusionscript.so"
+    if resolve_app is not None and (not library.is_file() or library.is_symlink()):
+        raise NeedsAction(
+            "selected Resolve app has no matching Fusion scripting library"
         )
+    try:
+        adapter = studio_spike.load_resolve_adapter(facts, scripting_library=library)
     except Exception as error:
         # The closed vendor scriptapp may raise rather than return None.
         raise NeedsAction(
