@@ -44,7 +44,8 @@ function refuse(session: ReturnType<typeof createRowEditSessionV2>, command: unk
   const originalRevision = session.revision;
   const result = session.apply(command as RowEditCommandV2, revision);
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(false);
-  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code, message: expect.any(String) }));
+  expect(result.diagnostics.some((item) => item.code === code && typeof item.message === "string"),
+    JSON.stringify(result.diagnostics)).toBe(true);
   expect(result.document).toEqual(before);
   expect(session.document).toEqual(before);
   expect(session.revision).toBe(originalRevision);
