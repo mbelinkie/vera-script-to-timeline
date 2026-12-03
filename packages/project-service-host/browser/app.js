@@ -4607,8 +4607,14 @@ researchPanel = mountResearchPanel({
     const target = selectedNarrationTarget() ?? lastQuoteTarget;
     return target ? audioPlacementFromTarget(target) : null;
   },
-  insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
-    clipId: clip.id, clipVersion: clip.version, placement }),
+  insertAudio: async (clip, placement) => {
+    const result = await queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
+      clipId: clip.id, clipVersion: clip.version, placement });
+    // Local persistence refreshes the save status when it settles. Let that
+    // refresh finish before the Library publishes its successful action copy.
+    if (result.ok && documentSaveTask) await documentSaveTask;
+    return result;
+  },
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
   stashAudio: (item) => addPickerResearch({ ...item, kind: "audio" }),
