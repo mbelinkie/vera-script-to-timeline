@@ -1,0 +1,133 @@
+/**
+ * S17 r10 single audio cue (#1035). One user-facing ♪ cue over the saved,
+ * role-routed `rowAudioSpans`. Pure functions only: no saved format changes,
+ * and `place_row_audio` / the compiler keep their current behaviour.
+ */
+import type { MusicCueTimingV2, RowAudioSourceV2, RowAudioSpanIntentV2 } from "./generated/contracts-v2.js";
+import type { PlaceRowAudioV2 } from "./authoring-v2-rows.js";
+
+export type RowAudioRoleV2 = NonNullable<RowAudioSpanIntentV2["role"]>;
+/** Saved cue source kind. Footage that plays its own audio is a picture, not a cue. */
+export type RowAudioSourceKindV2 = "audio_file" | "footage_audio";
+
+export function rowAudioRoleV2(span: Pick<RowAudioSpanIntentV2, "role">): RowAudioRoleV2 {
+  return span.role ?? "music";
+}
+
+/** A logged clip's cut audio carries `researchClipAudio`; everything else is a supplied audio file. */
+export function rowAudioSourceKindV2(source: RowAudioSourceV2): RowAudioSourceKindV2 {
+  return source.researchClipAudio ? "footage_audio" : "audio_file";
+}
+
+/** Nominal (Full) gain the compiler already applies when `gainDb` is absent. */
+export const ROW_AUDIO_NOMINAL_GAIN_DB = { music: -12, effects: -12, ambience: -18, dialogue: -6 } as const;
+/** S17 r7: footage audio starts at -6 dB. It routes as Dialogue, so the two agree. */
+export const FOOTAGE_AUDIO_NOMINAL_GAIN_DB = -6;
+
+export function nominalRowAudioGainDb(role: RowAudioRoleV2, kind: RowAudioSourceKindV2): number {
+  return kind === "footage_audio" ? FOOTAGE_AUDIO_NOMINAL_GAIN_DB : ROW_AUDIO_NOMINAL_GAIN_DB[role];
+}
+
+/**
+ * Fade support the compiler delivers today. Fades are off by default in S17
+ * r8, but the compiler still applies the fixed legacy ramp. Only Music accepts
+ * a saved `fadeOutMs`; a fade-in is never saved.
+ */
+export const ROW_AUDIO_FADE_SUPPORT: Readonly<Record<RowAudioRoleV2, { fixedFrames: number; fadeOutMs: boolean; fadeInMs: false }>> = {
+  music: { fixedFrames: 6, fadeOutMs: true, fadeInMs: false },
+  ambience: { fixedFrames: 6, fadeOutMs: false, fadeInMs: false },
+  effects: { fixedFrames: 1, fadeOutMs: false, fadeInMs: false },
+  dialogue: { fixedFrames: 2, fadeOutMs: false, fadeInMs: false },
+};
+
+/** Where an overlap with narration came from. Only `writer_acknowledged` is a writer's act. */
+export type RowAudioOverlapProvenanceV2 =
+  | { kind: "writer_acknowledged" }
+  | { kind: "policy_allow_overlap" }
+  | { kind: "none" };
+
+export function rowAudioOverlapProvenanceV2(span: Pick<RowAudioSpanIntentV2, "settings">): RowAudioOverlapProvenanceV2 {
+  if (span.settings.narrationOverlapAcknowledged === true) return { kind: "writer_acknowledged" };
+  if (span.settings.overlapPolicy === "allow_overlap") return { kind: "policy_allow_overlap" };
+  return { kind: "none" };
+}
+
+/** What the writer chose about narration overlap. There is no default. */
+export type DirectClipAudioOverlapV2 =
+  | { kind: "refuse" }
+  /** The writer confirmed the overlap. Saved exactly like today's Dialogue. */
+  | { kind: "writer_acknowledged" }
+  /** An explicit placement policy. Saved as `overlapPolicy`; no acknowledgment is written. */
+  | { kind: "allow_overlap" };
+
+/** Authoring command shape. Source identity is supplied by the trusted host, never by the caller. */
+export interface PlaceDirectClipAudioV2 {
+  kind: "place_direct_clip_audio";
+  cueId: string;
+  expectedRevision: number;
+  point: Extract<NonNullable<MusicCueTimingV2["timelineIn"]>, { kind: "word" }>;
+  endPoint: Extract<NonNullable<MusicCueTimingV2["timelineOut"]>, { kind: "word" }>;
+  sourceInFrame: number;
+  sourceOutFrame: number;
+  overlap: DirectClipAudioOverlapV2;
+}
+
+export type DirectClipAudioPlanV2 =
+  | { ok: true; span: RowAudioSpanIntentV2; command: PlaceRowAudioV2 | null }
+  | { ok: false; code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP"; message: string };
+
+const refuse = (code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP", message: string): DirectClipAudioPlanV2 => ({ ok: false, code, message });
+
+/**
+ * Plan a new audio-only use of a logged clip. The source is the trusted
+ * host's verified pin and must be a logged clip's cut audio. The span is the
+ * record a save would write. `command` is the existing `place_row_audio` only
+ * for a writer-acknowledged overlap; an `allow_overlap` policy has no saved
+ * command yet (see row-audio-single-cue.md).
+ */
+export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceDirectClipAudioV2): DirectClipAudioPlanV2 {
+  if (!trusted.researchClipAudio) return refuse("ROW_COMMAND_INVALID", "A direct audio-only use needs a verified logged clip source.");
+  const overlap = request.overlap?.kind;
+  if (overlap !== "refuse" && overlap !== "writer_acknowledged" && overlap !== "allow_overlap") {
+    return refuse("ROW_COMMAND_INVALID", "Choose how this audio overlaps the narration.");
+  }
+  if (overlap === "refuse") return refuse("SPEECH_NARRATION_OVERLAP", "This audio will play over the existing narration. Confirm the overlap to place it without changing narration.");
+  if (request.point?.anchor.affinity !== "before" || request.endPoint?.anchor.affinity !== "after" ||
+      !Number.isSafeInteger(request.sourceInFrame) || request.sourceInFrame < 0 ||
+      !Number.isSafeInteger(request.sourceOutFrame) || request.sourceOutFrame <= request.sourceInFrame) {
+    return refuse("ROW_COMMAND_INVALID", "Choose a spoken-word start, an audible word end and a fixed source window.");
+  }
+  const gainDb = nominalRowAudioGainDb("dialogue", "footage_audio");
+  const span: RowAudioSpanIntentV2 = {
+    id: request.cueId, role: "dialogue",
+    startRowId: request.point.anchor.blockId, endRowId: request.endPoint.anchor.blockId,
+    source: structuredClone(trusted),
+    settings: overlap === "writer_acknowledged" ? { gainDb, narrationOverlapAcknowledged: true } : { gainDb, overlapPolicy: "allow_overlap" },
+    timing: { sourceInFrame: request.sourceInFrame, sourceOutFrame: request.sourceOutFrame,
+      timelineIn: structuredClone(request.point), timelineOut: structuredClone(request.endPoint) },
+  };
+  const command: PlaceRowAudioV2 | null = overlap === "writer_acknowledged" ? {
+    kind: "place_row_audio", role: "dialogue", cueId: request.cueId, expectedRevision: request.expectedRevision,
+    point: request.point, endPoint: request.endPoint, sourceInFrame: request.sourceInFrame,
+    sourceOutFrame: request.sourceOutFrame, acknowledgeNarrationOverlap: true,
+  } : null;
+  return { ok: true, span, command };
+}
+
+/** Problems with one saved cue's S17 shape. Legacy records stay valid; this never rewrites them. */
+export function validateRowAudioCueV2(span: RowAudioSpanIntentV2): string[] {
+  const problems: string[] = [];
+  const role = rowAudioRoleV2(span);
+  const { narrationOverlapAcknowledged: ack, overlapPolicy: policy } = span.settings;
+  if (ack !== undefined && ack !== true) problems.push("narrationOverlapAcknowledged is only ever saved as true.");
+  if (policy !== undefined && policy !== "allow_overlap") problems.push("overlapPolicy must be allow_overlap.");
+  if (ack === true && policy !== undefined) problems.push("An overlap policy cannot carry a writer acknowledgment it did not receive.");
+  if ((ack !== undefined || policy !== undefined) && role !== "dialogue") problems.push("Only Dialogue routing carries narration overlap.");
+  if (policy !== undefined && span.source.researchClipAudio === undefined) problems.push("An overlap policy is only defined for logged clip audio.");
+  if (span.settings.gainDb !== undefined && !(Number.isFinite(span.settings.gainDb) && span.settings.gainDb >= -60 && span.settings.gainDb <= 0)) {
+    problems.push("gainDb must be between -60 and 0.");
+  }
+  if (span.settings.fadeOutMs !== undefined && !ROW_AUDIO_FADE_SUPPORT[role].fadeOutMs) problems.push(`${role} cannot save a fade-out duration yet.`);
+  if (Object.hasOwn(span.settings, "fadeInMs")) problems.push("A fade-in duration is not part of the saved contract yet.");
+  return problems;
+}

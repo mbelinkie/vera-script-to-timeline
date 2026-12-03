@@ -9,10 +9,11 @@ import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
+import { ROW_AUDIO_FADE_SUPPORT, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
-import type { CompilerDependenciesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
+import type { CompilerDependenciesV2, MusicCueTimingV2, NarrationBlockV2, RowAudioSpanIntentV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = (name: string): string => `${repo}tests/data/authoring_v2/${name}`;
@@ -4500,5 +4501,85 @@ describe("#798 trusted Ambience word spans", () => {
     const overlap = add(changed, command(104, 1));
     expect(compile(overlap).report.diagnostics.some((item) => item.message.includes("Ambience cue") && item.message.includes("overlaps"))).toBe(true);
     expect(compile(overlap).report.status).toBe("blocked");
+  });
+});
+
+describe("#1035 saved audio compatibility", () => {
+  const word = (row: NarrationBlockV2, index: number, affinity: "before" | "after") => ({ kind: "word" as const,
+    anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value, anchorVersion: row.version, affinity } });
+  /** Saved records written by the shipped commands, one per role, plus a logged-clip Dialogue. */
+  function legacyAudioFixture() {
+    const { doc, deps, row, span: music } = wordMusicFixture();
+    const second = doc.activeDraft.blocks[1] as NarrationBlockV2;
+    const src = (name: string, n: number) => ({ mediaReferenceId: id(n), artifactId: id(n + 1), artifactVersion: 1, contentHash: digest(name) });
+    const spans: RowAudioSpanIntentV2[] = [
+      { ...music, settings: { gainDb: -12, fadeOutMs: 500 } },
+      { id: id(1100), role: "effects", startRowId: row.id, endRowId: row.id, source: src("effect", 1101), settings: { gainDb: -12 },
+        timing: { sourceInFrame: 0, sourceOutFrame: 24, timelineIn: word(row, 0, "before") } },
+      { id: id(1102), role: "ambience", startRowId: row.id, endRowId: second.id, source: src("ambience", 1103), settings: { gainDb: -18, exactEnd: true },
+        timing: { sourceInFrame: 0, timelineIn: word(row, 0, "before"), timelineOut: word(second, 3, "after") } },
+      { id: id(1104), role: "dialogue", startRowId: row.id, endRowId: row.id, source: src("speech", 1105),
+        settings: { gainDb: -6, narrationOverlapAcknowledged: true },
+        timing: { sourceInFrame: 0, sourceOutFrame: 30, timelineIn: word(row, 1, "before"), timelineOut: word(row, 3, "after") } },
+    ];
+    doc.rowAudioSpans = spans;
+    const bind = (span: RowAudioSpanIntentV2, samples: number) => ({ spanId: span.id, source: structuredClone(span.source), displayFilename: `${span.role}.wav`,
+      status: "ready" as const, sampleRate: 48000 as const, channels: 1 as const, durationSamples: samples });
+    deps.musicBindings = [deps.musicBindings![0]!, ...spans.slice(1).map((span) => bind(span, 48000 * 12))];
+    deps.musicBindings[0]!.source = structuredClone(spans[0]!.source);
+    for (const [role, index] of [["ambience", 6], ["effects", 7], ["dialogue", 8]] as const) {
+      deps.roles[`${role}TrackId`] = `${role}-a${index}`;
+      deps.tracks.push({ id: `${role}-a${index}`, kind: "audio", index, name: `A${index}` });
+    }
+    return { doc, deps, spans };
+  }
+  const audioEvents = (result: ReturnType<typeof compileTimelineV2>) => {
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    return result.manifest.events.filter((event) => event.kind === "row_audio" || event.kind === "music");
+  };
+
+  it("loads and compiles every role with saved gain, timing, route and acknowledgment unchanged", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const saved = JSON.stringify(doc);
+    const reloaded = JSON.parse(saved) as ScriptDocumentV2;
+    expect(validateScriptDocumentV2(reloaded).valid).toBe(true);
+    const built = compileTimelineV2(reloaded, deps);
+    expect(built.ok && built.report.status, JSON.stringify(built.ok ? built.report.diagnostics : built)).toBe("ready");
+    const events = audioEvents(built);
+    const byRole = (role: string) => events.find((event) => event.trackRole === role);
+    expect(events.map((event) => event.trackRole).sort()).toEqual(["ambience", "dialogue", "effects", "music"]);
+    expect(byRole("music")).toMatchObject({ trackId: "music-a5", music: { gainDb: -12 } });
+    expect(byRole("ambience")).toMatchObject({ trackId: "ambience-a6", music: { gainDb: -18 } });
+    expect(byRole("effects")).toMatchObject({ trackId: "effects-a7", music: { gainDb: -12 }, sourceRange: { startFrame: 0, endFrame: 24 } });
+    expect(byRole("dialogue")).toMatchObject({ trackId: "dialogue-a8", music: { gainDb: -6 }, sourceRange: { startFrame: 0, endFrame: 30 } });
+    // Compiling never rewrites the saved document or its acknowledgment.
+    expect(JSON.stringify(reloaded)).toBe(saved);
+    expect(reloaded.rowAudioSpans).toEqual(spans);
+    expect(rowAudioOverlapProvenanceV2(reloaded.rowAudioSpans![3]!)).toEqual({ kind: "writer_acknowledged" });
+    for (const span of reloaded.rowAudioSpans!) expect(validateRowAudioCueV2(span)).toEqual([]);
+  });
+
+  it("does not turn a missing writer acknowledgment or an unsupported policy into a ready cue", () => {
+    const { doc, deps } = legacyAudioFixture();
+    const speech = doc.rowAudioSpans![3]!;
+    for (const settings of [{ gainDb: -6 }, { gainDb: -6, overlapPolicy: "allow_overlap" }]) {
+      speech.settings = settings;
+      const result = compileTimelineV2(doc, deps);
+      expect(result.ok && result.report.status).toBe("blocked");
+      expect(audioEvents(result).map((event) => event.trackRole)).not.toContain("dialogue");
+    }
+  });
+
+  it("delivers a fade-out duration only for Music; other roles stay blocked until proved", () => {
+    const { doc, deps } = legacyAudioFixture();
+    for (const index of [1, 2, 3]) {
+      const copy = structuredClone(doc);
+      copy.rowAudioSpans![index]!.settings = { ...copy.rowAudioSpans![index]!.settings, fadeOutMs: 500 };
+      const result = compileTimelineV2(copy, deps);
+      expect(result.ok && result.report.status, `span ${index}`).toBe("blocked");
+    }
+    for (const role of ["music", "ambience", "effects", "dialogue"] as const) {
+      expect(ROW_AUDIO_FADE_SUPPORT[role].fadeOutMs).toBe(role === "music");
+    }
   });
 });
