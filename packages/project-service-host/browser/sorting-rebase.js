@@ -62,30 +62,45 @@ export function sortingTouchedIds(baseline, operations) {
   return { moved, edited };
 }
 
-/**
- * IDs the peer relocated between two saved heads: those outside the longest run
- * of rows that kept their relative order. Rows only one side has are ignored.
- */
-export function relocatedIds(baseline, head) {
-  const headIndex = new Map(draftBlocks(head).map((block, index) => [block.id, index]));
-  const common = draftBlocks(baseline).map((block) => block.id).filter((id) => headIndex.has(id));
+// Length of the longest increasing subsequence ending at each position.
+function increasingRanks(values) {
   const tails = [];
-  const previous = new Array(common.length).fill(-1);
-  common.forEach((id, index) => {
-    const position = headIndex.get(id);
+  return values.map((value) => {
     let low = 0;
     let high = tails.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (headIndex.get(common[tails[middle]]) < position) low = middle + 1;
+      if (tails[middle] < value) low = middle + 1;
       else high = middle;
     }
-    if (low > 0) previous[index] = tails[low - 1];
-    tails[low] = index;
+    tails[low] = value;
+    return low + 1;
   });
-  const kept = new Set();
-  for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]) kept.add(common[index]);
-  return new Set(common.filter((id) => !kept.has(id)));
+}
+
+/**
+ * All common IDs that could have been relocated in a minimum-move explanation.
+ * An adjacent swap has two equally plausible explanations; picking just one
+ * would risk overwriting a peer move. Rows only one side has are ignored.
+ */
+export function relocatedIds(baseline, head) {
+  const headIndex = new Map(draftBlocks(head).map((block, index) => [block.id, index]));
+  const common = draftBlocks(baseline).map((block) => block.id).filter((id) => headIndex.has(id));
+  const positions = common.map((id) => headIndex.get(id));
+  const left = increasingRanks(positions);
+  const right = increasingRanks(positions.slice().reverse().map((position) => -position)).reverse();
+  const length = left.reduce((max, rank) => Math.max(max, rank), 0);
+  const counts = new Array(length + 1).fill(0);
+  // An ID is eligible for a longest subsequence iff its left and right ranks
+  // span the full length. Every longest subsequence uses one ID per rank.
+  left.forEach((rank, index) => {
+    if (rank + right[index] - 1 === length) counts[rank]++;
+  });
+  // Only a sole eligible ID at its rank is stationary in every explanation.
+  return new Set(common.filter((_id, index) => {
+    const rank = left[index];
+    return rank + right[index] - 1 !== length || counts[rank] !== 1;
+  }));
 }
 
 /**

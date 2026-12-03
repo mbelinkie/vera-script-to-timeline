@@ -11,7 +11,7 @@ import { mountResearchStillPanel } from "./research-still-panel.js";
 import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot } from "./stash-actions.js";
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
-import { captureSelectedDrop, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
+import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
 
 const element = (id) => document.getElementById(id);
@@ -1510,12 +1510,12 @@ async function authoringVisualPost(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(path === "research-clip-audio-insert" ? 2_300_000 : ["research-replace", "research-audio-insert"].includes(path) ? 250_000 : 12_000),
+    signal: AbortSignal.timeout(path === "research-clip-audio-prepare" ? 2_300_000 : ["research-replace", "research-audio-insert"].includes(path) ? 250_000 : 12_000),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
     throw Object.assign(new Error(result.diagnostics?.[0]?.message || result.error || "Visual edit could not be applied."),
-      { status: response.status });
+      { status: response.status, code: result.code });
   }
   return result;
 }
@@ -1811,25 +1811,73 @@ export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion
 }
 
 /** Use the exact selected word bounds, independent of the logged source window. */
-export function queueResearchClipAudioInsert({ researchProjectId, clipId, clipVersion, placement }) {
+export async function queueResearchClipAudioInsert({ researchProjectId, clipId, clipVersion, placement }) {
   const projectId = activeProjectId;
+  const generation = accountGeneration;
+  const lifetime = projectLifetime;
+  const live = liveAuthoring;
+  const restoreRevision = live?.read().status?.restoreRevision;
+  const current = () => activeProjectId === projectId && scriptDocument?.projectId === projectId &&
+    generation === accountGeneration && lifetime === projectLifetime && !lifetime?.signal.aborted &&
+    live === liveAuthoring && restoreRevision === live?.read().status?.restoreRevision &&
+    !sortingTrial && !conflicted && !editRefused && !pendingExtras && !composingRows.size;
+  const refused = reason => ({ ok: false, reason });
+  const staleError = () => Object.assign(new Error("The selected narration changed. Select the words again."),
+    { code: "stale-selection" });
+  const reasonFor = error => [401, 403].includes(error?.status) ? "denied" :
+    error?.code === "stale-selection" || !current() ? "stale-selection" : "unavailable-audio";
   const target = selectedNarrationTarget() ?? lastQuoteTarget;
   if (!placement && target?.selected) placement = quotePlacementFromSelection(target);
+  // Copy a direct DTO before yielding; do not reread the DOM or the panel.
+  if (placement && typeof placement !== "function") placement = { ...placement };
   clearAudioTarget();
   if (!placement) {
     setSaveStatus("Select current spoken words before placing clip audio.");
-    return Promise.resolve(false);
+    return refused("stale-selection");
   }
-  if (sortingTrial || !window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
-    return Promise.resolve(false);
+  if (!canEditAccount()) return refused("denied");
+  if (!current()) return refused("stale-selection");
+  if (!window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
+    return refused("denied");
   }
-  const cueId = crypto.randomUUID();
-  return queueCommand((latest) => {
-    const target = typeof placement === "function" ? placement(latest) : placement;
-    if (target?.kind !== "selected_words") throw new Error("Select the current spoken words for the audio.");
-    return { researchProjectId, clipId, clipVersion, cueId, placement: target,
-      authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
-  }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true, expectedProjectId: projectId });
+  // Wait for already queued typing to receive committed token IDs, without
+  // reserving a queue position or disabling Undo during media acquisition.
+  await commandQueue;
+  if (!canEditAccount()) return refused("denied");
+  if (!current()) return refused("stale-selection");
+  const basis = scriptDocument;
+  let snapshot;
+  try {
+    snapshot = captureSelectedWordsPlacement(basis, typeof placement === "function" ? placement(basis) : placement);
+  } catch { return refused("stale-selection"); }
+  const selected = selectedDropPlacement(basis, snapshot);
+  if (!selected) return refused("stale-selection");
+  const intent = { researchProjectId, clipId, clipVersion, cueId: crypto.randomUUID(),
+    placement: selected, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
+  let prepared;
+  try {
+    prepared = await authoringVisualPost("research-clip-audio-prepare", {
+      timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
+    });
+  } catch (error) {
+    // Preparation no longer goes through queueCommand's error reporting.
+    // Preserve the provider diagnostic, but not on a different open script.
+    if (current()) setSaveStatus(error.message || "Logged clip audio is unavailable.");
+    return refused(reasonFor(error));
+  }
+  if (!canEditAccount()) return refused("denied");
+  if (!current() || !selectedDropPlacement(scriptDocument, snapshot)) return refused("stale-selection");
+  if (prepared.ok !== true || typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) {
+    return refused("unavailable-audio");
+  }
+  let failure = "stale-selection";
+  const ok = await queueCommand((latest) => {
+    if (!current() || !selectedDropPlacement(latest, snapshot)) throw staleError();
+    return { ...intent, preparedReceipt: prepared.preparedReceipt };
+  }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true,
+    expectedProjectId: projectId, clipAudioCurrent: current,
+    onClipAudioError: error => { failure = reasonFor(error); } });
+  return ok ? { ok: true } : refused(!canEditAccount() ? "denied" : failure);
 }
 
 /** Choose a role for this occurrence, without changing the Research item. */
@@ -3029,7 +3077,10 @@ async function rebaseSortingTrial(trial) {
   Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
     document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
-  if (trial.preview) renderEditor();
+  // A redraw would unmount a narration editor that is mid-composition and lose
+  // its input. The composition's end requests the forced redraw instead.
+  if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
+  else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }
 
@@ -3065,6 +3116,18 @@ async function updateSortingDocument(trial, operations, result) {
   return true;
 }
 
+// Pin against the provisional document after earlier queued operations, not
+// the saved head. Rebase reuses the recorded command without recalculating it.
+function pinSortingJoin(document, command) {
+  if (command?.kind !== "join_rows" || Object.hasOwn(command, "destinationRowId")) return command;
+  if (command.direction !== "previous" && command.direction !== "next") return command;
+  const blocks = document.activeDraft.blocks;
+  const index = blocks.findIndex((block) => block.id === command.rowId);
+  const target = index < 0 ? undefined : blocks[index + (command.direction === "previous" ? -1 : 1)];
+  // The model supplies the existing refusal for an invalid neighbour.
+  return target?.type === "narration" ? { ...command, destinationRowId: target.id } : command;
+}
+
 function queueSortingCommand(command, label, options) {
   if (!canEditAccount()) return Promise.resolve(false);
   const trial = sortingTrial;
@@ -3072,7 +3135,15 @@ function queueSortingCommand(command, label, options) {
   trial.pending++;
   updateSortingControls();
   trial.queue = trial.queue.then(async () => {
-    if (!sortingBaselineCurrent(trial)) return false;
+    // Follow a merged collaborator change before this edit, so it applies to the live head.
+    if (sortingHeadMoved(trial) && !trial.conflict && liveHeadReady()) await rebaseSortingTrial(trial);
+    if (!sortingBaselineCurrent(trial)) {
+      // A typed edit must stay visible and recoverable, never silently dropped.
+      if (options.expectedRow && sortingTrial === trial) {
+        throw new Error(trial.conflict ? "A collaborator's change conflicts with this trial." : "The script changed while you were typing.");
+      }
+      return false;
+    }
     const before = trial.document;
     if (options.prepareSplitInput) {
       const next = options.prepareSplitInput(before);
@@ -3088,7 +3159,7 @@ function queueSortingCommand(command, label, options) {
         expected.text === "" && !expected.plainDirection;
       if (!matches && !cleared) throw new Error("The row changed while you were typing.");
     }
-    const resolved = typeof command === "function" ? command(before) : command;
+    const resolved = pinSortingJoin(before, typeof command === "function" ? command(before) : command);
     const operations = [...trial.operations];
     const apply = (operation) => {
       operations.push(operation);
@@ -3419,7 +3490,11 @@ async function runSortingAction(action, rowId, direction) {
     }
     else if (!sortingTrial) { finishSorting(true); return; }
     else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
-  } catch (error) { sortingStatus(error.message); }
+  } catch (error) {
+    sortingStatus(error.message);
+    // A refused request may have blocked a merge of a head that moved meanwhile.
+    scheduleSortingRebase();
+  }
   if (sortingTrial === trial) {
     renderSorting(rowId, direction);
     if (!rowId) element("sorting-accept").focus();
@@ -3702,6 +3777,7 @@ function queueCommand(command, label, options = {}) {
     }
     if (options.expectedProjectId && (activeProjectId !== options.expectedProjectId ||
         scriptDocument?.projectId !== options.expectedProjectId)) {
+      if (options.researchClipAudio) throw Object.assign(new Error("The open script changed."), { code: "stale-selection" });
       throw new Error(`The open script changed before the ${options.researchQuote ? "quote" : options.researchStill ? "still" : "footage"} was inserted.`);
     }
     const liveText = liveAuthoring && command?.kind === "edit_narration_text" && options.liveText;
@@ -3804,7 +3880,9 @@ function queueCommand(command, label, options = {}) {
         timelineProjectId: options.expectedProjectId, document: prior,
         expectedDocumentRevision: prior.rowEditRevision ?? 0, ...resolved,
       });
-      if (activeProjectId !== options.expectedProjectId || scriptDocument !== prior) {
+      if (activeProjectId !== options.expectedProjectId || scriptDocument !== prior ||
+          options.clipAudioCurrent && !options.clipAudioCurrent()) {
+        if (options.researchClipAudio) throw Object.assign(new Error("The script changed before clip audio was placed."), { code: "stale-selection" });
         throw new Error(`The open script changed before the ${quote ? "quote" : options.researchStill ? "still" : "footage"} was inserted.`);
       }
       if (JSON.stringify(result.document) === JSON.stringify(prior)) {
@@ -3812,7 +3890,12 @@ function queueCommand(command, label, options = {}) {
       }
       if (!liveAuthoring) undoStack.push({ document: prior, label });
       const previousProjection = visualProjection;
-      adoptCommandDocument(prior, result.document, label);
+      try {
+        adoptCommandDocument(prior, result.document, label);
+      } catch (error) {
+        if (options.researchClipAudio) error.code = "stale-selection";
+        throw error;
+      }
       researchPanel?.update();
       researchStillPanel?.update();
       stashPanel?.update();
@@ -3992,6 +4075,7 @@ function queueCommand(command, label, options = {}) {
   }).catch((error) => {
     typingGroup = null;
     options.onSplitRefused?.(error);
+    options.onClipAudioError?.(error);
     if (options.expectedRow && (!options.structural || options.paste)) {
       editRefused = true;
       refusedMessage = `${error.message || "Edit could not be applied."} Your unsaved text is still here; copy it or discard it to continue.`;

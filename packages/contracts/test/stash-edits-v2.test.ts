@@ -341,6 +341,36 @@ describe("saved Stash row edits", () => {
     expect(created.document.stash![0]!.rows[0]).toEqual(original);
   });
 
+  it("refuses editing an already corrupt parked wall even if the replacement would repair it", () => {
+    const document = input();
+    const wall: VisualOnlyBlockV2 = {
+      type: "visual_only", id: id(98520), orderKey: "wall", version: 1,
+      payload: { kind: "visual", payloadId: id(98521), pictureKind: "wall_of_text",
+        source: { kind: "wall_of_text", text: "copy" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    };
+    document.activeDraft = { blocks: [wall], supportingItems: [] };
+    const bundleId = id(98522);
+    const stashed = applyRowEditV2(document, document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [wall.id], bundleId,
+    });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    const corrupt = structuredClone(stashed.document);
+    const row = corrupt.stash![0]!.rows[0] as VisualOnlyBlockV2;
+    const replacement = structuredClone(row);
+    row.additionalVisuals = [{
+      payload: { ...wall.payload, payloadId: id(98523) }, visualOnlyTiming: wall.visualOnlyTiming,
+    }];
+    const snapshot = structuredClone(corrupt);
+    const result = applyStashRowEditV2(corrupt, corrupt.rowEditRevision ?? 0, {
+      bundleId, rowId: row.id, row: replacement,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: "WALL_OF_TEXT_NOT_EXCLUSIVE" }));
+    expect(result.document).toBe(corrupt);
+    expect(corrupt).toEqual(snapshot);
+  });
+
   it("edits an OC/VO camera range and restores it with the original attachment and identities", () => {
     const state = stashFixtureNarration();
     const originalDocument = structuredClone(state.document);

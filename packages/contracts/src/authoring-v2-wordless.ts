@@ -81,6 +81,10 @@ export function toWordlessPlacementV2(payload: NarratedVisualPayloadV2): Convert
 /** A narrated waiting visual has no fixed hold or music-match semantics. */
 export function toNarratedPlacementV2(placement: WordlessPlacementV2): Converted<NarratedVisualPayloadV2> {
   const { payload, visualOnlyTiming, researchClip, frameBinding } = placement;
+  const { pictureKind, source } = payload;
+  if (pictureKind === "wall_of_text" || source.kind === "wall_of_text") {
+    return problem("WALL_OF_TEXT_NOT_EXCLUSIVE", "Move the entire Wall of Text row instead.");
+  }
   if (payload.audioPolicy === "full" || visualOnlyTiming.matchAudioDuration ||
       visualOnlyTiming.placementDuration || hasNondefaultAuthoredHoldV2(visualOnlyTiming)) {
     return problem("WORDLESS_TIMING_UNSUPPORTED", "Clear custom hold, matched music or full source audio before moving this picture onto narration.");
@@ -97,6 +101,8 @@ export function toNarratedPlacementV2(placement: WordlessPlacementV2): Converted
   }
   return { value: {
     ...payload,
+    pictureKind,
+    source,
     audioPolicy: payload.audioPolicy,
     sourceUsage: range ? { sourceInFrame: range.startFrame } : null,
     ...(range ? { selectedSourceRange: range } : {}),

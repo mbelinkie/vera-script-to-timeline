@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ADD_VISUAL_TYPES, captureSelectedDrop, selectedDropPlacement, selectedSpokenWords } from "../browser/visual-selection.js";
+import { ADD_VISUAL_TYPES, captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "../browser/visual-selection.js";
 
 const words = [
   { id: "first", value: "😀alpha", startOffset: 0, endOffset: 7 },
@@ -106,4 +106,28 @@ describe("strict selected drop snapshots", () => {
       ].map((changedRow) => ({ ...model, activeDraft: { blocks: [changedRow] } })),
     ]) expect(selectedDropPlacement(changed, snapshot)).toBeNull();
   });
+});
+
+it("#961 freezes resolved word DTOs and refuses changed or invalid endpoints", () => {
+  const committed = { ...row, id: "row", type: "narration", state: "active", version: 4,
+    primaryVisualSequence: { version: 7 } };
+  const model = { id: "document", projectId: "project", activeDraft: { blocks: [committed] } };
+  const placement = { kind: "selected_words" as const, rowId: "row", expectedRowVersion: 4,
+    expectedSequenceVersion: 7, startTokenId: "middle", endTokenId: "last" };
+  const snapshot = captureSelectedWordsPlacement(model, placement);
+  expect(snapshot).not.toBeNull();
+  placement.startTokenId = "first";
+  expect(selectedDropPlacement({ ...model, activeDraft: { blocks: [
+    { ...committed, id: "unrelated", text: "different" }, committed,
+  ] } }, snapshot)).toMatchObject({ startTokenId: "middle", endTokenId: "last" });
+  for (const changed of [
+    { ...committed, version: 5 }, { ...committed, text: "different" },
+    { ...committed, primaryVisualSequence: { version: 8 } },
+    { ...committed, tokens: words.filter(word => word.id !== "last") },
+  ]) expect(selectedDropPlacement({ ...model, activeDraft: { blocks: [changed] } }, snapshot)).toBeNull();
+  for (const invalid of [
+    { ...placement, startTokenId: "stage" }, { ...placement, startTokenId: "missing" },
+    { ...placement, startTokenId: "last", endTokenId: "middle" },
+    { ...placement, expectedRowVersion: 3 }, { ...placement, expectedSequenceVersion: 6 },
+  ]) expect(captureSelectedWordsPlacement(model, invalid)).toBeNull();
 });

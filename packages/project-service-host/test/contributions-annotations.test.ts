@@ -72,6 +72,21 @@ function fixtureProjection(showRemoved = true): ContributionProjection {
     window: { includeSelf: false }, showRemoved, displayNames: { Dana: "Dana Cooper", Jonah: "Jonah Reyes" } });
 }
 
+function mixedAddedRowProjection(mode: "replacement" | "insertion" | "all replaced") {
+  const before = mode === "replacement" ? words(["a", "Alpha"], ["old", "old"], ["b", "omega"]) :
+    mode === "insertion" ? words(["a", "Alpha"], ["b", "omega"]) : words(["old", "old"]);
+  const after = mode === "all replaced" ? words(["j", "new"]) : words(["a", "Alpha"], ["j", "new"], ["b", "omega"]);
+  const records = [event(1, "Dana", "added", "added", { before: null, afterText: before }),
+    event(2, "Jonah", "added", "modified", { fields: ["text"], beforeText: before, afterText: after })];
+  const projection = projectContributions({ pages: [{ records, boundaryToken: "frozen",
+    cutoff: { liveSequence: 20, documentRevision: 20, commentRevision: 20 },
+    coverage: "complete", gaps: [], nextPageToken: null }],
+    current: [target("added", loc(), { text: after })], selfActorId: "me",
+    reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+    window: { includeSelf: false }, actorId: "Dana", showRemoved: true });
+  return { projection, addedText: after.value };
+}
+
 interface Fixture {
   calls: [string, string][];
   api: { update(context: object): void; refresh(): void; destroy(): void };
@@ -80,7 +95,8 @@ interface Fixture {
 }
 const state = (page: Page) => page.evaluate(() => (window as unknown as { fixture: Fixture }).fixture.calls);
 const trailStatus = (page: Page) => page.locator(".contribution-trail-status");
-async function withFixture(width: number, height: number, exercise: (page: Page) => Promise<void>) {
+async function withFixture(width: number, height: number, exercise: (page: Page) => Promise<void>,
+  projection = fixtureProjection(), addedText = "New row") {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
@@ -98,7 +114,7 @@ async function withFixture(width: number, height: number, exercise: (page: Page)
           body{margin:12px} #script{height:240px;overflow:auto;border:1px solid;max-width:650px}
           .row{padding:12px} #annotations{max-width:650px} [hidden]{display:none}
           </style>
-          <main id="script"><div class="row" id="added"><span contenteditable="true">New row</span>
+          <main id="script"><div class="row" id="added"><span contenteditable="true">${addedText}</span>
           <button id="added-card">On Camera</button></div>
           <div class="row" id="mix"><strong contenteditable="true" id="text">Hello wet world today</strong>
           <button id="card">Footage <span id="framing">Tight</span> <span id="trim">2s</span> ✓</button></div>
@@ -114,12 +130,14 @@ async function withFixture(width: number, height: number, exercise: (page: Page)
           selection.removeAllRanges(); selection.addRange(initialRange);
           const state = window.fixture = {calls:[],original:document.querySelector('#script').innerHTML,selection:selection.toString()};
           state.api = mountContributionAnnotations({root:document.querySelector('#annotations'),
-            projection:${JSON.stringify(fixtureProjection())},
+            projection:${JSON.stringify(projection)},
             locateTarget(kind,id,part) {
               if(part.interval) {
                 const range = document.createRange();
-                range.setStart(text.firstChild,part.interval.startOffset);
-                range.setEnd(text.firstChild,part.interval.endOffset);
+                const narration = document.getElementById(id)?.querySelector('[contenteditable=true]');
+                if (!narration?.firstChild) return null;
+                range.setStart(narration.firstChild,part.interval.startOffset);
+                range.setEnd(narration.firstChild,part.interval.endOffset);
                 return range;
               }
               if(part.part === 'field:payload.framing') return document.querySelector('#framing');
@@ -144,6 +162,22 @@ async function withFixture(width: number, height: number, exercise: (page: Page)
 }
 
 describe("contribution annotations from the trusted projection", () => {
+  for (const mode of ["replacement", "insertion", "all replaced"] as const) {
+    it(`outlines Dana's added row without tinting Jonah's words after ${mode}`, async () => {
+      const { projection, addedText } = mixedAddedRowProjection(mode);
+      await withFixture(1280, 800, async page => {
+        expect(await trailStatus(page).textContent()).toBe("1 of 1");
+        await expect.poll(() => page.evaluate(() => {
+          const registry = (CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights;
+          const marks = [...document.querySelectorAll<HTMLElement>(".contribution-mark")];
+          return { parts: marks.map(mark => mark.dataset.part),
+            whole: marks.filter(mark => mark.classList.contains("contribution-whole")).length,
+            words: [...(registry.get("vera-contribution") ?? [])].map(range => range.toString()) };
+        })).toEqual({ parts: ["entity"], whole: 0, words: mode === "all replaced" ? [] : ["Alpha", "omega"] });
+      }, projection, addedText);
+    });
+  }
+
   for (const [width, height] of [[1280, 800], [1024, 768]] as const) {
     it(`keeps evidence inert and traverses exact changed targets at ${width}x${height}`, async () => {
       await withFixture(width, height, async page => {
@@ -153,6 +187,7 @@ describe("contribution annotations from the trusted projection", () => {
           const registry = (CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights;
           return [...(registry.get("vera-contribution") ?? [])].map(range => range.toString());
         })).toEqual(["wet", "today"]);
+        expect(await page.locator(".contribution-mark.contribution-whole[data-part='entity']").count()).toBe(2);
         expect(await page.locator(".contribution-mark[data-part='field:payload.framing']").count()).toBe(1);
         expect(await page.locator(".contribution-mark[data-part='field:payload.trim']").count()).toBe(0);
         expect(await page.locator(".contribution-removed del").allTextContents()).toEqual(["old", "<removed>"]);

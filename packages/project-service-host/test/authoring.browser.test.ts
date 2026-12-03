@@ -3211,7 +3211,20 @@ describe("browser authoring over the local project service", () => {
           await place.press("Enter");
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
-          expect(saved.document.rowAudioSpans?.at(-1)?.role).toBe(role);
+          const occurrence = saved.document.rowAudioSpans!.at(-1)!;
+          expect(occurrence.role).toBe(role);
+          const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" }[role];
+          const label = `${roleLabel}: ${title} at “alpha”${role === "effects" ? "" : " to “beta”"}`;
+          const panel = page.locator(`[data-audio-occurrence="${occurrence.id}"]`);
+          await expect.poll(() => panel.locator("strong").textContent()).toBe(label);
+          const startMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineIn"]`);
+          await expect.poll(() => startMarker.getAttribute("aria-label"))
+            .toBe(label + " starts at before “alpha” in “alpha … delta”");
+          if (role !== "effects") {
+            const endMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineOut"]`);
+            await expect.poll(() => endMarker.getAttribute("aria-label"))
+              .toBe(label + " ends at after “beta” in “alpha … delta”");
+          }
           expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
         }
         const prior = await read();
@@ -6027,6 +6040,54 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("breaks before an intact word on mid-word Return and preserves its IDs (#977)", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Mid-word paragraph project");
+    const text = "alpha beta gamma";
+    const broken = "alpha \nbeta gamma";
+    const seeded = editableDocumentFixture(projectId, text);
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    const initial = seeded.document.activeDraft.blocks.find((row) => row.id === seeded.rowId);
+    if (initial?.type !== "narration") throw new Error("missing narration fixture");
+    const words = initial.tokens.map(({ id, value }) => ({ id, value }));
+    const checkBreak = async () => {
+      await waitForNarrationText(page, projectId, seeded.rowId, broken);
+      const rows = await narrationRowsFromApi(page, projectId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.tokens.map(({ id, value }) => ({ id, value }))).toEqual(words);
+      await expect.poll(() => editorText(editor)).toBe(broken);
+    };
+    try {
+      await placeCaret(editor, 8);
+      await editor.press("Enter");
+      await checkBreak();
+      await expect.poll(() => page.locator("#undo-history li").allTextContents()).toEqual(["New paragraph"]);
+      await page.getByRole("button", { name: "Undo New paragraph" }).click();
+      await waitForNarrationText(page, projectId, seeded.rowId, text);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.tokens).toEqual(initial.tokens);
+      await expect.poll(() => editorText(editor)).toBe(text);
+
+      await placeCaret(editor, 2);
+      await editor.press("Enter");
+      expect(await editorText(editor)).toBe(text);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(text);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+
+      await placeCaret(editor, 8);
+      await editor.evaluate((element) => element.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "insertParagraph", bubbles: true, cancelable: true,
+      })));
+      await checkBreak();
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      await page.reload();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      await checkBreak();
+    } finally { await page.close(); }
+  }, 90_000);
+
   it("Tab splits and focuses the new row; immediate Backspace restores exact clipped visuals", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -6062,6 +6123,7 @@ describe("browser authoring over the local project service", () => {
   it.each([
     { keys: ["Backspace"], expected: ["alpha beta gamma"], undoLabel: "Join rows", requests: 2 },
     { keys: ["x"], expected: ["alpha", "xbeta gamma"], undoLabel: "Edit narration", requests: 2 },
+    { keys: ["x", "Enter"], expected: ["alpha", "xbeta gamma"], undoLabel: "Edit narration", requests: 2 },
     { keys: ["x", "y"], expected: ["alpha", "xybeta gamma"], undoLabel: "Edit narration", requests: 3 },
     { keys: ["x", "Control+z"], expected: ["alpha", "beta gamma"], undoLabel: "Split row", requests: 2 },
     { keys: ["paste"], expected: ["alpha", "pasted beta gamma"], undoLabel: "Paste text", requests: 2 },
@@ -6723,13 +6785,25 @@ describe("browser authoring over the local project service", () => {
             contentHash: `sha256:${createHash("sha256").update("generated effect").digest("hex")}` },
           settings: { gainDb: -12 }, timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(1) } };
         const neighbour = { ...original, id: randomUUID(), timing: { ...original.timing, timelineIn: point(3) } };
-        seeded.document.rowAudioSpans = [original, neighbour];
+        const duplicate = { ...original, id: randomUUID() };
+        seeded.document.rowAudioSpans = [neighbour, original, duplicate];
         await saveDocumentFixture(page, projectId, seeded.document);
         await page.goto(`${origin}/?project=${projectId}`);
         const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const spans = async () => (await load()).document.rowAudioSpans;
         const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
         const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
+        const echoLabel = `Sound effect: ${selection.title} at “echo”`;
+        const fourLabel = `Sound effect: ${selection.title} at “four”`;
+        const panels = page.locator(".row-audio-control");
+        const panelByLabel = (label: string) => panels.filter({ has: page.getByText(label, { exact: true }) });
+        await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
+        await expect.poll(() => panelByLabel(echoLabel).getAttribute("data-audio-occurrence")).toBe(cueId);
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(duplicate.id);
+        await expect.poll(() => panelByLabel(fourLabel).getAttribute("data-audio-occurrence")).toBe(neighbour.id);
+        await expect.poll(() => marker.getAttribute("aria-label")).toBe(echoLabel + " starts at before “echo” in “one … four”");
+        await expect.poll(() => page.locator(`[data-audio-cue="${duplicate.id}"]`).getAttribute("aria-label"))
+          .toBe(echoLabel + " (2) starts at before “echo” in “one … four”");
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[1]!.id);
         const baseline = await load();
         const rejectedCommand = { document: baseline.document, expectedRowEditRevision: baseline.document.rowEditRevision ?? 0,
@@ -6757,7 +6831,7 @@ describe("browser authoring over the local project service", () => {
         await marker.press("ArrowRight");
         await marker.press("Enter");
         const moved = { ...original, timing: { ...original.timing, timelineIn: point(2) } };
-        await expect.poll(spans).toEqual([moved, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, moved, duplicate]);
         const gain = panel.getByRole("form", { name: "Sound effect gain" });
         await gain.getByRole("spinbutton").fill("-24");
         await gain.getByRole("button", { name: "Cancel" }).click();
@@ -6765,20 +6839,24 @@ describe("browser authoring over the local project service", () => {
         await gain.getByRole("spinbutton").fill("-24");
         await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
         const gained = { ...moved, settings: { gainDb: -24 } };
-        await expect.poll(spans).toEqual([gained, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, gained, duplicate]);
         const trim = panel.getByRole("form", { name: "Sound effect trim" });
         await trim.getByRole("spinbutton").nth(0).fill("4");
         await trim.getByRole("spinbutton").nth(1).fill("17");
         await trim.getByRole("button", { name: "Save Sound effect trim" }).click();
         const trimmed = { ...gained, timing: { ...gained.timing, sourceInFrame: 4, sourceOutFrame: 17 } };
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         expect((await load()).revision).toBe(baseline.revision + 3);
-        await panel.getByRole("button", { name: "Remove Sound effect" }).click();
-        await expect.poll(spans).toEqual([neighbour]);
+        // The moved occurrence is now the second visible "echo" label in script order.
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
+        await panelByLabel(echoLabel + " (2)").getByRole("button", { name: "Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([neighbour, duplicate]);
         await page.getByRole("button", { name: "Undo Remove Sound effect" }).click();
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
+        await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
         await page.reload();
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[2]!.id);
       } finally { await page.close(); }
     }, 90_000);
@@ -8916,8 +8994,28 @@ describe("browser authoring over the local project service", () => {
         const newMember = dialog.locator(`.script-row:not([data-row-id="${first}"], [data-row-id="${second}"]) [data-narration-editor]`);
         await newMember.press("N");
         await newMember.press("e");
-        await newMember.press("w");
-        await dialog.locator(`[data-row-id="${second}"]`).getByRole("button", { name: /^Remove .* from group$/u }).click();
+        let releaseLastEdit!: () => void;
+        const lastEditGate = new Promise<void>((resolve) => { releaseLastEdit = resolve; });
+        let noteLastEditRequested!: () => void;
+        const lastEditRequested = new Promise<void>((resolve) => { noteLastEditRequested = resolve; });
+        await page.route("**/authoring/command", async (route) => {
+          const body = route.request().postDataJSON() as {
+            command?: { kind?: string; insertedText?: string };
+          } | null;
+          const command = body?.command;
+          if (command?.kind === "edit_narration_text" && command.insertedText === "w") {
+            noteLastEditRequested();
+            await lastEditGate;
+          }
+          await route.continue();
+        });
+        try {
+          await newMember.press("w");
+          await lastEditRequested;
+          await dialog.locator(`[data-row-id="${second}"]`).getByRole("button", { name: /^Remove .* from group$/u }).click();
+        } finally {
+          releaseLastEdit();
+        }
         await expect.poll(() => dialog.locator("[data-narration-editor]").count()).toBe(2);
         await dialog.getByRole("button", { name: "Save", exact: true }).click();
         await expect.poll(async () => ({
@@ -8929,6 +9027,10 @@ describe("browser authoring over the local project service", () => {
         const edited = await saved();
         expect(edited.document.stashGroups?.[0]?.rowIds[0]).toBe(first);
         expect(edited.document.stashGroups?.[0]?.rowIds).not.toContain(second);
+        expect(edited.document.stashGroups?.[0]?.rowIds).toHaveLength(2);
+        const addedId = edited.document.stashGroups?.[0]?.rowIds[1];
+        expect(edited.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === addedId))
+          .toMatchObject({ text: "New" });
         expect(edited.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === first))
           .toMatchObject({ text: "Group opening!" });
         await page.getByRole("button", { name: "Undo Save Stash group" }).click();
@@ -9817,6 +9919,125 @@ describe("browser authoring over the local project service", () => {
     const restored = await narrationRowFromApi(page, projectId, seeded.rowId);
     expect(restored?.tokens.some((token) => token.spoken === false)).toBe(false);
     await page.close();
+  }, 90_000);
+
+  it.each([
+    { edge: "closing", offset: 9, word: "voice", first: "say [soft v] now", final: "say [soft voice] now" },
+    { edge: "opening", offset: 5, word: "very", first: "say [v soft] now", final: "say [very soft] now" },
+  ])("keeps a typed stage-direction edge separator at the $edge bracket", async ({ offset, word, first, final }) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Stage direction edge typing");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      const soft = row.tokens.find((token) => token.value === "soft")!;
+      soft.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+
+      await placeCaret(editor, offset);
+      await page.keyboard.press("Space");
+      expect(await editorText(editor)).toBe(initial);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+      await page.keyboard.type(word[0]!);
+      await waitForNarrationText(page, projectId, seeded.rowId, first);
+      const firstSaved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(firstSaved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(firstSaved?.tokens.find((token) => token.value === word[0])).toMatchObject({ spoken: false });
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Edit narration"]);
+      await page.getByRole("button", { name: "Undo Edit narration" }).click();
+      await waitForNarrationText(page, projectId, seeded.rowId, initial);
+      await expect.poll(() => editorText(editor)).toBe(initial);
+
+      await placeCaret(editor, offset);
+      await page.keyboard.press("Space");
+      await page.keyboard.type(word, { delay: 0 });
+      await waitForNarrationText(page, projectId, seeded.rowId, final);
+      expect(await editorText(editor)).toBe(final);
+      const saved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(saved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(saved?.tokens.find((token) => token.value === word)).toMatchObject({ spoken: false });
+      expect(saved?.tokens.filter((token) => token.spoken === false).map((token) => token.value))
+        .toEqual(offset === 5 ? [word, "soft"] : ["soft", word]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it.each(["caret", "blur", "undo"])("drops a pending stage-direction edge separator on %s", async (cancel) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Cancel stage direction edge typing");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      row.tokens.find((token) => token.value === "soft")!.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await placeCaret(editor, 9);
+      await page.keyboard.press("Space");
+      if (cancel === "caret") {
+        await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press("ArrowRight");
+      } else if (cancel === "blur") {
+        await page.locator("#script-title").click();
+        await placeCaret(editor, 9);
+      } else {
+        await page.keyboard.press("Control+z");
+      }
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+      await page.keyboard.type("v");
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [softv] now");
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it("commits a pending stage-direction edge separator with IME composition", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Stage direction edge composition");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      const soft = row.tokens.find((token) => token.value === "soft")!;
+      soft.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await placeCaret(editor, 5);
+      await page.keyboard.press("Space");
+      await editor.evaluate((element) => {
+        element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+        element.textContent = "say [東京soft] now";
+        element.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: "東京", isComposing: true,
+        }));
+      });
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      await editor.evaluate((element) => {
+        element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "東京" }));
+      });
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [東京 soft] now");
+      await page.keyboard.type("!");
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [東京! soft] now");
+      const saved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(saved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(saved?.tokens.find((token) => token.value === "東京!")).toMatchObject({ spoken: false });
+    } finally {
+      await page.close();
+    }
   }, 90_000);
 
   it("types a bracketed cue into an empty row, then classifies its selected cue as a stage direction", async () => {

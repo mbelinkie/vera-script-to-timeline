@@ -210,6 +210,7 @@ describe("Research choices: independent authorized GET/compare", () => {
     note.stashOrigin = { kind: "note", returnEligible: true,
       parentRowId: null, sectionId: null, afterSiblingRowId: null, beforeSiblingRowId: null };
     const source = clip.payload.source;
+    if (source.kind !== "unresolved_visual") throw new Error("Expected unresolved Research source");
     const slot = note.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw new Error("Expected content slot");
     slot.payload = { kind: "visual", payloadId: researchId(740400), pictureKind: "unresolved_visual",
