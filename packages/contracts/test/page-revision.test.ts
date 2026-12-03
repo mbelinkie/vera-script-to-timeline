@@ -827,3 +827,43 @@ describe("round 5: #41 confirmation binding (F2) and malformed geometry (F3)", (
     }
   });
 });
+
+describe("round 5: remap markers (F4)", () => {
+  const removedQual = () => {
+    const { refreshed } = refreshedHistory();
+    const removed = applyPageEdit(refreshed, pageHead(refreshed), { kind: "remove_group", groupId: ids.qualification }, T);
+    if (!removed.ok) throw new Error(removed.reason);
+    return { stored: refreshed.revisions[8]!.groups[1]!, history: removed.history };
+  };
+  const changed = [{ x: 100, y: 600, width: 300, height: 25 }];
+
+  it("F4: restore_group refuses any caller-supplied marker, even the region's own one on unchanged geometry", () => {
+    const { stored, history } = removedQual();
+    expect(stored.regions[0]!.remap).toBeDefined();
+    const same = applyPageEdit(history, pageHead(history), { kind: "restore_group", group: json(stored) }, T);
+    expect(same).toMatchObject({ ok: false, reason: "invalid_edit" });
+    expect(same.history).toBe(history);
+    const moved = { ...json(stored), regions: [{ ...json(stored.regions[0]!), lineBoxes: changed, box: oneBoxFromLines(changed, capture(ids.cap2, "b")) }] };
+    expect(applyPageEdit(history, pageHead(history), { kind: "restore_group", group: moved }, T)).toMatchObject({ ok: false, reason: "invalid_edit" });
+    const { remap: _drop, ...plain } = json(stored.regions[0]!);
+    const ok = applyPageEdit(history, pageHead(history), { kind: "restore_group", group: { ...json(stored), regions: [plain] } }, T);
+    expect(ok.ok).toBe(true);
+  });
+
+  it("F4: a stored marker is bound to the geometry it was reviewed with", () => {
+    const { stored, history } = removedQual();
+    const { remap, ...plain } = json(stored.regions[0]!);
+    const restored = applyPageEdit(history, pageHead(history), { kind: "restore_group", group: { ...json(stored),
+      regions: [{ ...plain, lineBoxes: changed, box: oneBoxFromLines(changed, capture(ids.cap2, "b")) }] } }, T);
+    if (!restored.ok) throw new Error(restored.reason);
+    const forged = json(restored.history);
+    const last = forged.revisions[10]!;
+    last.groups[2]!.regions[0]!.remap = remap;
+    last.revisionHash = pageRevisionHash(last);
+    expect(() => readPageHistory(forged)).toThrow(/reviewed remap/u);
+    // The same marker on the geometry it was reviewed with still reads (same-capture Undo keeps it).
+    const back = json(history);
+    const undo = applyPageEdit(readPageHistory(back), pageHead(history), { kind: "restore_revision", revision: 9, revisionHash: history.revisions[8]!.revisionHash }, T);
+    expect(undo.ok).toBe(true);
+  });
+});

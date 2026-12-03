@@ -255,7 +255,7 @@ export function readPageHistory(value: unknown): PageHistory {
   const revisions = value.revisions.map(readPageRevision);
   const captures = new Map<string, PageCaptureRef>();
   const everSeen = new Map<string, "group" | "region">();
-  /** Canonical remap markers each region has carried, keyed by capture id and region id. */
+  /** Remap markers (with the geometry they were reviewed with) each region has carried, by capture id and region id. */
   const markers = new Map<string, Set<string>>();
   revisions.forEach((rev, i) => {
     const prev = revisions[i - 1];
@@ -305,11 +305,14 @@ export function readPageHistory(value: unknown): PageHistory {
   return deepFreeze({ revisions });
 }
 
+/** A marker is bound to the exact geometry it was reviewed with, not just to the region id. */
+const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBoxes: r.lineBoxes, wordRange: r.wordRange });
+
 /**
  * A capture change is a reviewed refresh: it adds and restores nothing, and every text region on the
  * new capture carries a fresh marker from the parent revision (its old lines belong to the old raster).
- * On an unchanged capture a marker can only be one this region already carried on this capture, so a
- * caller can never supply carried-over provenance.
+ * On an unchanged capture a marker can only be one this region already carried on this capture with
+ * the same line boxes and word range, so a caller can never attach carried-over provenance to new pixels.
  */
 function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, before: Map<string, IdInfo>,
   markers: Map<string, Set<string>>): void {
@@ -328,7 +331,7 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
     }
   } else {
     for (const r of regions) {
-      if (r.remap !== undefined && !markers.get(key(r.id))?.has(canonical(r.remap))) {
+      if (r.remap !== undefined && !markers.get(key(r.id))?.has(markerKey(r))) {
         fail("A carried-over marker must come from a reviewed remap of this region on this capture.");
       }
     }
@@ -336,7 +339,7 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
   for (const r of regions) {
     if (r.remap === undefined) continue;
     const seen = markers.get(key(r.id)) ?? new Set<string>();
-    seen.add(canonical(r.remap));
+    seen.add(markerKey(r));
     markers.set(key(r.id), seen);
   }
 }
@@ -502,7 +505,10 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
     case "restore_group": {
       const current = idMap(base);
       const tombstoned = !current.has(edit.group.id) && history.revisions.some((r) => idMap(r).has(edit.group.id));
-      if (!tombstoned) return refuse(history, "invalid_edit");
+      // Cue repair draws new geometry: carried-over provenance only ever comes from a reviewed refresh.
+      if (!tombstoned || !Array.isArray(edit.group.regions) || edit.group.regions.some((r) => r?.remap !== undefined)) {
+        return refuse(history, "invalid_edit");
+      }
       const after = idMap({ ...base, groups: [...groups, clone(edit.group)] });
       restores = restoredIds(history, base, after);
       groups.push(clone(edit.group));

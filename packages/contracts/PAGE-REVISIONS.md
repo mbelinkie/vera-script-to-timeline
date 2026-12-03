@@ -46,8 +46,9 @@ pins is opt-in, per placement.
 - **Carried-over markers are never caller-supplied.** A revision that changes capture is a reviewed refresh:
   it adds and restores no ids, every text region carries a fresh `remap` from the parent revision for the
   same region id (so old-capture lines can never be stored on a new capture), and drawn boxes carry none.
-  On an unchanged capture a marker must be one that region already carried on that capture (ordinary edits
-  and same-capture Undo keep it; a geometry edit drops it).
+  On an unchanged capture a marker must be one that region already carried on that capture **with the same
+  line boxes and word range** (ordinary edits and same-capture Undo keep it; a geometry edit drops it), and
+  `restore_group` refuses any region that carries a marker.
 - **One box.** A text region's box must equal its line boxes plus 10 px padding, clamped to the capture, so the stored geometry is validated, not trusted.
 - **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit: add/rename/
   reorder/remove, `set_region_shape`, `set_region_geometry` and `move_region` (both keep the region id),
