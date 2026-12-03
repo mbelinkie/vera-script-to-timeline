@@ -1544,7 +1544,7 @@ def test_one_of_two_length_changes_is_applied_alone_and_the_plan_says_so(
     assert _places(case) == [(0, 14), (14, 10), (24, 10)]
     assert (graded.nodes, graded.properties["ZoomX"]) == (3, 1.4)
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-1"]
-    assert [row["rowId"] for row in report["rowsMovedAlong"]] == ["row-2"]
+    assert [row["rowId"] for row in report["rowsMovedAlong"]] == ["row-2", "row-3"]
     assert [row["rowId"] for row in report["rowsOutOfSync"]] == ["row-3"]
     assert not report["baselineComplete"]
     # The archive is the original timeline, untouched.
@@ -1753,3 +1753,161 @@ def test_a_tampered_mixed_record_is_refused_before_resolve_is_asked(
             timeline_baseline.load_baseline(case.output)
     record_path.write_text(good)
     timeline_baseline.load_baseline(case.output)
+
+
+# --- #593 review round 1.
+
+
+def test_a_same_length_narration_retake_is_never_swept_in_by_choosing_another_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = {row: f"voice-{row}" for row in ROWS}
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {"row-1": ("clip-row-1", 14)},
+        version=V212,
+        voices=voices,
+        new_voices={**voices, "row-2": "retake"},
+    )
+    spoken = case.clip("row-2", "voice")
+    report = case.run("safe")
+    assert report["status"] == "updated"
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-1"]
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert "narration" in refused["row-2"]
+    # Row 2 only moved; its own recording and clip were not replaced.
+    assert case.clip("row-2", "voice") is spoken
+    assert spoken.media.name == "voice-row-2"  # type: ignore[union-attr]
+    assert spoken.start == 14
+    assert case.read("timeline-update.json")["mode"] == "mixed"
+
+
+def test_a_picture_swap_with_a_hand_trimmed_narration_is_chosen_without_moving_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = {row: f"voice-{row}" for row in ROWS}
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {"row-1": ("clip-row-1", 14), "row-2": ("new-picture", 10)},
+        version=V212,
+        voices=voices,
+    )
+    case.clip("row-2", "voice").source_start = 3  # Trimmed by hand: it cannot move.
+    report = case.run(["2"])  # Hand work on the row itself: he names it.
+    assert report["status"] == "updated"
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-2"]
+    assert case.clip("row-2").media.name == "new-picture"  # type: ignore[union-attr]
+    assert (case.clip("row-2").start, case.clip("row-2", "voice").start) == (10, 10)
+    reason = next(r["reason"] for r in report["rowsRefused"] if r["rowId"] == "row-1")
+    assert "Row 2" in reason and "would have to move" in reason
+    assert "In conflict" in case.said[0]  # Offered, and not by "all safe rows".
+
+
+def _markers(case: Case) -> None:
+    baseline_marker = _attach_music_warning_marker(
+        case.package.manifest, case.package.view, 26, "Music ends at frame 26"
+    )
+    _attach_music_warning_marker(case.manifest, case.view, 30, "Music ends at frame 30")
+    case.timeline.markers[26] = {
+        "color": "Yellow",
+        "name": baseline_marker["name"],
+        "note": baseline_marker["note"],
+        "duration": 1,
+        "customData": _marker_stamp(baseline_marker),
+    }
+
+
+def test_a_marker_group_that_would_be_refused_is_shown_refused_in_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, TWO, version=V212, bed="theme", short_bed=True)
+    _markers(case)
+    _hand_clip(case, "over-the-cut", 8, 4)  # Rows 1|2 would move by different amounts.
+    report = case.run("safe")
+    assert report["status"] == "unchanged" and len(case.project.timelines) == 1
+    assert {r["rowId"] for r in report["rowsRefused"]} == {"row-1", "row-3"}
+    assert all("different amounts" in r["reason"] for r in report["rowsRefused"])
+    assert "Must be chosen together" not in case.said[0]
+    assert "Refused" in case.said[0]  # Before he chooses anything.
+
+
+def test_two_rows_that_each_pass_but_together_collide_are_refused_before_any_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = {"row-1": ("clip-row-1", 14), "row-3": ("clip-row-3", 14)}
+    case = Case(tmp_path, monkeypatch, both, version=V212, bed="theme")
+    bed = _bed(case)
+    bed.handle = 6  # Room to stretch 4 frames for one row, not 8 for both.
+    with pytest.raises(NeedsAction, match="too short"):
+        case.run(["1", "3"])
+    assert "Safe to update" in case.said[0] and "Row 1" in case.said[0]
+    assert "Refused" not in case.said[0]  # Each is fine alone, so both were offered.
+    assert len(case.project.timelines) == 1 and case.resolve.saves == 0
+    assert (bed.start, bed.duration, case.clip("row-3").start) == (0, 30, 20)
+    assert not case.output.joinpath("update-plan.json").exists()
+    # Chosen one at a time, each is accepted.
+    alone = Case(tmp_path / "alone", monkeypatch, both, version=V212, bed="theme")
+    _bed(alone).handle = 6
+    assert alone.run(["1"])["status"] == "updated"
+
+
+def test_a_clip_without_the_handle_to_grow_is_refused_before_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    case.clip("row-2").handle = 2  # The script needs 4 more frames.
+    report = case.run("safe")
+    assert report["status"] == "unchanged"
+    assert "source is too short" in report["rowsRefused"][0]["reason"]
+    assert len(case.project.timelines) == 1 and case.resolve.saves == 0
+    assert case.clip("row-2").duration == 10
+
+
+def test_a_changed_archive_after_reopen_is_uncertain_and_publishes_no_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    reopen = case.resolve.LoadProject
+
+    def tampered(name: str) -> Project:
+        project = reopen(name)
+        project.timelines[1].tracks["video", 1][0].properties["ZoomX"] = 1.5
+        return project
+
+    case.resolve.LoadProject = tampered  # type: ignore[assignment]
+    with pytest.raises(UncertainResult, match="archive copy changed"):
+        case.run("safe")
+    assert not (case.output / "row-timeline-map.json").exists()
+    assert not (case.output / "timeline-update.json").exists()
+    assert case.read("update-report.json")["status"] == "uncertain"
+
+
+def test_an_updated_clip_that_reopens_at_its_old_length_is_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    reopen = case.resolve.LoadProject
+
+    def tampered(name: str) -> Project:
+        project = reopen(name)
+        case.clip("row-2").duration = 10  # Resolve forgot the new length.
+        return project
+
+    case.resolve.LoadProject = tampered  # type: ignore[assignment]
+    with pytest.raises(UncertainResult, match="could not be confirmed"):
+        case.run("safe")
+    assert not (case.output / "row-timeline-map.json").exists()
+    assert not (case.output / "timeline-update.json").exists()
+    assert case.read("update-attempt.json")["outcomes"][0]["status"] == "uncertain"
+
+
+def test_rows_that_moved_are_reported_even_when_their_own_change_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, TWO, version=V212)
+    report = case.run(["1"])
+    assert [r["rowId"] for r in report["rowsMovedAlong"]] == ["row-2", "row-3"]
+    pending = {r["rowId"]: r["reason"] for r in report["rowsOutOfSync"]}
+    assert list(pending) == ["row-3"] and "moved to make room" in pending["row-3"]

@@ -45,7 +45,12 @@ from .timeline_baseline import (
     compose,
     load_baseline,
 )
-from .timeline_mixed import MixedLayoutError, project_mixed, timeline_wide
+from .timeline_mixed import (
+    MixedLayoutError,
+    project_mixed,
+    same_timeline,
+    timeline_wide,
+)
 from .workflow_v2 import (
     VerifiedPackageV2,
     _current_readback_target,
@@ -395,7 +400,6 @@ def update_once(
         comparison, plans = make_plan(current.manifest, current.view)
         old_order = _document_rows(baseline_document)
         new_order = _document_rows(current_document)
-        followers: set[str] = set()
         together_reason = (
             "script markers or clips that belong to no row sit at fixed frames "
             "and follow the whole timeline's length"
@@ -410,23 +414,29 @@ def update_once(
             """Plan exactly these rows against the live timeline. Writes nothing."""
             by_id = {plan["rowId"]: plan for plan in plans}
             blockers: list[str] = []
-            changing = {plan["rowId"] for plan in plans if plan["own"]} - followers
-            full = chosen >= changing
-            if full:
-                manifest, view = current.manifest, current.view
-            else:
-                try:
-                    manifest, view = project_mixed(
-                        baseline.manifest,
-                        baseline.view,
-                        current.manifest,
-                        current.view,
-                        chosen,
-                        old_order,
-                        current_order=new_order,
-                    )
-                except MixedLayoutError as error:
+            changing = {
+                plan["rowId"]
+                for plan in plans
+                if plan["own"] and plan.get("selection", {}).get("kind") != "follows"
+            }
+            try:
+                manifest, view = project_mixed(
+                    baseline.manifest,
+                    baseline.view,
+                    current.manifest,
+                    current.view,
+                    chosen,
+                    old_order,
+                    current_order=new_order,
+                )
+                # Only a timeline that is exactly the current build's may be
+                # recorded as the whole script; a row that was not chosen can
+                # never be swept in by the rows that were.
+                full = same_timeline(manifest, view, current.manifest, current.view)
+            except MixedLayoutError as error:
+                if not chosen >= changing:
                     return planning.Evaluation([], [str(error)], chosen)
+                manifest, view, full = current.manifest, current.view, True
             chosen_comparison, chosen_plans = make_plan(manifest, view)
             structural = any(p["group"] == planning.ROUTE_RETIME for p in chosen_plans)
             extra: dict[str, Any] = {
@@ -514,11 +524,6 @@ def update_once(
                 plans,
                 lambda chosen: evaluate(chosen, chosen),
                 together_reason=together_reason,
-            )
-            followers.update(
-                p["rowId"]
-                for p in plans
-                if p["own"] and p["selection"]["kind"] == "follows"
             )
         # A length change brings its rows to the script, markers too.
         lengthy = can_retime and any(

@@ -58,6 +58,26 @@ def timeline_wide(manifest: Mapping[str, Any], view: Mapping[str, Any]) -> bool:
     )
 
 
+def same_timeline(
+    manifest: Mapping[str, Any],
+    view: Mapping[str, Any],
+    other_manifest: Mapping[str, Any],
+    other_view: Mapping[str, Any],
+) -> bool:
+    """True when two descriptions place exactly the same clips and transitions."""
+
+    def key(items: Sequence[Mapping[str, Any]], name: str) -> list[Any]:
+        return sorted(items, key=lambda item: str(item[name]))
+
+    return (
+        key(manifest["events"], "eventId") == key(other_manifest["events"], "eventId")
+        and key(view["events"], "id") == key(other_view["events"], "id")
+        and key(manifest.get("transitions", []), "id")
+        == key(other_manifest.get("transitions", []), "id")
+        and view["timeline"] == other_view["timeline"]
+    )
+
+
 def layout(
     base: Mapping[str, Any],
     current: Mapping[str, Any],

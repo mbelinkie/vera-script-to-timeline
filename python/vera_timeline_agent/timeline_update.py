@@ -658,6 +658,10 @@ def plan_rows(
                 "warnings": warnings,
                 "group": group,
                 "own": row["scriptChange"] != "unchanged" or transition_changed,
+                "transitionChanged": transition_changed,
+                "structure": bool(
+                    row["scriptChange"] in {"added", "removed"} or row["reordered"]
+                ),
                 "lengthDelta": new_length - old_length,
                 "summary": (
                     f"{old_length} to {new_length} frames"
@@ -733,55 +737,96 @@ def analyze_selection(
     A row is *refused* with the reason when choosing it alone cannot work.
     """
     by_id = {plan["rowId"]: plan for plan in plans}
-    own = [plan for plan in plans if plan["own"] and plan["refusal"] is None]
     for plan in plans:
-        plan["selection"] = {"kind": "refused" if plan["refusal"] else "follows"}
-    if together_reason and any(plan["lengthDelta"] for plan in own):
-        everyone = [plan["rowId"] for plan in plans if plan["own"]]
-        blocked = [by_id[row] for row in everyone if by_id[row]["refusal"]]
-        for plan in own:
-            if not plan["lengthDelta"]:
-                plan["selection"] = {"kind": "independent", "moves": []}
-                continue
-            if blocked:
-                plan["refusal"] = (
-                    f"{together_reason}, so every changed row is updated "
-                    f"together, and {blocked[0]['label']} cannot be updated"
-                )
-                plan["edits"] = []
-                plan["selection"] = {"kind": "refused"}
-                continue
-            plan["selection"] = {
-                "kind": "together",
-                "with": [row for row in everyone if row != plan["rowId"]],
-                "reason": together_reason,
-            }
-        return
-    singles = {plan["rowId"]: evaluate(frozenset({plan["rowId"]})) for plan in own}
+        plan["selection"] = {
+            "kind": "refused"
+            if plan["refusal"]
+            else "pending"
+            if plan["own"]
+            else "follows"
+        }
+    changing = [plan for plan in plans if plan["own"]]
+    together = bool(together_reason) and any(
+        plan["lengthDelta"] for plan in changing if plan["refusal"] is None
+    )
+    # A refusal against the whole script's layout does not stop a row that
+    # works in its own layout, so a refused row is tried alone too, unless the
+    # script adds, removes or reorders it or changes a transition on its cut
+    # (a transition sits on two rows and is never applied by one of them).
+    alone = [
+        plan
+        for plan in changing
+        if not plan["structure"]
+        and not (together and plan["lengthDelta"])
+        and not (plan["refusal"] and plan["transitionChanged"])
+    ]
+    singles = {plan["rowId"]: evaluate(frozenset({plan["rowId"]})) for plan in alone}
     for row, result in singles.items():
         plan = by_id[row]
+        refused_before = plan["refusal"] is not None
         mine = next((p for p in result.plans if p["rowId"] == row), None)
+        if mine is not None and mine["refusal"] is not None:
+            # Its own change cannot be applied; it is not a row that follows.
+            if not refused_before:
+                plan["refusal"], plan["edits"] = mine["refusal"], []
+            plan["selection"] = {"kind": "refused"}
+            continue
         if mine is None or not mine["edits"]:
-            drivers = [
-                other
-                for other, outcome in singles.items()
-                if other != row and any(m["rowId"] == row for m in outcome.moved_along)
-            ]
-            plan["selection"] = {"kind": "follows", "with": drivers}
+            if not refused_before:
+                drivers = [
+                    other
+                    for other, outcome in singles.items()
+                    if other != row
+                    and any(m["rowId"] == row for m in outcome.moved_along)
+                ]
+                plan["selection"] = {"kind": "follows", "with": drivers}
             continue
         if result.blockers:
-            plan["refusal"] = result.blockers[0]
-            plan["edits"] = []
-            plan["selection"] = {"kind": "refused"}
+            if not refused_before:
+                plan["refusal"], plan["edits"] = result.blockers[0], []
+                plan["selection"] = {"kind": "refused"}
             continue
         # Conflicts depend on where the row's neighbours end up, so they are
         # taken from the plan for this row chosen alone.
         for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
             plan[key] = mine[key]
+        plan["refusal"], plan["edits"] = None, mine["edits"]
         plan["selection"] = {
             "kind": "independent",
             "moves": [m for m in result.moved_along if m["rowId"] != row],
         }
+    if not together:
+        return
+    # Everything placed by frame follows the whole timeline, so the rows that
+    # change length go with every changed row that has a change of its own.
+    # Look at the whole group now, so a group that cannot be done is shown
+    # refused before anything is offered.
+    group = [
+        plan
+        for plan in changing
+        if plan["selection"]["kind"] != "follows" or plan["lengthDelta"]
+    ]
+    everyone = [plan["rowId"] for plan in group]
+    blocked = [plan for plan in group if plan["refusal"]]
+    reasons = [f"{blocked[0]['label']} cannot be updated"] if blocked else []
+    if not reasons:
+        reasons = evaluate(frozenset(everyone)).blockers[:1]
+    for plan in group:
+        if not plan["lengthDelta"] or plan["refusal"] is not None:
+            continue
+        if reasons:
+            plan["refusal"] = (
+                f"{together_reason}, so every changed row is updated "
+                f"together, and that cannot be done: {reasons[0]}"
+            )
+            plan["edits"] = []
+            plan["selection"] = {"kind": "refused"}
+        else:
+            plan["selection"] = {
+                "kind": "together",
+                "with": [row for row in everyone if row != plan["rowId"]],
+                "reason": together_reason,
+            }
 
 
 def choose_rows(
@@ -1181,6 +1226,8 @@ def build_report(
                     else ""
                 )
             )
+            if row in moved_along and status == "updated":
+                moved.append(entry)  # It moved even though its own change waits.
             out_of_sync.append({**entry, "reason": reason})
     return {
         "schemaVersion": "vera-timeline-update-report/v1",
