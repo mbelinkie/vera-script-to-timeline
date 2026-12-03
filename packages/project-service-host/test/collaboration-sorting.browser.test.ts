@@ -328,3 +328,105 @@ it("#955 pins a join against an earlier trial move and accepts after unrelated p
     await expect.poll(() => draftOrder(editor), { timeout: 15_000 }).toEqual([first, last]);
   }, "Sorting pinned join after a trial move");
 }, 120_000);
+
+const sortingNarration = (page: Page, rowId: string) => page.locator(`[data-sorting-row-id="${rowId}"] [data-narration-editor]`);
+
+async function startComposition(page: Page, rowId: string, label: string) {
+  await page.getByRole("button", { name: `Expand ${label}` }).click();
+  const editor = sortingNarration(page, rowId);
+  await editor.evaluate((root) => {
+    (root as HTMLElement).focus();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) last = node;
+    document.getSelection()!.setBaseAndExtent(last!, last!.length, last!, last!.length);
+  });
+  const mounted = await editor.elementHandle();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+  await expect.poll(() => editor.innerText()).toMatch(/に$/u);
+  return { cdp, mounted: mounted! };
+}
+
+it("#955 keeps an IME composition alive when an unrelated peer edit is merged into a Sorting trial", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    await owner.locator("#open-sorting").click();
+    await owner.getByRole("button", { name: "Move Middle words up" }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual([middle, first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+    const { cdp, mounted } = await startComposition(owner, last, "Closing words");
+
+    await appendText(editor, 0, " plus the peer's line");
+    await expect.poll(async () => (await savedBlocks(h, projectId))[0], { timeout: 15_000 })
+      .toMatchObject({ text: "Opening words plus the peer's line" });
+    await expect.poll(() => owner.locator("#sorting-status").innerText(), { timeout: 15_000 }).toMatch(/merged/iu);
+    expect(await mounted.evaluate((node) => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(await sortingNarration(owner, last).innerText()).toMatch(/に$/u);
+
+    await cdp.send("Input.insertText", { text: "日本" });
+    // After the composition ends, the merged peer text and the trial order are shown.
+    await expect.poll(() => owner.locator(`[data-sorting-row-id="${first}"]`).innerText(), { timeout: 15_000 })
+      .toContain("plus the peer's line");
+    expect(await trialOrder(owner)).toEqual([middle, first, last]);
+    expect(await sortingNarration(owner, last).innerText()).toContain("日本");
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled(), { timeout: 15_000 }).toBe(true);
+  }, "Sorting composition survives an unrelated peer");
+}, 120_000);
+
+it("#955 keeps an IME composition alive when a conflicting peer change is reported", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    await owner.locator("#open-sorting").click();
+    await owner.getByRole("button", { name: "Move Middle words up" }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual([middle, first, last]);
+    const { cdp, mounted } = await startComposition(owner, last, "Closing words");
+
+    const row = editor.locator(`#script-rows .script-row[data-row-id="${first}"]`);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    editor.once("dialog", async (dialog) => await dialog.accept());
+    await row.getByRole("menuitem", { name: "Delete row" }).click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).map((item) => item.id), { timeout: 15_000 })
+      .toEqual([middle, last]);
+    await expect.poll(() => owner.locator("#sorting-conflict").innerText(), { timeout: 15_000 }).toMatch(/^Conflict:/u);
+    expect(await mounted.evaluate((node) => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(await sortingNarration(owner, last).innerText()).toMatch(/に$/u);
+    await cdp.send("Input.insertText", { text: "日本" });
+    expect(await sortingNarration(owner, last).innerText()).toContain("日本");
+    await expect.poll(() => owner.locator("#discard-edit").isVisible()).toBe(true);
+    expect(await trialOrder(owner)).toEqual([middle, first, last]);
+    expect(await owner.locator("#sorting-accept").isDisabled()).toBe(true);
+  }, "Sorting composition survives a conflicting peer");
+}, 120_000);
+
+it("#955 merges a peer change that arrived while an Undo request was held, once the Undo is released", async () => {
+  await withActors(async (h, owner, editor, { projectId, rowIds: [first, middle, last] }) => {
+    await owner.locator("#open-sorting").click();
+    await owner.getByRole("button", { name: "Move Middle words up" }).click();
+    await expect.poll(() => trialOrder(owner)).toEqual([middle, first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled()).toBe(true);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    await owner.route("**/sorting-trial", async (route) => {
+      if (held) { await route.continue(); return; }
+      held = true;
+      await gate;
+      // The host refuses the held request because the saved head moved under it.
+      await route.fulfill({ status: 409, contentType: "application/json",
+        body: JSON.stringify({ error: "stale", diagnostics: [{ message: "The saved script changed." }] }) });
+    });
+    await owner.getByRole("button", { name: "Undo trial action" }).click();
+    await expect.poll(() => held).toBe(true);
+    await appendText(editor, 2, " plus the peer's line");
+    await expect.poll(async () => (await savedBlocks(h, projectId)).find((row) => row.id === last), { timeout: 15_000 })
+      .toMatchObject({ text: "Closing words plus the peer's line" });
+    release();
+
+    // No further click: the trial must settle on the new head with the peer's text.
+    await expect.poll(() => owner.locator(`[data-sorting-row-id="${last}"]`).innerText(), { timeout: 20_000 })
+      .toContain("plus the peer's line");
+    expect(await trialOrder(owner)).toEqual([middle, first, last]);
+    await expect.poll(() => owner.locator("#sorting-accept").isEnabled(), { timeout: 15_000 }).toBe(true);
+  }, "Sorting held Undo releases");
+}, 120_000);
