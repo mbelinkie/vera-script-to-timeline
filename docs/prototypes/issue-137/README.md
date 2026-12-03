@@ -20,9 +20,22 @@ None of these revisions is Producer-accepted. #137 is open.
 1. From this folder run `python3 -m http.server 8137 --bind 127.0.0.1`.
 2. Open each of `Shared S03 Review Foundation - issue 137 export r7.html`, `export r8.html` and `export r9.html`. Each should show the harness (Surface, Adapter, Viewport, Scenario list C01 onward).
 3. Open `Shared S03 Review Foundation - issue 137 r11.dc.html`. The page should list the three surfaces (Review scenarios, Transitions pilot, Outline sorting). Its network log should show `support.js` and `S03 Outline Sorting Comparison r11.dc.html` loading with 200.
-4. The #128 renderer and `issue32-shared-system-v1.0.0.css` should each return 200 from this folder.
+4. On the Outline sorting surface, expand a sorting row. The embedded #128 renderer should show narration, and the page should request `Script to Timeline - issue 128 S03 v3 read-only renderer.dc.html` and `issue32-shared-system-v1.0.0.css` with 200.
+5. To run the review self-test, open `r10.dc.html` or `r11.dc.html` with `?surface=review&selftest=1` (source line ~4659). The checks start automatically and leave their results in `window.__selftest` and the on-page report. Do not use the outer `Run checks` button at the default URL: r10 and r11 open on the Outline sorting surface by default, so that button tests a hidden review surface and reports false failures. Use `?selftest=pilot` for the transitions pilot checks.
 
-Last run December 3, 2026: every step passed, with no console errors. This check covers startup and file resolution only. It does not cover #137's acceptance criteria, which apply to the successor foundation, not to this archive.
+**Run on December 3, 2026:**
+- Steps 1–3 passed, with no console errors.
+- Step 4: both files return 200 when fetched directly. The in-page row expansion was **not** checked.
+- Step 5 was **not** completed: the checks did not finish in a hidden background browser pane.
+
+This procedure checks startup and file resolution only. #137's acceptance criteria apply to the successor foundation (r12 onward), not to this archive.
+
+## Known issues in the archived revisions (left as built)
+
+These are recorded on #137 for r12 onward. Fixing them here would break the byte-identical record.
+- r10/r11 outer `Run checks` runs against the hidden review surface (see step 5).
+- Expanding a sorting row in the imported #128 renderer installs a document-wide horizontal scroll lock. Afterwards, the 1280-wide Review scenarios surface can no longer be scrolled to its right edge at narrower windows.
+- r8 dropped r7's transition-check assertions for close-button focus and for the cut-marker count after appending a row.
 
 ## Files added
 
