@@ -157,6 +157,7 @@ export function createCommentComposer({ client, selection, directory, makeId = (
     if (draft?.kind !== "create" || pending || !allowed("create") || !["editing", "confirm", "rejected"].includes(status)) return false;
     const selected = capture();
     if (!selected) return false;
+    if (!draft.selected || !sameAnchor(draft.selected.anchor, selected.anchor) || status !== "editing") status = "confirm";
     draft.selected = selected; notify(); return true;
   }
   return { snapshot, setContext, begin, edit, mention, chooseReattachment, recapture, cancel, submit, retry };
@@ -167,23 +168,35 @@ export function mountCommentComposer({ root, ...options }) {
   const doc = root.ownerDocument;
   const node = (tag, text) => { const el = doc.createElement(tag); if (text !== undefined) el.textContent = text; return el; };
   const button = (text, action) => { const el = node("button", text); el.type = "button"; el.onclick = action; return el; };
+  let bodyLabel, input, messageId;
   function render(state) {
     const { draft, status, choices, canSubmit } = state;
-    const focused = doc.activeElement === root.querySelector("textarea");
-    const caret = focused ? doc.activeElement.selectionStart : null;
-    root.replaceChildren();
+    if (messageId !== draft?.messageId) {
+      bodyLabel?.remove();
+      bodyLabel = input = undefined;
+      messageId = draft?.messageId;
+    }
+    // Moving the active textarea would reset native Undo and interrupt composition.
+    for (const child of [...root.children]) {
+      if (child !== bodyLabel) child.remove();
+    }
     if (!draft && status === "idle") return;
     const feedback = node("p", ({
       retry: "Delivery uncertain. Retry the same submission.", confirm: "Comments refreshed. Review and confirm again.",
       unauthorized: "Comment action no longer permitted. Draft retained.", rejected: "Check the comment or select its target again.",
       "refresh-required": "Comments unavailable. Retry refresh.", sending: "Posting…", refreshing: "Refreshing comments…",
     })[status] ?? "");
-    feedback.setAttribute("role", "status"); root.append(feedback);
+    feedback.setAttribute("role", "status"); root.prepend(feedback);
     if (draft && "body" in draft) {
-      const label = node("label", draft.kind === "reply" ? "Reply" : "New comment");
-      const input = node("textarea"); input.value = draft.body; input.disabled = !canSubmit;
-      input.oninput = () => composer.edit(input.value); label.append(input); root.append(label);
-      if (focused && !input.disabled) { input.focus(); input.setSelectionRange(caret, caret); }
+      if (!input) {
+        bodyLabel = node("label", draft.kind === "reply" ? "Reply" : "New comment");
+        input = node("textarea");
+        input.oninput = () => composer.edit(input.value);
+        bodyLabel.append(input);
+        root.append(bodyLabel);
+      }
+      if (input.value !== draft.body) input.value = draft.body;
+      input.disabled = !canSubmit;
       // Keep a removal control for selected IDs that have left the current
       // directory. They are not directory choices and disappear on deselection.
       const unavailable = draft.mentionActorIds.filter(id => !choices.some(item => item.actorId === id));
@@ -211,7 +224,9 @@ export function mountCommentComposer({ root, ...options }) {
       root.append(submit);
     }
     if (status === "retry" || status === "refresh-required") root.append(button("Retry", () => composer.retry()));
-    if (draft && !["sending", "retry", "refreshing"].includes(status)) root.append(button("Cancel", () => composer.cancel()));
+    if (draft && !["sending", "retry", "refreshing"].includes(status)) root.append(button("Cancel", () => {
+      if (composer.cancel()) options.onCancel?.();
+    }));
     options.onChange?.(state);
   }
   const composer = createCommentComposer({ ...options, onChange: render });

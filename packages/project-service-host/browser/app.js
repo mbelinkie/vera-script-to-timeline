@@ -66,6 +66,7 @@ let projectionTimer;
 let editRefused = false;
 let refusedMessage = "";
 let pendingNavigation = null;
+let sortingActionAwaitingFocus = null;
 let renderRequested = false;
 let forceRender = false;
 let renderTimer;
@@ -3364,21 +3365,28 @@ function renderSorting(focusRowId, direction) {
 async function runSortingAction(action, rowId, direction) {
   const trial = sortingTrial;
   if (!trial || trial.busy || trial.pending || editRefused || composingRows.size) return;
-  const pending = action();
-  updateSortingControls();
-  sortingStatus("Checking trial…");
+  // The command queue settles before this action restores focus.
+  sortingActionAwaitingFocus = trial;
   try {
-    if (!await pending) {
-      sortingStatus(sortingStaleMessage(trial));
-      // Let a click retry a merge that is waiting on the host.
-      if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+    const pending = action();
+    updateSortingControls();
+    sortingStatus("Checking trial…");
+    try {
+      if (!await pending) {
+        sortingStatus(sortingStaleMessage(trial));
+        // Let a click retry a merge that is waiting on the host.
+        if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+      }
+      else if (!sortingTrial) { finishSorting(true); return; }
+      else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
+    } catch (error) { sortingStatus(error.message); }
+    if (sortingTrial === trial) {
+      renderSorting(rowId, direction);
+      if (!rowId) element("sorting-accept").focus();
     }
-    else if (!sortingTrial) { finishSorting(true); return; }
-    else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
-  } catch (error) { sortingStatus(error.message); }
-  if (sortingTrial === trial) {
-    renderSorting(rowId, direction);
-    if (!rowId) element("sorting-accept").focus();
+  } finally {
+    if (sortingActionAwaitingFocus === trial) sortingActionAwaitingFocus = null;
+    flushNavigation();
   }
 }
 
@@ -4495,7 +4503,8 @@ selectedDropDrag = mountSelectedDropDragging(element("script-rows"));
 function navigationBlocked() {
   // Only a Sorting redraw can destroy refused text or race a rebase.
   return Boolean(sortingTrial && !sortingTrial.preview) && Boolean(pendingExtras || editRefused || conflicted ||
-    accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size);
+    accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size ||
+    sortingActionAwaitingFocus === sortingTrial);
 }
 function scrollToDiscussionTarget(anchor) {
   const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;

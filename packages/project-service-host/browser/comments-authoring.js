@@ -93,7 +93,10 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     const entry = { intent, root: container, basis: null };
     entry.controller = mountCommentComposer({
       root: container, client, directory: () => directory, selection: () => currentCapture,
-      captureSelection: apply => void captureCurrent(apply),
+      captureSelection: apply => void captureCurrent(entry, apply),
+      onCancel() {
+        if (entry.intent.kind === "reply") entry.controller.begin(entry.intent);
+      },
       onChange(state) {
         // Controller reads after a confirmed receipt and after a 409 are just
         // as authoritative as a sidebar read. Don't echo older revisions.
@@ -252,14 +255,30 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     }
     return result;
   }
-  async function captureCurrent(apply) {
+  async function captureCurrent(entry, apply) {
     const selection = selectionAtDOM();
     if (!selection) { feedback.textContent = "Select new words in the script first."; return; }
     const result = await takeCapture(selection.anchor, selection.model);
-    if (!result) return;
+    if (!result || !root.contains(entry.root)) return;
+    const previous = entry.intent;
+    const next = previous.kind === "create" ? { ...previous, anchor: result.anchor } : previous;
+    const nextKey = keyOf(next);
+    const existing = drafts.get(nextKey);
+    if (existing && existing !== entry && existing.controller.snapshot().status !== "idle") {
+      feedback.textContent = "A draft already exists for that target. Open it from all comments.";
+      return;
+    }
     currentCapture = result;
-    apply();
+    const applied = apply();
     currentCapture = null;
+    if (!applied) return;
+    const previousKey = keyOf(previous);
+    if (previousKey !== nextKey) {
+      drafts.delete(previousKey);
+      entry.intent = next;
+      drafts.set(nextKey, entry);
+      panel.beginCreate(next.anchor);
+    }
     feedback.textContent = "";
   }
   async function start(anchor, basis) {

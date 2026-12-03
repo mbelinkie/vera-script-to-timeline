@@ -418,13 +418,20 @@ it("#786 review: Undo keys typed into a comment reply never undo a Sorting move"
     await openList(page);
     await panel(page).locator("[data-comment-thread]").first().click();
     const reply = panel(page).getByRole("textbox");
-    await reply.fill("typing a reply");
-    await reply.focus();
+    await reply.pressSequentially("typing a reply");
+    expect(await reply.inputValue()).toBe("typing a reply");
+    await reply.press("ControlOrMeta+z");
+    expect(await reply.inputValue()).toBe("");
+    await reply.fill("Check both Undo shortcuts");
     await page.keyboard.press("Control+z");
     await page.keyboard.press("Meta+z");
     await page.waitForTimeout(700);
     expect(await sortOrder(page)).toEqual(moved);
     expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
+    await reply.fill("Discard this reply");
+    await panel(page).getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await reply.inputValue()).toBe("");
+    await post(page, "Replacement reply", true);
     expect(errors).toEqual([]);
   });
 }, 180_000);
@@ -530,5 +537,62 @@ it("#786 review: an unposted discussion stays listed and reopens after a collabo
     await expect.poll(() => panel(editor.page).getByRole("textbox").inputValue(), wait).toBe("Unposted note");
     expect(await panel(editor.page).innerText()).toContain("Original target unavailable");
     expect([...editor.errors, ...owner.errors]).toEqual([]);
+  });
+}, 180_000);
+
+it("#786 review: a recaptured draft moves to the new target and requires confirmation", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page } = await open("editor");
+    const owner = await open("owner");
+    const row = rowOf(page, ids[0]!);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    await panel(page).getByRole("textbox").fill("Retained note");
+    await selectWords(rowOf(owner.page, ids[2]!).locator(".narration-text"), "Updated row");
+    await saved(owner.page);
+    await expect.poll(() => rowOf(page, ids[2]!).locator(".narration-text").innerText(), wait).toBe("Updated row");
+    await panel(page).getByRole("button", { name: "Post", exact: true }).click();
+    const recapture = panel(page).getByRole("button", { name: "Use current selection" });
+    await recapture.waitFor();
+    await selectWords(rowOf(page, ids[1]!).locator(".narration-text"));
+    await recapture.click();
+    await expect.poll(() => panel(page).getByRole("heading", { level: 3 }).innerText(), wait).toBe("Words in “Row 2 words”");
+    expect((await view(h, projectId)).threads).toHaveLength(0);
+    await openList(page);
+    const drafts = panel(page).locator("[data-comment-draft]");
+    expect(await drafts.count()).toBe(1);
+    expect(await drafts.innerText()).toContain("Words in “Row 2 words”");
+    await drafts.click();
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe("Retained note");
+    await panel(page).getByRole("button", { name: "Confirm submission" }).click();
+    await expect.poll(async () => (await view(h, projectId)).threads[0]?.attachment.anchor, wait)
+      .toMatchObject({ kind: "text", blockId: ids[1] });
+  });
+}, 180_000);
+
+it("#786 review: a discussion queued during a Sorting move stays in view after move focus settles", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const { page } = await open("editor");
+    await commentOnCard(page, ids[9]!);
+    await post(page, "Far discussion");
+    await openList(page);
+    await page.locator("#open-sorting").click();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.continue(); });
+    try {
+      const request = page.waitForRequest("**/sorting-trial");
+      await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+      await request;
+      await panel(page).locator("[data-comment-thread]").click();
+      expect(await rowOf(page, ids[9]!).getAttribute("class")).toContain("sorting-row--collapsed");
+    } finally { release(); }
+    await expect.poll(() => sortOrder(page), wait).toEqual([ids[1], ids[0], ...ids.slice(2)]);
+    const target = rowOf(page, ids[9]!).locator(".visual-card").first();
+    await expect.poll(() => target.evaluate(el => {
+      const top = el.getBoundingClientRect().top;
+      return top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom - 1 && top < innerHeight;
+    }), wait).toBe(true);
   });
 }, 180_000);
