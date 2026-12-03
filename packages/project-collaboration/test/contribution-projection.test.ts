@@ -719,15 +719,15 @@ describe("round 3: identity carried across representation-only changes", () => {
     expect(states(result, "Dana")).toEqual([[["word:n", "current"]]]);
   });
 
-  it("finds a current word through the verified rekey its occurrence carried", () => {
+  it("reports a word unknown, not current, once a save regenerated its ID (no rekey tracing)", () => {
     const base = words(["a", "Hello"]);
     const wet = words(["a", "Hello"], ["d", "wet"]);
     const regenerated = words(["a2", "Hello"], ["d2", "wet"], ["t", "today"]);
     const records = [modify(1, "Dana", base, wet, saved(1)), modify(2, "Jonah", wet, regenerated, saved(2))];
     const result = project(records, [target("row", script(), { text: regenerated })]);
-    expect(states(result, "Dana")).toEqual([[["word:d", "current"]]]);
-    const part = result.visibleReferences.find(ref => ref.actorId === "Dana")!.parts[0]!;
-    expect(part.interval).toEqual({ startOffset: 6, endOffset: 9 });
+    expect(states(result, "Dana")).toEqual([[["word:d", "unknown"]]]);
+    expect(result.visibleReferences.find(ref => ref.actorId === "Dana")!.parts[0]!.interval).toBeNull();
+    expect(result.coverage).toBe("partial");
   });
 
   it("resolves gap writes across streams when the live basis proves succession", () => {
@@ -757,5 +757,121 @@ describe("round 3: identity carried across representation-only changes", () => {
     const elapsed = performance.now() - started;
     expect(result.visibleReferences[0]?.parts).toHaveLength(2000);
     expect(elapsed).toBeLessThan(1000);
+  });
+});
+
+describe("narrow rule (Producer 2026-12-02): credit only what the record proves, else unknown", () => {
+  const saved = (position: number, liveBasis?: number) => ({
+    sourceCursor: { stream: "document" as const, position, ordinal: 0 }, ...liveBasis === undefined ? {} : { liveBasis },
+  });
+  const modify = (position: number, actor: string, beforeText: ContributionText, afterText: ContributionText,
+    options: Partial<ContributionRecord> = {}) =>
+    event(position, actor, "row", "modified", { fields: ["text"], beforeText, afterText }, options);
+  const states = (result: ReturnType<typeof project>, actor: string) => result.visibleReferences
+    .filter(ref => ref.actorId === actor).map(ref => ref.parts.map(part => [part.part, part.state]));
+  const text = (value: string, ...ids: string[]): ContributionText => ({ value,
+    tokens: [...value.matchAll(/[a-z]+/gu)].map((match, at) => ({ id: ids[at]!, startOffset: match.index, endOffset: match.index + match[0].length })) });
+  const noOne = (result: ReturnType<typeof project>, actor: string) =>
+    expect(states(result, actor).flat().filter(([, state]) => state === "current")).toEqual([]);
+
+  it("never credits a word through regenerated IDs on identical text (no identical-text or positional pairing)", () => {
+    const base = text("go", "b");
+    const two = text("go go", "a", "b");
+    const regenerated = text("go go", "x", "y");
+    const swapped = text("go go", "b", "y");
+    const records = [
+      modify(1, "Dana", base, two),
+      modify(2, "Jonah", two, swapped),
+      modify(3, "Alex", swapped, text("go", "y")),
+    ];
+    const result = project(records, [target("row", script(), { text: text("go", "y") })]);
+    noOne(result, "Dana");
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Jonah");
+    const regen = project([modify(1, "Dana", base, two), modify(2, "Jonah", two, regenerated, saved(2, 1))],
+      [target("row", script(), { text: regenerated })]);
+    expect(states(regen, "Dana")).toEqual([[["word:a", "unknown"]]]);
+    expect(regen.coverage).toBe("partial");
+  });
+
+  it("keeps a surviving verified ID credited across an intervening save that edits an unrelated word", () => {
+    const base = text("hello", "a");
+    const wet = text("hello wet", "a", "d");
+    const hallo = text("hallo wet", "a", "d");
+    const result = project([modify(1, "Dana", base, wet), modify(2, "Jonah", wet, hallo, saved(2, 1))],
+      [target("row", script(), { text: hallo })]);
+    expect(states(result, "Dana")).toEqual([[["word:d", "current"]]]);
+    expect(result.overwrittenSummaries).toEqual([]);
+  });
+
+  it("reports a rekeyed occurrence unknown and never overwrites it when another edit reuses its original ID", () => {
+    const empty = text("");
+    const wet = text("wet", "d");
+    const rekeyed = text("wet", "r");
+    const both = text("wet dry", "r", "d");
+    const records = [
+      modify(1, "Dana", empty, wet),
+      modify(2, "Jonah", wet, rekeyed),
+      modify(3, "Eli", rekeyed, both),
+    ];
+    const result = project(records, [target("row", script(), { text: both })]);
+    expect(result.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Dana");
+    noOne(result, "Dana");
+    expect(states(result, "Eli")).toEqual([[["word:d", "current"]]]);
+  });
+
+  describe("gaps", () => {
+    const go = text("go now", "a", "b");
+    const wide = text("go  now", "a", "b");
+    const edit = modify;
+
+    it("never credits a recreated gap to the earlier author, and a competing unordered writer makes both unknown", () => {
+      const result = project([edit(1, "Dana", go, wide), edit(2, "Jonah", wide, go, saved(2)), edit(3, "Eli", go, wide, saved(3))],
+        [target("row", script(), { text: wide })]);
+      noOne(result, "Dana");
+      // Eli's save comes after Jonah's in the same stream, but Dana's live edit is unordered with both.
+      expect(states(result, "Dana").flat().every(([, state]) => state === "unknown")).toBe(true);
+      expect(states(result, "Eli").flat().every(([, state]) => state === "unknown")).toBe(true);
+      expect(result.coverage).toBe("partial");
+    });
+
+    it("reports two unordered writers of the same gap unknown and coverage partial", () => {
+      const result = project([edit(1, "Dana", go, wide), edit(2, "Jonah", go, wide, saved(2))],
+        [target("row", script(), { text: wide })]);
+      expect(states(result, "Dana")).toEqual([[["field:text", "unknown"]]]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "unknown"]]]);
+      expect(result.coverage).toBe("partial");
+    });
+
+    it("credits a gap writer when the save's verified live basis proves it later", () => {
+      const result = project([edit(1, "Dana", go, wide), edit(2, "Jonah", go, wide, saved(2, 1))],
+        [target("row", script(), { text: wide })]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"]]]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+    });
+
+    it("reports a gap unknown when a same-stream rekey of its bounding word changed the ID", () => {
+      const rekeyed = text("go  now", "a", "q");
+      const result = project([edit(1, "Dana", go, wide), edit(2, "Jonah", wide, rekeyed)],
+        [target("row", script(), { text: rekeyed })]);
+      noOne(result, "Dana");
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).not.toContain("Dana");
+    });
+
+    it("overwrites a gap whose bounding ID now holds a different word, but not when only the ID differs", () => {
+      const stop = text("go  stop", "a", "b");
+      const sameWordOtherId = text("go  now", "a", "z");
+      const different = project([edit(1, "Dana", go, wide)], [target("row", script(), { text: stop })]);
+      expect(different.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      const otherId = project([edit(1, "Dana", go, wide)], [target("row", script(), { text: sameWordOtherId })]);
+      expect(otherId.overwrittenSummaries).toEqual([]);
+      expect(states(otherId, "Dana")).toEqual([[["field:text", "unknown"]]]);
+    });
+  });
+
+  it("projects a duplicate-word deletion with regenerated IDs as one removal and no addition (mirror of go -> go go)", () => {
+    const two = text("go go", "a", "b");
+    const regenerated = text("go", "n");
+    const result = project([modify(1, "Jonah", two, regenerated)], [target("row", script(), { text: regenerated })]);
+    expect(states(result, "Jonah")).toEqual([[["word:b", "removed"]]]);
   });
 });

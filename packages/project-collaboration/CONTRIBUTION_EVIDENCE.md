@@ -37,7 +37,9 @@ counts facts. The stream and position identify the operation. There is no
 total ordering across streams. The one partial-order rule is live to document:
 a direct-save document record carries `liveBasis`, the live head of the
 revision it was saved from (set only when positive and within the live
-cutoff), so every live operation at or below it precedes that record. The
+cutoff, and only when a materialization link proves that stamp), so every
+live operation at or below it precedes that record. An unverified stamp is
+not order evidence. The
 reverse direction is not provable from stored rows and stays unordered.
 
 Count user-origin facts. Live text evidence includes the before and after text
