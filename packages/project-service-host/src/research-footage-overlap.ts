@@ -5,7 +5,7 @@ import {
   savedResearchTrimEvidenceKeyV2, validateScriptDocumentV2,
   type ResearchClipUseLocationV2, type ResearchSourceIntervalV2, type SavedResearchClipOccurrenceV2,
 } from "@vera/contracts/authoring-v2";
-import { ResearchReadError, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
+import { ResearchReadError, type ResearchCountCandidate, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import type { ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 
@@ -16,10 +16,11 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const digest = /^sha256:[a-f0-9]{64}$/u;
 /** One request reads at most this many distinct pinned cuts; any further trim stays unknown. */
 export const MAX_OVERLAP_CUTS = 32;
+/** Total time one request may spend on pinned-cut evidence; cuts left unread stay unknown. */
+export const DEFAULT_OVERLAP_EVIDENCE_BUDGET_MS = 60_000;
 
 type SavedHead = { projectId?: string; revision: number; digest: string; document: ScriptDocumentV2 };
 type Time = { numerator: number; denominator: number };
-type Candidate = Awaited<ReturnType<AuthoringResearchAccess["catalog"]["clips"]>>[number];
 
 export interface ResearchFootageOverlapSurface {
   /** An exact count (including zero), or null when the saved evidence cannot support one. */
@@ -81,96 +82,140 @@ export function trimIntervalFromCutClock(
   return start && end ? { start, end } : null;
 }
 
-/** The cut's clock must describe the same stretch of the source as the pin's logged export window. */
-function clockOverlapsLoggedWindow(
-  clock: ResearchCutTranscriptClock, window: { exportStartMs: number; exportEndMs: number },
-): boolean {
+/**
+ * The clock is on the cut's alignment-audio timeline, while the logged export bounds are player
+ * time. They differ by any audio/video start offset, which the committed clock does not carry. The
+ * cut was rendered from the logged export start, so its first decoded frame is the first frame
+ * boundary at or after that start. Accept the clock only when its origin is exactly that boundary:
+ * then both timelines place the cut's first frame at the same instant. Any other origin (for example
+ * audio starting 200 ms after the video) has no verified conversion and is unknown.
+ */
+function clockSharesLoggedTimebase(clock: ResearchCutTranscriptClock, exportStartMs: number): boolean {
   const { firstFrame: first, frameDuration: duration } = clock;
-  if (!validTime(first) || !validTime(duration) || !Number.isSafeInteger(clock.frameCount) || clock.frameCount < 1) return false;
-  const firstN = BigInt(first.numerator);
-  const firstD = BigInt(first.denominator);
-  const frameD = BigInt(duration.denominator);
-  // Compare in units of 1 / (1000 * firstD * frameD) seconds.
-  const startsAt = firstN * frameD * 1000n;
-  const endsAt = startsAt + BigInt(clock.frameCount) * BigInt(duration.numerator) * firstD * 1000n;
-  const unit = firstD * frameD;
-  return startsAt < BigInt(window.exportEndMs) * unit && endsAt > BigInt(window.exportStartMs) * unit;
+  if (!validTime(first) || !validTime(duration) || duration.numerator <= 0 ||
+      !Number.isSafeInteger(exportStartMs) || exportStartMs < 0) return false;
+  const numerator = BigInt(exportStartMs) * BigInt(duration.denominator);
+  const denominator = 1000n * BigInt(duration.numerator);
+  const frame = (numerator + denominator - 1n) / denominator;
+  return BigInt(first.numerator) * BigInt(duration.denominator) ===
+    frame * BigInt(duration.numerator) * BigInt(first.denominator);
 }
 
-interface CutEvidence {
+interface VerifiedCut {
+  binding: ResearchFrameBindingV2;
   clock: ResearchCutTranscriptClock;
 }
 
 /**
- * Reads each distinct pinned cut at most once per request and never prepares or copies media.
- * Raw clocks and artifact evidence stay inside this object.
+ * Reads each distinct project-local cut at most once per request and never prepares or copies media.
+ * Verification is cached by the cut's own identity; each saved occurrence is then compared against
+ * that verified evidence separately. Raw clocks and artifact evidence stay inside this object.
  */
 function cutEvidenceReader(
   research: AuthoringResearchAccess, config: ResearchMediaConfig | undefined, timelineProjectId: string,
+  clientGone: AbortSignal | undefined,
 ) {
-  const cache = new Map<string, Promise<CutEvidence | null>>();
   const usable = config && config.projectId === timelineProjectId;
+  const budget = AbortSignal.timeout(config?.overlapEvidenceBudgetMs ?? DEFAULT_OVERLAP_EVIDENCE_BUDGET_MS);
+  const stop = clientGone ? AbortSignal.any([clientGone, budget]) : budget;
+  const cuts = new Map<string, Promise<VerifiedCut | null>>();
+  const confirmations = new Map<string, Promise<boolean>>();
 
-  async function read(occurrence: SavedResearchClipOccurrenceV2): Promise<CutEvidence | null> {
+  /** What the cut package itself identifies: the project-local copy and the selection it was cut for. */
+  const cutKey = ({ snapshot: s }: SavedResearchClipOccurrenceV2) => JSON.stringify([
+    s.researchProjectId, s.clipId, s.clipVersion, s.catalogVideoId, s.video.youtubeVideoId,
+    s.loggedSelection.trackId, s.loggedSelection.transcriptVersion,
+    s.loggedSelection.exportStartMs, s.loggedSelection.exportEndMs]);
+
+  async function readCut(occurrence: SavedResearchClipOccurrenceV2): Promise<VerifiedCut | null> {
+    if (!usable) return null;
+    if (stop.aborted) {
+      // The caller leaving cancels the whole read; a spent budget only leaves this cut unknown.
+      clientGone?.throwIfAborted();
+      return null;
+    }
     const pin = occurrence.snapshot;
-    const saved = occurrence.frameBinding;
-    if (!usable || !saved || !occurrence.mediaReferenceId || saved.mediaReferenceId !== occurrence.mediaReferenceId) return null;
     let verified: { binding?: ResearchFrameBindingV2; transcriptClock?: ResearchCutTranscriptClock | null };
     try {
       verified = JSON.parse((await runResearchMediaWorker(config, {
         action: "read_cut_clock", pin, rowId: occurrence.location.rowId, payloadId: occurrence.payloadId,
-      })).toString()) as typeof verified;
+      }, undefined, { signal: stop })).toString()) as typeof verified;
     } catch {
-      // A missing, unverifiable or unreadable exact cut is "unknown", never a guess.
+      clientGone?.throwIfAborted();
+      // A missing, unverifiable, unreadable or too slow exact cut is "unknown", never a guess.
       return null;
     }
-    const clock = verified.transcriptClock;
-    // The verified cut must be the very media the saved occurrence is bound to.
-    if (!clock || !isDeepStrictEqual(verified.binding, saved) || clock.frameCount !== saved.loggedEndFrame ||
-        saved.loggedStartFrame !== 0 || !clockOverlapsLoggedWindow(clock, pin.loggedSelection)) return null;
-    // Research independently confirms that this clock belongs to the pin's own transcript.
-    // An access refusal is not "unknown": it refuses the whole read.
-    let matched: unknown = null;
-    try {
-      matched = (await research.catalog.matchedCutTranscript?.(pin, clock)) ?? null;
-    } catch (error) {
-      if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
-    }
-    return matched ? { clock } : null;
+    const { binding, transcriptClock: clock } = verified;
+    if (!binding || !clock || clock.frameCount !== binding.loggedEndFrame || binding.loggedStartFrame !== 0 ||
+        !clockSharesLoggedTimebase(clock, pin.loggedSelection.exportStartMs)) return null;
+    return { binding, clock };
   }
 
-  return (occurrence: SavedResearchClipOccurrenceV2): Promise<CutEvidence | null> => {
-    const key = JSON.stringify([occurrence.snapshot, occurrence.frameBinding, occurrence.mediaReferenceId]);
-    let evidence = cache.get(key);
-    if (!evidence) {
-      if (cache.size >= MAX_OVERLAP_CUTS) return Promise.resolve(null);
-      evidence = read(occurrence);
-      cache.set(key, evidence);
+  /** Research independently confirms that the clock belongs to the pin's own transcript. */
+  function confirm(occurrence: SavedResearchClipOccurrenceV2, cut: VerifiedCut): Promise<boolean> {
+    const pin = occurrence.snapshot;
+    const key = JSON.stringify([cutKey(occurrence), pin.loggedSelection]);
+    let confirmed = confirmations.get(key);
+    if (!confirmed) {
+      confirmed = (async () => {
+        try {
+          return !!(await research.catalog.matchedCutTranscript?.(pin, cut.clock));
+        } catch (error) {
+          // An access refusal is not "unknown": it refuses the whole read.
+          if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
+          return false;
+        }
+      })();
+      confirmations.set(key, confirmed);
     }
-    return evidence;
+    return confirmed;
+  }
+
+  return async (occurrence: SavedResearchClipOccurrenceV2): Promise<ResearchCutTranscriptClock | null> => {
+    const saved = occurrence.frameBinding;
+    if (!saved || !occurrence.mediaReferenceId || saved.mediaReferenceId !== occurrence.mediaReferenceId) return null;
+    const key = cutKey(occurrence);
+    let cut = cuts.get(key);
+    if (!cut) {
+      if (cuts.size >= MAX_OVERLAP_CUTS) return null;
+      cut = readCut(occurrence);
+      cuts.set(key, cut);
+    }
+    const verified = await cut;
+    // The verified cut must be the very media this saved occurrence is bound to.
+    if (!verified || !isDeepStrictEqual(verified.binding, saved) || !(await confirm(occurrence, verified))) return null;
+    return verified.clock;
   };
 }
+
+const unknownSurface = (): ResearchFootageOverlapSurface => ({ count: null, confirmedUses: [] });
 
 /** Compose #918's calculation with verified clock evidence for one saved head. */
 export async function computeResearchFootageOverlap(
   research: AuthoringResearchAccess, config: ResearchMediaConfig | undefined, timelineProjectId: string,
-  document: ScriptDocumentV2, candidates: readonly Candidate[],
+  document: ScriptDocumentV2, entries: readonly ResearchCountCandidate[], clientGone?: AbortSignal,
 ): Promise<ResearchFootageOverlapResult["candidates"]> {
-  const readEvidence = cutEvidenceReader(research, config, timelineProjectId);
+  const readEvidence = cutEvidenceReader(research, config, timelineProjectId, clientGone);
   const occurrences = listSavedResearchClipOccurrencesV2(document);
   const results: ResearchFootageOverlapResult["candidates"] = [];
-  for (const candidate of candidates) {
+  for (const entry of entries) {
+    if (entry.kind === "unsupported") {
+      // Research's player-marked clips cannot be matched to a saved transcript pin by this read.
+      results.push({ clipId: entry.clipId, clipVersion: entry.clipVersion, script: unknownSurface(), stash: unknownSurface() });
+      continue;
+    }
+    const candidate = entry.candidate;
     const sameSource = occurrences.filter(({ snapshot: s }) =>
       s.researchProjectId === candidate.projectId && s.clipId === candidate.id &&
       s.catalogVideoId === candidate.catalogVideoId && s.video.youtubeVideoId === candidate.video.youtubeVideoId);
     const evidence = new Map<string, ResearchSourceIntervalV2>();
     for (const occurrence of sameSource) {
       if (savedResearchOccurrenceRangeKindV2(occurrence) !== "trim") continue;
-      const read = await readEvidence(occurrence);
+      const clock = await readEvidence(occurrence);
       // The clock must share the logged selection's source basis with the current candidate too.
-      if (!read || read.clock.trackId !== candidate.selection.trackId ||
-          read.clock.trackVersion !== candidate.selection.transcriptVersion) continue;
-      const interval = trimIntervalFromCutClock(read.clock, occurrence.selectedSourceRange!);
+      if (!clock || clock.trackId !== candidate.selection.trackId ||
+          clock.trackVersion !== candidate.selection.transcriptVersion) continue;
+      const interval = trimIntervalFromCutClock(clock, occurrence.selectedSourceRange!);
       if (interval) evidence.set(savedResearchTrimEvidenceKeyV2(document, occurrence), interval);
     }
     try {
@@ -179,8 +224,7 @@ export async function computeResearchFootageOverlap(
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       // A candidate Research gave us without a usable interval can support no count.
-      results.push({ clipId: candidate.id, clipVersion: candidate.version,
-        script: { count: null, confirmedUses: [] }, stash: { count: null, confirmedUses: [] } });
+      results.push({ clipId: candidate.id, clipVersion: candidate.version, script: unknownSurface(), stash: unknownSurface() });
     }
   }
   return results;
@@ -233,14 +277,18 @@ export async function handleResearchFootageOverlap(
     if (head instanceof Response) return head;
     if (!matches(head)) return stale();
     if (!(await visible())) return response(403, { error: "research_project_forbidden" });
-    const candidates = await research.catalog.clips(researchProjectId);
-    const results = await computeResearchFootageOverlap(research, config, timelineProjectId, head.document, candidates);
-    // Evidence reads take time. Recheck both existing gates and the exact head before publishing.
+    const entries: ResearchCountCandidate[] = research.catalog.countCandidates
+      ? await research.catalog.countCandidates(researchProjectId)
+      : (await research.catalog.clips(researchProjectId)).map(candidate => ({ kind: "transcript" as const, candidate }));
+    const results = await computeResearchFootageOverlap(research, config, timelineProjectId, head.document, entries,
+      request.signal);
+    // Evidence reads take time. Recheck Research first, then make the authorized saved-head read the
+    // LAST awaited step: a save or revoked access that lands while Research is pending is caught.
+    if (!(await visible())) return response(403, { error: "research_project_forbidden" });
     await research.authorizeTimelineProject(timelineProjectId, "view_document");
     const latest = await readHead();
     if (latest instanceof Response) return latest;
     if (!matches(latest)) return stale();
-    if (!(await visible())) return response(403, { error: "research_project_forbidden" });
     const body: ResearchFootageOverlapResult = {
       timelineProjectId, researchProjectId,
       basis: { revision: head.revision, digest: head.digest, rowEditRevision: head.document.rowEditRevision ?? 0 },

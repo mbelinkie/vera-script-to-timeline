@@ -23,6 +23,8 @@ export interface ResearchMediaConfig {
   python: string;
   cwd: string;
   preparedInputs?: string;
+  /** Total time one footage-count request may spend reading pinned cuts. Defaults to 60 seconds. */
+  overlapEvidenceBudgetMs?: number;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -32,12 +34,16 @@ const maximumPreviewBytes = 64 * 1024 * 1024;
 const response = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-export function runResearchMediaWorker(config: ResearchMediaConfig, command: object, bytes?: Uint8Array) {
+export function runResearchMediaWorker(
+  config: ResearchMediaConfig, command: object, bytes?: Uint8Array,
+  limits: { signal?: AbortSignal; timeoutMs?: number } = {},
+) {
   return new Promise<Buffer>((resolve, reject) => {
     const child = execFile(config.python,
       ["-m", "vera_timeline_agent.research_authoring_media", config.mediaRoot,
         ...(config.exportRoot ? [config.exportRoot] : [])],
-      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer" },
+      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: limits.timeoutMs ?? ("action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000), maxBuffer: maximumPreviewBytes, encoding: "buffer",
+        ...(limits.signal ? { signal: limits.signal } : {}) },
       (error, stdout) => {
         if (error instanceof Error) reject(error);
         else if (error) reject(new Error("Verified Research media worker failed"));

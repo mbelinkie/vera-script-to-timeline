@@ -213,6 +213,26 @@ describe("Research GET-only transport", () => {
       .toBe(true);
   });
 
+  it("reads transcript clips for counting and marks a player-marked clip unsupported alone (#919)", async () => {
+    const valid = researchCandidate();
+    const player = { ...valid, id: researchId(710030), version: 4, selection: { selectionType: "player_time_range",
+      sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000, exportEndMs: 2000, origin: "manual_player",
+      speechStatus: "no_speech" } };
+    const api = client(fakeService(() => Response.json([valid, player])).request);
+    expect(await api.countCandidates(PROJECT)).toEqual([
+      { kind: "transcript", candidate: valid }, { kind: "unsupported", clipId: player.id, clipVersion: 4 },
+    ]);
+    // The ordinary clip list still refuses what it cannot read.
+    await expect(api.clips(PROJECT)).rejects.toThrow("Research returned an invalid logged clip.");
+    for (const bad of [{ ...player, projectId: researchId(710031) }, { ...player, id: "nope" }, { ...player, version: 0 },
+      { ...valid, selection: { selectionType: "other" } }, null]) {
+      await expect(client(fakeService(() => Response.json([bad])).request).countCandidates(PROJECT)).rejects.toThrow();
+    }
+    await expect(client(fakeService(() => Response.json({})).request).countCandidates(PROJECT))
+      .rejects.toThrow("Research returned an invalid clip list.");
+    await expect(api.countCandidates("../x")).rejects.toThrow("Research project ID must be a UUID");
+  });
+
   it("refuses invalid IDs before sending a request", async () => {
     const fake = fakeService(() => Response.json([]));
     const api = client(fake.request);
