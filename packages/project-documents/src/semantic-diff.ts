@@ -167,8 +167,8 @@ function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
         delete value[key];
       }
     }
-    const visualRow = block.type === "visual_only" ? block :
-      block.type === "narration" ? block.attachedFootage?.clip : undefined;
+    const attachedFootage = block.type === "narration" ? block.attachedFootage : undefined;
+    const visualRow = block.type === "visual_only" ? block : attachedFootage?.clip;
     if (visualRow) {
       const { payload, visualOnlyTiming, additionalVisuals, researchClip, frameBinding, ...clipProperties } = visualRow;
       const collection = block.type === "visual_only" ? "visualOnly" : "attachedFootage";
@@ -179,7 +179,7 @@ function snapshotEntities(document: ScriptDocumentV2): LocatedEntity[] {
           delete value[key];
         }
       } else {
-        value.attachedFootage = { ...block.attachedFootage, clip: clipProperties };
+        value.attachedFootage = { ...attachedFootage, clip: clipProperties };
       }
     }
     const isSection = block.type === "section";
