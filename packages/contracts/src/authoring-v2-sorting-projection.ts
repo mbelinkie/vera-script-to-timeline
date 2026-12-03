@@ -12,7 +12,8 @@ import type {
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2 } from "./authoring-v2.js";
 import { sameAuthoringJsonV2 as sameJson } from "./authoring-v2-json.js";
 import { reconcileResearchStashLocationsV2 } from "./research-stash-v2.js";
-import { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+import { isSupportingPlacementCurrentV2, validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+import { anchorLossReasonV2, isAutomaticGapRecoveryOfV2, recoverableSupportingPlacementV2, unplaceSupportingItemV2 } from "./authoring-v2-supporting-recovery.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 import { parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2, type RowEditCommandV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
@@ -923,7 +924,8 @@ function supportingRows(item: SupportingItemV2, rows: Row[]): Set<string> {
       } else visit(child);
     }
   };
-  visit(item.placement);
+  // #925: a Draft note or citation's Unplaced prior anchor is evidence, not live ownership.
+  if (item.placement.kind !== "unplaced" || (item.role !== "editor_note" && item.role !== "citation")) visit(item.placement);
   visit(item.displayAttachment);
   return result;
 }
@@ -936,6 +938,9 @@ function supportingItems(document: ScriptDocumentV2): Map<string, LocatedItem> {
   for (const bundle of document.stash ?? []) for (const item of bundle.supportingItems) result.set(item.id, { item: structuredClone(item), bundleId: bundle.id });
   return result;
 }
+
+const isDraftGapNote = (item: SupportingItemV2): boolean =>
+  recoverableSupportingPlacementV2(item) && item.placement.kind === "point" && item.placement.anchor.kind === "between_blocks";
 
 function routeSupportingItems(
   output: ScriptDocumentV2,
@@ -962,7 +967,13 @@ function routeSupportingItems(
       for (const rowId of refs) {
         const slot = outputSlots.get(rowId)!;
         const nextOwner = slot.surface === "draft" ? null : slot.bundleId;
-        if (owner !== undefined && owner !== nextOwner) return `Supporting item ${id} crosses rows that the selected result places in different locations.`;
+        if (owner !== undefined && owner !== nextOwner) {
+          // A Draft gap the layout separated stays in Draft and is recovered as Unplaced below.
+          // Only when the trial itself already recovered it as Unplaced in the Draft.
+          const trial = currentItems.get(id);
+          if (located.bundleId === null && isDraftGapNote(located.item) && trial?.bundleId === null && isAutomaticGapRecoveryOfV2(trial.item, located.item)) { owner = null; break; }
+          return `Supporting item ${id} crosses rows that the selected result places in different locations.`;
+        }
         owner = nextOwner;
       }
     } else {
@@ -974,6 +985,37 @@ function routeSupportingItems(
       const bundle = output.stash?.find((candidate) => candidate.id === owner);
       if (!bundle) return `Supporting item ${id} has no unambiguous saved Stash bundle.`;
       bundle.supportingItems.push(structuredClone(located.item));
+    }
+  }
+  return reconcileDraftGapNotes(output, baseline, baselineItems);
+}
+
+/**
+ * #925: automatic recovery of a Draft note or citation gap follows the FINAL projected layout,
+ * never the trial command that first disturbed it. A gap that is intact again is placed again,
+ * and a gap the layout disrupts becomes one Unplaced record. Only an item whose exact baseline
+ * gap was current is touched, and a deliberate Unplace never matches the automatic form.
+ */
+function reconcileDraftGapNotes(output: ScriptDocumentV2, baseline: ScriptDocumentV2, baselineItems: Map<string, LocatedItem>): string | null {
+  for (const item of output.activeDraft.supportingItems) {
+    const original = baselineItems.get(item.id);
+    if (!original || !recoverableSupportingPlacementV2(original.item) ||
+        original.item.placement.kind !== "point" || original.item.placement.anchor.kind !== "between_blocks") continue;
+    // A saved item is judged against the bundle that held it, a Draft item against the Draft.
+    const bundle = original.bundleId === null ? undefined : baseline.stash?.find((candidate) => candidate.id === original.bundleId);
+    const context = original.bundleId === null ? baseline
+      : bundle ? { ...baseline, activeDraft: { blocks: bundle.rows, supportingItems: [] } } as ScriptDocumentV2 : null;
+    if (!context || !isSupportingPlacementCurrentV2(original.item, context)) continue;
+    if (isAutomaticGapRecoveryOfV2(item, original.item)) {
+      const restored = structuredClone(original.item);
+      if (!isSupportingPlacementCurrentV2(restored, output)) continue;
+      item.placement = restored.placement;
+      if (restored.displayAttachment) item.displayAttachment = restored.displayAttachment;
+      item.version = restored.version;
+    } else if (item.placement.kind === "point" && item.placement.anchor.kind === "between_blocks" &&
+        !isSupportingPlacementCurrentV2(item, output)) {
+      const failed = unplaceSupportingItemV2(item, anchorLossReasonV2(item));
+      if (failed) return failed.message;
     }
   }
   return null;

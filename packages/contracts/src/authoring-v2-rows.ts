@@ -10,6 +10,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { anchorLossReasonV2, recoverableSupportingPlacementV2, unplaceSupportingItemV2 } from "./authoring-v2-supporting-recovery.js";
 import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
@@ -655,25 +656,80 @@ function supportingRows(item: SupportingItemV2, blocks: Block[], ignoreHistorica
   return result;
 }
 
-/** Only these Draft placements have the explicit recoverable-anchor policy. */
-function recoverableSupportingPlacement(item: SupportingItemV2): boolean {
-  return ((item.role === "editor_note" || item.role === "citation") && item.placement.kind === "point") ||
-    (item.role === "citation" && item.placement.kind === "range");
+/** Only a Draft note or citation treats its Unplaced prior anchor as historical evidence (#925). */
+const draftNoteOrCitation = (item: SupportingItemV2): boolean => item.role === "editor_note" || item.role === "citation";
+const recoverableSupportingPlacement = recoverableSupportingPlacementV2;
+const unplaceSupportingItem = unplaceSupportingItemV2;
+
+/** Commands whose Draft structure can leave a note or citation without its exact anchor (#925). */
+const ANCHOR_RECOVERY_COMMANDS: ReadonlySet<string> = new Set([
+  "move_rows", "create_row", "stash_rows", "stash_group_rows", "restore_stash", "restore_stash_rows", "edit_row",
+  "create_section", "move_section", "delete_section_break", "place_stash_rows", "place_stash_group", "place_attached_footage",
+]);
+
+/**
+ * After a valid structural edit, a Draft note or citation whose exact anchor was
+ * current before and is not now becomes one Unplaced record carrying the raw old
+ * anchor. Nothing is guessed from word text or frames. An item that was already
+ * invalid is left to the ordinary validation. A row edit only recovers overlay edges.
+ */
+function recoverLostDraftAnchors(document: ScriptDocumentV2, working: ScriptDocumentV2, command: RowEditCommandV2): AuthoringDiagnosticV2 | null {
+  // Each item is judged against the surface it came from: the Draft, or the saved bundle that returns it.
+  const sources = new Map<string, { item: SupportingItemV2; context: ScriptDocumentV2 }>();
+  for (const bundle of document.stash ?? []) {
+    const context = { ...document, activeDraft: { blocks: bundle.rows, supportingItems: [] } } as ScriptDocumentV2;
+    for (const item of bundle.supportingItems) sources.set(item.id, { item, context });
+  }
+  for (const item of document.activeDraft.supportingItems) sources.set(item.id, { item, context: document });
+  for (const item of working.activeDraft.supportingItems) {
+    if (!recoverableSupportingPlacement(item) || isSupportingPlacementCurrentV2(item, working)) continue;
+    const original = sources.get(item.id);
+    if (!original || !isSupportingPlacementCurrentV2(original.item, original.context)) continue;
+    // The semantic placement may survive while only its separate display attachment lost its
+    // position (a removed overlay edge): drop just the attachment and keep the placement.
+    if (item.displayAttachment !== undefined) {
+      const placementOnly = { ...item };
+      delete placementOnly.displayAttachment;
+      if (isSupportingPlacementCurrentV2(placementOnly, working)) {
+        if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
+          return diagnostic("ROW_CONTENT_INVALID", "The supporting item version cannot advance safely.");
+        }
+        delete item.displayAttachment;
+        item.version += 1;
+        continue;
+      }
+    }
+    const placement = item.placement;
+    const kind = placement.kind === "point" ? placement.anchor.kind : "range";
+    if (command.kind === "edit_row" && kind !== "event_edge") continue;
+    const problem = unplaceSupportingItem(item, anchorLossReasonV2(item));
+    if (problem) return problem;
+  }
+  return null;
 }
 
-/** Preserve the exact original placement as evidence, not as a live display anchor. */
-function unplaceSupportingItem(item: SupportingItemV2, reason: string): AuthoringDiagnosticV2 | null {
-  const placement = item.placement;
-  if (!recoverableSupportingPlacement(item) || (placement.kind !== "point" && placement.kind !== "range")) return null;
-  if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
-    return diagnostic("ROW_CONTENT_INVALID", "The supporting item version cannot advance safely.");
+/**
+ * A Draft note or citation whose exact placement survives a row edit keeps it when only its
+ * separate overlay-edge display attachment lost the removed overlay (#925).
+ */
+function detachLostOverlayDisplays(document: ScriptDocumentV2, working: ScriptDocumentV2): AuthoringDiagnosticV2 | null {
+  const overlayIds = (doc: ScriptDocumentV2): Set<string> => new Set(doc.activeDraft.blocks.flatMap((block) =>
+    block.type === "narration" && Array.isArray(block.overlayEvents) ? block.overlayEvents.map((event) => event.id) : []));
+  const before = overlayIds(document);
+  const now = overlayIds(working);
+  for (const item of working.activeDraft.supportingItems) {
+    const display = item.displayAttachment;
+    if (!draftNoteOrCitation(item) || item.placement.kind === "unplaced" || !display || !("kind" in display) ||
+        display.kind !== "event_edge" || !before.has(display.eventId) || now.has(display.eventId)) continue;
+    const placement = item.placement;
+    if (placement.kind === "point" && "kind" in placement.anchor && placement.anchor.kind === "event_edge" &&
+        placement.anchor.eventId === display.eventId) continue;
+    if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
+      return diagnostic("ROW_CONTENT_INVALID", "The supporting item version cannot advance safely.");
+    }
+    delete item.displayAttachment;
+    item.version += 1;
   }
-  item.placement = {
-    kind: "unplaced", reason, sourceOrderKey: item.orderKey,
-    priorAnchor: structuredClone(placement.kind === "point" ? placement.anchor : placement.range),
-  };
-  delete item.displayAttachment;
-  item.version += 1;
   return null;
 }
 
@@ -984,7 +1040,7 @@ function hasExternalRowReferences(document: ScriptDocumentV2, rowId: string): bo
   if ((document.stash ?? []).some((bundle) =>
     bundle.originalGap?.afterRowId === rowId || bundle.originalGap?.beforeRowId === rowId)) return true;
   return [document.activeDraft.supportingItems, ...(document.stash ?? []).map((bundle) => bundle.supportingItems)]
-    .some((items) => items.some((item) => supportingRows(item, rows).has(rowId)));
+    .some((items) => items.some((item) => supportingRows(item, rows, draftNoteOrCitation(item)).has(rowId)));
 }
 
 function removeOrdinaryStashClip(document: ScriptDocumentV2, rowId: string, includeSavedVisuals = false): VisualOnlyBlockV2 | null {
@@ -2260,7 +2316,7 @@ export function applyRowEditV2(
           return refused(document, "AUDIO_REVIEW_REQUIRED", "Review the audio crossing the copied note before returning it.");
         }
         if (hasExternalRowReferences(working, onlyCopy.id) || working.activeDraft.supportingItems.some((item) =>
-          supportingRows(item, blocks).has(onlyCopy.id))) {
+          supportingRows(item, blocks, draftNoteOrCitation(item)).has(onlyCopy.id))) {
           return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "Review external row or visual references before removing this copy.");
         }
         blocks.splice(from, 1);
@@ -2274,7 +2330,7 @@ export function applyRowEditV2(
       const selected = new Set(rows.map((row) => row.id));
       const items: SupportingItemV2[] = [];
       for (const item of working.activeDraft.supportingItems) {
-        const refs = supportingRows(item, blocks);
+        const refs = supportingRows(item, blocks, draftNoteOrCitation(item));
         if (![...refs].some((id) => selected.has(id))) continue;
         if ([...refs].some((id) => !selected.has(id))) return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "A supporting item crosses the selected bundle boundary. Review its anchors before stashing.");
         items.push(item);
@@ -2301,7 +2357,7 @@ export function applyRowEditV2(
         // A deliberate Stash outline drop always wins over auto-reattachment,
         // even when the historical note's footage slot is still empty.
         if ((command.kind === "stash_group_rows" || !command.destination) && origin.returnEligible && ownerUnmoved && !owner.attachedFootage) {
-          if (hasExternalRowReferences(working, row.id) || items.some((item) => supportingRows(item, blocks).has(row.id))) {
+          if (hasExternalRowReferences(working, row.id) || items.some((item) => supportingRows(item, blocks, draftNoteOrCitation(item)).has(row.id))) {
             return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "The independently placed footage has references that cannot be transferred into an attachment.");
           }
           const attached = structuredClone(row);
@@ -3255,7 +3311,18 @@ export function applyRowEditV2(
   if (relationshipProblem) return { ok: false, document, diagnostics: [relationshipProblem] };
   working.rowEditRevision = expectedRevision + 1;
   if (!transitionOnly) invalidateChangedStashSourceLinksV2(document, working);
-  const after = validateScriptDocumentV2(working);
+  if (command.kind === "edit_row") {
+    const detach = detachLostOverlayDisplays(document, working);
+    if (detach) return { ok: false, document, diagnostics: [detach] };
+  }
+  let after = validateScriptDocumentV2(working);
+  // #925: recovery runs only on a structurally valid working document; schema errors keep their refusal.
+  if (ANCHOR_RECOVERY_COMMANDS.has(command.kind) && !after.diagnostics.some((item) => item.code === "SCHEMA_INVALID") &&
+      after.diagnostics.some((item) => item.severity !== "warning")) {
+    const recovery = recoverLostDraftAnchors(document, working, command);
+    if (recovery) return { ok: false, document, diagnostics: [recovery] };
+    after = validateScriptDocumentV2(working);
+  }
   const signature = (document: ScriptDocumentV2, item: AuthoringDiagnosticV2) => {
     if (item.code === "MUSIC_MATCH_INVALID") return JSON.stringify([item.code, item.blockId, item.entityId, item.message]);
     const path = item.jsonPath.replace(/^\/activeDraft\/(blocks|supportingItems)\/(\d+)(?=\/|$)/, (_match: string, collection: "blocks" | "supportingItems", index: string) => `/activeDraft/${collection}/${document.activeDraft[collection][Number(index)]?.id ?? index}`);
