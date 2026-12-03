@@ -143,6 +143,55 @@ export function relinkLocalFileV2(document: ScriptDocumentV2, relink: LocalFileR
   return { ok: true, document: updated, location: found.location };
 }
 
+/** What the #381 `vera-local-import-result/v1` receipt reports for a finished import. */
+export interface LocalImportReceiptV2 {
+  mediaReferenceId: string;
+  kind: "image" | "clip";
+}
+
+export interface LocalImportPlacementV2 {
+  target: LocalFileRelinkTargetV2;
+  receipt: LocalImportReceiptV2;
+}
+
+export type LocalImportPlacementResultV2 =
+  | { ok: true; document: ScriptDocumentV2; location: "script" | "stash" }
+  | { ok: false; code: Exclude<LocalFileRelinkRefusalCodeV2, "content_mismatch">; message: string };
+
+/**
+ * Place a #381 local import on a script or Stash visual (#945): the visual's
+ * source becomes the receipt's `media_reference`, which is the binding a later
+ * relink needs. It is the only way a local import enters a clip, so every
+ * relinkable clip carries its receipt's media-reference ID. One row revision,
+ * pure, and refused (document untouched) for Research, capture and graphic
+ * visuals, or a stale row.
+ */
+export function placeLocalImportV2(
+  document: ScriptDocumentV2, placement: LocalImportPlacementV2,
+): LocalImportPlacementResultV2 {
+  const { target, receipt } = placement;
+  const found = findRow(document, target.rowId);
+  const owned = found && [...rowVisuals(found.row)].find((item) => item.payload.payloadId === target.payloadId);
+  if (!found || !owned) return refuse("clip_not_found") as LocalImportPlacementResultV2;
+  const placeable = ["unresolved_visual", "intentional_placeholder", "clip", "image"];
+  if (owned.research || !placeable.includes(owned.payload.pictureKind)) {
+    return refuse("not_a_local_file") as LocalImportPlacementResultV2;
+  }
+  if (found.row.version !== target.rowVersion || !Number.isSafeInteger(found.row.version + 1)) {
+    return refuse("stale_row") as LocalImportPlacementResultV2;
+  }
+  const updated = structuredClone(document);
+  const row = findRow(updated, target.rowId)!.row;
+  const payload = [...rowVisuals(row)].find((item) => item.payload.payloadId === target.payloadId)!.payload;
+  payload.pictureKind = receipt.kind === "image" ? "image" : "clip";
+  payload.source = { kind: "media_reference", mediaReferenceId: receipt.mediaReferenceId };
+  // A placeholder has no trim yet; a clip starts at the beginning of its file.
+  const usage = payload as { sourceUsage?: { sourceInFrame: number } | null };
+  if (receipt.kind === "clip" && "sourceUsage" in usage && !usage.sourceUsage) usage.sourceUsage = { sourceInFrame: 0 };
+  row.version++;
+  return { ok: true, document: updated, location: found.location };
+}
+
 /**
  * True when `relinked` is exactly what a successful relink of `original`
  * produces: one script or Stash row's revision advanced by one and nothing

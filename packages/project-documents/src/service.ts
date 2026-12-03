@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
-import { isLocalFileRelinkOfV2, relinkLocalFileV2, type LocalFileRelinkV2 } from "@vera/contracts/authoring-v2-local-relink";
+import {
+  placeLocalImportV2, relinkLocalFileV2, type LocalFileCandidateV2, type LocalFileRelinkV2, type LocalImportPlacementV2,
+} from "@vera/contracts/authoring-v2-local-relink";
 import type { PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV1, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
@@ -299,17 +301,37 @@ export interface FootageReplacementSave {
     { kind: "undo"; originalRevision: number };
 }
 /**
- * Find original for a local import (#945). The trusted local companion hashes
- * the bytes of the file the writer picked and supplies the #381 receipt's
- * fingerprint; no file location is ever sent or stored. Undo restores the
- * saved original revision as one step.
+ * Server-side view of the project-owned copy of an imported file (#945). The
+ * host implements it over the project's media folder: it hashes the bytes that
+ * are actually published there and returns null when no copy exists. The
+ * service never trusts a fingerprint the caller measured.
+ */
+export interface LocalCopyVerifier {
+  measure(projectId: string, mediaReferenceId: string): Promise<LocalFileCandidateV2 | null>;
+}
+
+/**
+ * Find original for a local import (#945). The trusted local companion first
+ * restores the project copy (idempotent: an already published, verified copy is
+ * reused, so a rejected or retried save leaves no orphan). The service then
+ * commits only if the verifier measures that published copy and it matches the
+ * receipt fingerprint. Undo restores the saved original revision as one step
+ * and must present the original relink request, which the service checks
+ * against the digest stored with the relink revision.
  */
 export interface LocalFileRelinkSave {
   expectedRevision: number;
   expectedDigest: string;
   clientMutationId: string;
-  edit: { kind: "relink"; relink: LocalFileRelinkV2 } |
-    { kind: "undo"; originalRevision: number };
+  edit: { kind: "relink"; relink: Omit<LocalFileRelinkV2, "candidate"> } |
+    { kind: "undo"; originalRevision: number; relink: Omit<LocalFileRelinkV2, "candidate"> };
+}
+/** Place a #381 import on a script or Stash visual: this is what makes a clip relinkable. */
+export interface LocalImportPlacementSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  clientMutationId: string;
+  placement: LocalImportPlacementV2;
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -624,6 +646,7 @@ export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
+    private readonly localCopies?: LocalCopyVerifier,
   ) {}
 
   private async transaction<T>(operation: (db: SqlClient) => Promise<T>): Promise<T> {
@@ -1718,18 +1741,16 @@ export class ProjectDocumentService {
     });
   }
 
-  /**
-   * Relink a moved local file (#945): a verified content match records one
-   * revision that keeps the clip's identity and trim; a different file is
-   * refused with `content_mismatch` and nothing is written.
-   */
-  async relinkLocalFile(
-    projectIdInput: string, principal: PrincipalRef, input: LocalFileRelinkSave,
+  /** Shared lock, replay and CAS plumbing for the two #945 local-media edits. */
+  private async localMediaEdit(
+    projectIdInput: string, principal: PrincipalRef, input: { expectedRevision: number; expectedDigest: string; clientMutationId: string },
+    requestDigest: string,
+    compute: (db: SqlClient, head: { revision: number; digest: string; document: ScriptDocumentV2 },
+      projectId: string, actor: string) => Promise<ScriptDocumentV2>,
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
-    const requestDigest = fingerprint({ operation: "local_file_relink", ...input });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -1753,31 +1774,85 @@ export class ProjectDocumentService {
       if (sha256(current.document_json) !== current.content_digest) throw unavailable();
       const priorHead = viewDocument(projectId, current);
       if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+      const nextDocument = await compute(db, priorHead, projectId, actor);
+      const next = checkedDocument(nextDocument, projectId, current.document_id);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next);
+      return { ...receipt, document: next.document };
+    });
+  }
 
-      let nextDocument: ScriptDocumentV2;
-      if (input.edit.kind === "relink") {
-        const result = relinkLocalFileV2(priorHead.document, input.edit.relink);
+  /** The digest stored with a relink revision: its provenance. Covers the original revision, its digest and the whole request. */
+  private localRelinkDigest(projectId: string, mutationId: string, expectedRevision: number,
+    expectedDigest: string, relink: Omit<LocalFileRelinkV2, "candidate">): string {
+    return fingerprint({ operation: "local_file_relink", projectId, clientMutationId: mutationId,
+      expectedRevision, expectedDigest, relink });
+  }
+
+  /**
+   * Relink a moved local file (#945): the verifier measures the project copy
+   * that is actually published; a missing or different copy is refused with
+   * `content_mismatch` and nothing is written. A match records one revision
+   * that keeps the clip's identity and trim.
+   */
+  async relinkLocalFile(
+    projectIdInput: string, principal: PrincipalRef, input: LocalFileRelinkSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const requestDigest = input.edit.kind === "relink"
+      ? this.localRelinkDigest(projectId, mutationId, input.expectedRevision, input.expectedDigest, input.edit.relink)
+      : fingerprint({ operation: "local_file_relink_undo", projectId, ...input });
+    const edit = input.edit;
+    return await this.localMediaEdit(projectId, principal, input, requestDigest, async (db, head) => {
+      if (edit.kind === "relink") {
+        const candidate = await this.localCopies?.measure(projectId, edit.relink.fingerprint.mediaReferenceId);
+        if (!candidate) {
+          throw new ProjectDocumentError("content_mismatch", 409, {
+            message: "The original isn't restored in the project yet. Nothing changed." });
+        }
+        const result = relinkLocalFileV2(head.document, { ...edit.relink,
+          candidate });
         if (!result.ok) {
           if (result.code === "content_mismatch") {
             throw new ProjectDocumentError("content_mismatch", 409, { message: result.message });
           }
           throw conflict({ reason: result.code, message: result.message });
         }
-        nextDocument = result.document;
-      } else {
-        // Undo is only the revision immediately after the saved original.
-        const originalRevision = requireRevision(input.edit.originalRevision);
-        if (originalRevision >= expected) throw conflict();
-        const relinked = await this.selectRevision(db, projectId, originalRevision + 1);
-        if (relinked.revision !== expected || relinked.digest !== priorHead.digest) throw conflict();
-        const original = await this.selectRevision(db, projectId, originalRevision);
-        if (!isLocalFileRelinkOfV2(original.document, relinked.document)) throw conflict();
-        nextDocument = original.document;
+        return result.document;
       }
-      const next = checkedDocument(nextDocument, projectId, current.document_id);
-      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
-        expected, actor, mutationId, requestDigest, next);
-      return { ...receipt, document: next.document };
+      // Undo is only the revision immediately after the saved original, and
+      // only if that revision was stored as exactly this relink request.
+      const originalRevision = requireRevision(edit.originalRevision);
+      if (originalRevision >= head.revision) throw conflict();
+      const relinked = await this.selectRevision(db, projectId, originalRevision + 1);
+      if (relinked.revision !== head.revision || relinked.digest !== head.digest) throw conflict();
+      const original = await this.selectRevision(db, projectId, originalRevision);
+      const stored = await db.query<{ request_digest: string; client_mutation_id: string }>(
+        "SELECT request_digest,client_mutation_id FROM stt_document_revisions WHERE project_id=$1 AND revision=$2",
+        [projectId, relinked.revision],
+      );
+      const row = stored.rows[0];
+      if (!row || row.request_digest !== this.localRelinkDigest(projectId, row.client_mutation_id,
+        originalRevision, original.digest, edit.relink)) throw conflict();
+      // Provenance names the request; the saved bytes must also be exactly its result.
+      const replay = relinkLocalFileV2(original.document, { ...edit.relink,
+        candidate: { contentHash: edit.relink.fingerprint.contentHash, sizeBytes: edit.relink.fingerprint.sizeBytes } });
+      if (!replay.ok || sha256(JSON.stringify(replay.document)) !== sha256(JSON.stringify(relinked.document))) throw conflict();
+      return original.document;
+    });
+  }
+
+  /** Place a #381 import on a visual so it carries the receipt's media-reference ID (#945). */
+  async placeLocalImport(
+    projectIdInput: string, principal: PrincipalRef, input: LocalImportPlacementSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const requestDigest = fingerprint({ operation: "local_import_placement", projectId, ...input });
+    return await this.localMediaEdit(projectId, principal, input, requestDigest, (_db, head) => {
+      const result = placeLocalImportV2(head.document, input.placement);
+      if (!result.ok) throw conflict({ reason: result.code, message: result.message });
+      return Promise.resolve(result.document);
     });
   }
 

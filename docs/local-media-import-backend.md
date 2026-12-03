@@ -167,10 +167,17 @@ again. `relink_local_file` (in-process API, no CLI switch) takes the
 operator's grant for the picked file with the **same** project, import, asset
 and media-reference IDs, kind, clip use, SHA-256 and size as the existing
 receipt. Identity is content only: a different file, even with the same
-name, is refused with `content_mismatch` before anything is written. A
-present project copy is never overwritten (`publication_conflict`), and
-nothing is moved or deleted. The copy is restored at the receipt's own
-locator and original filename.
+name or larger than the approval maximum, is refused with `content_mismatch`
+before anything is written, and the approval's `minimum_free_bytes` reserve is
+enforced like a regular import. A present project copy is never overwritten
+(`publication_conflict`) and nothing is moved or deleted. The copy is restored
+at the receipt's own locator and original filename.
+
+Restore is crash-safe and idempotent. The staged file is journaled durably
+(`relinks/<importId>.<stage>.pending.json`, identity only) before the
+exclusive rename; a retry after a crash or a rejected save recovers a present
+file only if it is exactly that journaled file (or an already recorded relink),
+so no orphan copy is left behind and a retry reuses it.
 
 **No original location is stored** (Producer decision, 2026-12-02). The
 receipt and attempt records are unchanged; a write-once private
@@ -178,12 +185,18 @@ receipt and attempt records are unchanged; a write-once private
 inode identity, so `--verify-existing` and replays accept exactly that file
 after close and reopen. Any other replacement still needs inspection.
 
-In the project document, the trusted host then calls
-`ProjectDocumentService.relinkLocalFile` with the receipt fingerprint and the
-picked file's measured hash and size. A match records one revision (one Undo
-entry) that keeps the Stash or script clip's `media_reference`, payload
-identity and trim; Undo restores the saved original revision. Research clips
-(#84) are excluded.
+In the project document, a clip becomes relinkable only when the import is
+placed: `ProjectDocumentService.placeLocalImport` binds the receipt's
+media-reference ID to a script or Stash visual. Order of a relink: (1) Python
+`relink_local_file` restores or reuses the verified project copy; (2) the host
+calls `ProjectDocumentService.relinkLocalFile` with the receipt's identity
+(`mediaReferenceId`, hash, size) and **no caller-measured candidate**: the
+service's `LocalCopyVerifier` measures the published project copy and commits
+only if it matches, else `content_mismatch` and nothing is saved. A stale
+revision after step 1 leaves a verified copy that the retry reuses. One revision
+is one Undo entry; its stored request digest is its provenance, so Undo must
+present the original relink request and refuses any other revision, including an
+ordinary save that only bumps a row version. Research clips (#84) are excluded.
 
 ## Repeatable focused checks
 

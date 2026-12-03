@@ -898,3 +898,96 @@ def test_relink_requires_trusted_approval(fixture: Fixture) -> None:
     with pytest.raises(ImportModelError) as unknown:
         _relink(approval, state)  # nothing was ever imported
     assert unknown.value.code == "incomplete_attempt"
+
+
+def test_oversized_impostor_is_a_content_mismatch_not_a_size_limit(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    # Same name, but larger than the approval's maximum: still the wrong file.
+    huge = b"\x89PNG\r\n\x1a\n" + b"z" * (approval.max_size_bytes + 1)
+    wrong = _found_again(approval, source.parents[2], "still.png", huge)
+    project_before, state_before = _tree(project), _tree(state)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(wrong, state)
+    assert refused.value.code == "content_mismatch"
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+
+
+def test_relink_keeps_the_approvals_free_space_reserve(fixture: Fixture) -> None:
+    approval, state, source, project = fixture
+    reserved = dataclasses.replace(approval, minimum_free_bytes=1000)
+    assert _run(reserved, state).status == "completed"
+    _lose_project_copy(reserved, project)
+    found = _found_again(reserved, source.parents[2], "still.png", DATA)
+    project_before, state_before = _tree(project), _tree(state)
+
+    def relink(free: int) -> engine.ImportExecution:
+        return relink_local_file(
+            found,
+            state_root=state,
+            authorize=lambda _: True,
+            decoder=FakeDecoder(),
+            clone=lambda _src, _dst: False,
+            free_bytes=lambda _fd: free,
+        )
+
+    # The copy fits, but would leave the volume below the reserve.
+    with pytest.raises(ImportModelError) as refused:
+        relink(len(DATA) + 999)
+    assert refused.value.code == "insufficient_space"
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+    assert relink(len(DATA) + 1000).status == "relinked"
+
+
+def test_crash_after_publication_recovers_only_the_journaled_file(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+
+    def disk_full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "no space for the relink record")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(engine, "_write_relink_record", disk_full)
+        with pytest.raises(ImportModelError) as failed:
+            _relink(found, state)
+    assert failed.value.code == "insufficient_space"
+    # The file was published, but only the pre-publication journal vouches for it.
+    assert _dest(approval, project).read_bytes() == DATA
+    names = sorted(p.name for p in (state / "relinks").iterdir())
+    assert len(names) == 1 and names[0].endswith(".pending.json")
+    with pytest.raises(ImportModelError):
+        _reverify(approval, state)
+
+    # Retry recovers the verified publication instead of publication_conflict.
+    assert _relink(found, state) == "relinked"
+    assert _reverify(approval, state) == approval.project_relative_locator
+    assert _run(approval, state).status == "duplicate"
+    # Retrying again after success is harmless.
+    assert _relink(found, state) == "relinked"
+
+
+def test_unjournaled_present_copy_is_still_a_publication_conflict(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    target = _dest(approval, project)
+    # Correct bytes placed by someone else are not a publication this relink made.
+    target.write_bytes(DATA)
+    os.chmod(target, 0o600)
+    before = _tree(project)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(found, state)
+    assert refused.value.code == "publication_conflict"
+    assert _tree(project) == before

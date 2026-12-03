@@ -753,11 +753,7 @@ def _run(
                 if mode not in ("clone", "copy"):
                     raise ImportModelError("needs_inspection")
             else:
-                if (
-                    free_bytes
-                    or (lambda fd: os.statvfs(fd).f_bavail * os.statvfs(fd).f_frsize)
-                )(project) < approval.expected_size_bytes + approval.minimum_free_bytes:
-                    raise ImportModelError("insufficient_space")
+                _require_free_space(project, approval, free_bytes)
                 _write_once(
                     attempts,
                     approval.import_id + ".json",
@@ -897,6 +893,62 @@ def reconcile_inspected_import(
     )
 
 
+def _require_free_space(
+    project: int, approval: LocalImportApproval, free_bytes: FreeBytes | None
+) -> None:
+    """The approval's reserve applies to every copy, including a #945 restore."""
+    available = (
+        free_bytes or (lambda fd: os.statvfs(fd).f_bavail * os.statvfs(fd).f_frsize)
+    )(project)
+    if available < approval.expected_size_bytes + approval.minimum_free_bytes:
+        raise ImportModelError("insufficient_space")
+
+
+def _journal_name(import_id: str, stage_name: str) -> str:
+    stage = hashlib.sha256(stage_name.encode()).hexdigest()[:32]
+    return f"{import_id}.{stage}.pending.json"
+
+
+def _journaled_publication(
+    relinks: int, import_id: str, receipt_fingerprint: object, published: int
+) -> bool:
+    """True when this file (inode, size, mtime) was journaled as a staged relink."""
+    info = os.fstat(published)
+    staged = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    for name in os.listdir(relinks):
+        if not (name.startswith(import_id + ".") and name.endswith(".pending.json")):
+            continue
+        journal = _read_record(relinks, name)
+        if (
+            journal is not None
+            and journal.get("importId") == import_id
+            and journal.get("receiptFingerprint") == receipt_fingerprint
+            and journal.get("stagedIdentity") == staged
+        ):
+            return True
+    return False
+
+
+def _write_relink_record(
+    relinks: int, import_id: str, receipt_fingerprint: object, identity: list[int]
+) -> None:
+    name = _relink_name(import_id, identity)
+    try:
+        _write_once(
+            relinks,
+            name,
+            {
+                "importId": import_id,
+                "receiptFingerprint": receipt_fingerprint,
+                "destinationIdentity": identity,
+            },
+        )
+    except ImportModelError as error:
+        # An identical record from an earlier, interrupted run is success.
+        if error.code != "publication_conflict" or _read_record(relinks, name) is None:
+            raise
+
+
 def _receipt_matches_candidate(
     existing: dict[str, object], approval: LocalImportApproval
 ) -> None:
@@ -936,6 +988,7 @@ def relink_local_file(
     authorize: Authorize,
     decoder: Decoder,
     clone: Clone | None = None,
+    free_bytes: FreeBytes | None = None,
 ) -> ImportExecution:
     """Restore a missing project-owned copy from the original found again (#945).
 
@@ -994,62 +1047,101 @@ def relink_local_file(
                 != f"Media/{category}/{approval.asset_id}/{target_name}"
             ):
                 raise ImportModelError("needs_inspection")
-            # Wrong content is refused before anything is written.
+            # Wrong content is refused before anything is written. The opened
+            # file's size is compared to the receipt first, so an oversized
+            # impostor is a content mismatch, not a size-limit refusal.
             source = _source_fd(source_root, approval.source_segments, stack)
+            if os.fstat(source).st_size != existing.get("sizeBytes"):
+                raise ImportModelError("content_mismatch")
             source_identity = _verified_source(source, approval)
             asset_fd = _asset_directory(project, approval, stack, create=True)
-            try:
-                present = os.open(target_name, _READ, dir_fd=asset_fd)
-            except FileNotFoundError:
-                pass
-            else:
-                os.close(present)
-                raise ImportModelError("publication_conflict")
             relinks = _child_dir(private, "relinks", stack, create=True)
             info = os.fstat(relinks)
             if info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ImportModelError("permission_denied")
-            stage_name = f".{approval.import_id}.{uuid.uuid4().hex}.partial"
-            stage = os.open(stage_name, os.O_RDWR | _NEW, 0o600, dir_fd=asset_fd)
-            stack.callback(_close, stage)
             try:
-                cloned = (clone or _platform_clone)(source, stage)
-            except OSError as error:
-                if error.errno not in _UNSUPPORTED_CLONE:
-                    raise
-                cloned = False
-            if not cloned:
-                os.ftruncate(stage, 0)
-                os.lseek(stage, 0, os.SEEK_SET)
-                _copy(source, stage, approval.max_size_bytes)
-            os.fsync(stage)
-            _check_source_locator(source_root, approval, source, source_identity)
-            _verify_target(stage, approval)
-            if _identity(stage)[:2] == source_identity[:2]:
-                raise ImportModelError("unsafe_filesystem")
-            decoded = _decoded(decoder, stage, approval)
-            if decoded.probe_hash != existing.get("probeHash"):
-                # Same bytes must decode to the receipt's own probe facts.
-                raise ImportModelError("needs_inspection")
-            if _verified_source(source, approval) != source_identity:
-                raise ImportModelError("source_changed")
-            _check_source_locator(source_root, approval, source, source_identity)
-            _verify_target(stage, approval)
-            _rename_exclusive(asset_fd, stage_name, target_name)
-            published = _read_final(asset_fd, target_name, stack)
-            _verify_target(published, approval)
-            if _identity(published)[:2] != _identity(stage)[:2]:
-                raise ImportModelError("needs_inspection")
-            identity = list(_identity(published))
-            _write_once(
-                relinks,
-                _relink_name(approval.import_id, identity),
-                {
-                    "importId": approval.import_id,
-                    "receiptFingerprint": record.get("fingerprint"),
-                    "destinationIdentity": identity,
-                },
-            )
+                present = os.open(target_name, _READ, dir_fd=asset_fd)
+            except FileNotFoundError:
+                present = None
+            if present is not None:
+                # A copy is already published: it is reused only when it is
+                # exactly this receipt's file, or the staged file this relink
+                # journaled before publication. Never overwritten or adopted.
+                stack.callback(_close, present)
+                try:
+                    _verify_target(present, approval)
+                except ImportModelError as error:
+                    raise ImportModelError("publication_conflict") from error
+                identity = list(_identity(present))
+                # (The receipt's own untouched copy is not a relink target.)
+                if record.get("destinationIdentity") == identity or (
+                    not _trusted_destination(
+                        record, approval.import_id, identity, relinks
+                    )
+                    and not _journaled_publication(
+                        relinks, approval.import_id, record.get("fingerprint"), present
+                    )
+                ):
+                    raise ImportModelError("publication_conflict")
+                decoded = _decoded(decoder, present, approval)
+                _verify_target(present, approval)
+                if decoded.probe_hash != existing.get("probeHash"):
+                    raise ImportModelError("needs_inspection")
+                _write_relink_record(
+                    relinks, approval.import_id, record.get("fingerprint"), identity
+                )
+            else:
+                _require_free_space(project, approval, free_bytes)
+                stage_name = f".{approval.import_id}.{uuid.uuid4().hex}.partial"
+                stage = os.open(stage_name, os.O_RDWR | _NEW, 0o600, dir_fd=asset_fd)
+                stack.callback(_close, stage)
+                try:
+                    cloned = (clone or _platform_clone)(source, stage)
+                except OSError as error:
+                    if error.errno not in _UNSUPPORTED_CLONE:
+                        raise
+                    cloned = False
+                if not cloned:
+                    os.ftruncate(stage, 0)
+                    os.lseek(stage, 0, os.SEEK_SET)
+                    _copy(source, stage, approval.max_size_bytes)
+                os.fsync(stage)
+                _check_source_locator(source_root, approval, source, source_identity)
+                _verify_target(stage, approval)
+                if _identity(stage)[:2] == source_identity[:2]:
+                    raise ImportModelError("unsafe_filesystem")
+                decoded = _decoded(decoder, stage, approval)
+                if decoded.probe_hash != existing.get("probeHash"):
+                    # Same bytes must decode to the receipt's own probe facts.
+                    raise ImportModelError("needs_inspection")
+                if _verified_source(source, approval) != source_identity:
+                    raise ImportModelError("source_changed")
+                _check_source_locator(source_root, approval, source, source_identity)
+                _verify_target(stage, approval)
+                # Durable journal BEFORE publication: a crash between the
+                # exclusive rename and the relink record leaves a file this
+                # journal can vouch for on retry.
+                staged = _identity(stage)
+                _write_once(
+                    relinks,
+                    _journal_name(approval.import_id, stage_name),
+                    {
+                        "importId": approval.import_id,
+                        "receiptFingerprint": record.get("fingerprint"),
+                        "stagedIdentity": [staged[0], staged[1], staged[2], staged[3]],
+                    },
+                )
+                _rename_exclusive(asset_fd, stage_name, target_name)
+                published = _read_final(asset_fd, target_name, stack)
+                _verify_target(published, approval)
+                if _identity(published)[:2] != _identity(stage)[:2]:
+                    raise ImportModelError("needs_inspection")
+                _write_relink_record(
+                    relinks,
+                    approval.import_id,
+                    record.get("fingerprint"),
+                    list(_identity(published)),
+                )
             result = replace(
                 PortableImportResult.from_verified(
                     approval,

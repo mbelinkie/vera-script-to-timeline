@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
-  LOCAL_FILE_MISMATCH_MESSAGE, relinkLocalFileV2, type LocalFileRelinkV2,
+  LOCAL_FILE_MISMATCH_MESSAGE, placeLocalImportV2, relinkLocalFileV2, type LocalFileRelinkV2,
 } from "../src/authoring-v2-local-relink.js";
 import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
@@ -54,6 +54,46 @@ function request(rowId: string, rowVersion: number, payloadId: string, mediaRefe
 }
 
 describe("#945 relink a moved local file by content hash", () => {
+  it("binds a #381 import when it is placed, and only then is the clip relinkable", () => {
+    const importedId = id(94599); // the receipt's media-reference ID
+    for (const where of ["script", "stash"] as const) {
+      let document: ScriptDocumentV2;
+      let rowId: string; let rowVersion: number; let payloadId: string;
+      if (where === "script") {
+        const s = scriptClip();
+        s.payload.pictureKind = "unresolved_visual";
+        s.payload.source = { kind: "unresolved_visual", description: "Waiting for the imported file" };
+        ({ document, row: { id: rowId, version: rowVersion }, payload: { payloadId } } = s);
+      } else {
+        const s = stashedClip();
+        s.row.payload.pictureKind = "intentional_placeholder";
+        s.row.payload.source = { kind: "intentional_placeholder", text: "Waiting for the imported file" };
+        ({ document, row: { id: rowId, version: rowVersion } } = s);
+        payloadId = s.row.payload.payloadId;
+      }
+      // Before the import is placed there is no local media to relink.
+      expect(relinkLocalFileV2(document, request(rowId, rowVersion, payloadId, importedId)))
+        .toMatchObject({ ok: false, code: "not_a_local_file" });
+      const before = structuredClone(document);
+      const placed = placeLocalImportV2(document, {
+        target: { rowId, rowVersion, payloadId }, receipt: { mediaReferenceId: importedId, kind: "clip" },
+      });
+      expect(placed.ok, JSON.stringify(placed)).toBe(true);
+      if (!placed.ok) return;
+      expect(document).toEqual(before);
+      expect(placed.location).toBe(where);
+      expect(validateScriptDocumentV2(placed.document).valid, where).toBe(true);
+      // The saved clip now relinks by the receipt's own media-reference ID.
+      const result = relinkLocalFileV2(placed.document, request(rowId, rowVersion + 1, payloadId, importedId));
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      // Stale rows and non-local visuals are refused.
+      expect(placeLocalImportV2(document, { target: { rowId, rowVersion: rowVersion + 1, payloadId },
+        receipt: { mediaReferenceId: importedId, kind: "clip" } })).toMatchObject({ ok: false, code: "stale_row" });
+      expect(placeLocalImportV2(document, { target: { rowId, rowVersion, payloadId: id(1) },
+        receipt: { mediaReferenceId: importedId, kind: "clip" } })).toMatchObject({ ok: false, code: "clip_not_found" });
+    }
+  });
+
   it("restores a script clip with the same identity and trim as one row revision", () => {
     const { document, row, payload, mediaReferenceId } = scriptClip();
     expect(validateScriptDocumentV2(document).valid).toBe(true);
