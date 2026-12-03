@@ -3639,7 +3639,8 @@ describe("browser authoring over the local project service", () => {
       await selectText(editor, 0, 10);
       requests.prepare = 0;
       prepare = await slow("prepare", async () => { await cardOf(keptItem.id).getByRole("button", { name: "Place at selected words or caret" }).click(); });
-      await cardOf(keptItem.id).locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+      // Aim mid-word, away from the range brackets that overlay the first and last words.
+      await cardOf(keptItem.id).locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 8) });
       expect(requests.prepare).toBe(1);
       prepare.release();
       gateHeld.delete("prepare");
