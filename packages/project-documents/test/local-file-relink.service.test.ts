@@ -57,12 +57,16 @@ async function open(path: string, localCopies?: LocalCopyVerifier) {
   return { db, auth, service, owner };
 }
 
-/** Measures the real bytes published in a synthetic project media folder; null when absent. */
+/**
+ * Stands in for the host: the expected fingerprint is the receipt's (fixed here),
+ * the measurement is of the real bytes published in a synthetic project folder.
+ */
 function copyVerifier(file: string): LocalCopyVerifier {
   return {
     async measure() {
       const bytes = await readFile(file).catch(() => null);
-      return bytes && { contentHash: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, sizeBytes: bytes.length };
+      return bytes && { expected: { contentHash, sizeBytes },
+        measured: { contentHash: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, sizeBytes: bytes.length } };
     },
   };
 }
@@ -73,7 +77,6 @@ it("#945 places an import, relinks only a verified published copy as one Undo st
   const copy = join(dir, "project-copy.bin");
   const projectId = randomUUID();
   const { document, row, payload, mediaReferenceId } = localClipDocument(projectId);
-  const fingerprint = { mediaReferenceId, contentHash, sizeBytes };
   const target = (rowVersion: number) => ({ rowId: row.id, rowVersion, payloadId: payload.payloadId });
   try {
     let relinkedRevision = 0;
@@ -94,7 +97,7 @@ it("#945 places an import, relinks only a verified published copy as one Undo st
       expect(placedSlot.kind === "content" && placedSlot.payload).toMatchObject({
         payloadId: payload.payloadId, source: { kind: "media_reference", mediaReferenceId }, pictureKind: "clip",
       });
-      const relink = { target: target(placedRow.version), fingerprint };
+      const relink = { target: target(placedRow.version), mediaReferenceId };
       const attempt = (edit: Parameters<typeof service.relinkLocalFile>[2]["edit"], base = original, mutation = randomUUID()) =>
         service.relinkLocalFile(projectId, owner, { expectedRevision: base.revision, expectedDigest: base.digest,
           clientMutationId: mutation, edit });
@@ -127,7 +130,7 @@ it("#945 places an import, relinks only a verified published copy as one Undo st
       expect(slot.kind === "content" && slot.payload).toEqual(placedSlot.kind === "content" && placedSlot.payload);
 
       // Undo needs the original relink request; a different one is not this relink's provenance.
-      const wrong = { ...relink, fingerprint: { ...fingerprint, sizeBytes: sizeBytes + 1 } };
+      const wrong = { ...relink, mediaReferenceId: randomUUID() };
       const savedView = await service.getDocument(projectId, owner);
       await expect(attempt({ kind: "undo", originalRevision: original.revision, relink: wrong }, savedView))
         .rejects.toMatchObject({ code: "version_conflict" });
@@ -176,4 +179,109 @@ it("#945 places an import, relinks only a verified published copy as one Undo st
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}, 120_000);
+
+/** A project with a placed (relinkable) clip and a service backed by a synthetic project copy. */
+async function placedProject() {
+  const dir = await mkdtemp(join(tmpdir(), "vera-945-relink-"));
+  const copy = join(dir, "project-copy.bin");
+  const projectId = randomUUID();
+  const { document, row, payload, mediaReferenceId } = localClipDocument(projectId);
+  const { db, service, owner } = await open(join(dir, "database"), copyVerifier(copy));
+  await service.createProject(owner, { projectId, title: "Relink", clientRequestId: randomUUID(), document });
+  const draft = await service.getDocument(projectId, owner);
+  await service.placeLocalImport(projectId, owner, {
+    expectedRevision: draft.revision, expectedDigest: draft.digest, clientMutationId: randomUUID(),
+    placement: { target: { rowId: row.id, rowVersion: row.version, payloadId: payload.payloadId },
+      receipt: { mediaReferenceId, kind: "clip" } },
+  });
+  const head = () => service.getDocument(projectId, owner);
+  const relink = async (base: Awaited<ReturnType<typeof head>>, mutation = randomUUID()) => {
+    const rowNow = base.document.activeDraft.blocks[0] as NarrationBlockV2;
+    const request = { target: { rowId: row.id, rowVersion: rowNow.version, payloadId: payload.payloadId }, mediaReferenceId };
+    return { request, save: await service.relinkLocalFile(projectId, owner, { expectedRevision: base.revision,
+      expectedDigest: base.digest, clientMutationId: mutation, edit: { kind: "relink", relink: request } }) };
+  };
+  const undo = (base: Awaited<ReturnType<typeof head>>, originalRevision: number,
+    request: Awaited<ReturnType<typeof relink>>["request"]) =>
+    service.relinkLocalFile(projectId, owner, { expectedRevision: base.revision, expectedDigest: base.digest,
+      clientMutationId: randomUUID(), edit: { kind: "undo", originalRevision, relink: request } });
+  return { dir, db, service, owner, projectId, copy, head, relink, undo, row, payload, mediaReferenceId,
+    close: async () => { await db.close(); await rm(dir, { recursive: true, force: true }); } };
+}
+
+it("#945 takes the expected fingerprint from the receipt, never from the caller", async () => {
+  const p = await placedProject();
+  try {
+    const wrongBytes = Buffer.from("a different file under the receipt's name".repeat(40));
+    await writeFile(p.copy, wrongBytes);
+    const base = await p.head();
+    const rowNow = base.document.activeDraft.blocks[0] as NarrationBlockV2;
+    // The caller supplies the wrong copy's own hash and size as "the fingerprint": ignored.
+    const forged = { target: { rowId: p.row.id, rowVersion: rowNow.version, payloadId: p.payload.payloadId },
+      mediaReferenceId: p.mediaReferenceId,
+      fingerprint: { mediaReferenceId: p.mediaReferenceId, sizeBytes: wrongBytes.length,
+        contentHash: `sha256:${createHash("sha256").update(wrongBytes).digest("hex")}` } };
+    await expect(p.service.relinkLocalFile(p.projectId, p.owner, { expectedRevision: base.revision,
+      expectedDigest: base.digest, clientMutationId: randomUUID(), edit: { kind: "relink", relink: forged } }))
+      .rejects.toMatchObject({ code: "content_mismatch" });
+    expect(await p.head()).toEqual(base);
+  } finally { await p.close(); }
+}, 120_000);
+
+it("#945 allows successive Undo: relink A, relink B, undo B, undo A", async () => {
+  const p = await placedProject();
+  try {
+    await writeFile(p.copy, copyBytes);
+    const start = await p.head();
+    const a = await p.relink(start);
+    const afterA = await p.head();
+    const b = await p.relink(afterA);
+    const afterB = await p.head();
+    expect(b.save.revision).toBe(a.save.revision + 1);
+    const undoneB = await p.undo(afterB, afterA.revision, b.request);
+    expect(undoneB.document).toEqual(afterA.document);
+    const undoneA = await p.undo(await p.head(), start.revision, a.request);
+    expect(undoneA.document).toEqual(start.document);
+    // A head that is not exactly A's result still cannot undo A.
+    await p.relink(await p.head());
+    const head = await p.head();
+    const retitled = { ...head.document, title: "Retitled" };
+    await p.service.putDocument(p.projectId, p.owner, { expectedRevision: head.revision,
+      clientMutationId: randomUUID(), document: retitled });
+    await expect(p.undo(await p.head(), start.revision, a.request)).rejects.toMatchObject({ code: "version_conflict" });
+  } finally { await p.close(); }
+}, 120_000);
+
+it("#945 refuses a stale digest and a reused mutation ID carrying a different request", async () => {
+  const p = await placedProject();
+  try {
+    await writeFile(p.copy, copyBytes);
+    const base = await p.head();
+    const rowNow = base.document.activeDraft.blocks[0] as NarrationBlockV2;
+    const request = { target: { rowId: p.row.id, rowVersion: rowNow.version, payloadId: p.payload.payloadId },
+      mediaReferenceId: p.mediaReferenceId };
+    // Current revision, stale digest.
+    await expect(p.service.relinkLocalFile(p.projectId, p.owner, { expectedRevision: base.revision,
+      expectedDigest: `sha256:${"9".repeat(64)}`, clientMutationId: randomUUID(), edit: { kind: "relink", relink: request } }))
+      .rejects.toMatchObject({ code: "version_conflict" });
+    await expect(p.service.placeLocalImport(p.projectId, p.owner, { expectedRevision: base.revision,
+      expectedDigest: `sha256:${"9".repeat(64)}`, clientMutationId: randomUUID(),
+      placement: { target: request.target, receipt: { mediaReferenceId: p.mediaReferenceId, kind: "clip" } } }))
+      .rejects.toMatchObject({ code: "version_conflict" });
+    expect(await p.head()).toEqual(base);
+    // A successful mutation ID cannot be reused for a different request.
+    const mutation = randomUUID();
+    await p.relink(base, mutation);
+    const next = await p.head();
+    const other = { ...request, mediaReferenceId: randomUUID() };
+    await expect(p.service.relinkLocalFile(p.projectId, p.owner, { expectedRevision: next.revision,
+      expectedDigest: next.digest, clientMutationId: mutation, edit: { kind: "relink", relink: other } }))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+    const placement = { target: request.target, receipt: { mediaReferenceId: randomUUID(), kind: "clip" as const } };
+    await expect(p.service.placeLocalImport(p.projectId, p.owner, { expectedRevision: next.revision,
+      expectedDigest: next.digest, clientMutationId: mutation, placement }))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(await p.head()).toEqual(next);
+  } finally { await p.close(); }
 }, 120_000);

@@ -300,14 +300,28 @@ export interface FootageReplacementSave {
   edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
 }
+/** What the host read from the trusted private receipt and from the published project copy. */
+export interface LocalCopyMeasurement {
+  /** SHA-256 and size recorded in the private receipt: the only source of the expected fingerprint. */
+  expected: LocalFileCandidateV2;
+  /** SHA-256 and size of the bytes actually published at the receipt's locator. */
+  measured: LocalFileCandidateV2;
+}
+
 /**
  * Server-side view of the project-owned copy of an imported file (#945). The
- * host implements it over the project's media folder: it hashes the bytes that
- * are actually published there and returns null when no copy exists. The
- * service never trusts a fingerprint the caller measured.
+ * host implements it over the worker's private receipts and the project's media
+ * folder, and returns null when no receipt or no worker-published copy exists.
+ * The service never trusts a fingerprint or measurement the caller supplies.
  */
 export interface LocalCopyVerifier {
-  measure(projectId: string, mediaReferenceId: string): Promise<LocalFileCandidateV2 | null>;
+  measure(projectId: string, mediaReferenceId: string): Promise<LocalCopyMeasurement | null>;
+}
+
+/** The caller names only the clip and the imported file; hash and size come from the receipt. */
+export interface LocalFileRelinkRequest {
+  target: LocalFileRelinkV2["target"];
+  mediaReferenceId: string;
 }
 
 /**
@@ -315,16 +329,18 @@ export interface LocalCopyVerifier {
  * restores the project copy (idempotent: an already published, verified copy is
  * reused, so a rejected or retried save leaves no orphan). The service then
  * commits only if the verifier measures that published copy and it matches the
- * receipt fingerprint. Undo restores the saved original revision as one step
- * and must present the original relink request, which the service checks
- * against the digest stored with the relink revision.
+ * receipt's own fingerprint. Undo restores the saved original revision as one
+ * step and must present the original relink request, which the service checks
+ * against the digest stored with the relink revision. The document may have
+ * moved on through later relinks that were themselves undone: the head only has
+ * to be exactly the saved relink result.
  */
 export interface LocalFileRelinkSave {
   expectedRevision: number;
   expectedDigest: string;
   clientMutationId: string;
-  edit: { kind: "relink"; relink: Omit<LocalFileRelinkV2, "candidate"> } |
-    { kind: "undo"; originalRevision: number; relink: Omit<LocalFileRelinkV2, "candidate"> };
+  edit: { kind: "relink"; relink: LocalFileRelinkRequest } |
+    { kind: "undo"; originalRevision: number; relink: LocalFileRelinkRequest };
 }
 /** Place a #381 import on a script or Stash visual: this is what makes a clip relinkable. */
 export interface LocalImportPlacementSave {
@@ -1806,13 +1822,14 @@ export class ProjectDocumentService {
     const edit = input.edit;
     return await this.localMediaEdit(projectId, principal, input, requestDigest, async (db, head) => {
       if (edit.kind === "relink") {
-        const candidate = await this.localCopies?.measure(projectId, edit.relink.fingerprint.mediaReferenceId);
-        if (!candidate) {
+        const copy = await this.localCopies?.measure(projectId, edit.relink.mediaReferenceId);
+        if (!copy) {
           throw new ProjectDocumentError("content_mismatch", 409, {
             message: "The original isn't restored in the project yet. Nothing changed." });
         }
-        const result = relinkLocalFileV2(head.document, { ...edit.relink,
-          candidate });
+        // The expected hash and size are the receipt's, never the caller's.
+        const result = relinkLocalFileV2(head.document, { target: edit.relink.target,
+          fingerprint: { mediaReferenceId: edit.relink.mediaReferenceId, ...copy.expected }, candidate: copy.measured });
         if (!result.ok) {
           if (result.code === "content_mismatch") {
             throw new ProjectDocumentError("content_mismatch", 409, { message: result.message });
@@ -1821,12 +1838,14 @@ export class ProjectDocumentService {
         }
         return result.document;
       }
-      // Undo is only the revision immediately after the saved original, and
-      // only if that revision was stored as exactly this relink request.
+      // Undo targets the revision immediately after the saved original, which
+      // must have been stored as exactly this relink request. The head is that
+      // revision or a later one with exactly its bytes (relink A, relink B, undo B
+      // returns to A's result, so A stays undoable); any other head is refused.
       const originalRevision = requireRevision(edit.originalRevision);
       if (originalRevision >= head.revision) throw conflict();
       const relinked = await this.selectRevision(db, projectId, originalRevision + 1);
-      if (relinked.revision !== head.revision || relinked.digest !== head.digest) throw conflict();
+      if (relinked.digest !== head.digest) throw conflict();
       const original = await this.selectRevision(db, projectId, originalRevision);
       const stored = await db.query<{ request_digest: string; client_mutation_id: string }>(
         "SELECT request_digest,client_mutation_id FROM stt_document_revisions WHERE project_id=$1 AND revision=$2",
@@ -1836,8 +1855,9 @@ export class ProjectDocumentService {
       if (!row || row.request_digest !== this.localRelinkDigest(projectId, row.client_mutation_id,
         originalRevision, original.digest, edit.relink)) throw conflict();
       // Provenance names the request; the saved bytes must also be exactly its result.
-      const replay = relinkLocalFileV2(original.document, { ...edit.relink,
-        candidate: { contentHash: edit.relink.fingerprint.contentHash, sizeBytes: edit.relink.fingerprint.sizeBytes } });
+      const proof = { contentHash: `sha256:${"0".repeat(64)}`, sizeBytes: 1 };
+      const replay = relinkLocalFileV2(original.document, { target: edit.relink.target,
+        fingerprint: { mediaReferenceId: edit.relink.mediaReferenceId, ...proof }, candidate: proof });
       if (!replay.ok || sha256(JSON.stringify(replay.document)) !== sha256(JSON.stringify(relinked.document))) throw conflict();
       return original.document;
     });
