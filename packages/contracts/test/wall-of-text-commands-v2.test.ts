@@ -7,6 +7,11 @@ import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 
 const id = (n: number) => "00000000-0000-4000-8000-" + n.toString(16).padStart(12, "0");
 
+function expectValid(document: ScriptDocumentV2): void {
+  const result = validateScriptDocumentV2(document);
+  expect(result.valid, JSON.stringify(result.diagnostics)).toBe(true);
+}
+
 function fixture() {
   const { document } = JSON.parse(readFileSync(new URL(
     "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url,
@@ -24,11 +29,11 @@ function fixture() {
   const other: VisualOnlyBlockV2 = {
     type: "visual_only", id: id(96904), orderKey: "b", version: 1,
     payload: { kind: "visual", payloadId: id(96905), pictureKind: "intentional_placeholder",
-      source: { kind: "intentional_placeholder", text: "Other" }, audioPolicy: "mute" },
+      source: { kind: "intentional_placeholder", text: "Other" }, audioPolicy: "mute", framingPolicy: "contain" },
     visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 3000 },
   };
   document.activeDraft = { blocks: [blank, other], supportingItems: [] };
-  expect(validateScriptDocumentV2(document).valid).toBe(true);
+  expectValid(document);
   return { document, blank, other };
 }
 
@@ -59,7 +64,7 @@ describe("#969 Wall of Text creation and copy", () => {
     const slot = blank.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw new Error("Expected a content slot");
     if (base === "undefined") slot.payload = { kind: "undefined", payloadId: id(96908), description: "Not chosen" };
-    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    expectValid(document);
     const session = createRowEditSessionV2(document, 9000);
     const revision = session.revision;
     const added = session.apply(add);
@@ -97,12 +102,12 @@ describe("#969 Wall of Text creation and copy", () => {
     if (slot.kind !== "content") throw new Error("Expected a content slot");
     slot.payload = { ...other.payload, pictureKind: "intentional_placeholder",
       source: { kind: "intentional_placeholder", text: "Authored" }, audioPolicy: "mute", sourceUsage: null, payloadId: id(96910) };
-    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    expectValid(document);
     refuse(createRowEditSessionV2(document), add, "WALL_OF_TEXT_NOT_EXCLUSIVE");
     slot.payload = { kind: "on_camera", presenterChoiceId: null };
     blank.text = "word";
     blank.tokens = [{ id: id(96911), value: "word", startOffset: 0, endOffset: 4 }];
-    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    expectValid(document);
     refuse(createRowEditSessionV2(document), add, "WORDLESS_PROMOTION_UNSAFE");
     blank.text = "";
     blank.tokens = [];
@@ -123,9 +128,9 @@ describe("#969 Wall of Text creation and copy", () => {
     document.rowTransitions = [{
       id: id(96914), ...(edge === "opening" ? {} : { fromRowId: edge === "incoming" ? other.id : blank.id }),
       toRowId: edge === "outgoing" ? other.id : blank.id,
-      effect: "cross_dissolve", settings: { durationFrames: 12 }, state: "needs_review",
+      effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: edge === "opening" ? "right" : "center" }, state: "needs_review",
     }];
-    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    expectValid(document);
     refuse(createRowEditSessionV2(document), add, "WALL_OF_TEXT_NOT_EXCLUSIVE");
   });
 
