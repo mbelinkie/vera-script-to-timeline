@@ -630,7 +630,9 @@ type TimedPlacement = TimedPlacement1 | TimedPlacement2 | TimedPlacement3
 
 
 class TableV2(TypedDict):
-    templateRevision: ContentHash
+    templateRevision: Literal[
+        "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+    ]
     values: TableValuesV2
 
 

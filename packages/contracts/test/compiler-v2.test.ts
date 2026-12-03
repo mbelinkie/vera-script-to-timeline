@@ -203,12 +203,35 @@ describe("EV24 Table build guard", () => {
     expect(compiled.report.status).toBe("blocked");
     const blocker = compiled.report.diagnostics.find((item) => item.code === "TABLE_BUILD_UNAVAILABLE");
     expect(blocker).toMatchObject({ severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table" } });
-    expect(blocker!.message).toContain("Table");
-    expect(blocker!.message).toMatch(/not available|unavailable/i);
+    expect(blocker!.message).toBe("The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.");
     // The Table is the only blocker: it is not mistaken for a picture needing an occurrence binding.
     expect(compiled.report.diagnostics.map((item) => item.code)).toEqual(["TABLE_BUILD_UNAVAILABLE"]);
     expect(compiled.manifest.events.some((event) => String(event.kind) === "table")).toBe(false);
     expect(compiled.manifest.events.some((event) => event.provenance?.payloadId === overlay.payload.payloadId)).toBe(false);
+  });
+
+  it("still reports the Table when transition planning would stop the build first", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const token = first.tokens[0]!;
+    const anchor = { blockId: first.id, tokenId: token.id, affinity: "before" as const, quotedWord: token.value, anchorVersion: first.version };
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    doc.rowTransitions = authored.document.rowTransitions!;
+    first.overlayEvents.push({
+      id: id(330),
+      payload: { kind: "visual", payloadId: id(331), pictureKind: "graphic",
+        source: { kind: "graphic_revision", graphicId: id(332), revisionId: id(333) }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+      timing: { kind: "timed", start: { kind: "word", anchor }, end: { kind: "audible_word_end", anchor: { ...anchor, affinity: "after" as const } } },
+      table: { templateRevision: TABLE_REVISION, values: singleTable() },
+      version: 1,
+    });
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (!compiled.ok) expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: id(330) }));
   });
 
   it("leaves a document without a Table unchanged", () => {

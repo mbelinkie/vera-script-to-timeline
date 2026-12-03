@@ -28,6 +28,7 @@
     "./template-library": "./src/template-library.ts",
     "./ev24-identity": "./src/ev24-identity.ts",
     "./ev24-lower-third": "./src/ev24-lower-third.ts",
+    "./ev24-table": "./src/ev24-table.ts",
     "./shoot-registration": "./src/shoot-registration.ts",
     "./presenter-framing": "./src/presenter-framing.ts",
     "./presenter-framing-request": "./src/presenter-framing-request.ts"

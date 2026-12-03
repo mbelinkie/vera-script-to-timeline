@@ -5,7 +5,7 @@ import {
 import type { NarrationBlockV2, ScriptDocumentV2, TableValuesV2 } from "@vera/contracts/v2";
 import {
   EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH, resolveEv24TableLayout,
-} from "../src/ev24-table.js";
+} from "@vera/contracts/ev24-table";
 import {
   TABLE_REVISION, rowText, singleTable, tableDocument, tableIds, tableRows, tokenId, twoGroupsTable, withValues, wordAnchor,
 } from "./table-fixtures.js";
@@ -61,16 +61,32 @@ describe("Table graphic in the script format", () => {
     expect(validateScriptDocumentV2(both).valid).toBe(false);
   });
 
-  it("requires the table to sit on a muted graphic revision overlay like the other EV24 graphics", () => {
-    const picture = { kind: "visual", payloadId: tableIds.payload, pictureKind: "image",
-      source: { kind: "media_reference", mediaReferenceId: tableIds.graphic }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" };
-    const control = tableDocument();
-    delete overlayOf(control).table;
-    overlayOf(control).payload = picture;
-    expect(validateScriptDocumentV2(control).valid, JSON.stringify(validateScriptDocumentV2(control).diagnostics)).toBe(true);
+  // The base payload schema ties graphic, graphic_revision and mute together, so a single field cannot be
+  // changed on its own: these inputs validate without a Table, and only the Table rule refuses them.
+  it.each([
+    ["a still image", { pictureKind: "image", source: { kind: "media_reference", mediaReferenceId: tableIds.graphic } }],
+    ["a clip with its own audio", { pictureKind: "clip", sourceUsage: { sourceInFrame: 0 }, audioPolicy: "quiet",
+      source: { kind: "media_reference", mediaReferenceId: tableIds.graphic } }],
+  ])("requires a muted graphic revision overlay: refuses %s", (_name, change) => {
+    const alone = tableDocument();
+    delete overlayOf(alone).table;
+    Object.assign(overlayOf(alone).payload as Record<string, unknown>, change);
+    expect(validateScriptDocumentV2(alone).valid, JSON.stringify(validateScriptDocumentV2(alone).diagnostics)).toBe(true);
     const doc = tableDocument();
-    overlayOf(doc).payload = picture;
+    Object.assign(overlayOf(doc).payload as Record<string, unknown>, change);
     expect(validateScriptDocumentV2(doc).valid).toBe(false);
+  });
+
+  it("refuses a table that does not carry the accepted template revision, even one that is a well-formed hash", () => {
+    const doc = tableDocument();
+    (overlayOf(doc).table as { templateRevision: string }).templateRevision = `sha256:${"0".repeat(64)}`;
+    expect(validateScriptDocumentV2(doc).valid).toBe(false);
+    expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
+  });
+
+  it("names the empty header in the schema message and path", () => {
+    const found = validateScriptDocumentV2(withValues((v) => { v.tableData = [[], ["a"]]; v.highlightRows = []; })).diagnostics;
+    expect(found).toContainEqual(expect.objectContaining({ code: "SCHEMA_INVALID", jsonPath: `${base}/tableData/0` }));
   });
 
   it("rejects unknown fields, stored Box Width and Panel Opacity, and malformed value types", () => {
@@ -158,5 +174,25 @@ describe("Table highlight word follows text edits like a visual cue", () => {
     const stale = structuredClone(doc);
     (stale.activeDraft.blocks[0] as NarrationBlockV2).tokens.splice(2, 1);
     expect(diagnosticsOf(stale).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+});
+
+describe("Table highlight word respects which edge bounds the range", () => {
+  const edged = (startKind: "word" | "audible_word_end", endKind: "word" | "audible_word_end", index: number) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const timing = overlayOf(doc).timing as { start: unknown; end: unknown };
+    timing.start = { kind: startKind, anchor: { ...wordAnchor(1), affinity: startKind === "word" ? "before" : "after" } };
+    timing.end = { kind: endKind, anchor: { ...wordAnchor(3), affinity: endKind === "word" ? "before" : "after" } };
+    return diagnosticsOf(doc).some((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+  };
+  it("includes the last word when the range ends at its audible end", () => expect(edged("word", "audible_word_end", 3)).toBe(false));
+  it("excludes the last word when the range ends at its onset", () => {
+    expect(edged("word", "word", 3)).toBe(true);
+    expect(edged("word", "word", 2)).toBe(false);
+  });
+  it("includes the first word when the range starts at its onset", () => expect(edged("word", "audible_word_end", 1)).toBe(false));
+  it("excludes the first word when the range starts after its audible end", () => {
+    expect(edged("audible_word_end", "audible_word_end", 1)).toBe(true);
+    expect(edged("audible_word_end", "audible_word_end", 2)).toBe(false);
   });
 });

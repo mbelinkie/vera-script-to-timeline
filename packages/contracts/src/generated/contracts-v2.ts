@@ -1248,7 +1248,10 @@ export interface LowerThirdValuesV2 {
  * An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.
  */
 export interface TableV2 {
-  templateRevision: string;
+  /**
+   * The accepted EV24 Table .setting hash (#1040).
+   */
+  templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274";
   values: TableValuesV2;
 }
 /**

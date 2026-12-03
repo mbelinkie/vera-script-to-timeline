@@ -1253,11 +1253,16 @@ function validateTable(
   // The word must be a current spoken token of this row between the overlay's own start and end words.
   const tokens = block.tokens;
   const index = tokens.findIndex((token) => token.id === word.tokenId);
-  const edge = (point: PointAnchor | undefined): number | null =>
-    point && (point.kind === "word" || point.kind === "audible_word_end") && point.anchor.blockId === block.id
-      ? tokens.findIndex((token) => token.id === point.anchor.tokenId) : null;
-  const start = edge(timing.start);
-  const end = edge(timing.end);
+  // A word start (onset) includes its own word; an audible end includes its word; the opposite edges do not.
+  const edge = (point: PointAnchor | undefined, startEdge: boolean): number | null => {
+    if (!point || (point.kind !== "word" && point.kind !== "audible_word_end") || point.anchor.blockId !== block.id) return null;
+    const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
+    if (at < 0) return -1;
+    const includesOwnWord = startEdge ? point.kind === "word" : point.kind === "audible_word_end";
+    return startEdge ? (includesOwnWord ? at : at + 1) : (includesOwnWord ? at : at - 1);
+  };
+  const start = edge(timing.start, true);
+  const end = edge(timing.end, false);
   const inRange = index >= 0 && (start === null || start >= 0 && index >= start) && (end === null || end >= 0 && index <= end);
   if (!isWordAnchorCurrentV2(word, block) || word.blockId !== block.id || !inRange || (start === null && end === null)) {
     at("/highlightWord", "TABLE_HIGHLIGHT_WORD_INVALID",

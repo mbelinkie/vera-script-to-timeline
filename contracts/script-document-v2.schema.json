@@ -1864,7 +1864,10 @@
       "additionalProperties": false,
       "required": ["templateRevision", "values"],
       "properties": {
-        "templateRevision": { "$ref": "#/$defs/ContentHash" },
+        "templateRevision": {
+          "description": "The accepted EV24 Table .setting hash (#1040).",
+          "const": "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+        },
         "values": { "$ref": "#/$defs/TableValuesV2" }
       }
     },
