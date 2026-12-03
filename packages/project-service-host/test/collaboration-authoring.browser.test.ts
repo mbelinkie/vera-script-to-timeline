@@ -10,12 +10,13 @@ import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
-const sync = (page: Page) => page.locator(".collaboration-panel__sync");
+const syncText = (page: Page) => page.locator(".collaboration-panel__sync")
+  .evaluateAll(([label]) => label?.textContent);
 const presence = (page: Page) => page.locator(".collaboration-panel__presence");
 const narration = (page: Page) => page.locator("[data-narration-editor]").first();
 const retry = (page: Page) => page.locator(".collaboration-panel__retry");
 const saved = (page: Page) => expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
-const status = (page: Page, text: string) => expect.poll(() => sync(page).innerText(), { timeout: 15_000 }).toBe(text);
+const status = (page: Page, text: string) => expect.poll(() => syncText(page), { timeout: 15_000 }).toBe(text);
 const peer = (page: Page, actor: string, activity: string) => expect.poll(() => presence(page).getAttribute("aria-label"),
   { timeout: 15_000 }).toContain(`${actor} ${activity}`);
 
@@ -359,7 +360,10 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
       restoreNetwork.release();
       outage.forEach(socket => socket.destroy());
     }
-    await Promise.all([status(editor.page, "Synced"), status(second.page, "Synced")]);
+    // A background tab can process the ticket response later than the foreground
+    // tab. Sample both panels without waiting for a locator to appear.
+    await expect.poll(() => Promise.all([editor.page, second.page].map(syncText)), { timeout: 75_000 })
+      .toEqual(["Synced", "Synced"]);
     await saved(editor.page);
     const combined = "Peer text. " + edit + " Offline text.";
     await expect.poll(() => first.innerText()).toBe(combined);
@@ -438,7 +442,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
-}, 180_000);
+}, 300_000);
 
 it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffered text after recovery", async () => {
   const h = await accountFixture();
