@@ -3620,7 +3620,16 @@ describe("browser authoring over the local project service", () => {
           request.url().endsWith("-audio-prepare") || !(request.postDataJSON() as { preparedReceipt?: string }).preparedReceipt ? "prepare" : "commit";
         if (request.method() === "POST" && phase === "commit") requests.commits++;
         const gate = request.method() === "POST" && phase !== "commit" ? gateHeld.get(phase) : undefined;
-        if (gate) { if (phase === "prepare") requests.prepare++; gate.arrive(); await gate.held; }
+        if (request.method() === "POST" && phase === "prepare") requests.prepare++;
+        if (gate) { gate.arrive(); await gate.held; }
+        await route.continue().catch(() => undefined);
+      });
+      // Holds one Stash research move (Detach) in the shared edit queue.
+      let commandGate: { arrive: () => void; held: Promise<void> } | undefined;
+      await page.route(/\/authoring\/command$/u, async route => {
+        const body = route.request().postDataJSON() as { command?: { kind?: string } } | null;
+        const gate = body?.command?.kind === "move_stash_research_item" ? commandGate : undefined;
+        if (gate) { commandGate = undefined; gate.arrive(); await gate.held; }
         await route.continue().catch(() => undefined);
       });
       await page.goto(`${origin}/?project=${projectId}`);
@@ -3749,8 +3758,29 @@ describe("browser authoring over the local project service", () => {
       expect(clipItem).toMatchObject({ kind: "audio", role: "dialogue", noteRowId: noteId,
         source: { researchClipAudio: { snapshot: { clipId: loggedClip.id } } } });
 
-      // Placement from the Stash card; an unrelated Stash edit works while it prepares.
+      // A Detach still waiting in the edit queue: Place on the still-visible card must not
+      // adopt the item from its new location once the queue drains.
       await openStash();
+      const clipCard = page.locator(`[data-stash-research-id="${clipItem!.id}"]`);
+      let arriveDetach = () => {}, releaseDetach = () => {};
+      const detachArrived = new Promise<void>(resolve => { arriveDetach = resolve; });
+      commandGate = { arrive: arriveDetach, held: new Promise<void>(resolve => { releaseDetach = resolve; }) };
+      const beforeDetach = (await read()).document;
+      await clipCard.getByRole("button", { name: "Detach Research item" }).click();
+      await detachArrived;
+      await selectText(editor, 0, 10);
+      requests.prepare = 0;
+      await clipCard.getByRole("button", { name: "Place at selected words or caret" }).click();
+      releaseDetach();
+      await expect.poll(async () => (await savedItems()).find(item => item.id === clipItem!.id)?.noteRowId).toBeNull();
+      // The placement finishes without preparing anything; the detached item stays in Stash.
+      await expect.poll(() => page.locator("[data-stash-status]").textContent()).toContain("Choose current script words or caret");
+      expect(requests.prepare).toBe(0);
+      expect((await read()).document.rowAudioSpans).toEqual(beforeDetach.rowAudioSpans);
+      await page.getByRole("button", { name: "Undo Organize saved Research item" }).click();
+      await expect.poll(async () => (await savedItems()).find(item => item.id === clipItem!.id)?.noteRowId).toBe(noteId);
+
+      // Placement from the Stash card; an unrelated Stash edit works while it prepares.
       await selectText(editor, 0, 10);
       const place = page.locator(`[data-stash-research-id="${clipItem!.id}"]`).getByRole("button", { name: "Place at selected words or caret" });
       prepare = await slow("prepare", async () => { await place.click(); });

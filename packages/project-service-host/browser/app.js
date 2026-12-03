@@ -119,7 +119,7 @@ function queueResearchStash(body, expected, label) {
 
 /** Audio Stash actions prepare outside the shared edit queue, like direct clip
  * audio, with the host/worker budget; only the sealed-receipt commit is queued. */
-async function queueResearchStashAudio(build, expected, label, clip) {
+async function queueResearchStashAudio(build, expected, label, clip, unchanged = () => true) {
   if (!expected || sortingTrial || editorDocument() !== expected) {
     setSaveStatus("The script or Stash changed. Close the picker and choose again.");
     return false;
@@ -135,6 +135,11 @@ async function queueResearchStashAudio(build, expected, label, clip) {
   await commandQueue;
   if (!canEditAccount() || !current()) {
     setSaveStatus("The script or Stash changed. Choose again.");
+    return false;
+  }
+  // An edit queued before the click (a Detach, a move) may have changed what was clicked.
+  if (!unchanged(scriptDocument)) {
+    setSaveStatus("The saved Research item changed. Choose it again.");
     return false;
   }
   const basis = scriptDocument;
@@ -244,6 +249,9 @@ export function placeSavedResearch(item, placement, expected) {
       return Promise.resolve(false);
     }
     const cueId = crypto.randomUUID();
+    // The item and its Stash location as shown at the click.
+    const clicked = JSON.stringify(item);
+    const unchanged = (latest) => JSON.stringify(latest?.stashResearchItems?.find((saved) => saved.id === item.id)) === clicked;
     stashNarrationTarget = null;
     clearAudioTarget();
     audioPlacements.add(item.id);
@@ -252,7 +260,7 @@ export function placeSavedResearch(item, placement, expected) {
       if (target.kind !== "selected_words") throw new Error("Select current spoken words for audio.");
       return { action: "place", itemId: item.id, placement: target, cueId,
         acknowledgeNarrationOverlap: item.role === "dialogue", ...(clip ? { authorizationConfirmed: true } : {}) };
-    }, expected, "Place saved Research item", clip).finally(() => audioPlacements.delete(item.id));
+    }, expected, "Place saved Research item", clip, unchanged).finally(() => audioPlacements.delete(item.id));
   }
   return queueResearchStash((latest) => {
     const target = placement(latest);
