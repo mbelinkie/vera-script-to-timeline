@@ -3267,11 +3267,14 @@ export function applyRowEditV2(
   if (relationshipProblem) return { ok: false, document, diagnostics: [relationshipProblem] };
   working.rowEditRevision = expectedRevision + 1;
   if (!transitionOnly) invalidateChangedStashSourceLinksV2(document, working);
-  if (ANCHOR_RECOVERY_COMMANDS.has(command.kind)) {
+  let after = validateScriptDocumentV2(working);
+  // #925: recovery runs only on a structurally valid working document; schema errors keep their refusal.
+  if (ANCHOR_RECOVERY_COMMANDS.has(command.kind) && !after.diagnostics.some((item) => item.code === "SCHEMA_INVALID") &&
+      after.diagnostics.some((item) => item.severity !== "warning")) {
     const recovery = recoverLostDraftAnchors(document, working, command);
     if (recovery) return { ok: false, document, diagnostics: [recovery] };
+    after = validateScriptDocumentV2(working);
   }
-  const after = validateScriptDocumentV2(working);
   const signature = (document: ScriptDocumentV2, item: AuthoringDiagnosticV2) => {
     if (item.code === "MUSIC_MATCH_INVALID") return JSON.stringify([item.code, item.blockId, item.entityId, item.message]);
     const path = item.jsonPath.replace(/^\/activeDraft\/(blocks|supportingItems)\/(\d+)(?=\/|$)/, (_match: string, collection: "blocks" | "supportingItems", index: string) => `/activeDraft/${collection}/${document.activeDraft[collection][Number(index)]?.id ?? index}`);

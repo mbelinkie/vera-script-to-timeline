@@ -2703,10 +2703,32 @@ describe("#925 Draft note and citation anchors through structural authoring edit
     expect(refused.document).toBe(reference);
     expect(reference).toEqual(before);
     // An unrelated row edit never reinterprets a word anchor as Unplaced.
-    const word = documentWith([owner], { supportingItems: [citation(owner, 99144)] });
-    const retokened = structuredClone(owner);
-    retokened.tokens = retokened.tokens.slice(1);
-    expect(applyRowEditV2(word, 0, { kind: "edit_row", rowId: owner.id, row: retokened }).ok).toBe(false);
+    // Use a plain row and a coherent replacement, so only the citation's word anchor is invalidated.
+    const plain = row(44100);
+    const word = documentWith([plain], { supportingItems: [citation(plain, 99144)] });
+    const retokened = structuredClone(plain);
+    retokened.text = "words";
+    retokened.tokens = [{ ...plain.tokens[1]!, startOffset: 0, endOffset: 5 }];
+    // Without the citation the replacement row is itself valid.
+    expect(validateScriptDocumentV2(documentWith([retokened])).diagnostics).toEqual([]);
+    const unrelated = applyRowEditV2(word, 0, { kind: "edit_row", rowId: plain.id, row: retokened });
+    expect(unrelated.ok).toBe(false);
+    expect(unrelated.diagnostics.some((item) => item.code === "STALE_PLACEMENT_ANCHOR")).toBe(true);
+    expect(unrelated.document).toBe(word);
+  });
+
+  it("an edit_row replacement that fails schema validation is refused as SCHEMA_INVALID, not thrown (#925 r1)", () => {
+    const owner = richNarration(44200);
+    const edge = { kind: "event_edge" as const, eventId: owner.overlayEvents[0]!.id, edge: "end" as const };
+    const cite: SupportingItemV2 = { ...citation(owner, 99150), placement: { kind: "point", anchor: edge }, displayAttachment: edge };
+    const document = documentWith([owner], { supportingItems: [cite] });
+    const before = structuredClone(document);
+    const broken = { ...structuredClone(owner), overlayEvents: null } as unknown as NarrationBlockV2;
+    const result = applyRowEditV2(document, 0, { kind: "edit_row", rowId: owner.id, row: broken });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.some((item) => item.code === "SCHEMA_INVALID")).toBe(true);
+    expect(result.document).toBe(document);
+    expect(document).toEqual(before);
   });
 
   it("refuses without partial mutation when the base edit is refused", () => {
