@@ -155,7 +155,8 @@ describe("saved compact Research Stash", () => {
       id(910204), q.quote.spokenText, null);
     expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
     expect(captured.document.activeDraft.supportingItems).toEqual(withItems.activeDraft.supportingItems.map((original) => {
-      const { displayAttachment: _display, ...rest } = original;
+      const rest = structuredClone(original);
+      delete rest.displayAttachment;
       return { ...rest, version: original.version + 1, placement: {
         kind: "unplaced", reason: "The anchored overlay edge was removed by a structural edit.",
         sourceOrderKey: original.orderKey, priorAnchor: edge,

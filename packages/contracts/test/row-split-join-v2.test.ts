@@ -735,7 +735,8 @@ describe("#925 Draft notes and citations through split and join", () => {
   const withItems = (blocks: NarrationBlockV2[], supportingItems: Item[]) =>
     documentOf(blocks, { activeDraft: { blocks, supportingItems } });
   const unplaced = (item: Item, prior: unknown, reason: string): Item => {
-    const { displayAttachment: _display, ...rest } = item;
+    const rest = structuredClone(item);
+    delete rest.displayAttachment;
     return { ...rest, version: item.version + 1, placement: { kind: "unplaced", reason, sourceOrderKey: item.orderKey, priorAnchor: prior } } as Item;
   };
 

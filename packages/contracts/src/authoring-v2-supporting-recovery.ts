@@ -18,7 +18,7 @@ export function unplaceSupportingItemV2(item: SupportingItemV2, reason: string):
   const placement = item.placement;
   if (!recoverableSupportingPlacementV2(item) || (placement.kind !== "point" && placement.kind !== "range")) return null;
   if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
-    return { code: "ROW_CONTENT_INVALID", message: "The supporting item version cannot advance safely.", jsonPath: "/activeDraft" } as AuthoringDiagnosticV2;
+    return { code: "ROW_CONTENT_INVALID", message: "The supporting item version cannot advance safely.", jsonPath: "/activeDraft" };
   }
   item.placement = {
     kind: "unplaced", reason, sourceOrderKey: item.orderKey,
