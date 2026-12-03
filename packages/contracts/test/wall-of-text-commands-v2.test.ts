@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
+import { applyVisualSequenceEditV2, createSortingTrialV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type VisualSequenceEditCommandV2 } from "../src/authoring-v2.js";
 import { liftWordlessV2 } from "../src/authoring-v2-wordless.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 
@@ -180,5 +181,136 @@ describe("#969 Wall of Text creation and copy", () => {
     expect(appended.document.activeDraft.blocks[1]).toMatchObject({ additionalVisuals: [{
       payload: { pictureKind: "unresolved_visual" }, visualOnlyTiming: { durationOverrideMs: 4000 },
     }] });
+  });
+});
+
+describe("#969 exclusive movement and history", () => {
+  it("refuses card moves in both directions, narrated Add and Change type, and audio matching", () => {
+    const { document, blank, other } = fixture();
+    const spoken = structuredClone(blank);
+    spoken.id = id(97001);
+    spoken.orderKey = "c";
+    spoken.text = "word";
+    spoken.tokens = [{ id: id(97002), value: "word", startOffset: 0, endOffset: 4 }];
+    const sequence = spoken.primaryVisualSequence!;
+    sequence.id = id(97003);
+    const slot = sequence.slots[0]!;
+    if (slot.kind !== "content") throw new Error("Expected content");
+    slot.id = id(97004);
+    slot.payload = { ...other.payload, pictureKind: "intentional_placeholder",
+      source: { kind: "intentional_placeholder", text: "Narrated" }, sourceUsage: null, payloadId: id(97005) };
+    const empty = structuredClone(blank);
+    empty.id = id(97006);
+    empty.orderKey = "d";
+    empty.primaryVisualSequence!.id = id(97007);
+    empty.primaryVisualSequence!.slots[0]!.id = id(97008);
+    document.activeDraft.blocks.push(spoken, empty);
+    expectValid(document);
+    const session = createRowEditSessionV2(document);
+    expect(session.apply(add).ok).toBe(true);
+    for (const target of [other, spoken, empty]) {
+      refuse(session, { kind: "move_wordless_visual", sourceRowId: blank.id, payloadId: add.payloadId,
+        destinationRowId: target.id, replacementPayloadId: id(97009),
+        ...(target.type === "narration" ? { destinationSlotId: id(97010), expectedDestinationSequenceVersion: 1 } : {}),
+      }, "WALL_OF_TEXT_NOT_EXCLUSIVE");
+    }
+    refuse(session, { kind: "move_wordless_visual", sourceRowId: other.id, payloadId: other.payload.payloadId,
+      destinationRowId: blank.id, replacementPayloadId: id(97009) }, "WALL_OF_TEXT_NOT_EXCLUSIVE");
+    const before = session.document;
+    const commands: Array<{ command: unknown; code: string }> = [
+      { command: { kind: "move_visual_to_row", blockId: spoken.id, slotId: slot.id,
+        destinationBlockId: blank.id, expectedDestinationRowVersion: before.activeDraft.blocks[0]!.version }, code: "WALL_OF_TEXT_NOT_EXCLUSIVE" },
+      { command: { kind: "add_visual_on_selection", blockId: spoken.id, slotId: id(97011), payloadId: id(97012),
+        startTokenId: spoken.tokens[0]!.id, endTokenId: spoken.tokens[0]!.id, visualType: "wall_of_text" }, code: "ADD_VISUAL_TYPE_INVALID" },
+      { command: { kind: "change_visual_type", blockId: spoken.id, slotId: slot.id, to: { type: "wall_of_text" } }, code: "CHANGE_TYPE_INVALID" },
+    ];
+    for (const { command, code } of commands) {
+      const result = applyVisualSequenceEditV2(before, 1, command as VisualSequenceEditCommandV2);
+      expect(result.ok).toBe(false);
+      expect(result.diagnostics.map(item => item.code)).toContain(code);
+      expect(result.document).toEqual(before);
+      expect(session.applyVisualEdit(command as VisualSequenceEditCommandV2).ok).toBe(false);
+      expect(session.document).toEqual(before);
+      expect(session.undoDepth).toBe(1);
+    }
+    const withCue = session.document;
+    withCue.rowAudioSpans = [{
+      id: id(97013), startRowId: blank.id, endRowId: blank.id,
+      source: { mediaReferenceId: id(97015), artifactId: id(97016), artifactVersion: 1, contentHash: `sha256:${"b".repeat(64)}` },
+      settings: { gainDb: -12 },
+      timing: { sourceInFrame: 24, sourceOutFrame: 96, timelineIn: { kind: "row_edge", blockId: blank.id, edge: "start" } },
+    }];
+    expectValid(withCue);
+    refuse(createRowEditSessionV2(withCue), { kind: "set_visual_only_audio_match", rowId: blank.id, payloadId: add.payloadId, cueId: id(97013) }, "VISUAL_AUDIO_MATCH_UNSUPPORTED");
+    refuse(session, { kind: "add_row_transition", transitionId: id(97014), toRowId: blank.id,
+      expectedToVersion: before.activeDraft.blocks[0]!.version }, "ROW_TRANSITION_INELIGIBLE");
+    expect(session.apply({ kind: "set_visual_only_hold", rowId: blank.id, payloadId: add.payloadId, holdSeconds: 5.125 }).ok).toBe(true);
+    expect(session.document.activeDraft.blocks[0]).toMatchObject({ visualOnlyTiming: { durationOverrideMs: 5125 } });
+  });
+
+  it("keeps five separate history entries and roundtrips the saved wall", () => {
+    const { document, other } = fixture();
+    const session = createRowEditSessionV2(document);
+    const snapshots = [session.document];
+    const apply = (command: RowEditCommandV2) => {
+      const result = session.apply(command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      snapshots.push(result.document);
+    };
+    apply(add);
+    apply(copy);
+    apply({ kind: "move_rows", rowIds: [add.rowId], destination: { sectionId: null, afterRowId: other.id, beforeRowId: null } });
+    const bundleId = id(97020);
+    apply({ kind: "stash_rows", rowIds: [add.rowId], bundleId });
+    const decoded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document));
+    if (!decoded.ok) throw new Error(JSON.stringify(decoded.diagnostics));
+    const bundle = decoded.document.stash!.find(item => item.id === bundleId)!;
+    const expected = { id: add.rowId, payload: { payloadId: add.payloadId, source: { kind: "wall_of_text", text: copy.text } },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } };
+    expect(bundle.rows[0]).toMatchObject(expected);
+    const restore = { kind: "restore_stash", bundleId, destination: bundle.originalGap! } as const;
+    const restored = createRowEditSessionV2(decoded.document).apply(restore);
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    apply(restore);
+    expect(session.document).toEqual(restored.document);
+    expect(session.document.activeDraft.blocks[1]).toMatchObject(expected);
+    expect(session.undoDepth).toBe(5);
+    const content = (doc: ScriptDocumentV2) => ({ ...doc, rowEditRevision: 0 });
+    for (let i = 4; i >= 0; i--) {
+      const result = session.undo();
+      expect(result.ok).toBe(true);
+      expect(content(result.document)).toEqual(content(snapshots[i]!));
+    }
+    expect(session.redoDepth).toBe(5);
+    for (let i = 1; i <= 5; i++) {
+      const result = session.redo();
+      expect(result.ok).toBe(true);
+      expect(content(result.document)).toEqual(content(snapshots[i]!));
+    }
+  });
+
+  it.each(["all", "edits_only", "sorting_only"] as const)("keeps copy as content during %s Sorting acceptance", outcome => {
+    const { document, other } = fixture();
+    const session = createRowEditSessionV2(document);
+    expect(session.apply(add).ok).toBe(true);
+    const baseline = session.document;
+    const trial = createSortingTrialV2(baseline);
+    expect(trial.apply({ ...copy, extra: true } as RowEditCommandV2).ok).toBe(false);
+    expect(trial.undoDepth).toBe(0);
+    const edited = trial.apply(copy);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(trial.movedRowIds).toEqual([]);
+    expect(trial.undo().ok).toBe(true);
+    expect(trial.document.activeDraft).toEqual(baseline.activeDraft);
+    expect(trial.apply(copy).ok).toBe(true);
+    expect(trial.apply({ kind: "move_rows", rowIds: [add.rowId], destination: { sectionId: null, afterRowId: other.id, beforeRowId: null } }).ok).toBe(true);
+    expect(trial.undoDepth).toBe(2);
+    expect(trial.preview().activeDraft.blocks.map(row => row.id)).toEqual([other.id, add.rowId]);
+    const accepted = trial.accept(baseline, outcome);
+    expect(accepted.ok, JSON.stringify(accepted.diagnostics)).toBe(true);
+    expect(accepted.document.activeDraft.blocks.map(row => row.id)).toEqual(outcome === "edits_only" ? [add.rowId, other.id] : [other.id, add.rowId]);
+    expect(accepted.document.activeDraft.blocks.find(row => row.id === add.rowId)).toMatchObject({
+      payload: { payloadId: add.payloadId, source: { kind: "wall_of_text", text: outcome === "sorting_only" ? "" : copy.text } },
+    });
   });
 });

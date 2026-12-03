@@ -57,6 +57,7 @@ function describeSource(source: VisualPayload["source"]): string {
 }
 
 export function retypeVisualPayloadV2(old: RetypablePayload, to: RetypeTarget): RetypeResultV2 {
+  if (!Object.hasOwn(TYPE_LABEL, to.type)) return { ok: false, code: "CHANGE_TYPE_INVALID", message: "Choose an available narrated visual type." };
   const label = TYPE_LABEL[to.type];
   const dropped: DroppedVisualDetailV2[] = [];
   const previous = old.kind === "visual" ? old : null;

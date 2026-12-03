@@ -2631,6 +2631,8 @@ export function applyRowEditV2(
     }
     const original = wordlessPlacementsV2(source).find((entry) => entry.payload.payloadId === command.payloadId);
     if (!original) return refused(document, "VISUAL_NOT_FOUND", "The picture was not found in its source row.");
+    if (original.payload.pictureKind === "wall_of_text") return refused(document, "WALL_OF_TEXT_NOT_EXCLUSIVE", "Move the entire Wall of Text row instead.");
+    if (target.type === "visual_only" && target.payload.pictureKind === "wall_of_text") return refused(document, "WALL_OF_TEXT_NOT_EXCLUSIVE", "A Wall of Text must be the only visual in its own row.");
     if (target.type === "narration" && spokenTokensV2(target).length > 0) {
       if (!destSequence || destSequence.version === Number.MAX_SAFE_INTEGER || target.version === Number.MAX_SAFE_INTEGER || target.state !== "active" || target.plainDirection) {
         return refused(document, "MOVE_DESTINATION_UNSAFE", "Choose an active narrated destination with a current picture sequence.");
@@ -2723,6 +2725,7 @@ export function applyRowEditV2(
     } else {
       const target = visuals.find((item) => item.payload.payloadId === command.payloadId);
       if (!target) return refused(document, "VISUAL_NOT_FOUND", "Choose an existing visual in this row.");
+      if (target.payload.pictureKind === "wall_of_text") return refused(document, "VISUAL_AUDIO_MATCH_UNSUPPORTED", "A Wall of Text uses a fixed reading hold and cannot match a music cue.");
       if (target.payload.pictureKind === "clip" || target.payload.pictureKind === "unresolved_visual") {
         return refused(document, "VISUAL_AUDIO_MATCH_UNSUPPORTED", "Only a still or other untimed visual can match a music cue; clips use their trimmed length.");
       }
