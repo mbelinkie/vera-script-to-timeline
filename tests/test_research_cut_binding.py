@@ -102,8 +102,9 @@ def test_strict_revision_copy_reverifies_existing_destination(tmp_path: Path) ->
     assert verify_cut(cut, pin, require_revision=True)[0].is_file()
 
 
+@pytest.mark.parametrize("remove_revision", [False, True])
 def test_strict_revision_copy_refuses_changed_staged_manifest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove_revision: bool
 ) -> None:
     cut = _cut(tmp_path / "research")
     pin = {**SNAPSHOT, "clipVersion": 7}
@@ -118,7 +119,13 @@ def test_strict_revision_copy_refuses_changed_staged_manifest(
         ignore: Callable[[str, list[str]], Iterable[str]],
     ) -> Path:
         result = original_copytree(src, dst, symlinks=symlinks, ignore=ignore)
-        _set_revision(dst, 6)
+        if remove_revision:
+            manifest = dst / f"{CLIP_ID}.json"
+            record = json.loads(manifest.read_text())
+            del record["clipVersion"]
+            manifest.write_text(json.dumps(record))
+        else:
+            _set_revision(dst, 6)
         return result
 
     monkeypatch.setattr(shutil, "copytree", changed_copy)
