@@ -1,3 +1,4 @@
+import pinnedLowerThird from "./ev24-lower-third-schema.js";
 import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
@@ -857,7 +858,8 @@ function renderEditor() {
     narrationCleanup = [];
     rowsCleanup?.();
     rowsCleanup = undefined;
-    renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet });
+    renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet,
+      lowerThird: { pinned: pinnedLowerThird } });
     selectedDropDrag?.afterRedraw();
     collaborationPanel?.resamplePresence();
     return;
@@ -912,7 +914,7 @@ function renderEditor() {
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
-    lowerThirdEdit: sortingTrial ? undefined : editLowerThird,
+    lowerThird: { pinned: pinnedLowerThird, edit: sortingTrial ? undefined : editLowerThird },
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
     quoteBoxRangeEdit: sortingTrial ? undefined : queueQuoteBoxRangeEdit,
     quoteBoxStash: sortingTrial ? undefined : captureQuoteBox,
@@ -2076,7 +2078,7 @@ function openLowerThird({ rowId, text, selection, from, preferred = false }) {
   const id = crypto.randomUUID();
   const payloadId = crypto.randomUUID();
   const form = lowerThirdForm(document, {
-    preferred, anchor: `V4 over “${text.slice(selection.start, selection.end)}”`, submitText: "Place",
+    pinned: pinnedLowerThird, preferred, anchor: `V4 over “${text.slice(selection.start, selection.end)}”`, submitText: "Place",
     async save(lowerThird) {
       const ok = await queueCommand((latest) => {
         const row = latest.activeDraft.blocks.find((item) => item.id === rowId && item.type === "narration" && item.state === "active");

@@ -1,5 +1,3 @@
-import pinned from "./ev24-lower-third-schema.js";
-
 export const lowerThirdTitle = "EV24 Lower Third";
 const revisionLabel = "Revision 2 · pinned";
 const templateKey = "ev24-lower-third";
@@ -16,24 +14,24 @@ function option(document, value, label) {
   return item;
 }
 
-function countryLabel(value) {
-  const index = pinned.values.properties.country.enum.indexOf(value);
-  const label = pinned.automatic?.countries[index];
+function countryLabel(pinned, value) {
+  const index = pinned?.values.properties.country.enum.indexOf(value);
+  const label = pinned?.automatic?.countries[index];
   if (label) return label;
   if (value === "turkiye") return "Türkiye";
   return value.split("-").map((word) => word === "and" ? word : word[0].toUpperCase() + word.slice(1)).join(" ");
 }
 
-function automaticText(field, country, year) {
+function automaticText(pinned, field, country, year) {
   if (!country) return "";
-  const table = pinned.automatic?.[field];
+  const table = pinned?.automatic?.[field];
   if (country === "otis") return table?.otis ?? "";
-  return table?.entries[`${year}|${countryLabel(country)}`] ?? "";
+  return table?.entries[`${year}|${countryLabel(pinned, country)}`] ?? "";
 }
 
-function lineSummary(override, field, values) {
+function lineSummary(pinned, override, field, values) {
   if (override) return override;
-  const automatic = automaticText(field, values.country, values.year);
+  const automatic = automaticText(pinned, field, values.country, values.year);
   return automatic ? `${automatic} (automatic)` : `Automatic ${field} line`;
 }
 
@@ -45,7 +43,7 @@ export function lowerThirdRange(row, timing) {
     : "Select the narration words again.";
 }
 
-export function lowerThirdForm(document, { current, anchor, save, submitText, preferred = false }) {
+export function lowerThirdForm(document, { pinned, current, anchor, save, submitText, preferred = false }) {
   const form = element(document, "form");
   form.className = "lower-third-fields";
   form.noValidate = true;
@@ -78,7 +76,7 @@ export function lowerThirdForm(document, { current, anchor, save, submitText, pr
     fields.append(field);
     inputs.set(key, { input, field });
     if (choices) {
-      input.append(option(document, "", "Choose a country…"), ...choices.map(id => option(document, id, countryLabel(id))));
+      input.append(option(document, "", "Choose a country…"), ...choices.map(id => option(document, id, countryLabel(pinned, id))));
     } else if (badge) {
       const custom = option(document, "custom", "Custom badge — unavailable");
       custom.disabled = true;
@@ -112,7 +110,7 @@ export function lowerThirdForm(document, { current, anchor, save, submitText, pr
       : badge.value ? "Build blocked. Choose the built-in badge to replace the unavailable custom badge." : "";
     if (!badge.value) badge.removeAttribute("aria-invalid");
     for (const [field, key] of [["top", "topLineOverride"], ["bottom", "bottomLineOverride"]]) {
-      inputs.get(key).input.placeholder = automaticText(field, country.value, year.input.valueAsNumber) || "Automatic";
+      inputs.get(key).input.placeholder = automaticText(pinned, field, country.value, year.input.valueAsNumber) || "Automatic";
     }
   };
   picker.addEventListener("change", update);
@@ -156,7 +154,7 @@ export function lowerThirdForm(document, { current, anchor, save, submitText, pr
   return form;
 }
 
-export function lowerThirdCard(document, { row, event, edit }) {
+export function lowerThirdCard(document, { row, event, pinned, edit }) {
   const { lowerThird } = event;
   const { values } = lowerThird;
   const card = element(document, "figure");
@@ -169,16 +167,18 @@ export function lowerThirdCard(document, { row, event, edit }) {
   meta.className = "visual-card__meta";
   const heading = element(document, "strong", lowerThirdTitle);
   const anchor = lowerThirdRange(row, event.timing);
-  meta.append(heading, element(document, "span", anchor),
-    element(document, "span", lowerThird.templateRevision === pinned.revision ? revisionLabel : "Build blocked · template revision unavailable"),
-    element(document, "span", [countryLabel(values.country), values.year,
-      lineSummary(values.topLineOverride, "top", values), lineSummary(values.bottomLineOverride, "bottom", values)]
+  const revision = pinned
+    ? lowerThird.templateRevision === pinned.revision ? revisionLabel : "Build blocked · template revision unavailable"
+    : "Pinned template";
+  meta.append(heading, element(document, "span", anchor), element(document, "span", revision),
+    element(document, "span", [countryLabel(pinned, values.country), values.year,
+      lineSummary(pinned, values.topLineOverride, "top", values), lineSummary(pinned, values.bottomLineOverride, "bottom", values)]
       .filter(Boolean).join(" · ")),
     element(document, "span", values.badgeOverrideAssetId ? "Build blocked · custom badge unavailable" : "Built-in badge"));
-  if (edit) {
+  if (edit && pinned) {
     const fields = element(document, "details");
     fields.append(element(document, "summary", "Edit graphic fields"),
-      lowerThirdForm(document, { current: lowerThird, anchor, submitText: "Save fields",
+      lowerThirdForm(document, { pinned, current: lowerThird, anchor, submitText: "Save fields",
         save: (value) => edit(row, event, { value }) }));
     const range = element(document, "button", "Set range to selected words");
     range.type = "button";
