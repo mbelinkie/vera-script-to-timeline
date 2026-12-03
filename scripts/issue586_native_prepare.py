@@ -404,12 +404,21 @@ def prepare(root: Path, rate: Fraction = RATE) -> Path:
     return root
 
 
+def _rate_argument(text: str) -> Fraction:
+    try:
+        return Fraction(text)
+    except (ValueError, ZeroDivisionError):
+        raise argparse.ArgumentTypeError(
+            f"invalid rate {text!r}: use 24000/1001, 24, 25 or 30"
+        ) from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="new disposable fixture directory")
     parser.add_argument(
         "--rate",
-        type=Fraction,
+        type=_rate_argument,
         default=RATE,
         choices=RATES,
         help="exact timeline rate: 24000/1001, 24, 25 or 30 (default 24)",

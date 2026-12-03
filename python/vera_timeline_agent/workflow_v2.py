@@ -2713,16 +2713,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         item = matching[0]
         start = source_range["startFrame"]
         end = start + source_range["durationFrames"] - 1
-        actual_start = item.GetSourceStartFrame()
-        actual_end = item.GetSourceEndFrame()
-        if actual_start != start or (
-            actual_end != end
-            and (
-                actual_end != end + 1
-                or not _music_exclusive_end_matches(
-                    item, _frame_rate(self._v2_timeline), start, end + 1, actual_end
-                )
-            )
+        if _music_source_discrepancies(
+            item,
+            _frame_rate(self._v2_timeline),
+            start,
+            end,
+            item.GetSourceStartFrame(),
+            item.GetSourceEndFrame(),
         ):
             raise WorkflowV2Error("native music source trim differs before writes")
         properties = {"AudioVolumeEnabled": True, "AudioVolume": treatment["gainDb"]}
@@ -3231,22 +3228,22 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     if not source_range_matches:
                                         discrepancies.append("event-source-range")
                                 else:
-                                    if actual_start != expected_source_range[0]:
-                                        discrepancies.append("event-source-start")
-                                    music_exclusive_end_matches = (
-                                        event["kind"] == "music"
-                                        and actual_start == expected_source_range[0]
-                                        and _music_exclusive_end_matches(
-                                            item,
-                                            source_clock_rate,
-                                            expected_source_range[0],
-                                            expected_source_range[1] + 1,
-                                            actual_end,
+                                    if event["kind"] == "music":
+                                        discrepancies.extend(
+                                            _music_source_discrepancies(
+                                                item,
+                                                source_clock_rate,
+                                                expected_source_range[0],
+                                                expected_source_range[1],
+                                                actual_start,
+                                                actual_end,
+                                            )
                                         )
-                                    )
+                                    elif actual_start != expected_source_range[0]:
+                                        discrepancies.append("event-source-start")
                                     if (
-                                        actual_end != expected_source_range[1]
-                                        and not music_exclusive_end_matches
+                                        event["kind"] != "music"
+                                        and actual_end != expected_source_range[1]
                                         and not (
                                             source_clock_rate
                                             == _QUALIFIED_FRACTIONAL_RATE
@@ -3526,19 +3523,64 @@ def _music_exclusive_end_matches(
     )
 
 
-def _audio_edges_match(item: Any, start: Fraction, end: Fraction) -> bool:
-    for name, expected in (
-        ("GetSourceStartTime", start),
-        ("GetSourceEndTime", end),
+def _music_source_discrepancies(
+    item: Any,
+    rate: tuple[int, int] | None,
+    start: int,
+    end: int,
+    actual_start: object,
+    actual_end: object,
+) -> list[str]:
+    """Check an A5 cue's source frames against the signed inclusive [start, end].
+
+    24 fps keeps the #574/#576 rule: the inclusive end, or Studio 21.2's exclusive
+    end when the independent source times and speed verify it. At the other
+    measured rates (#658) both end conventions need the exact rational source
+    times (`frames * d / n` seconds) and 100% speed, so a cue read back with the
+    wrong clock cannot pass on frame numbers alone.
+    """
+    found: list[str] = []
+    if actual_start != start:
+        found.append("event-source-start")
+    if rate == (24, 1):
+        if actual_end != end and not _music_exclusive_end_matches(
+            item, rate, start, end + 1, actual_end
+        ):
+            found.append("event-source-end")
+        return found
+    if rate not in _NATIVE_MUSIC_RATES:
+        return [*found, "event-source-end"]
+    numerator, denominator = rate
+    if type(actual_end) is not int or actual_end not in (end, end + 1):
+        found.append("event-source-end")
+    if not _audio_time_matches(
+        item, "GetSourceStartTime", Fraction(start * denominator, numerator)
     ):
-        getter = getattr(item, name, None)
-        error = (
-            _source_time_error_samples(getter(), expected) if callable(getter) else None
-        )
-        if error is None or abs(error) > 1:
-            return False
+        found.append("event-source-start")
+    if not _audio_time_matches(
+        item, "GetSourceEndTime", Fraction((end + 1) * denominator, numerator)
+    ) or not _audio_speed_matches(item):
+        found.append("event-source-end")
+    return found
+
+
+def _audio_time_matches(item: Any, name: str, expected: Fraction) -> bool:
+    getter = getattr(item, name, None)
+    error = _source_time_error_samples(getter(), expected) if callable(getter) else None
+    return error is not None and abs(error) <= 1
+
+
+def _audio_speed_matches(item: Any) -> bool:
     speed = getattr(item, "GetSpeed", None)
     return callable(speed) and _native_speed_matches(speed(), 100)
+
+
+def _audio_edges_match(item: Any, start: Fraction, end: Fraction) -> bool:
+    return (
+        _audio_time_matches(item, "GetSourceStartTime", start)
+        and _audio_time_matches(item, "GetSourceEndTime", end)
+        and _audio_speed_matches(item)
+    )
 
 
 def _native_speed_matches(speed: object, expected_percent: int) -> bool:

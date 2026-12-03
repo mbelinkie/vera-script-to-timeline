@@ -1441,6 +1441,10 @@ def _native_music_fixture() -> tuple[Any, Any, dict[str, Any]]:
     }
     adapter.timeline.items_by_track = {("audio", 5): [item]}
     adapter.expected_fades = {}
+    # The music readback is rate-aware; these fixtures default to exact 24 fps.
+    rate = {"numerator": 24, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = rate
+    view["timeline"]["frameRate"] = rate
     return adapter, item, view
 
 
@@ -1664,36 +1668,118 @@ def test_music_exclusive_end_requires_matching_source_times_and_speed() -> None:
 _MUSIC_RATES = [(24000, 1001), (24, 1), (25, 1), (30, 1)]
 
 
-@pytest.mark.parametrize("rate", _MUSIC_RATES)
-def test_music_exclusive_end_is_exact_rational_at_each_measured_rate(
+_MUSIC_SOURCE_START = 5
+_MUSIC_SOURCE_FRAMES = 10
+
+
+def _music_at_rate(
     rate: tuple[int, int],
-) -> None:
+    *,
+    end_exclusive: bool,
+    start_seconds: Fraction | None = None,
+    end_seconds: Fraction | None = None,
+    speed: float = 100.0,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """A source-bound A5 cue signed [5,15) whose reopened readback is controlled."""
     adapter, item, view = _native_music_fixture()
     event = view["events"][0]
     frame_rate = {"numerator": rate[0], "denominator": rate[1]}
     adapter._v2_timeline["frameRate"] = frame_rate
     view["timeline"]["frameRate"] = frame_rate
-    item.source_end = 10
+    event["sourceRange"] = {
+        "startFrame": _MUSIC_SOURCE_START,
+        "durationFrames": _MUSIC_SOURCE_FRAMES,
+    }
+    stop = _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES
+    item.source_start = _MUSIC_SOURCE_START
+    item.source_end = stop if end_exclusive else stop - 1
+    first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+    last = Fraction(stop * rate[1], rate[0])
+    wrong_start, wrong_end = start_seconds or first, end_seconds or last
     # Exact rational seconds, never a float quotient of the rate.
-    item.GetSourceStartTime = lambda: float(Fraction(0))
-    item.GetSourceEndTime = lambda: float(Fraction(10 * rate[1], rate[0]))
-    item.GetSpeed = lambda: {"Percentage": 100.0}
-    adapter._configure_native_music(event)
-    adapter.expected_source_ranges[event["id"]] = (0, 9)
+    item.GetSourceStartTime = lambda: float(wrong_start)
+    item.GetSourceEndTime = lambda: float(wrong_end)
+    item.GetSpeed = lambda: {"Percentage": speed}
+    return adapter, item, view
+
+
+def _verify_music(adapter: Any, item: Any, view: dict[str, Any]) -> tuple[str, ...]:
+    event = view["events"][0]
+    adapter.expected_source_ranges[event["id"]] = (
+        _MUSIC_SOURCE_START,
+        _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES - 1,
+    )
     adapter.expected_stamps[event["id"]] = "bound-event-stamp"
     item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
-    assert adapter.verify(view) == ()
+    return tuple(adapter.verify(view))
 
-    # One frame of drift at that rate is refused, as is a 24 fps quotient
-    # at any other rate.
-    drifted = [lambda: float(Fraction(11 * rate[1], rate[0]))]
-    if rate != (24, 1):
-        drifted.append(lambda: 10 / 24)
-    for end_time in drifted:
-        item.GetSourceEndTime = end_time
-        assert "event-source-end" in adapter.verify(view)
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_source_range_is_exact_rational_at_each_measured_rate(
+    rate: tuple[int, int], end_exclusive: bool
+) -> None:
+    adapter, item, view = _music_at_rate(rate, end_exclusive=end_exclusive)
+    adapter._configure_native_music(view["events"][0])
+    assert _verify_music(adapter, item, view) == ()
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_non_24_source_clock_must_match_for_both_end_conventions(
+    rate: tuple[int, int], end_exclusive: bool
+) -> None:
+    stop = _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES
+    wrong_clock: dict[str, dict[str, Any]] = {
+        # The 24 fps quotient for the same frames: right frames, wrong clock.
+        "wrong-end": {"end_seconds": Fraction(stop, 24)},
+        "wrong-start": {"start_seconds": Fraction(_MUSIC_SOURCE_START, 24)},
+        "wrong-speed": {"speed": 50.0},
+    }
+    expected = {
+        "wrong-end": "event-source-end",
+        "wrong-start": "event-source-start",
+        "wrong-speed": "event-source-end",
+    }
+    for name, drift in wrong_clock.items():
+        adapter, item, view = _music_at_rate(rate, end_exclusive=end_exclusive, **drift)
         with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
-            adapter._configure_native_music(event)
+            adapter._configure_native_music(view["events"][0])
+        assert item.properties == {}
+        assert expected[name] in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+def test_music_at_25_fps_refuses_inclusive_frames_with_a_24_fps_clock(
+    end_exclusive: bool,
+) -> None:
+    # The review reproduction: a 25 fps cue signed [24,120) read back as frames
+    # 24..119 with 24 fps times 1.0..5.0 must not verify.
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    rate = {"numerator": 25, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = rate
+    view["timeline"]["frameRate"] = rate
+    event["sourceRange"] = {"startFrame": 24, "durationFrames": 96}
+    event["recordRange"] = {"startFrame": 0, "durationFrames": 96}
+    item.duration = 96
+    item.source_start = 24
+    item.source_end = 120 if end_exclusive else 119
+    item.GetSourceStartTime = lambda: 1.0
+    item.GetSourceEndTime = lambda: 5.0
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
+        adapter._configure_native_music(event)
+    adapter.expected_source_ranges[event["id"]] = (24, 119)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert {"event-source-start", "event-source-end"} & set(adapter.verify(view))
+
+
+def test_music_24_fps_keeps_its_inclusive_end_without_source_times() -> None:
+    # #574/#576 behaviour is unchanged: the default fixture has no time getters.
+    adapter, _, view = _native_music_fixture()
+    adapter._configure_native_music(view["events"][0])
 
 
 @pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1), (48, 1)])
