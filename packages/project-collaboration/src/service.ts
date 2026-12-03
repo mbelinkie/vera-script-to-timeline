@@ -21,7 +21,7 @@ import {
 import * as Y from "yjs";
 
 import {
-  applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, readRoot, sameJson, seedRoot, upgradeRows,
+  applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -55,7 +55,10 @@ export interface LiveEvent {
   /** Opaque tag of whoever sent a change in this step, and which update was theirs. */
   source?: unknown;
   sourceUpdate?: Uint8Array;
+  acceptedEdit?: AcceptedEdit;
 }
+
+export interface AcceptedEdit { actorId: string; rowId: string }
 
 export interface LiveSession {
   actorId: string;
@@ -495,13 +498,14 @@ export class ProjectCollaborationService {
   /** Shared tail of every operation: remember the room, tell listeners, schedule the write-back. */
   private finish(
     projectId: string, room: Room, updates: Uint8Array[], changed: boolean,
-    source?: unknown, sourceUpdate?: Uint8Array,
+    source?: unknown, sourceUpdate?: Uint8Array, acceptedEdit?: AcceptedEdit,
   ): LiveStatus {
     this.rooms.set(projectId, room);
     const status = this.statusOf(projectId, room);
     if (changed) {
       this.emit(projectId, { status, updates,
-        ...(source === undefined ? {} : { source }), ...(sourceUpdate ? { sourceUpdate } : {}) });
+        ...(source === undefined ? {} : { source }), ...(sourceUpdate ? { sourceUpdate } : {}),
+        ...(acceptedEdit ? { acceptedEdit } : {}) });
     }
     if (room.materialization === "pending") {
       this.waiting.add(projectId);
@@ -582,13 +586,17 @@ export class ProjectCollaborationService {
         const before = this.stamp(room);
         await this.reconcile(db, projectId, room, updates);
         browserAdmission?.assertOpen();
-        if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
+        let rowId: string | undefined;
+        const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; });
+        try {
+          if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
+        } finally { stopObserving(); }
         if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
         const changed = this.stamp(room) !== before;
         if (changed) await this.save(db, projectId, room);
-        return { room, changed };
+        return { room, changed, acceptedEdit: rowId === undefined ? undefined : { actorId: actor, rowId } };
       }, writeSessionId);
-      return this.finish(projectId, result.room, updates, result.changed, source, update);
+      return this.finish(projectId, result.room, updates, result.changed, source, update, result.acceptedEdit);
     }));
   }
 
@@ -666,7 +674,10 @@ export class ProjectCollaborationService {
     } finally {
       db.release?.();
     }
-    for (const row of pending) await this.flush(row.project_id).catch(() => undefined);
+    for (const { project_id: projectId } of pending) {
+      this.waiting.add(projectId);
+      await this.flush(projectId).catch(() => { this.schedule(projectId); });
+    }
   }
 
   /** The Yjs update a client needs, given the state vector it already has. */

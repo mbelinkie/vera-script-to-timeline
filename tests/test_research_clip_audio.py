@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import io
 import json
 import wave
 from pathlib import Path
@@ -20,6 +22,7 @@ from test_prep_media_research import (
     _ServerState,
     _snapshot,
 )
+from vera_timeline_agent import prep_media_inputs, workflow_v2
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.build_timeline_once import (
     BuildOptions,
@@ -27,17 +30,21 @@ from vera_timeline_agent.build_timeline_once import (
     compile_prepared,
     package_compiled,
 )
-from vera_timeline_agent.music_input import resolve_music_bindings
+from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_music import (
     locate_research_music,
     prepare_clip_audio,
+    prepare_selection,
 )
 from vera_timeline_agent.v2_package import _compiler_hash
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    "mixed", [False, True], ids=["logged-dialogue", "mixed-five-uses"]
+)
 def test_logged_clip_audio_preparation_and_signed_dialogue_package(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mixed: bool
 ) -> None:
     case = make_package_case(
         tmp_path, scenario="root-child-overlay-return", recompile_ready=True
@@ -66,11 +73,12 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     state = _ServerState(
         [_catalog_record(snapshot)],
         cut_body=_cut_response(export),
-        package_path=export / CLIP_ID,
+        package_path=export / f"{CLIP_ID}-v7",
         package_source=generated,
     )
-    media = tmp_path / "Media"
-    media.mkdir()
+    project_root = tmp_path / "project"
+    media = project_root / "Media"
+    media.mkdir(parents=True)
     monkeypatch.setenv("VERA_RESEARCH_BEARER", "synthetic-test-bearer")
     with _serve(state) as origin:
         prepared = prepare_clip_audio(
@@ -132,45 +140,284 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     altered["rowAudioSpans"][0]["source"]["researchClipAudio"]["snapshot"][
         "clipVersion"
     ] += 1
+    bad_document = altered
+    bad_document.pop("liveContentHash")
+    bad_document["liveContentHash"] = _compiler_hash(bad_document)
+    bad_dependencies = copy.deepcopy(dependencies)
+    bad_dependencies["document"]["contentHash"] = bad_document["liveContentHash"]
+    bad_inputs = tmp_path / "bad-inputs"
+    bad_inputs.mkdir()
+    (bad_inputs / "script.json").write_text(json.dumps(bad_document))
+    (bad_inputs / "compiler-dependencies.json").write_text(json.dumps(bad_dependencies))
+    (bad_inputs / "media-paths.json").write_text(json.dumps(paths))
+    (bad_inputs / "preparation-paths.json").write_text(
+        json.dumps({key: str(path) for key, path in case.preparation_paths.items()})
+    )
     with pytest.raises(BuildJobError, match="provenance"):
-        locate_research_music(altered, media, {})
+        prepare_project(
+            bad_inputs / "script.json",
+            bad_inputs,
+            project_root,
+            acquire=lambda _: None,
+            narration=lambda *_: None,
+            report=lambda _: None,
+        )
+    expected = {cue_id: ("dialogue-a8", 0, 48, 0, 48, source)}
+    if mixed:
+        # Two adjacent Dialogue uses on A8, with independent Music, Effects and
+        # Ambience on their own lanes. Reuse the exact kept WAV preparation
+        # and locator; the role belongs to the occurrence, not the artifact.
+        document["rowAudioSpans"][0]["timing"].update(
+            sourceOutFrame=24, timelineOut=anchor(0, "after")
+        )
+        expected[cue_id] = ("dialogue-a8", 0, 24, 0, 24, source)
+        raw = Path(paths[locator]).read_bytes()
+        for index, (role, start, end, duration, gain) in enumerate(
+            [
+                ("music", 0, 48, 2000, -12),
+                ("ambience", 0, 48, 2000, -18),
+                ("effects", 24, 48, 1000, -12),
+                ("dialogue", 24, 48, 1000, -6),
+            ],
+            start=1,
+        ):
+            occurrence_id = f"20000000-0000-4000-8000-{30 + index:012d}"
+            pin = {
+                "researchProjectId": snapshot["researchProjectId"],
+                "sourceId": f"20000000-0000-4000-8000-{40 + index:012d}",
+                "itemId": f"20000000-0000-4000-8000-{50 + index:012d}",
+                "itemVersion": 1,
+                "sourceVersion": 1,
+                "title": f"Generated {role}",
+                "startMs": 0,
+                "endMs": duration,
+                "playbackHash": "sha256:" + hashlib.sha256(raw).hexdigest(),
+            }
+            kept = prepare_selection(
+                media,
+                {
+                    "projectId": document["projectId"],
+                    "selection": pin,
+                    "mimeType": "audio/wav",
+                },
+                io.BytesIO(raw),
+            )
+            assert kept["durationSamples"] == duration * 48
+            timing = {
+                "sourceInFrame": 0,
+                "timelineIn": anchor(start // 24, "before"),
+            }
+            if role in {"ambience", "dialogue"}:
+                timing["timelineOut"] = anchor(end // 24 - 1, "after")
+            if role != "ambience":
+                timing["sourceOutFrame"] = end - start
+            settings = {"gainDb": gain}
+            if role == "dialogue":
+                settings["narrationOverlapAcknowledged"] = True
+            span = {
+                "id": occurrence_id,
+                "startRowId": row["id"],
+                "endRowId": row["id"],
+                "source": kept["source"],
+                "timing": timing,
+                "settings": settings,
+            }
+            if role != "music":
+                span["role"] = role
+            document["rowAudioSpans"].append(span)
+            lane_number = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}[role]
+            expected[occurrence_id] = (
+                f"{role}-a{lane_number}",
+                start,
+                end,
+                0,
+                end - start,
+                kept["source"],
+            )
+        assert locate_research_music(document, media, paths)
     document.pop("liveContentHash")
     document["liveContentHash"] = _compiler_hash(document)
     dependencies["document"]["contentHash"] = document["liveContentHash"]
-    frozen = resolve_music_bindings(document, dependencies, paths)
-    assert frozen.dependencies["musicBindings"][0]["source"] == source
     case.document_path.write_text(json.dumps(document))
-    case.dependencies_path.write_text(json.dumps(frozen.dependencies))
+    case.dependencies_path.write_text(json.dumps(dependencies))
     inputs = case.document_path.parent
     (inputs / "media-paths.json").write_text(json.dumps(paths))
     (inputs / "preparation-paths.json").write_text(
         json.dumps({key: str(path) for key, path in case.preparation_paths.items()})
     )
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    handoff = prepare_project(
+        case.document_path,
+        inputs,
+        project_root,
+        acquire=lambda _: None,
+        narration=lambda *_: None,
+        report=lambda _: None,
+    )
+    frozen = json.loads((handoff / "compiler-dependencies.json").read_bytes())
+    prepared_paths = json.loads((handoff / "media-paths.json").read_bytes())
+    assert frozen["musicBindings"][0]["source"] == source
+    assert prepared_paths[locator] == paths[locator]
     compiled = compile_prepared(
-        BuildOptions(case.document_path, tmp_path / "build", inputs)
+        BuildOptions(handoff / "script.json", tmp_path / "build", handoff)
     )
     package, _, _ = package_compiled(compiled, timings=StageTimings())
     audio = [
-        event for event in package.manifest["events"] if event["kind"] == "row_audio"
-    ]
-    assert len(audio) == 1
-    assert audio[0]["trackId"] == "dialogue-a8"
-    assert (
-        audio[0]["sourceRange"]
-        == audio[0]["recordRange"]
-        == {
-            "startFrame": 0,
-            "endFrame": 48,
-        }
-    )
-    assert [
-        event["eventId"]
+        event
         for event in package.manifest["events"]
-        if event["kind"] != "row_audio"
-    ] == [event["eventId"] for event in baseline["events"]]
-    manifest_source = next(
-        item
-        for item in package.manifest["sources"]
-        if item["id"] == audio[0]["provenance"]["sourceId"]
-    )
-    assert manifest_source["musicAudio"]["source"] == source
+        if event["kind"] in {"row_audio", "music"}
+    ]
+    assert len(audio) == len(expected)
+    for occurrence_id, geometry in expected.items():
+        lane, start, end, source_start, source_end, pin = geometry
+        binding = next(
+            binding
+            for binding in frozen["musicBindings"]
+            if binding["spanId"] == occurrence_id
+        )
+        manifest_source = next(
+            item
+            for item in package.manifest["sources"]
+            if (item.get("musicAudio") or {}).get("spanId") == occurrence_id
+        )
+        assert manifest_source["musicAudio"] == binding
+        event = next(
+            event
+            for event in audio
+            if event["provenance"]["sourceId"] == manifest_source["id"]
+        )
+        assert event["trackId"] == lane
+        assert event["recordRange"] == {"startFrame": start, "endFrame": end}
+        assert event["sourceRange"] == {
+            "startFrame": source_start,
+            "endFrame": source_end,
+        }
+        span = next(
+            span for span in document["rowAudioSpans"] if span["id"] == occurrence_id
+        )
+        role = span.get("role", "music")
+        delivery_event = next(
+            item for item in package.view["events"] if item["id"] == event["eventId"]
+        )
+        assert event["kind"] == ("music" if role == "music" else "row_audio")
+        assert event["trackRole"] == role
+        assert event.get("pictureTreatment") is None
+        assert event["music"]["audioHash"] == pin["contentHash"]
+        assert event["music"]["gainDb"] == span["settings"]["gainDb"]
+        assert delivery_event["gainDb"] == span["settings"]["gainDb"]
+        assert manifest_source["musicAudio"]["source"] == pin
+    unchanged_fields = ("eventId", "kind", "trackId", "recordRange", "sourceRange")
+    assert [
+        {key: event[key] for key in unchanged_fields}
+        for event in package.manifest["events"]
+        if event["kind"] not in {"row_audio", "music"}
+    ] == [{key: event[key] for key in unchanged_fields} for event in baseline["events"]]
+
+    if mixed:
+        # The attested package above admits Ambience on A6. Exercise the
+        # signed-view role predicate directly so a topology or hash mismatch
+        # cannot mask an incorrectly admitted alternate audio lane.
+        ambience = next(
+            event
+            for event in package.view["events"]
+            if event["trackId"] == "ambience-a6"
+        )
+        audio_tracks = {
+            track["index"]: track["id"]
+            for track in package.view["tracks"]
+            if track["kind"] == "audio"
+        }
+        assert ambience["trackId"] == audio_tracks[6]
+        assert {5, 7, 8} <= audio_tracks.keys()
+        inventory = {item["path"]: item for item in package.attestation["packageFiles"]}
+
+        # The independent signed-view verifier must reject a source ID that
+        # no longer agrees with the saved row-audio provenance.
+        dialogue = next(
+            event
+            for event in package.manifest["events"]
+            if event["kind"] == "row_audio" and event["trackRole"] == "dialogue"
+        )
+        wrong_provenance_manifest = copy.deepcopy(package.manifest)
+        wrong_provenance_view = copy.deepcopy(package.view)
+        wrong_provenance_event = next(
+            event
+            for event in wrong_provenance_manifest["events"]
+            if event["eventId"] == dialogue["eventId"]
+        )
+        wrong_source_id = next(
+            item["id"]
+            for item in wrong_provenance_manifest["sources"]
+            if item["id"] != dialogue["provenance"]["sourceId"]
+        )
+        wrong_provenance_event["provenance"]["sourceId"] = wrong_source_id
+        wrong_provenance_delivery = next(
+            event
+            for event in wrong_provenance_view["events"]
+            if event["id"] == dialogue["eventId"]
+        )
+        wrong_provenance_delivery["v2Event"] = copy.deepcopy(wrong_provenance_event)
+        with pytest.raises(
+            workflow_v2.WorkflowV2Error,
+            match="row audio must be bound exclusively to its signed role lane",
+        ):
+            workflow_v2._validate_view(
+                wrong_provenance_view,
+                wrong_provenance_manifest,
+                package.root,
+                inventory,
+            )
+
+        # The two Dialogue uses are adjacent on A8 in the accepted package.
+        # Introduce a real overlap while keeping the signed event and view in
+        # agreement, so the independent occupied-track guard is the failure.
+        dialogue_events = sorted(
+            (
+                event
+                for event in package.manifest["events"]
+                if event["kind"] == "row_audio" and event["trackRole"] == "dialogue"
+            ),
+            key=lambda event: event["recordRange"]["startFrame"],
+        )
+        assert [event["recordRange"] for event in dialogue_events] == [
+            {"startFrame": 0, "endFrame": 24},
+            {"startFrame": 24, "endFrame": 48},
+        ]
+        collision_manifest = copy.deepcopy(package.manifest)
+        collision_view = copy.deepcopy(package.view)
+        collision_event = next(
+            event
+            for event in collision_manifest["events"]
+            if event["eventId"] == dialogue_events[1]["eventId"]
+        )
+        collision_event["recordRange"] = {"startFrame": 12, "endFrame": 36}
+        collision_delivery = next(
+            event
+            for event in collision_view["events"]
+            if event["id"] == dialogue_events[1]["eventId"]
+        )
+        collision_delivery["recordRange"] = {"startFrame": 12, "durationFrames": 24}
+        collision_delivery["v2Event"] = copy.deepcopy(collision_event)
+        with pytest.raises(
+            workflow_v2.WorkflowV2Error,
+            match="delivery events collide on a native track",
+        ):
+            workflow_v2._validate_view(
+                collision_view, collision_manifest, package.root, inventory
+            )
+
+        for lane_number, track_id in audio_tracks.items():
+            if lane_number == 6:
+                continue
+            changed = copy.deepcopy(package.view)
+            event = next(
+                event for event in changed["events"] if event["id"] == ambience["id"]
+            )
+            event["trackId"] = track_id
+            with pytest.raises(
+                workflow_v2.WorkflowV2Error,
+                match="row audio must be bound exclusively to its signed role lane",
+            ):
+                workflow_v2._validate_view(
+                    changed, package.manifest, package.root, inventory
+                )

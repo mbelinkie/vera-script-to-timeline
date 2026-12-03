@@ -5,6 +5,7 @@ import {
   applyRowEditV2,
   createCommentStateV2,
   createRowEditSessionV2,
+  createSortingTrialV2,
   deserializeAuthoringDocumentV2,
   projectPrimarySequenceV2,
   serializeAuthoringDocumentV2,
@@ -347,6 +348,77 @@ describe("#579 join rows", () => {
     expect(narration(result).map((row) => row.id)).toEqual([rowId(A)]);
     expect(find(result, rowId(A)).text).toBe("alpha beta gamma delta\n[hold here]");
     expect(cards(result, rowId(A))).toEqual(["OC wide 0-4", "S1 unattached"]);
+  });
+});
+
+describe("#955 pinned join destinations", () => {
+  it.each(["previous", "next"] as const)("replays a %s join only into the original adjacent row", (direction) => {
+    const target = rowOf(41, "original target");
+    const source = stills(42);
+    const inserted = rowOf(43, "inserted neighbour");
+    const unrelated = rowOf(44, "unrelated peer text");
+    const blocks = direction === "previous" ? [target, source] : [source, target];
+    const legacy = { kind: "join_rows", rowId: source.id, direction, words: null } as const;
+    const pinned = { ...legacy, destinationRowId: target.id };
+    const original = documentOf(blocks);
+    const expected = apply(original, legacy);
+    expect(apply(original, pinned)).toEqual(expected);
+    const rebased = createSortingTrialV2(documentOf([...blocks, unrelated]));
+    expect(rebased.apply(pinned).ok).toBe(true);
+    expect(rebased.document.activeDraft.blocks).toEqual([...expected.activeDraft.blocks, unrelated]);
+
+    const changed = documentOf([blocks[0]!, inserted, blocks[1]!, unrelated]);
+    const trial = createSortingTrialV2(changed);
+    const before = trial.document;
+    const result = trial.apply(pinned);
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(["ROW_JOIN_TARGET_CHANGED"]);
+    expect(result.document).toEqual(before);
+    expect(trial.document).toEqual(before);
+    expect(trial.undoDepth).toBe(0);
+    expectRefused(changed, pinned, "ROW_JOIN_TARGET_CHANGED");
+    // Legacy callers still have the original direction-only semantics.
+    const unpinned = trial.apply(legacy);
+    expect(unpinned.ok).toBe(true);
+    expect(narration(unpinned.document).map((row) => row.id)).toEqual(
+      direction === "previous" ? [target.id, inserted.id, unrelated.id] : [inserted.id, target.id, unrelated.id],
+    );
+  });
+
+  it("refuses malformed or extra pin fields without touching the model or history", () => {
+    const source = rowOf(42, "source words");
+    const target = rowOf(41, "target words");
+    const original = documentOf([target, source]);
+    const trial = createSortingTrialV2(original);
+    const legacy = { kind: "join_rows", rowId: source.id, direction: "previous", words: null } as const;
+    for (const extra of [
+      { destinationRowId: null }, { destinationRowId: "" }, { destinationRowId: source.id },
+      { destinationRowId: 7 }, { destinationRowId: undefined }, { destinationRowId: target.id, unexpected: true },
+    ]) {
+      const command = { ...legacy, ...extra } as RowEditCommandV2;
+      expectRefused(original, command, "ROW_COMMAND_INVALID");
+      expect(trial.apply(command).ok).toBe(false);
+      expect(trial.document).toEqual(original);
+      expect(trial.undoDepth).toBe(0);
+    }
+  });
+
+  it("checks a pin even when an earlier trial split enables the immediate restoration shortcut", () => {
+    const original = documentOf([chalkCrescent(), rowOf(2, "other words")]);
+    const trial = createSortingTrialV2(original);
+    const split = trial.apply({ kind: "split_row", rowId: rowId(CHALK), newRowId: NEW_ROW,
+      at: { beforeTokenId: tokenId(CHALK, 8) } });
+    expect(split.ok).toBe(true);
+    const command = { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null } as const;
+    const wrong = trial.apply({ ...command, destinationRowId: rowId(2) });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.diagnostics.map(({ code }) => code)).toEqual(["ROW_JOIN_TARGET_CHANGED"]);
+    expect(trial.document).toEqual(split.document);
+    expect(trial.undoDepth).toBe(1);
+    const restored = trial.apply({ ...command, destinationRowId: rowId(CHALK) });
+    expect(restored.ok).toBe(true);
+    expect(restored.document.activeDraft.blocks).toEqual(original.activeDraft.blocks);
+    expect(trial.undoDepth).toBe(2);
   });
 });
 

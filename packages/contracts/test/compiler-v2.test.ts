@@ -9,6 +9,7 @@ import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
+import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
 import type { CompilerDependenciesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
@@ -619,6 +620,7 @@ describe("#923 authored marker frame conflicts", () => {
 
   it("preserves music diagnostics and citation dispositions alongside conflicting authored notes", () => {
     const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    deps.compiler.reportCitationText = "report-citation-text/v1";
     const [first, second] = doc.activeDraft.blocks;
     const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
     const compile = () => {
@@ -629,16 +631,48 @@ describe("#923 authored marker frame conflicts", () => {
     const baseline = compile();
     expect(baseline.report.status).toBe("ready");
     expect(baseline.manifest.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame)).toEqual([96]);
+    const baselineNeeds = resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+    const baselinePrompter = exportPrompter(doc, { includeSectionNavigation: true, includeBeatNumbers: true });
+    expect(baselineNeeds.ok).toBe(true);
+    expect(baselinePrompter.ok).toBe(true);
     const placedCitation = { id: id(9915), orderKey: "a1", version: 3, role: "citation", content: "Research evidence", placement: point } satisfies SupportingItemV2;
     const unplacedCitation = { id: id(9916), orderKey: "a2", version: 2, role: "citation", content: "Detached evidence", placement: { kind: "unplaced", reason: "Original text removed" } } satisfies SupportingItemV2;
     doc.activeDraft.supportingItems.push(placedCitation, unplacedCitation);
     const cited = compile();
     const citationResults = [
-      { itemId: placedCitation.id, version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null },
-      { itemId: unplacedCitation.id, version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed" },
+      { itemId: placedCitation.id, version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null, content: "Research evidence" },
+      { itemId: unplacedCitation.id, version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed", content: "Detached evidence" },
     ];
     expect(cited.report.itemResults).toEqual(citationResults);
+    // The readable row lives in the report only; the manifest keeps its original shape.
+    expect(cited.manifest.supportingItemResults).toEqual(citationResults.map((item) => ({ itemId: item.itemId, version: item.version, role: item.role, disposition: item.disposition, recordRange: item.recordRange, reason: item.reason })));
+    // Citations are evidence only: no event, source preparation, runtime or prompter speech.
+    const mediaInput = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
+    const prompter = (value: ScriptDocumentV2) => exportPrompter(value, { includeSectionNavigation: true, includeBeatNumbers: true });
     expect(cited.manifest.events).toEqual(baseline.manifest.events);
+    expect(cited.manifest.timeline).toEqual(baseline.manifest.timeline);
+    expect(cited.manifest.sources).toEqual(baseline.manifest.sources);
+    expect(cited.report.mediaPreparation).toEqual(baseline.report.mediaPreparation);
+    const citedNeeds = resolveMediaRequirementsV2(doc, mediaInput);
+    expect(citedNeeds.ok).toBe(true);
+    expect(citedNeeds).toEqual(baselineNeeds);
+    expect(prompter(doc)).toEqual(baselinePrompter);
+    expect(JSON.stringify(prompter(doc))).not.toContain("Research evidence");
+
+    // Freeze revision A, then edit the live citation: the frozen job still reports A, and only a new freeze reports B.
+    const frozenDoc = structuredClone(doc);
+    placedCitation.content = "Edited after the freeze";
+    placedCitation.version = 4;
+    const frozenBuild = compileTimelineV2(frozenDoc, deps);
+    if (!frozenBuild.ok) throw new Error(JSON.stringify(frozenBuild));
+    expect(frozenBuild.reportJson).toBe(cited.reportJson);
+    expect(frozenBuild.report.itemResults[0]).toMatchObject({ itemId: placedCitation.id, version: 3, content: "Research evidence" });
+    expect(frozenBuild.reportJson).not.toContain("Edited after the freeze");
+    const refrozen = compile();
+    expect(refrozen.report.itemResults[0]).toMatchObject({ itemId: placedCitation.id, version: 4, content: "Edited after the freeze" });
+    expect(refrozen.manifest.events).toEqual(baseline.manifest.events);
+    placedCitation.content = "Research evidence";
+    placedCitation.version = 3;
 
     doc.activeDraft.supportingItems.push(
       { id: id(9917), orderKey: "a3", version: 1, role: "editor_note", content: "First note", placement: point },
@@ -647,7 +681,7 @@ describe("#923 authored marker frame conflicts", () => {
     const conflict = compile();
     expect(conflict.report.status).toBe("blocked");
     expect(conflict.report.itemResults.filter((item) => item.role === "citation")).toEqual(citationResults);
-    expect(conflict.manifest.supportingItemResults.filter((item) => item.role === "citation")).toEqual(citationResults);
+    expect(conflict.manifest.supportingItemResults.filter((item) => item.role === "citation")).toEqual(citationResults.map((item) => ({ itemId: item.itemId, version: item.version, role: item.role, disposition: item.disposition, recordRange: item.recordRange, reason: item.reason })));
     expect(conflict.report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER")).toEqual(
       baseline.report.diagnostics.filter((item) => item.code === "MUSIC_SOURCE_SHORTER"),
     );
@@ -657,6 +691,47 @@ describe("#923 authored marker frame conflicts", () => {
     );
     expect(conflict.manifest.events.filter((event) => event.kind !== "script_marker")).toEqual(baseline.manifest.events.filter((event) => event.kind !== "script_marker"));
     expect(conflict.manifest.timeline).toEqual(baseline.manifest.timeline);
+  });
+
+  it("keeps citation text out of reports built under frozen dependencies that predate it", () => {
+    const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    const [first, second] = doc.activeDraft.blocks;
+    const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
+    doc.activeDraft.supportingItems.push(
+      { id: id(9921), orderKey: "a1", version: 3, role: "citation", content: "Research evidence", placement: point },
+      { id: id(9922), orderKey: "a2", version: 2, role: "citation", content: "Detached evidence", placement: { kind: "unplaced", reason: "Original text removed" } },
+    );
+    const historical = compileTimelineV2(doc, deps);
+    if (!historical.ok) throw new Error(JSON.stringify(historical.diagnostics.map((item) => item.code)));
+    expect(historical.report.itemResults).toEqual([
+      { itemId: id(9921), version: 3, role: "citation", disposition: "omitted", recordRange: null, reason: null },
+      { itemId: id(9922), version: 2, role: "citation", disposition: "unplaced", recordRange: null, reason: "Original text removed" },
+    ]);
+    expect(historical.reportJson).not.toContain("Research evidence");
+    // Only the frozen marker changes the report: the manifest is unchanged either way.
+    const current = structuredClone(deps);
+    current.compiler.reportCitationText = "report-citation-text/v1";
+    const retained = compileTimelineV2(doc, current);
+    if (!retained.ok) throw new Error(JSON.stringify(retained.diagnostics.map((item) => item.code)));
+    expect(retained.report.itemResults.map((item) => ("content" in item ? item.content : undefined))).toEqual(["Research evidence", "Detached evidence"]);
+    expect(retained.manifest.supportingItemResults).toEqual(historical.manifest.supportingItemResults);
+  });
+
+  it("keeps a citation longer than the generic report string limit exactly, as the saved script allows", () => {
+    const { doc, deps } = threeRowMusicFixture(48000 * 4);
+    deps.compiler.reportCitationText = "report-citation-text/v1";
+    const [first, second] = doc.activeDraft.blocks;
+    const point = { kind: "point", anchor: { kind: "between_blocks", beforeBlockId: first!.id, afterBlockId: second!.id } } as const;
+    for (const length of [4096, 4097, 20000]) {
+      const content = `${"Long evidence. ".repeat(Math.ceil(length / 15))}`.slice(0, length);
+      doc.activeDraft.supportingItems = [{ id: id(9930), orderKey: "a1", version: 1, role: "citation", content, placement: point }];
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics.map((item) => item.code)));
+      expect(compiled.report.status).toBe("ready");
+      expect(compiled.report.itemResults).toEqual([
+        { itemId: id(9930), version: 1, role: "citation", disposition: "omitted", recordRange: null, reason: null, content },
+      ]);
+    }
   });
 });
 
@@ -700,6 +775,71 @@ describe("#100 verified A5 music compilation", () => {
     expect(session.apply({ kind: "delete_row_audio_span", cueId: span.id }).document.rowAudioSpans).toBeUndefined();
     expect(session.undo().document.rowAudioSpans).toEqual([span]);
     expect(session.document.activeDraft).toEqual(doc.activeDraft);
+  });
+
+  it.each([false, true])("#972 creates adjacent cues with explicit next-row start pin: %s", (explicitPin) => {
+    const { doc, deps } = threeRowMusicFixture();
+    const [first, second] = doc.activeDraft.blocks;
+    doc.activeDraft.blocks = [first!, second!];
+    const { id: firstCueId, source } = doc.rowAudioSpans![0]!;
+    delete doc.rowAudioSpans;
+    const session = createRowEditSessionV2(doc, undefined, [source]);
+    const command = { kind: "create_row_audio_span", cueId: firstCueId, rowId: first!.id,
+      expectedRowVersion: first!.version, source } as const;
+    expect(session.apply(command).ok).toBe(true);
+    if (explicitPin) {
+      const moved = session.apply({ kind: "move_music_cue_endpoint", cueId: firstCueId,
+        endpoint: "timelineOut", expectedRevision: session.revision,
+        point: { kind: "row_edge", blockId: second!.id, edge: "start" } });
+      expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    }
+    const previous = structuredClone(session.document.rowAudioSpans);
+    const undoDepth = session.undoDepth;
+    const added = session.apply({ ...command, cueId: id(242), rowId: second!.id, expectedRowVersion: second!.version });
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowAudioSpans).toEqual([...previous!, {
+      id: id(242), startRowId: second!.id, endRowId: second!.id, source, settings: { gainDb: -12 },
+    }]);
+    deps.musicBindings!.push({ ...deps.musicBindings![0]!, spanId: id(242) });
+    const { manifest, report } = compile(added.document, deps);
+    expect(report.status).toBe("ready");
+    expect(manifest.events.filter((event) => event.kind === "music").map((event) => event.recordRange))
+      .toEqual([{ startFrame: 0, endFrame: 96 }, { startFrame: 96, endFrame: 192 }]);
+    expect(session.undoDepth).toBe(undoDepth + 1);
+    expect(session.undo().document.rowAudioSpans).toEqual(previous);
+    expect(session.undoDepth).toBe(undoDepth);
+  });
+
+  it("#972 still refuses other music references and spans covering the target row", () => {
+    const assertOccupied = (doc: ScriptDocumentV2) => {
+      const row = doc.activeDraft.blocks[1]!;
+      const source = doc.rowAudioSpans![0]!.source;
+      const session = createRowEditSessionV2(doc, undefined, [source]);
+      const result = session.apply({ kind: "create_row_audio_span", cueId: id(242),
+        rowId: row.id, expectedRowVersion: row.version, source });
+      expect(result.diagnostics[0]?.code).toBe("MUSIC_CUE_ROW_OCCUPIED");
+      expect(result.ok).toBe(false);
+      expect(session.document).toEqual(doc);
+      expect(session.undoDepth).toBe(0);
+    };
+    const { doc } = threeRowMusicFixture();
+    const [first, second, third] = doc.activeDraft.blocks;
+    const span = doc.rowAudioSpans![0]!;
+    assertOccupied(doc); // Legacy A-C range covers B.
+    span.endRowId = first!.id;
+    span.timing = {
+      sourceInFrame: 0,
+      timelineIn: { kind: "row_edge", blockId: first!.id, edge: "start" },
+      timelineOut: { kind: "row_edge", blockId: second!.id, edge: "end" },
+    };
+    assertOccupied(doc);
+    span.timing.timelineIn = { kind: "row_edge", blockId: second!.id, edge: "start" };
+    span.timing.timelineOut = { kind: "row_edge", blockId: third!.id, edge: "end" };
+    assertOccupied(doc);
+    const words = wordMusicFixture();
+    words.span.endRowId = words.row.id;
+    words.span.timing = words.timing;
+    assertOccupied(words.doc);
   });
 
   it("creates a narration cue with the same bounded legacy intent, including a short source without looping", () => {
@@ -1471,6 +1611,61 @@ function intentionalSlateBlock(durationOverrideMs?: number): VisualOnlyBlockV2 {
   };
 }
 
+describe("#967 Wall of Text build refusal", () => {
+  const wall = (text: string): VisualOnlyBlockV2 => ({
+    type: "visual_only", id: id(91001), orderKey: "z0", version: 1,
+    payload: {
+      kind: "visual", payloadId: id(91002), pictureKind: "wall_of_text",
+      source: { kind: "wall_of_text", text }, audioPolicy: "mute",
+    },
+    visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+  });
+  const media = (doc: ScriptDocumentV2, deps: CompilerDependenciesV2) => resolveMediaRequirementsV2(doc, {
+    timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
+    sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate,
+  });
+
+  it.each([false, true])("refuses an active wall before emitting any build or media output (mixed: %s)", (mixed) => {
+    const row = wall(mixed ? "First paragraph.\n\nSecond paragraph." : "");
+    const doc = mixed ? document() : visualOnlyDocument(row);
+    const deps = mixed ? dependencies() : visualOnlyDependencies();
+    if (mixed) doc.activeDraft.blocks.push(row);
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const refusal = {
+      ok: false,
+      diagnostics: [{
+        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
+        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
+        jsonPath: `/activeDraft/blocks/${mixed ? 1 : 0}/payload`,
+        entityId: row.payload.payloadId,
+      }],
+    };
+    expect(compileTimelineV2(doc, deps)).toEqual(refusal);
+    expect(media(doc, deps)).toEqual(refusal);
+  });
+
+  it("keeps a stashed wall out of the otherwise unchanged build and media requirements", () => {
+    const baseline = document();
+    const deps = dependencies();
+    const authored = structuredClone(baseline);
+    const row = wall("Parked copy");
+    authored.activeDraft.blocks.push(row);
+    const parked = applyRowEditV2(authored, 0, {
+      kind: "stash_rows", rowIds: [row.id], bundleId: id(91003),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    if (!parked.ok) throw new Error("Invalid wall Stash fixture");
+    expect(parked.document.stash?.[0]?.rows).toEqual([row]);
+    expect(validateScriptDocumentV2(parked.document).valid).toBe(true);
+    const expected = compileTimelineV2(baseline, deps);
+    const expectedNeeds = media(baseline, deps);
+    expect(expected.ok, JSON.stringify(expected)).toBe(true);
+    expect(expectedNeeds.ok, JSON.stringify(expectedNeeds)).toBe(true);
+    expect(compileTimelineV2(parked.document, deps)).toEqual(expected);
+    expect(media(parked.document, deps)).toEqual(expectedNeeds);
+  });
+});
+
 function completeClipBoundaryFixture(words: readonly { value: string; start: { numerator: number; denominator: number }; audibleEnd?: { numerator: number; denominator: number } }[], audioDurationSamples = 576000): { doc: ScriptDocumentV2; deps: CompilerDependenciesV2; tokenIds: string[] } {
   const doc = document();
   const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
@@ -2025,6 +2220,7 @@ describe("pure v2 compiler", () => {
 
     const baseline = visualOnlyDocument(structuredClone(slate));
     const deps = visualOnlyDependencies();
+    deps.compiler.reportCitationText = "report-citation-text/v1";
     const media = (doc: ScriptDocumentV2, input: CompilerDependenciesV2) => resolveMediaRequirementsV2(doc, {
       timing: input.narrationTimingMaps, defaults: input.authoringDefaults,
       sourceDescriptors: input.occurrenceResolutions, frameRate: input.timeline.frameRate,
@@ -2073,12 +2269,17 @@ describe("pure v2 compiler", () => {
     expect(restoredResult.document.activeDraft.supportingItems).toEqual([citation]);
     expect(restoredResult.document.activeDraft.blocks.map((item) => item.id)).toEqual([slate.id, row.id]);
     const restoredDeps = dependencies();
+    restoredDeps.compiler.reportCitationText = "report-citation-text/v1";
     const restored = compileTimelineV2(restoredResult.document, restoredDeps);
     const restoredNeeds = media(restoredResult.document, restoredDeps);
     expect(restored.ok, JSON.stringify(restored)).toBe(true);
     expect(restoredNeeds.ok, JSON.stringify(restoredNeeds)).toBe(true);
     if (restored.ok && restoredNeeds.ok) {
       expect(restored.manifestJson).not.toBe(expected.manifestJson);
+      // With citation text retained, the restored citation appears only once it is back in the active draft.
+      expect(restored.reportJson).toContain(citation.content);
+      expect(restored.report.itemResults.map((item) => ("content" in item ? item.content : undefined)))
+        .toEqual([citation.content]);
       expect(restored.manifest.events.some((event) => event.kind === "narration")).toBe(true);
       expect(restored.manifest.events.some((event) => event.kind === "primary_visual")).toBe(true);
       expect(restoredNeeds.requirements.some((item) => item.payloadId === id(17))).toBe(true);
@@ -3981,9 +4182,13 @@ it("checkpoint B preserves the fixed interval and refuses insufficient selected 
   descriptor.logicalSourceBounds.frameRate = rate;
   descriptor.sourceFrameMap.decodedPackageFrameRate = rate;
   descriptor.sourceFrameMap.packageVideoTimeBase = {numerator:1001, denominator:24000};
+  const { pictureKind, source } = clip.payload;
+  if (pictureKind !== "clip" || source.kind !== "media_reference") throw new Error("Expected resolved clip fixture");
   const run = (startFrame: number, endFrame: number) => {
     slot.payload = {
       ...structuredClone(clip.payload),
+      pictureKind,
+      source: structuredClone(source),
       audioPolicy: "mute",
       researchClip: structuredClone(clip.researchClip!),
       frameBinding: structuredClone(clip.frameBinding!),

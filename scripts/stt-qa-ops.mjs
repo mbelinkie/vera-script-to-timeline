@@ -6,7 +6,7 @@ import {
   closeSync, constants, createReadStream, fstatSync, lstatSync,
   mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -21,24 +21,35 @@ const hex64 = /^[0-9a-f]{64}$/u;
 const dbName = /^vera_stt_qa_[a-z0-9][a-z0-9_]{2,50}$/u;
 const restoreName = /^vera_stt_qa_restore_[a-z0-9][a-z0-9_]{2,40}$/u;
 const userName = /^[a-z_][a-z0-9_]{0,62}$/u;
-const tableNames = [
-  "vera_schema_migrations", "vera_identity_actors", "vera_project_members",
-  "vera_project_write_sessions", "vera_project_membership_audit",
-  "stt_projects", "stt_document_heads", "stt_document_revisions",
-  "stt_project_settings", "stt_settings_revisions", "stt_project_title_mutations",
-  "stt_build_pairing_offers", "stt_project_build_agents", "stt_build_submissions",
-  "stt_build_source_pins", "stt_build_dispatches", "stt_build_events",
-  "stt_build_evidence", "stt_build_preflight_refusals", "stt_project_latest_music_warnings",
-];
-const migrations = [
-  ["vera_project_identity_membership_001", "packages/project-authorization/migrations/001_identity_membership.sql"],
-  ["stt_project_documents_001", "packages/project-documents/migrations/001_stt_projects_documents.sql"],
-  ["stt_project_builds_001", "packages/project-builds/migrations/001_project_builds.sql"],
-  ["stt_project_builds_002_preflight_refusals", "packages/project-builds/migrations/002_preflight_refusals.sql"],
-  ["stt_project_builds_003_latest_music_warnings", "packages/project-builds/migrations/003_latest_music_warnings.sql"],
-].map(([name, file]) => ({
-  name, version: 1,
-  checksum: createHash("sha256").update(readFileSync(join(root, file))).digest("hex"),
+// Applied by packages/project-service-host/src/migrate.ts, in this order. Tables and functions
+// are derived from the SQL itself so the backup inventory cannot drift from the migrations;
+// backup-guards.test.ts compares this list with the service's EXPECTED_MIGRATIONS.
+const migrationFiles = [
+  ["vera_project_identity_membership_001", 1, "packages/project-authorization/migrations/001_identity_membership.sql"],
+  ["stt_project_documents_001", 1, "packages/project-documents/migrations/001_stt_projects_documents.sql"],
+  ["stt_project_comments_002", 2, "packages/project-documents/migrations/002_stt_project_comments.sql"],
+  ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],
+  ["stt_project_ideas_004", 4, "packages/project-documents/migrations/002_stt_ideas.sql"],
+  ["stt_subtitle_copies_005", 5, "packages/project-documents/migrations/005_stt_subtitle_copies.sql"],
+  ["stt_project_builds_001", 1, "packages/project-builds/migrations/001_project_builds.sql"],
+  ["stt_project_builds_002_preflight_refusals", 1, "packages/project-builds/migrations/002_preflight_refusals.sql"],
+  ["stt_project_builds_003_latest_music_warnings", 1, "packages/project-builds/migrations/003_latest_music_warnings.sql"],
+  ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
+].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));
+const sqlNames = (kind) => migrationFiles.flatMap(({ sql }) =>
+  [...sql.toString("utf8").matchAll(new RegExp(`^\\s*CREATE (?:OR REPLACE )?${kind} (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`, "gimu"))]
+    .map((match) => match[1]));
+const tableNames = ["vera_schema_migrations", ...sqlNames("TABLE")];
+// Allowed functions are matched by full signature (name plus argument list), so an extra
+// overload of an allowed name is refused. Migration-defined signatures are written as e.g. "name()".
+const functionSignatures = [...new Set(migrationFiles.flatMap(({ sql }) =>
+  [...sql.toString("utf8").matchAll(/^\s*CREATE (?:OR REPLACE )?FUNCTION ([a-z_][a-z0-9_]*)\s*\(([^)]*)\)/gimu)]
+    .map((match) => `${match[1]}(${match[2].trim().replace(/\s+/gu, " ")})`)))];
+// Indexes created by the migrations themselves (e.g. ux_stt_checkpoint_name); constraint-backed
+// indexes are covered by the prefix rule in targetGuard.
+const indexNames = new Set(sqlNames("(?:UNIQUE )?INDEX"));
+const migrations = migrationFiles.map(({ name, version, sql }) => ({
+  name, version, checksum: createHash("sha256").update(sql).digest("hex"),
 })).sort((a, b) => a.name.localeCompare(b.name));
 
 function refuse(condition) { if (condition) throw FAIL; }
@@ -71,21 +82,28 @@ function parseDb(value, restore) {
 function privateDirectory(env, creating) {
   const path = env.VERA_STT_QA_ARCHIVE_DIR;
   refuse(!path || !isAbsolute(path) || path.includes("\0"));
-  const absolute = resolve(path);
-  const parent = realpathSync(dirname(absolute));
-  const candidate = join(parent, absolute.split("/").at(-1));
+  const leaf = basename(path);
+  refuse(leaf === "" || leaf === "." || leaf === "..");
+  // Resolve symlinks in the ORIGINAL parent first (kernel realpath semantics), then normalize:
+  // lexically collapsing ".." before resolving would pick a different directory when an earlier
+  // component is a symlink (e.g. /var/../x on macOS).
+  const parent = realpathSync.native(dirname(path));
+  // Canonical destination: all later I/O uses this path, never the possibly aliased original.
+  const candidate = join(parent, leaf);
   for (const repository of [root, mainRepository]) {
     const rel = relative(realpathSync(repository), candidate);
     refuse(rel === "" || (!rel.startsWith("../") && rel !== ".." && !isAbsolute(rel)));
   }
   if (creating) {
     // mkdir without recursive is atomic: preexisting dir/file/symlink always fails.
-    mkdirSync(absolute, { mode: 0o700 });
+    mkdirSync(candidate, { mode: 0o700 });
   }
-  const st = lstatSync(absolute);
+  const st = lstatSync(candidate);
   refuse(!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700);
-  refuse(realpathSync(absolute) !== absolute);
-  return absolute;
+  // Compare canonical forms: the parent is already resolved (macOS /var -> /private/var),
+  // and the final component was lstat-checked above to not be a symlink.
+  refuse(realpathSync.native(candidate) !== candidate);
+  return candidate;
 }
 
 function privateFile(dir, file) {
@@ -144,7 +162,8 @@ function targetGuard(db, fresh) {
     if (kind === "r") return !tableNames.includes(name.slice(7));
     // Identity sequences are owned by the append-only build event ID column.
     if (kind === "S") return name !== "public.stt_build_events_id_seq";
-    return kind !== "i" || !/^(stt_|vera_|ix_vera_)[a-z0-9_]+$/u.test(name.slice(7));
+    return kind !== "i" || (!indexNames.has(name.slice(7)) &&
+      !/^(stt_|vera_|ix_vera_)[a-z0-9_]+$/u.test(name.slice(7)));
   }));
   refuse(query(db, "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN " +
     "('public','pg_catalog','pg_toast','information_schema') AND nspname NOT LIKE 'pg_temp_%' " +
@@ -157,8 +176,8 @@ function targetGuard(db, fresh) {
   } else {
     refuse(tableNames.some((name) => !entries.includes(`public.${name}|r`)));
     refuse(query(db, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
-      "WHERE n.nspname='public' AND p.proname NOT IN " +
-      "('stt_revision_immutable','vera_membership_audit_immutable','stt_build_record_immutable')") !== "0");
+      "WHERE n.nspname='public' AND p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' NOT IN " +
+      `(${functionSignatures.map((signature) => `'${signature}'`).join(",")})`) !== "0");
   }
   // The operator must stop the HTTP host and all other clients first.
   refuse(query(db, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() " +

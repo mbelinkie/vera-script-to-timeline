@@ -56,6 +56,7 @@ export function mountResearchStillPanel({ root, catalog, thumbnail, insert, stas
   const loadMore = root.querySelector("[data-research-still-load-more]");
   let visible = false;
   let generation = 0;
+  let thumbnailGeneration = 0;
   let currentProject = "";
   let stills = [];
   let nextOffset = null;
@@ -67,6 +68,7 @@ export function mountResearchStillPanel({ root, catalog, thumbnail, insert, stas
   const thumbnailTargets = new Map();
 
   const revokeThumbnails = () => {
+    ++thumbnailGeneration;
     for (const url of thumbnailUrls.values()) URL.revokeObjectURL(url);
     thumbnailUrls.clear();
     thumbnailLoads.clear();
@@ -105,12 +107,13 @@ export function mountResearchStillPanel({ root, catalog, thumbnail, insert, stas
     return "Saved Research thumbnails are unavailable right now.";
   };
 
-  const loadThumbnail = (still, request) => {
+  const loadThumbnail = (still) => {
+    const request = thumbnailGeneration;
     const key = stillKey(still);
     if (thumbnailUrls.has(key) || thumbnailLoads.has(key)) return;
     thumbnailLoads.add(key);
     void thumbnail(currentProject, still.itemId, still.itemVersion).then(({ mimeType, bytes }) => {
-      if (request !== generation || !visible || currentProject === "") return;
+      if (request !== thumbnailGeneration || !visible || currentProject === "") return;
       const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" });
       const url = URL.createObjectURL(blob);
       thumbnailUrls.set(key, url);
@@ -122,15 +125,17 @@ export function mountResearchStillPanel({ root, catalog, thumbnail, insert, stas
         image.loading = "lazy";
         image.decoding = "async";
         target.replaceChildren(image);
-      } else render();
+      }
+      // During pagination the target can be detached. The next catalog render
+      // will use the cached URL without disrupting the in-flight page request.
     }).catch((error) => {
-      if (request === generation && visible) {
+      if (request === thumbnailGeneration && visible) {
         // Keep the item selectable; a missing preview must not turn into an
         // arbitrary public URL or prevent the saved identity from being used.
         showStatus(thumbnailError(error));
       }
     }).finally(() => {
-      thumbnailLoads.delete(key);
+      if (request === thumbnailGeneration) thumbnailLoads.delete(key);
     });
   };
 
@@ -153,7 +158,6 @@ export function mountResearchStillPanel({ root, catalog, thumbnail, insert, stas
     } else {
       showStatus(`${stills.length} saved Research still${stills.length === 1 ? "" : "s"}`);
     }
-    const request = generation;
     for (const still of stills) {
       const card = make(doc, "article", "research-still-item");
       card.setAttribute("role", "listitem");
@@ -180,7 +184,7 @@ export function mountResearchStillPanel({ root, catalog, thumbnail, insert, stas
         art.append(image);
       } else {
         art.append(make(doc, "span", "research-still-item__thumbnail-empty", "Still"));
-        loadThumbnail(still, request);
+        loadThumbnail(still);
       }
       const copy = make(doc, "span", "research-still-item__copy");
       copy.append(make(doc, "span", "research-still-item__title", still.title));

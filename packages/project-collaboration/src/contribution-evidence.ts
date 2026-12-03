@@ -31,6 +31,11 @@ export interface ContributionRecord extends ContributionFact {
   actorId: string | null;
   occurredAt: string;
   origin: "user" | "system" | "unknown";
+  /**
+   * Document records only: the live position of the revision this save was
+   * made from. Every live operation at or below it precedes this record.
+   */
+  liveBasis?: number;
 }
 export interface ContributionGap {
   stream: ContributionStream;
@@ -142,7 +147,7 @@ function gap(page: PageData, stream: ContributionStream, position: number, reaso
 function appendFacts(
   page: PageData, records: ContributionRecord[], stream: ContributionStream, position: number,
   row: { actor_id: string; occurred_at: Date | string }, origin: ContributionRecord["origin"],
-  facts: ContributionFact[],
+  facts: ContributionFact[], liveBasis?: number,
 ): void {
   // One source operation is atomic across pages, even if it has many targets.
   const bytes = Buffer.byteLength(JSON.stringify(facts), "utf8");
@@ -154,7 +159,7 @@ function appendFacts(
   page.verified ||= origin !== "unknown";
   for (const [ordinal, fact] of facts.entries()) {
     records.push({ ...fact, actorId: origin === "user" ? row.actor_id : null, origin, occurredAt,
-      sourceCursor: { stream, position, ordinal } });
+      sourceCursor: { stream, position, ordinal }, ...liveBasis === undefined ? {} : { liveBasis } });
   }
 }
 
@@ -528,7 +533,19 @@ export class ContributionEvidenceReader {
               // direct authored save. An unchanged stamp can be carried forward.
               gap(page, "document", position, "missing_history");
             } else {
-              appendFacts(page, records, "document", position, row, "user", facts);
+              // The basis orders live operations before this save only when the
+              // stamp it was saved from is proven by a materialization link at or
+              // before the revision it was saved from. A stamp alone is not proof.
+              const basis = before.liveHeadSequence;
+              let verifiedBasis: number | undefined;
+              if (basis > 0 && basis <= liveUpper) {
+                const link = await db.query(
+                  "SELECT 1 FROM stt_live_materializations WHERE project_id=$1 AND live_sequence=$2 AND document_revision<=$3",
+                  [projectId, basis, position - 1],
+                );
+                if (link.rows.length > 0) verifiedBasis = basis;
+              }
+              appendFacts(page, records, "document", position, row, "user", facts, verifiedBasis);
             }
           } catch (error) {
             gap(page, "document", position, error instanceof EvidenceLimitError ? "payload_limit" : "invalid_history");

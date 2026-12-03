@@ -34,7 +34,7 @@ import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
-import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
+import { makeResearchBindingProofMedia, writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 import { pasteParagraphBlocks } from "../browser/narration-editor.js";
 
 const execFile = promisify(execFileCallback);
@@ -607,10 +607,11 @@ describe("browser authoring over the local project service", () => {
     audioCandidate("Door closing", "sound_effect"), audioCandidate("Theme music", "music"),
     { status: "relink_required", selection: { ...audioPin, itemId: randomUUID(), title: "Local original", role: "music" } },
     { status: "unavailable", selection: { ...audioPin, itemId: randomUUID(), title: "Missing original", role: "speech" } },
-    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio" } },
+    { status: "unassigned", selection: { ...audioPin, itemId: randomUUID(), title: "Unsorted audio", sourceVersion: 2 } },
   ];
   let audioEnabled = false;
   let audioStale = false;
+  let audioPlacementWav: Buffer<ArrayBuffer> | undefined;
   const audioOffsets: number[] = [];
   let researchVisible = true;
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
@@ -666,6 +667,7 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve({ status: "candidate" as const, selection, mimeType: "audio/wav", playbackHash: selection.playbackHash });
         },
         musicPlayback: () => {
+          if (audioPlacementWav) return Promise.resolve(audioPlacementWav);
           if (!musicFixture) return Promise.reject(new ResearchReadError(404, "Music unavailable."));
           return Promise.resolve(musicFixture.wav);
         },
@@ -675,11 +677,28 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
             { audio: structuredClone(audioFixtures), nextOffset: null });
         },
-        audioSelection: (projectId, itemId, expectedVersion) => {
+        audioSelection: (projectId, itemId, expectedVersion, options) => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
           if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          if (choice.status === "unassigned" && options?.verifyUnassignedPlayback && audioPlacementWav) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection,
+              playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } });
+          }
           return Promise.resolve(structuredClone(choice));
+        },
+        audioPreparationSelection: (projectId, itemId, expectedVersion) => {
+          const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
+            selection.itemId === itemId && selection.itemVersion === expectedVersion);
+          if (audioStale || !choice || !audioPlacementWav ||
+              !["candidate", "unassigned"].includes(choice.status)) {
+            return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
+          }
+          const { researchProjectId, sourceId, itemVersion, title, startMs, endMs, role } = choice.selection;
+          return Promise.resolve({ role, mimeType: "audio/wav", selection: {
+            researchProjectId, sourceId, itemId, itemVersion, title, startMs, endMs, sourceVersion: 2,
+            playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex"),
+          } });
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
         stills: (projectId) => {
@@ -3102,7 +3121,7 @@ describe("browser authoring over the local project service", () => {
         await page.keyboard.press("Enter");
         await expect.poll(() => details.textContent()).toContain("Speech · 0.100s – 2.450s · Available");
         expect(await details.textContent()).toContain("The saved harbor interview");
-        expect(await details.textContent()).toContain("Placement and playback from the Library are not available yet.");
+        expect(await details.textContent()).toContain("Place on current spoken words.");
         await page.keyboard.press("Escape");
         expect(await details.isVisible()).toBe(false);
         expect(await card("Named interview").evaluate((el) => el === document.activeElement)).toBe(true);
@@ -3142,6 +3161,345 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#804 places named and per-use audio with keyboard and selection, and undoes one use at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        audioEnabled = true;
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Mixed Audio placement");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+        }));
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        audioPlacementWav = wav;
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(`${origin}/?project=${projectId}`);
+        const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+        const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const before = await read();
+        const open = async (title: string, useLibraryButton = false) => {
+          await selectText(editor, 0, 10);
+          if (useLibraryButton) {
+            await page.getByRole("button", { name: "Library", exact: true }).click();
+          } else {
+            await page.keyboard.press("Control+Shift+F");
+          }
+          await page.getByRole("button", { name: "Audio", exact: true }).click();
+          await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+          await page.getByRole("button", { name: `Inspect audio ${title}`, exact: true }).click();
+          return page.getByRole("button", { name: "Place audio", exact: true });
+        };
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"]] as const) {
+          const count = (await read()).document.rowAudioSpans?.length ?? 0;
+          const place = await open(title);
+          if (role === "dialogue") page.once("dialog", dialog => void dialog.accept());
+          await place.press("Enter");
+          await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
+          const saved = await read();
+          const occurrence = saved.document.rowAudioSpans!.at(-1)!;
+          expect(occurrence.role).toBe(role);
+          const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" }[role];
+          const label = `${roleLabel}: ${title} at “alpha”${role === "effects" ? "" : " to “beta”"}`;
+          const panel = page.locator(`[data-audio-occurrence="${occurrence.id}"]`);
+          await expect.poll(() => panel.locator("strong").textContent()).toBe(label);
+          const startMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineIn"]`);
+          await expect.poll(() => startMarker.getAttribute("aria-label"))
+            .toBe(label + " starts at before “alpha” in “alpha … delta”");
+          if (role !== "effects") {
+            const endMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineOut"]`);
+            await expect.poll(() => endMarker.getAttribute("aria-label"))
+              .toBe(label + " ends at after “beta” in “alpha … delta”");
+          }
+          expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
+        }
+        const prior = await read();
+        await (await open("Unsorted audio")).click();
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Cancel" }).click();
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(prior);
+        const stale = await open("Unsorted audio");
+        await stale.waitFor();
+        audioStale = true;
+        await stale.click();
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(prior);
+        audioStale = false;
+        await (await open("Unsorted audio")).click();
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+        const removed = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(removed.role).toBe("effects");
+        await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(3);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document.rowAudioSpans).toEqual(prior.document.rowAudioSpans);
+        await (await open("Unsorted audio", true)).press("Enter");
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+        const restored = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(restored).toMatchObject({
+          role: removed.role, source: removed.source, timing: removed.timing,
+        });
+        await page.locator(`[data-audio-cue="${restored.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const gain = page.locator(`[data-audio-occurrence="${restored.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.gainDb).toBe(-24);
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        const openClipAudio = async () => {
+          await selectText(editor, 11, 22);
+          await page.keyboard.press("Control+Shift+F");
+          return page.getByRole("button", { name: /^Place audio only:/u });
+        };
+        const beforeClip = await read();
+        const cancelClip = await openClipAudio();
+        page.once("dialog", dialog => void dialog.dismiss());
+        await cancelClip.press("Enter");
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await read()).toEqual(beforeClip);
+        await writeLoggedClipAudioWorker(worker, 4);
+        const unavailable = await openClipAudio();
+        page.once("dialog", dialog => void dialog.accept());
+        await unavailable.press("Enter");
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        expect(await read()).toEqual(beforeClip);
+        await writeLoggedClipAudioWorker(worker);
+        const addClip = await openClipAudio();
+        let message = "";
+        page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
+        await addClip.press("Enter");
+        expect(message).toContain("over the selected narration");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+          role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
+        });
+        expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
+      } finally {
+        audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 120_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#760 Stash audio capture, owner, placement, refusal and Undo at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        audioEnabled = true;
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Audio Stash placement");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        const sectionId = randomUUID();
+        const sectioned = applyRowEditV2(seeded.document, seeded.document.rowEditRevision ?? 0, {
+          kind: "create_stash_section", sectionId, title: "Audio ideas",
+        });
+        expect(sectioned.ok).toBe(true);
+        await saveDocumentFixture(page, projectId, sectioned.document);
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+        }));
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        audioPlacementWav = wav;
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(`${origin}/?project=${projectId}`);
+        const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+        const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+        const savedItems = async () => (await read()).document.stashResearchItems ?? [];
+        const history = () => page.locator("#undo-history li").allTextContents();
+        const openStash = () => page.getByRole("button", { name: "Stash", exact: true }).click();
+        const closeLibrary = () => page.getByRole("button", { name: "Close Library" }).click();
+        await editor.waitFor();
+        await openStash();
+        await page.locator("#stash-section").selectOption(sectionId);
+        await page.locator("#stash-note").fill("Audio note");
+        await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+        await expect.poll(async () => (await read()).document.stashOutline?.length).toBe(1);
+        const noteId = (await read()).document.stashOutline![0]!.rowId;
+        const section = page.locator(`[data-stash-section="${sectionId}"]`);
+        const note = section.locator("[data-stash-research-note]");
+        const openAudio = async (title: string) => {
+          await note.getByRole("button", { name: "Add audio from Library" }).click();
+          await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+          const item = page.getByRole("button", { name: `Inspect audio ${title}`, exact: true });
+          await item.waitFor();
+          return item;
+        };
+        const before = (await read()).document;
+        // A cancelled unassigned-role capture is not an edit.
+        await (await openAudio("Unsorted audio")).click();
+        await page.getByRole("button", { name: "Add audio to Stash", exact: true }).press("Enter");
+        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Cancel" }).click();
+        expect(await savedItems()).toEqual([]);
+        expect((await read()).document).toEqual(before);
+        await closeLibrary();
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"], ["Theme music", "music"], ["Unsorted audio", "effects"]] as const) {
+          const prior = await savedItems();
+          const undoBefore = await history();
+          const item = await openAudio(title);
+          if (title === "Door closing") {
+            await item.dragTo(note.locator("span").first());
+          } else {
+            await item.click();
+            await page.getByRole("button", { name: "Add audio to Stash", exact: true }).press("Enter");
+            if (title === "Unsorted audio") await page.getByRole("dialog", { name: "Choose audio role for this use" })
+              .getByRole("button", { name: "Sound effect" }).press("Enter");
+          }
+          await expect.poll(async () => (await savedItems()).length).toBe(prior.length + 1);
+          const captured = (await savedItems()).at(-1)!;
+          expect(captured).toMatchObject({ kind: "audio", role, sectionId, noteRowId: noteId, source: { researchSelection: { title } } });
+          await expect.poll(history).toEqual(["Add Research item to Stash", ...undoBefore].slice(0, 10));
+          expect((await read()).document.rowAudioSpans ?? []).toEqual([]);
+          await closeLibrary();
+        }
+        // Capture the logged cut as audio only through the same note picker.
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        await editor.waitFor();
+        await openStash();
+        await note.getByRole("button", { name: "Add audio from Library" }).click();
+        await page.getByRole("button", { name: "Footage", exact: true }).click();
+        const clip = page.getByRole("button", { name: /^Add audio only to Stash:/u });
+        const beforeClip = await savedItems();
+        page.once("dialog", dialog => void dialog.dismiss());
+        await clip.press("Enter");
+        expect(await savedItems()).toEqual(beforeClip);
+        page.once("dialog", dialog => void dialog.accept());
+        await clip.press("Enter");
+        await expect.poll(async () => (await savedItems()).length).toBe(6);
+        const clipItem = (await savedItems()).at(-1)!;
+        expect(clipItem).toMatchObject({ kind: "audio", role: "dialogue", sectionId, noteRowId: noteId,
+          source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } } });
+        await expect.poll(history).toEqual(["Add Research item to Stash"]);
+        await closeLibrary();
+        await page.getByRole("button", { name: "Undo Add Research item to Stash" }).click();
+        await expect.poll(savedItems).toEqual(beforeClip);
+        // Re-capture by keyboard and prove reload retains exact prepared pins.
+        await note.getByRole("button", { name: "Add audio from Library" }).click();
+        await page.getByRole("button", { name: "Footage", exact: true }).click();
+        page.once("dialog", dialog => void dialog.accept());
+        await clip.press("Enter");
+        await expect.poll(async () => (await savedItems()).length).toBe(6);
+        await closeLibrary();
+        const retained = await savedItems();
+        await page.reload();
+        await editor.waitFor();
+        await openStash();
+        await expect.poll(() => note.locator("[data-stash-research-kind='audio']").count()).toBe(6);
+        expect(await savedItems()).toEqual(retained);
+        const card = (id: string) => page.locator(`[data-stash-research-id="${id}"]`);
+        for (const item of retained) {
+          const beforeMove = await savedItems();
+          await card(item.id).getByRole("button", { name: "Detach Research item" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBeNull();
+          await page.getByRole("button", { name: "Undo Organize saved Research item" }).click();
+          await expect.poll(savedItems).toEqual(beforeMove);
+          await card(item.id).getByRole("button", { name: "Detach Research item" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBeNull();
+          const detached = await savedItems();
+          await card(item.id).getByLabel("Attach Research item to note").selectOption(noteId);
+          await card(item.id).getByRole("button", { name: "Attach to note" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBe(noteId);
+          await page.getByRole("button", { name: "Undo Organize saved Research item" }).click();
+          await expect.poll(savedItems).toEqual(detached);
+          await card(item.id).getByLabel("Attach Research item to note").selectOption(noteId);
+          await card(item.id).getByRole("button", { name: "Attach to note" }).click();
+          await expect.poll(async () => (await savedItems()).find(saved => saved.id === item.id)?.noteRowId).toBe(noteId);
+        }
+        // Clip worker refuses preparation: the exact saved item, owner and Undo survive.
+        const savedClip = retained.at(-1)!;
+        const refused = await read();
+        const undoBeforeRefusal = await history();
+        await writeLoggedClipAudioWorker(worker, 4);
+        await selectText(editor, 0, 10);
+        page.once("dialog", dialog => void dialog.accept());
+        await card(savedClip.id).getByRole("button", { name: "Place at selected words or caret" }).click();
+        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        expect(await read()).toEqual(refused);
+        expect(await history()).toEqual(undoBeforeRefusal);
+        await writeLoggedClipAudioWorker(worker);
+        // Prove clip placement and one Undo while the cut-backed worker is active.
+        const place = async (item: NonNullable<ScriptDocumentV2["stashResearchItems"]>[number], drag = false) => {
+          if (item.kind !== "audio") throw new Error("Missing saved audio");
+          await selectText(editor, 0, 10);
+          if (item.role === "dialogue") page.once("dialog", dialog => void dialog.accept());
+          if (drag) await card(item.id).locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
+          else await card(item.id).getByRole("button", { name: "Place at selected words or caret" }).click();
+          await expect.poll(async () => (await savedItems()).some(saved => saved.id === item.id)).toBe(false);
+          const placed = (await read()).document.rowAudioSpans?.at(-1);
+          // Named Music keeps the existing legacy music-span representation.
+          expect(placed?.role ?? "music").toBe(item.role);
+          expect(placed?.source).toEqual(item.source);
+          expect((await read()).document.activeDraft).toEqual(before.activeDraft);
+        };
+        const clipBefore = await savedItems();
+        await place(savedClip);
+        await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+        await expect.poll(savedItems).toEqual(clipBefore);
+        await place(savedClip);
+        // Restore the genuine kept-audio worker and place each frozen role.
+        researchMedia = { ...researchMedia, python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.reload();
+        await editor.waitFor();
+        await openStash();
+        for (const item of retained.slice(0, -1)) {
+          const prior = await savedItems();
+          const undoBefore = await history();
+          await place(item, item.id === retained[0]?.id);
+          const expectedHistory = undoBefore[0] === "Nothing to undo in this session" ? [] : undoBefore;
+          await expect.poll(history).toEqual(["Place saved Research item", ...expectedHistory].slice(0, 10));
+          await page.getByRole("button", { name: "Undo Place saved Research item" }).click();
+          await expect.poll(savedItems).toEqual(prior);
+          await place(item);
+        }
+        const placed = (await read()).document;
+        expect(placed.stashResearchItems ?? []).toEqual([]);
+        expect(placed.rowAudioSpans?.map(span => span.role ?? "music").sort()).toEqual(["ambience", "dialogue", "dialogue", "effects", "effects", "music"]);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document).toEqual(placed);
+      } finally {
+        audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 240_000);
 
   it("places kept stills from mixed Library search, quick picker and row drag without changing narration", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -3199,10 +3557,10 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
-  it("Stash Research items: captures a quote by drag, attaches and places, then undoes and reloads", async () => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("Stash Research items: captures a quote by drag, attaches and places, then undoes and reloads at $width x $height", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.setViewportSize(viewport);
     const projectId = await createProject(page, origin, "Research Stash quote proof");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
@@ -3243,7 +3601,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(async () => (await load()).document.stashResearchItems?.length).toBe(2);
       expect((await load()).document.stashResearchItems![0]!.id).toBe(firstId);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
-      await editor.press("End");
+      // End moves to the end of the visual line, not the row, when both panels narrow Draft.
+      await placeCaret(editor, "alpha beta gamma delta".length);
       await editor.press("!");
       await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe("alpha beta gamma delta!");
       const stale = await load();
@@ -3253,10 +3612,10 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   }, 90_000);
 
-  it("Stash Research items: captures kept still, attaches to note and places on selected words", async () => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("Stash Research items: captures kept still, attaches to note and places on selected words at $width x $height", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.setViewportSize(viewport);
     const projectId = await createProject(page, origin, "Research Stash still proof");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
@@ -5681,6 +6040,54 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("breaks before an intact word on mid-word Return and preserves its IDs (#977)", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Mid-word paragraph project");
+    const text = "alpha beta gamma";
+    const broken = "alpha \nbeta gamma";
+    const seeded = editableDocumentFixture(projectId, text);
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    const initial = seeded.document.activeDraft.blocks.find((row) => row.id === seeded.rowId);
+    if (initial?.type !== "narration") throw new Error("missing narration fixture");
+    const words = initial.tokens.map(({ id, value }) => ({ id, value }));
+    const checkBreak = async () => {
+      await waitForNarrationText(page, projectId, seeded.rowId, broken);
+      const rows = await narrationRowsFromApi(page, projectId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.tokens.map(({ id, value }) => ({ id, value }))).toEqual(words);
+      await expect.poll(() => editorText(editor)).toBe(broken);
+    };
+    try {
+      await placeCaret(editor, 8);
+      await editor.press("Enter");
+      await checkBreak();
+      await expect.poll(() => page.locator("#undo-history li").allTextContents()).toEqual(["New paragraph"]);
+      await page.getByRole("button", { name: "Undo New paragraph" }).click();
+      await waitForNarrationText(page, projectId, seeded.rowId, text);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.tokens).toEqual(initial.tokens);
+      await expect.poll(() => editorText(editor)).toBe(text);
+
+      await placeCaret(editor, 2);
+      await editor.press("Enter");
+      expect(await editorText(editor)).toBe(text);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(text);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+
+      await placeCaret(editor, 8);
+      await editor.evaluate((element) => element.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "insertParagraph", bubbles: true, cancelable: true,
+      })));
+      await checkBreak();
+      await expect.poll(() => page.locator("#save-status").textContent()).toBe("Saved");
+      await page.reload();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      await checkBreak();
+    } finally { await page.close(); }
+  }, 90_000);
+
   it("Tab splits and focuses the new row; immediate Backspace restores exact clipped visuals", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -5716,6 +6123,7 @@ describe("browser authoring over the local project service", () => {
   it.each([
     { keys: ["Backspace"], expected: ["alpha beta gamma"], undoLabel: "Join rows", requests: 2 },
     { keys: ["x"], expected: ["alpha", "xbeta gamma"], undoLabel: "Edit narration", requests: 2 },
+    { keys: ["x", "Enter"], expected: ["alpha", "xbeta gamma"], undoLabel: "Edit narration", requests: 2 },
     { keys: ["x", "y"], expected: ["alpha", "xybeta gamma"], undoLabel: "Edit narration", requests: 3 },
     { keys: ["x", "Control+z"], expected: ["alpha", "beta gamma"], undoLabel: "Split row", requests: 2 },
     { keys: ["paste"], expected: ["alpha", "pasted beta gamma"], undoLabel: "Paste text", requests: 2 },
@@ -6377,13 +6785,25 @@ describe("browser authoring over the local project service", () => {
             contentHash: `sha256:${createHash("sha256").update("generated effect").digest("hex")}` },
           settings: { gainDb: -12 }, timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(1) } };
         const neighbour = { ...original, id: randomUUID(), timing: { ...original.timing, timelineIn: point(3) } };
-        seeded.document.rowAudioSpans = [original, neighbour];
+        const duplicate = { ...original, id: randomUUID() };
+        seeded.document.rowAudioSpans = [neighbour, original, duplicate];
         await saveDocumentFixture(page, projectId, seeded.document);
         await page.goto(`${origin}/?project=${projectId}`);
         const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const spans = async () => (await load()).document.rowAudioSpans;
         const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
         const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
+        const echoLabel = `Sound effect: ${selection.title} at “echo”`;
+        const fourLabel = `Sound effect: ${selection.title} at “four”`;
+        const panels = page.locator(".row-audio-control");
+        const panelByLabel = (label: string) => panels.filter({ has: page.getByText(label, { exact: true }) });
+        await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
+        await expect.poll(() => panelByLabel(echoLabel).getAttribute("data-audio-occurrence")).toBe(cueId);
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(duplicate.id);
+        await expect.poll(() => panelByLabel(fourLabel).getAttribute("data-audio-occurrence")).toBe(neighbour.id);
+        await expect.poll(() => marker.getAttribute("aria-label")).toBe(echoLabel + " starts at before “echo” in “one … four”");
+        await expect.poll(() => page.locator(`[data-audio-cue="${duplicate.id}"]`).getAttribute("aria-label"))
+          .toBe(echoLabel + " (2) starts at before “echo” in “one … four”");
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[1]!.id);
         const baseline = await load();
         const rejectedCommand = { document: baseline.document, expectedRowEditRevision: baseline.document.rowEditRevision ?? 0,
@@ -6411,7 +6831,7 @@ describe("browser authoring over the local project service", () => {
         await marker.press("ArrowRight");
         await marker.press("Enter");
         const moved = { ...original, timing: { ...original.timing, timelineIn: point(2) } };
-        await expect.poll(spans).toEqual([moved, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, moved, duplicate]);
         const gain = panel.getByRole("form", { name: "Sound effect gain" });
         await gain.getByRole("spinbutton").fill("-24");
         await gain.getByRole("button", { name: "Cancel" }).click();
@@ -6419,20 +6839,24 @@ describe("browser authoring over the local project service", () => {
         await gain.getByRole("spinbutton").fill("-24");
         await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
         const gained = { ...moved, settings: { gainDb: -24 } };
-        await expect.poll(spans).toEqual([gained, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, gained, duplicate]);
         const trim = panel.getByRole("form", { name: "Sound effect trim" });
         await trim.getByRole("spinbutton").nth(0).fill("4");
         await trim.getByRole("spinbutton").nth(1).fill("17");
         await trim.getByRole("button", { name: "Save Sound effect trim" }).click();
         const trimmed = { ...gained, timing: { ...gained.timing, sourceInFrame: 4, sourceOutFrame: 17 } };
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         expect((await load()).revision).toBe(baseline.revision + 3);
-        await panel.getByRole("button", { name: "Remove Sound effect" }).click();
-        await expect.poll(spans).toEqual([neighbour]);
+        // The moved occurrence is now the second visible "echo" label in script order.
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
+        await panelByLabel(echoLabel + " (2)").getByRole("button", { name: "Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([neighbour, duplicate]);
         await page.getByRole("button", { name: "Undo Remove Sound effect" }).click();
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
+        await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
         await page.reload();
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[2]!.id);
       } finally { await page.close(); }
     }, 90_000);
@@ -8570,8 +8994,28 @@ describe("browser authoring over the local project service", () => {
         const newMember = dialog.locator(`.script-row:not([data-row-id="${first}"], [data-row-id="${second}"]) [data-narration-editor]`);
         await newMember.press("N");
         await newMember.press("e");
-        await newMember.press("w");
-        await dialog.locator(`[data-row-id="${second}"]`).getByRole("button", { name: /^Remove .* from group$/u }).click();
+        let releaseLastEdit!: () => void;
+        const lastEditGate = new Promise<void>((resolve) => { releaseLastEdit = resolve; });
+        let noteLastEditRequested!: () => void;
+        const lastEditRequested = new Promise<void>((resolve) => { noteLastEditRequested = resolve; });
+        await page.route("**/authoring/command", async (route) => {
+          const body = route.request().postDataJSON() as {
+            command?: { kind?: string; insertedText?: string };
+          } | null;
+          const command = body?.command;
+          if (command?.kind === "edit_narration_text" && command.insertedText === "w") {
+            noteLastEditRequested();
+            await lastEditGate;
+          }
+          await route.continue();
+        });
+        try {
+          await newMember.press("w");
+          await lastEditRequested;
+          await dialog.locator(`[data-row-id="${second}"]`).getByRole("button", { name: /^Remove .* from group$/u }).click();
+        } finally {
+          releaseLastEdit();
+        }
         await expect.poll(() => dialog.locator("[data-narration-editor]").count()).toBe(2);
         await dialog.getByRole("button", { name: "Save", exact: true }).click();
         await expect.poll(async () => ({
@@ -8583,6 +9027,10 @@ describe("browser authoring over the local project service", () => {
         const edited = await saved();
         expect(edited.document.stashGroups?.[0]?.rowIds[0]).toBe(first);
         expect(edited.document.stashGroups?.[0]?.rowIds).not.toContain(second);
+        expect(edited.document.stashGroups?.[0]?.rowIds).toHaveLength(2);
+        const addedId = edited.document.stashGroups?.[0]?.rowIds[1];
+        expect(edited.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === addedId))
+          .toMatchObject({ text: "New" });
         expect(edited.document.stash?.flatMap((bundle) => bundle.rows).find((row) => row.id === first))
           .toMatchObject({ text: "Group opening!" });
         await page.getByRole("button", { name: "Undo Save Stash group" }).click();
@@ -8791,11 +9239,11 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   }, 50_000);
 
-  it("#616 adds logged footage to Stash during Sorting and checks the saved result", async () => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("#616 adds logged footage to Stash during Sorting and checks the saved result at $width x $height", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     try {
-      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.setViewportSize(viewport);
       const projectId = await createProject(page, origin, "Sorting with logged footage");
       const fixture = multiNarrationDocumentFixture(projectId, ["Opening words", "Closing words"]);
       await saveDocumentFixture(page, projectId, fixture.document);
@@ -9471,6 +9919,125 @@ describe("browser authoring over the local project service", () => {
     const restored = await narrationRowFromApi(page, projectId, seeded.rowId);
     expect(restored?.tokens.some((token) => token.spoken === false)).toBe(false);
     await page.close();
+  }, 90_000);
+
+  it.each([
+    { edge: "closing", offset: 9, word: "voice", first: "say [soft v] now", final: "say [soft voice] now" },
+    { edge: "opening", offset: 5, word: "very", first: "say [v soft] now", final: "say [very soft] now" },
+  ])("keeps a typed stage-direction edge separator at the $edge bracket", async ({ offset, word, first, final }) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Stage direction edge typing");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      const soft = row.tokens.find((token) => token.value === "soft")!;
+      soft.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+
+      await placeCaret(editor, offset);
+      await page.keyboard.press("Space");
+      expect(await editorText(editor)).toBe(initial);
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+      await page.keyboard.type(word[0]!);
+      await waitForNarrationText(page, projectId, seeded.rowId, first);
+      const firstSaved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(firstSaved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(firstSaved?.tokens.find((token) => token.value === word[0])).toMatchObject({ spoken: false });
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Edit narration"]);
+      await page.getByRole("button", { name: "Undo Edit narration" }).click();
+      await waitForNarrationText(page, projectId, seeded.rowId, initial);
+      await expect.poll(() => editorText(editor)).toBe(initial);
+
+      await placeCaret(editor, offset);
+      await page.keyboard.press("Space");
+      await page.keyboard.type(word, { delay: 0 });
+      await waitForNarrationText(page, projectId, seeded.rowId, final);
+      expect(await editorText(editor)).toBe(final);
+      const saved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(saved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(saved?.tokens.find((token) => token.value === word)).toMatchObject({ spoken: false });
+      expect(saved?.tokens.filter((token) => token.spoken === false).map((token) => token.value))
+        .toEqual(offset === 5 ? [word, "soft"] : ["soft", word]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it.each(["caret", "blur", "undo"])("drops a pending stage-direction edge separator on %s", async (cancel) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Cancel stage direction edge typing");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      row.tokens.find((token) => token.value === "soft")!.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await placeCaret(editor, 9);
+      await page.keyboard.press("Space");
+      if (cancel === "caret") {
+        await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press("ArrowRight");
+      } else if (cancel === "blur") {
+        await page.locator("#script-title").click();
+        await placeCaret(editor, 9);
+      } else {
+        await page.keyboard.press("Control+z");
+      }
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Nothing to undo in this session"]);
+      await page.keyboard.type("v");
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [softv] now");
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it("commits a pending stage-direction edge separator with IME composition", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Stage direction edge composition");
+      const initial = "say [soft] now";
+      const seeded = editableDocumentFixture(projectId, initial);
+      const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
+      if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
+      const soft = row.tokens.find((token) => token.value === "soft")!;
+      soft.spoken = false;
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      await placeCaret(editor, 5);
+      await page.keyboard.press("Space");
+      await editor.evaluate((element) => {
+        element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+        element.textContent = "say [東京soft] now";
+        element.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: "東京", isComposing: true,
+        }));
+      });
+      expect((await narrationRowFromApi(page, projectId, seeded.rowId))?.text).toBe(initial);
+      await editor.evaluate((element) => {
+        element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "東京" }));
+      });
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [東京 soft] now");
+      await page.keyboard.type("!");
+      await waitForNarrationText(page, projectId, seeded.rowId, "say [東京! soft] now");
+      const saved = await narrationRowFromApi(page, projectId, seeded.rowId);
+      expect(saved?.tokens.find((token) => token.value === "soft")).toMatchObject({ id: soft.id, spoken: false });
+      expect(saved?.tokens.find((token) => token.value === "東京!")).toMatchObject({ spoken: false });
+    } finally {
+      await page.close();
+    }
   }, 90_000);
 
   it("types a bracketed cue into an empty row, then classifies its selected cue as a stage direction", async () => {

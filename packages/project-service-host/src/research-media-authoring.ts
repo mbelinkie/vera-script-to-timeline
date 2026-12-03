@@ -49,6 +49,21 @@ export function runResearchMediaWorker(config: ResearchMediaConfig, command: obj
   });
 }
 
+/** Metadata-only check, shared by preparation and final placement. */
+export async function readAuthorizedClipAudioPin(
+  research: AuthoringResearchAccess, projectId: string, researchProjectId: string, clipId: string, clipVersion: number,
+): Promise<ResearchClipSnapshotV2> {
+  await research.authorizeTimelineProject(projectId, "edit_document");
+  if (!(await research.catalog.projects()).some(item => item.id.toLowerCase() === researchProjectId)) {
+    throw new ResearchReadError(403, "Research project access was refused.");
+  }
+  const pin = snapshotResearchCandidateV2(await research.catalog.clip(researchProjectId, clipId));
+  if (pin.researchProjectId !== researchProjectId || pin.clipId !== clipId || pin.clipVersion !== clipVersion) {
+    throw new ResearchReadError(409, "The logged clip changed. Choose it again.");
+  }
+  return pin;
+}
+
 /** The client supplies only a logged clip identity, never media or source pins. */
 export async function resolveResearchClipAudioSource(
   research: AuthoringResearchAccess, config: ResearchMediaConfig,
@@ -57,17 +72,7 @@ export async function resolveResearchClipAudioSource(
   if (config.projectId !== projectId || !config.exportRoot) {
     throw new ResearchReadError(503, "Verified logged clip audio is unavailable for this project.");
   }
-  const readCurrent = async () => {
-    await research.authorizeTimelineProject(projectId, "edit_document");
-    if (!(await research.catalog.projects()).some(item => item.id.toLowerCase() === researchProjectId)) {
-      throw new ResearchReadError(403, "Research project access was refused.");
-    }
-    const pin = snapshotResearchCandidateV2(await research.catalog.clip(researchProjectId, clipId));
-    if (pin.researchProjectId !== researchProjectId || pin.clipId !== clipId || pin.clipVersion !== clipVersion) {
-      throw new ResearchReadError(409, "The logged clip changed. Choose it again.");
-    }
-    return pin;
-  };
+  const readCurrent = () => readAuthorizedClipAudioPin(research, projectId, researchProjectId, clipId, clipVersion);
   const pin = await readCurrent();
   let prepared: { source: RowAudioSourceV2; durationSamples: number };
   try {

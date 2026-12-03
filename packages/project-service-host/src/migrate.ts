@@ -45,7 +45,8 @@ export class QaDatabaseRefusal extends Error {
   constructor() { super("unsafe development-QA database target or migration state"); }
 }
 
-const ALLOWED_TABLES = new Set([
+/** Every table the QA migrations create; the private backup tool must cover exactly these. */
+export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "vera_schema_migrations",
   "vera_identity_actors",
   "vera_project_members",
@@ -82,7 +83,7 @@ const ALLOWED_TABLES = new Set([
   "stt_live_materializations",
 ]);
 
-const EXPECTED_MIGRATIONS = [
+export const EXPECTED_MIGRATIONS = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },

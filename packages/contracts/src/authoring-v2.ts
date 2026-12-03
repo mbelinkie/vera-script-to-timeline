@@ -469,6 +469,16 @@ export {
 } from "./research-clip-browser-insert.js";
 export {
   indexResearchClipUsageV2,
+  deriveResearchClipOverlapUsageV2,
+  savedResearchTrimEvidenceKeyV2,
+  type ResearchSourceSecondsV2,
+  type ResearchSourceIntervalV2,
+  type VerifiedResearchTrimIntervalsV2,
+  type ResearchOverlapSurfaceV2,
+  type ResearchClipOverlapUsageV2,
+  listSavedResearchClipOccurrencesV2,
+  type SavedResearchClipOccurrenceV2,
+  type SavedResearchClipSurfaceV2,
   type ResearchClipLocationKindV2,
   type ResearchClipUseLocationV2,
   type ResearchClipUsageV2,
@@ -534,6 +544,7 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type DraftSupportingItemCommandV2,
   type PlaceRowAudioV2,
   type StashFootageCommandV2,
   type StashGroupCommandV2,
@@ -553,4 +564,4 @@ export {
 } from "./authoring-v2-placement.js";
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
-export { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";

@@ -57,6 +57,8 @@ export type JoinRowsCommandV2 = {
   kind: "join_rows";
   rowId: string;
   direction: "previous" | "next";
+  /** Exact adjacent destination, when pinned by a Sorting trial. */
+  destinationRowId?: string;
   /** The selected words, or null for the whole row as a new paragraph (D115). */
   words: RowWordSelectionV2 | null;
 };
@@ -95,8 +97,14 @@ export function isSplitOrJoinCommandV2(value: unknown): value is SplitRowCommand
     return before === null || typeof before === "string" && before.length > 0;
   }
   if (command.kind === "join_rows") {
-    return keys.length === 4 && (command.direction === "previous" || command.direction === "next") &&
-      Object.hasOwn(command, "words") && (command.words === null || isSelection(command.words));
+    const required = ["kind", "rowId", "direction", "words"];
+    const pinned = Object.hasOwn(command, "destinationRowId");
+    return required.every((key) => Object.hasOwn(command, key)) &&
+      keys.length === required.length + Number(pinned) &&
+      (!pinned || typeof command.destinationRowId === "string" &&
+        command.destinationRowId.length > 0 && command.destinationRowId !== command.rowId) &&
+      (command.direction === "previous" || command.direction === "next") &&
+      (command.words === null || isSelection(command.words));
   }
   return false;
 }
@@ -108,6 +116,7 @@ export function joinReversesSplitV2(document: ScriptDocumentV2, command: JoinRow
   const row = blocks[index];
   const neighbour = blocks[index + (command.direction === "previous" ? -1 : 1)];
   if (!row || row.type !== "narration" || !neighbour) return false;
+  if (command.destinationRowId !== undefined && neighbour.id !== command.destinationRowId) return false;
   if (!splitRowIds.includes(row.id) || !splitRowIds.includes(neighbour.id) || row.id === neighbour.id) return false;
   return command.words === null ||
     row.tokens.length > 0 && command.words.startTokenId === row.tokens[0]!.id && command.words.endTokenId === row.tokens.at(-1)!.id;
@@ -644,6 +653,9 @@ function join(working: ScriptDocumentV2, command: JoinRowsCommandV2): Problem | 
   const previous = command.direction === "previous";
   const neighbourIndex = index + (previous ? -1 : 1);
   const neighbour = blocks[neighbourIndex];
+  if (command.destinationRowId !== undefined && neighbour?.id !== command.destinationRowId) {
+    return problem("ROW_JOIN_TARGET_CHANGED", "The row this join targets has changed. Choose the join again.", stored.id);
+  }
   if (!neighbour) {
     return problem("ROW_JOIN_NO_NEIGHBOUR", previous ? "This is the first row, so there is no row above to join." : "This is the last row, so there is no row below to join.", stored.id);
   }
