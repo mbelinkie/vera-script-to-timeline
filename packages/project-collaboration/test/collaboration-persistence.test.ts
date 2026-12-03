@@ -309,3 +309,84 @@ it("recovers both acknowledged pending edits and their attribution after a disk-
     await rm(directory, { recursive: true, force: true });
   }
 }, 120_000);
+
+it("retries a failed startup write-back without another editor or recovery call", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vera-collaboration-persistence-"));
+  try {
+    const path = join(directory, "database");
+    const before = await withDatabase(path, async (db) => {
+      await migrate(db);
+      return await preparePending(db);
+    });
+    await withDatabase(path, async (db) => {
+      const { projectId, rowId, owner, pending } = before;
+      expect(await snapshot(db, projectId)).toEqual(pending);
+      const restarted = server(db);
+      const connect = vi.spyOn(restarted.pool, "connect")
+        .mockResolvedValueOnce(db)
+        .mockRejectedValueOnce(new Error("Temporary startup connection failure"));
+      try {
+        expect(restarted.collaboration.isActive(projectId)).toBe(false);
+        await restarted.collaboration.recover();
+        expect(connect).toHaveBeenCalledTimes(2);
+        expect(restarted.collaboration.hasPending(projectId)).toBe(true);
+        // Wait only on the in-memory flag: reading the document must not trigger a flush.
+        await vi.waitFor(() => {
+          expect(restarted.collaboration.hasPending(projectId)).toBe(false);
+        }, { timeout: 10_000 });
+        const saved = await restarted.documents.getDocument(projectId, owner);
+        expect(saved.revision).toBe(1);
+        expect(saved.document.activeDraft.blocks.find((block) => block.id === rowId)).toMatchObject({
+          id: rowId, text: "Well, hello world again",
+        });
+        expect(restarted.collaboration.isActive(projectId)).toBe(false);
+      } finally {
+        connect.mockRestore();
+        await restarted.hub.close();
+      }
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it("recovers other pending projects and cancels the failed project's retry timer on close", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vera-collaboration-persistence-"));
+  try {
+    const path = join(directory, "database");
+    const projects = await withDatabase(path, async (db) => {
+      await migrate(db);
+      return [await preparePending(db), await preparePending(db)];
+    });
+    await withDatabase(path, async (db) => {
+      const restarted = server(db, { materializeDelayMs: 60 * 60_000 });
+      const connect = vi.spyOn(restarted.pool, "connect")
+        .mockResolvedValueOnce(db)
+        .mockRejectedValueOnce(new Error("Temporary startup connection failure"));
+      const clear = vi.spyOn(globalThis, "clearTimeout");
+      try {
+        await restarted.collaboration.recover();
+        // SQL does not promise a particular order for the pending projects.
+        const waiting = projects.filter(({ projectId }) => restarted.collaboration.hasPending(projectId));
+        expect(waiting).toHaveLength(1);
+        const failed = waiting[0]!;
+        const other = projects.find(({ projectId }) => projectId !== failed.projectId)!;
+        expect((await snapshot(db, failed.projectId)).saved).toEqual(failed.pending.saved);
+        expect((await restarted.documents.getDocument(other.projectId, other.owner)).revision).toBe(1);
+        const timer = restarted.collaboration["timers"].get(failed.projectId);
+        expect(timer).toBeDefined();
+        await restarted.hub.close();
+        expect(clear).toHaveBeenCalledWith(timer);
+        expect(restarted.collaboration["timers"].size).toBe(0);
+        expect(restarted.collaboration.hasPending(failed.projectId)).toBe(false);
+        expect((await restarted.documents.getDocument(failed.projectId, failed.owner)).revision).toBe(1);
+      } finally {
+        clear.mockRestore();
+        connect.mockRestore();
+        await restarted.hub.close();
+      }
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 120_000);
