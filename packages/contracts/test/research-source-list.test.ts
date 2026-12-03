@@ -11,7 +11,7 @@ import {
   usedResearchLibraryItems,
 } from "../src/research-source-list.js";
 import type { MlaSource } from "../src/mla-citation.js";
-import { researchId, researchNestedNote, researchNote, researchOccurrence, researchStashFixture, researchStillFixture } from "./issue-367-fixture.js";
+import { researchClipAudioFixture, researchId, researchNestedNote, researchNote, researchOccurrence, researchStashFixture, researchStillFixture } from "./issue-367-fixture.js";
 
 type TestSource = MlaSource & { id: string; label: string; projectId?: string };
 
@@ -20,6 +20,33 @@ function source(id: string, label: string): TestSource {
 }
 
 describe("Research source list", () => {
+  it.each([false, true])("cites a saved clip audio placement once (mixed=%s)", (mixed) => {
+    const { doc, snapshot } = researchClipAudioFixture(970300);
+    if (mixed) doc.activeDraft.blocks.push(researchOccurrence(970400, false));
+    const saved = JSON.parse(JSON.stringify(doc)) as typeof doc;
+    const before = structuredClone(saved);
+    expect(usedResearchLibraryItems(saved, researchId(970500))).toEqual([
+      { projectId: snapshot.researchProjectId, itemId: snapshot.clipId, kind: "clip" },
+    ]);
+    expect(saved).toEqual(before);
+  });
+
+  it("does not cite clip audio starting on an excluded row even if its end row is active", () => {
+    const { doc, row, span } = researchClipAudioFixture(970600);
+    row.state = "excluded";
+    const end = researchNote(970700);
+    delete end.plainDirection;
+    end.tokens.forEach((token) => { token.spoken = true; });
+    doc.activeDraft.blocks.push(end);
+    span.endRowId = end.id;
+    span.timing!.timelineOut = { kind: "word", anchor: {
+      blockId: end.id, tokenId: end.tokens[1]!.id, affinity: "after", quotedWord: "closer", anchorVersion: 1,
+    } };
+    const before = structuredClone(doc);
+    expect(usedResearchLibraryItems(doc, researchId(970500))).toEqual([]);
+    expect(doc).toEqual(before);
+  });
+
   it("deduplicates by source ID, keeps first-use order, and requests full citations without a quote location", () => {
     formatMlaCitation.mockImplementation((value: TestSource, options: { full?: boolean; location?: string }) => ({
       citationText: value.label ? `${value.label}${options.full ? " [full]" : ""}` : "",

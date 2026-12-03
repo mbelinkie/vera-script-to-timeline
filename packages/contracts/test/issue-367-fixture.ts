@@ -170,3 +170,40 @@ export function researchStillFixture(n: number, projectId = researchId(710002), 
   if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing still payload");
   return { doc: result.document, row: placed, still, payload: slot.payload };
 }
+
+/** Saved Dialogue-only placement of a generated logged clip. */
+export function researchClipAudioFixture(n: number) {
+  const { doc } = researchStashFixture(false);
+  delete doc.stash;
+  delete doc.stashOutline;
+  const row = researchNote(n);
+  delete row.plainDirection;
+  row.tokens.forEach((token) => { token.spoken = true; });
+  doc.activeDraft.blocks = [row];
+  const snapshot = researchOccurrence(n + 20, false).researchClip!;
+  const hash = `sha256:${"a".repeat(64)}`;
+  const span: NonNullable<ScriptDocumentV2["rowAudioSpans"]>[number] = {
+    id: researchId(n + 30), startRowId: row.id, endRowId: row.id, role: "dialogue",
+    source: {
+      mediaReferenceId: researchId(n + 31), artifactId: researchId(n + 32),
+      artifactVersion: 1, contentHash: hash,
+      researchClipAudio: {
+        snapshot, cutHash: hash, probeHash: hash, sourceAudioHash: hash,
+        streamIndex: 1, firstSample: 6000,
+        endSample: 6000 + (snapshot.loggedSelection.exportEndMs - snapshot.loggedSelection.exportStartMs) * 48,
+      },
+    },
+    settings: { gainDb: -6, narrationOverlapAcknowledged: true },
+    timing: {
+      sourceInFrame: 0, sourceOutFrame: 96,
+      timelineIn: { kind: "word", anchor: {
+        blockId: row.id, tokenId: row.tokens[0]!.id, affinity: "before", quotedWord: "Look", anchorVersion: 1,
+      } },
+      timelineOut: { kind: "word", anchor: {
+        blockId: row.id, tokenId: row.tokens[1]!.id, affinity: "after", quotedWord: "closer", anchorVersion: 1,
+      } },
+    },
+  };
+  doc.rowAudioSpans = [span];
+  return { doc, row, span, snapshot };
+}

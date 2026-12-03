@@ -16,11 +16,11 @@ type OwnerPayload = Pick<NarratedVisualPayloadV2, "payloadId" | "source" | "pict
 
 export type SavedResearchClipSurfaceV2 = "script" | "stash";
 
-export type ResearchClipLocationKindV2 = "visual_only" | "primary" | "overlay" | "unattached" | "attached";
+export type ResearchClipLocationKindV2 = "visual_only" | "primary" | "overlay" | "unattached" | "attached" | "audio";
 
 export interface ResearchClipUseLocationV2 {
   rowId: string;
-  /** Saved row or visual-placement ID, independent of excerpt and Research revision. */
+  /** Saved row, visual-placement or audio-span ID, independent of excerpt and Research revision. */
   placementId: string;
   kind: ResearchClipLocationKindV2;
   rowExcerpt: string;
@@ -197,6 +197,17 @@ export function indexResearchClipUsageV2(
     const entry = ensure(occurrence.snapshot);
     if (occurrence.surface === "script") entry.scriptUses.push(occurrence.location);
     else entry.stashUses.push(occurrence.location);
+  }
+
+  // Audio-only placements are independent script uses, not picture occurrences.
+  const rowsById = new Map(document.activeDraft.blocks.map((row) => [row.id, row] as const));
+  for (const span of document.rowAudioSpans ?? []) {
+    const snapshot = span.source.researchClipAudio?.snapshot;
+    const row = rowsById.get(span.startRowId);
+    if (!snapshot || !row || row.type === "section") continue;
+    ensure(snapshot).scriptUses.push({
+      rowId: row.id, placementId: span.id, kind: "audio", rowExcerpt: rowExcerpt(row),
+    });
   }
 
   return [...index.values()].map((entry) => ({

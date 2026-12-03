@@ -8,7 +8,7 @@ import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import { createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
-  boundPrimaryFixture, researchCandidate, researchId, researchMirroredNote, researchNestedNote, researchNote,
+  boundPrimaryFixture, researchCandidate, researchClipAudioFixture, researchId, researchMirroredNote, researchNestedNote, researchNote,
   researchOccurrence, researchStashFixture,
 } from "./issue-367-fixture.js";
 
@@ -34,6 +34,26 @@ function setText(row: NarrationBlockV2, text: string): void {
 }
 
 describe("Research clip usage derived from the saved document", () => {
+  it.each([false, true])("counts a saved clip audio placement separately from picture (mixed=%s)", (mixed) => {
+    const { doc, row, span, snapshot } = researchClipAudioFixture(970100);
+    const picture = researchOccurrence(970200, false);
+    if (mixed) doc.activeDraft.blocks.push(picture);
+    const saved = JSON.parse(JSON.stringify(doc)) as ScriptDocumentV2;
+    assertValid(saved);
+    const before = structuredClone(saved);
+    const pictureUses = listSavedResearchClipOccurrencesV2(saved);
+    expect(pictureUses).toHaveLength(mixed ? 1 : 0);
+    expect(indexResearchClipUsageV2(saved)).toEqual([{
+      researchProjectId: snapshot.researchProjectId, clipId: snapshot.clipId,
+      scriptCount: mixed ? 2 : 1, stashCount: 0, stashUses: [],
+      scriptUses: [
+        ...pictureUses.map((use) => use.location),
+        { rowId: row.id, placementId: span.id, kind: "audio", rowExcerpt: "Look closer" },
+      ],
+    }]);
+    expect(saved).toEqual(before);
+  });
+
   it("counts browser-added gap and waiting placements separately from Stash-only occurrences", () => {
     const { doc } = researchStashFixture(false);
     const row = researchNote(764000);
