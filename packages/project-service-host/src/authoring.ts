@@ -1,3 +1,6 @@
+import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
+import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
+import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
@@ -38,6 +41,8 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
   return applyRowEditV2(document, expectedRevision, command, undefined, preparedSource);
 }
 
+let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
+
 const ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
@@ -57,6 +62,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
+  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
@@ -750,6 +756,14 @@ export function createAuthoringHandler(
   }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
+      try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
+      const schema = { revision: EV24_SETTING_HASH, minimumFrames: EV24_MINIMUM_FRAMES,
+        values: scriptDocumentSchema.$defs.LowerThirdValuesV2, automatic: ev24AutomaticText };
+      return new Response(`export default ${JSON.stringify(schema)};\n`, {
+        headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+      });
+    }
     const asset = request.method === "GET" ? ASSETS.get(url.pathname) : undefined;
     if (asset) {
       const [file, mime] = asset;
