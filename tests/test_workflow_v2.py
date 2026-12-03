@@ -3,19 +3,30 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from issue177_package_fixture import make_package_case
+from test_prep_media_research import _generated_audio_cut, _snapshot
 from test_v2_package import _music_package_case
-from vera_timeline_agent import build_timeline_once, workflow_v2
+from vera_timeline_agent import (
+    build_timeline_cli,
+    build_timeline_once,
+    prep_media_inputs,
+    workflow_v2,
+)
 from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.media_preparation import MediaTools, _prepare_media
+from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.research_cut_binding import bind_research_cut
 from vera_timeline_agent.studio_spike import (
     StudioSpikeError,
     _still_source_frame_duration,
@@ -24,7 +35,7 @@ from vera_timeline_agent.transition_delivery_v2 import (
     TransitionRefusal,
     apply_guarded_transition,
 )
-from vera_timeline_agent.v2_package import verify_v2_package
+from vera_timeline_agent.v2_package import _compiler_hash, verify_v2_package
 from vera_timeline_agent.workflow_package import SOURCE_PINS, sha256
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 
@@ -4001,6 +4012,292 @@ def _tree_digest(root: Path) -> dict[str, str]:
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+class _GeneratedClipTools(MediaTools):
+    def fingerprint(self) -> dict[str, Any]:
+        return {"fixture": "generated Cross Dissolve clip"}
+
+
+@pytest.fixture
+def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fixture = (
+        Path(__file__).parent
+        / "data/authoring_v2/issue_173/compiler/named-section-markers.input.golden.json"
+    )
+    frozen = json.loads(fixture.read_bytes())
+    document, dependencies = frozen["document"], frozen["dependencies"]
+    opening, first, second, section, third = document["activeDraft"]["blocks"]
+    assert opening["type"] == section["type"] == "section"
+    fourth = deepcopy(third)
+    fourth.update(id="00000000-0000-4000-8000-000000000999", orderKey="a3")
+    fourth["payload"]["payloadId"] = "00000000-0000-4000-8000-000000001999"
+    section["orderKey"] = "a2z"
+    # Each dissolve reserves handles on a separate pair of picture occurrences.
+    document["activeDraft"]["blocks"] = [first, second, third, section, fourth]
+
+    snapshot = _snapshot()
+    snapshot["video"].update(
+        canonicalUrl="https://youtu.be/dQw4w9WgXcQ", title="Synthetic picture"
+    )
+    snapshot["loggedSelection"].update(
+        firstSegmentId=snapshot["clipId"],
+        lastSegmentId=snapshot["clipId"],
+        transcriptStartMs=12000,
+        transcriptEndMs=15000,
+        timingPrecision="cue",
+        text="Synthetic picture",
+    )
+    snapshot["englishText"] = "Synthetic picture"
+    cut = _generated_audio_cut(tmp_path / "synthetic-cut", snapshot)
+    tools = _GeneratedClipTools()
+    for row in (first, second, third, fourth):
+        row["researchClip"] = snapshot
+        row["visualOnlyTiming"] = {
+            "kind": "visual_only",
+            "selectedSourceRange": {"startFrame": 12, "durationFrames": 48},
+        }
+        bind_research_cut(row, cut, tools)
+    document["rowTransitions"] = [
+        {
+            "id": f"00000000-0000-4000-8000-{index:012d}",
+            "fromRowId": outgoing["id"],
+            "toRowId": incoming["id"],
+            "state": "active",
+            "effect": "Cross Dissolve",
+            "settings": {"durationFrames": 24, "alignment": "center"},
+        }
+        for index, (outgoing, incoming) in enumerate(((first, second), (third, fourth)))
+    ]
+    del document["liveContentHash"]
+    document["liveContentHash"] = dependencies["document"]["contentHash"] = (
+        _compiler_hash(document)
+    )
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps(document))
+    (tmp_path / "compiler-dependencies.json").write_text(json.dumps(dependencies))
+    # Generated media exercises preparation and receipt reuse across FFmpeg builds.
+    monkeypatch.setattr(
+        prep_media_inputs,
+        "prepare_media",
+        partial(_prepare_media, qualification_run=True),
+    )
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    return prepare_project(
+        script,
+        tmp_path,
+        tmp_path,
+        acquire=lambda _: cut,
+        narration=lambda *_: None,
+        tools=tools,
+    )
+
+
+class _CrossDissolveAdapter(_FakeAdapter):
+    """In-memory Resolve inventory for the real transition placement and readback."""
+
+    _v2_manifest_sources: dict[str, dict[str, Any]]
+    _v2_preparation_bindings: dict[str, dict[str, Any]]
+    _v2_tracks: tuple[dict[str, Any], ...]
+    _v2_transition_plans: tuple[dict[str, Any], ...]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.clips: list[dict[str, Any]] = []
+        self.markers: list[dict[str, Any]] = []
+        self.items: list[Any] = []
+        self.reopened_clips: list[dict[str, Any]] = []
+        self.reopened_markers: list[dict[str, Any]] = []
+        self.native = cast(
+            Any,
+            workflow_v2.PublicResolveAdapter.__new__(workflow_v2.PublicResolveAdapter),
+        )
+        self.native.assert_current_target = self.assert_current_target
+        self.native.expected_events = {}
+        self.native.expected_stamps = {}
+        self.native.media_id_by_source = {}
+        self.native._v2_transition_uids = {}
+        self.native.timeline = SimpleNamespace(
+            GetItemListInTrack=lambda kind, index: (
+                self.items if (kind, index) == ("video", 1) else []
+            )
+        )
+
+    def connected_facts(self) -> Any:
+        self._call("connected_facts")
+        return _Connected(version="21.2.0", build="6")
+
+    def place_event(self, event: dict[str, Any]) -> None:
+        super().place_event(event)
+        self.clips.append(deepcopy(event))
+        start = event["recordRange"]["startFrame"]
+        duration = event["recordRange"]["durationFrames"]
+        end = start + duration
+        source = event["sourceRange"]
+        event_id, media_id = event["id"], event["sourceId"]
+        requirement = self._v2_manifest_sources[media_id]["preparationRequirementKey"]
+        binding = self._v2_preparation_bindings[requirement]
+        source_frames = binding["verification"]["decodedFrameCount"]
+
+        def add_transition(request: dict[str, Any]) -> bool:
+            assert request["position"] == "end" and request["alignment"] == "center"
+            frames = request["duration"]
+            uid = f"dissolve-after-{start}"
+            self.items.append(
+                SimpleNamespace(
+                    GetType=lambda: "transition",
+                    GetName=lambda: request["type"],
+                    GetFusionCompCount=lambda: 0,
+                    GetStart=lambda: end - frames // 2,
+                    GetEnd=lambda: end + frames // 2,
+                    GetDuration=lambda: frames,
+                    GetUniqueId=lambda: uid,
+                )
+            )
+            return True
+
+        self.native.expected_events[event_id] = event
+        self.native.expected_stamps[event_id] = event_id
+        self.native.media_id_by_source[media_id] = media_id
+        self.items.append(
+            SimpleNamespace(
+                GetType=lambda: "video",
+                GetStart=lambda _record=False: start,
+                GetEnd=lambda _record=False: end,
+                GetDuration=lambda _record=False: duration,
+                GetLeftOffset=lambda: source["startFrame"],
+                GetRightOffset=lambda: (
+                    source_frames - source["startFrame"] - source["durationFrames"]
+                ),
+                GetMarkerCustomData=lambda _frame: event_id,
+                GetMediaPoolItem=lambda: SimpleNamespace(GetMediaId=lambda: media_id),
+                AddTransition=add_transition,
+            )
+        )
+
+    def add_v2_marker(self, marker: dict[str, Any]) -> None:
+        super().add_v2_marker(marker)
+        self.markers.append(deepcopy(marker))
+
+    def apply_v2_transition(self, plan: dict[str, Any]) -> None:
+        self._call("apply_v2_transition")
+        self.native._v2_tracks = self._v2_tracks
+        self.native.apply_v2_transition(plan)
+
+    def save_close_reopen(self, name: str) -> None:
+        super().save_close_reopen(name)
+        self.items = deepcopy(self.items)
+        self.reopened_clips = deepcopy(self.clips)
+        self.reopened_markers = deepcopy(self.markers)
+        self.clips.clear()
+        self.markers.clear()
+
+    def verify(self, view: dict[str, Any]) -> tuple[str, ...]:
+        self._call("verify")
+        self.verified_view = {**view, "events": self.reopened_clips}
+        self.native._v2_transition_plans = self._v2_transition_plans
+        discrepancies: list[str] = []
+        self.native._verify_v2_transitions(discrepancies)
+        return tuple(discrepancies)
+
+
+@pytest.mark.slow
+def test_issue999_cli_delivers_signed_cross_dissolves(
+    cross_dissolve_inputs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output = tmp_path / "compiled"
+    original_script = tmp_path / "script.json"
+    saved_script = original_script.read_bytes()
+    resolve = object()
+    adapter = _CrossDissolveAdapter()
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda: resolve)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(workflow_v2, "PublicResolveAdapter", lambda _: adapter)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    exit_code = build_timeline_cli.main(
+        [
+            "--script",
+            str(cross_dissolve_inputs / "script.json"),
+            "--inputs",
+            str(cross_dissolve_inputs),
+            "--output",
+            str(output),
+            "--package-cache",
+            str(tmp_path / "cache"),
+        ]
+    )
+    assert exit_code == 0, capsys.readouterr().err
+    assert adapter.calls.count("connected_facts") == 2
+    assert [
+        call
+        for call in adapter.calls
+        if call in {"add_marker", "apply_v2_transition", "save_close_reopen", "verify"}
+    ] == [
+        "add_marker",
+        "apply_v2_transition",
+        "apply_v2_transition",
+        "save_close_reopen",
+        "verify",
+    ]
+
+    attestation = output / "v2-attestation.json"
+    digest = sha256(attestation)
+    signed = workflow_v2.load_verified_package_v2(attestation, digest)
+    manifest = signed.manifest
+    assert manifest["timeline"]["frameRate"] == {"numerator": 24, "denominator": 1}
+    assert manifest["timeline"]["durationFrames"] == 192
+    assert [
+        (
+            plan["disposition"],
+            plan["boundaryFrame"],
+            plan["startFrame"],
+            plan["endFrame"],
+        )
+        for plan in manifest["transitions"]
+    ] == [("apply", 48, 36, 60), ("apply", 144, 132, 156)]
+    assert [
+        (item.GetUniqueId(), item.GetStart(), item.GetEnd())
+        for item in adapter.items
+        if item.GetType() == "transition"
+    ] == [("dissolve-after-0", 36, 60), ("dissolve-after-96", 132, 156)]
+    assert [
+        (clip["recordRange"], clip["sourceRange"]) for clip in adapter.reopened_clips
+    ] == [
+        (
+            {"startFrame": start, "durationFrames": 48},
+            {"startFrame": 12, "durationFrames": 48},
+        )
+        for start in (0, 48, 96, 144)
+    ]
+    assert [
+        (marker["frame"], marker["name"]) for marker in adapter.reopened_markers
+    ] == [(144, "Closing")]
+    assert (output / "row-timeline-map.json").is_file()
+
+    saved_build = _tree_digest(output)
+    saved_inputs = _tree_digest(cross_dissolve_inputs)
+    unqualified = _Issue769Adapter("21.2.0", "6", ())
+    for action in ("preflight", "build"):
+        unqualified.calls.clear()
+        refused = workflow_v2.run_workflow_delivery_v2(
+            resolve,
+            attestation,
+            digest,
+            action=action,
+            authorize_new_nonproduction=action == "build",
+            external_scripting="Local",
+            adapter_factory=lambda _: unqualified,
+        )
+        assert refused["status"] == "stopped_safely"
+        assert "qualified CLI route" in refused["refusal"]
+        assert refused["partialTargetRetained"] is False
+        assert unqualified.calls == ["connected_facts"]
+        assert _tree_digest(output) == saved_build
+        assert _tree_digest(cross_dissolve_inputs) == saved_inputs
+        assert original_script.read_bytes() == saved_script
 
 
 def _issue769_run(
