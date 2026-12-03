@@ -6,7 +6,7 @@ import {
   PAGE_REVISION_SCHEMA, PageRevisionError, activeRegionBoxes, applyPageEdit, applyRevisionToPlacement, classifyStoredPlacement,
   commitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
   readPageRevision, refreshConfirmationDigest, resolvePinnedRevision, type ExplicitApply, type PageHistory,
-  type PagePlacementPin, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview,
+  type PageEdit, type PagePlacementPin, type PageRegion, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview,
 } from "../src/page-revision.js";
 import { buildBaseHistory, capture, digest, ids, revenueLines } from "./page-revision-scenario.js";
 
@@ -625,5 +625,94 @@ describe("guards proven by mutation (round 4)", () => {
     const boxLines = json(rev);
     boxLines.groups[0]!.regions[1]!.lineBoxes = [{ x: 800, y: 200, width: 10, height: 10 }];
     expect(() => readPageRevision(rehash(boxLines))).toThrow(/drawn box/u);
+  });
+});
+
+describe("own adversarial pass (round 4): unvalidated enums and caller-trusted provenance", () => {
+  const history = buildBaseHistory();
+  const review = reviewFor(history);
+
+  it("a refresh commit saves only on action 'save'; any other action writes nothing", () => {
+    const result = commitRefresh(history, review, { ...commitFor(review), action: "discard" as "save" }, T);
+    expect(result).toMatchObject({ ok: false, reason: "invalid_decision" });
+    expect(result.history).toBe(history);
+  });
+
+  it("an unknown or malformed review outcome is refused, never read as a removal or a crash", () => {
+    const run = (o: unknown) => {
+      const r = { ...review, regions: review.regions.map((x) => x.regionId === ids.rQual ? o : x) } as RefreshReview;
+      const decisions = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "remove" } : d);
+      return commitRefresh(history, r, commitFor(r, decisions), T);
+    };
+    expect(run({ regionId: ids.rQual, outcome: "deleted" })).toMatchObject({ ok: false, reason: "invalid_review" });
+    expect(run({ regionId: ids.rQual, outcome: "remapped" })).toMatchObject({ ok: false, reason: "invalid_review" });
+    expect(run({ regionId: ids.rQual, outcome: "remapped", lineBoxes: [] })).toMatchObject({ ok: false, reason: "invalid_review" });
+    expect(run({ regionId: ids.rQual, outcome: "missing", lineBoxes: qualLines })).toMatchObject({ ok: false, reason: "invalid_review" });
+  });
+
+  it("a redraw decision without a box is an invalid decision", () => {
+    const decisions = goodDecisions.map((d) => d.regionId === ids.rRevenueBox ? { regionId: ids.rRevenueBox, decision: "redraw" } : d) as RefreshDecision[];
+    expect(commitRefresh(history, review, commitFor(review, decisions), T)).toMatchObject({ ok: false, reason: "invalid_decision" });
+  });
+
+  it("an unknown edit kind writes nothing", () => {
+    const result = applyPageEdit(history, pageHead(history), { kind: "remove_groups", groupId: ids.revenue } as unknown as PageEdit, T);
+    expect(result).toMatchObject({ ok: false, reason: "invalid_edit" });
+    expect(result.history).toBe(history);
+  });
+
+  it("a carried-over marker cannot be supplied by the caller", () => {
+    const forged: PageRegion = { id: ids.cap3, kind: "text", shape: "lines", lineBoxes: qualLines, box: oneBoxFromLines(qualLines, capture(ids.cap1, "a")),
+      remap: { fromRevision: 3, fromRegionId: ids.rQual, outcome: "carried_over" } };
+    expect(applyPageEdit(history, pageHead(history), { kind: "add_region", groupId: ids.revenue, region: forged }, T)).toMatchObject({ ok: false, reason: "invalid_edit" });
+    const { refreshed } = refreshedHistory();
+    const group = { id: ids.topComment, name: "Top comment", regions: [{ ...forged, id: ids.rTop, remap: { fromRevision: 8, fromRegionId: ids.rTop, outcome: "remapped" as const } }] };
+    expect(applyPageEdit(refreshed, pageHead(refreshed), { kind: "restore_group", group: { ...group, regions: group.regions.map((r) => ({ ...r, box: oneBoxFromLines(qualLines, capture(ids.cap2, "b")) })) } }, T))
+      .toMatchObject({ ok: false, reason: "invalid_edit" });
+  });
+
+  it("a marker survives ordinary edits and comes back with a same-capture Undo", () => {
+    const { refreshed } = refreshedHistory();
+    const renamed = applyPageEdit(refreshed, pageHead(refreshed), { kind: "rename_group", groupId: ids.qualification, name: "Q" }, T);
+    if (!renamed.ok) throw new Error(renamed.reason);
+    const marker = refreshed.revisions[8]!.groups[1]!.regions[0]!.remap;
+    expect(renamed.revision.groups[1]!.regions[0]!.remap).toEqual(marker);
+    const geo = applyPageEdit(renamed.history, pageHead(renamed.history), { kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines }, T);
+    if (!geo.ok) throw new Error(geo.reason);
+    const undo = applyPageEdit(geo.history, pageHead(geo.history), { kind: "restore_revision", revision: 9, revisionHash: refreshed.revisions[8]!.revisionHash }, T);
+    if (!undo.ok) throw new Error(undo.reason);
+    expect(undo.revision.groups[1]!.regions[0]!.remap).toEqual(marker);
+  });
+
+  it("a stored capture change must be a reviewed refresh: no old-capture text geometry, no new ids, fresh markers", () => {
+    const { refreshed } = refreshedHistory();
+    const forge = (mutate: (r: PageRevision) => void) => {
+      const h = json(refreshed);
+      const rev = h.revisions[8]!;
+      mutate(rev);
+      rev.revisionHash = pageRevisionHash(rev);
+      return h;
+    };
+    expect(readPageHistory(forge(() => undefined)).revisions).toHaveLength(9);
+    // Text geometry carried onto capture B without a reviewed remap (A's coordinates on B).
+    expect(() => readPageHistory(forge((r) => { delete r.groups[1]!.regions[0]!.remap; }))).toThrow(/reviewed remap/u);
+    expect(() => readPageHistory(forge((r) => { r.groups[1]!.regions[0]!.remap!.fromRevision = 3; }))).toThrow(/reviewed remap/u);
+    expect(() => readPageHistory(forge((r) => { r.groups[1]!.regions[0]!.remap!.fromRegionId = ids.rRevenueText; }))).toThrow(/reviewed remap/u);
+    // A drawn box has no text on a new capture, and a box never carries a marker.
+    const asText = (r: PageRevision) => {
+      const lines = [{ x: 820, y: 220, width: 200, height: 30 }];
+      r.groups[0]!.regions[1] = { id: ids.rRevenueBox, kind: "text", shape: "lines", lineBoxes: lines, box: oneBoxFromLines(lines, r.capture),
+        remap: { fromRevision: 8, fromRegionId: ids.rRevenueBox, outcome: "remapped" } };
+    };
+    expect(() => readPageHistory(forge(asText))).toThrow(/reviewed remap/u);
+    expect(() => readPageHistory(forge((r) => { r.groups[0]!.regions[1]!.remap = { fromRevision: 8, fromRegionId: ids.rRevenueBox, outcome: "remapped" }; }))).toThrow(/reviewed remap/u);
+    // A refresh revision cannot add or restore ids.
+    expect(() => readPageHistory(forge((r) => { r.groups.push({ id: ids.cap3, name: "New", regions: [] }); }))).toThrow(/refresh/u);
+    // On the same capture a marker can only be one this region already carried.
+    const base = json(buildBaseHistory());
+    const last = base.revisions[7]!;
+    last.groups[1]!.regions[0]!.remap = { fromRevision: 7, fromRegionId: ids.rQual, outcome: "carried_over" };
+    last.revisionHash = pageRevisionHash(last);
+    expect(() => readPageHistory(base)).toThrow(/reviewed remap/u);
   });
 });
