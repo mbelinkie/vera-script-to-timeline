@@ -363,7 +363,10 @@ class BuildReportV2(TypedDict):
     timeline: compiler_dependencies_v2_schema.TimelineSettingsV2
     summary: BuildSummaryV2
     eventResults: list[EventResultV2]
-    itemResults: list[compiler_dependencies_v2_schema.SupportingItemResultV2]
+    itemResults: list[
+        compiler_dependencies_v2_schema.SupportingItemResultV2
+        | compiler_dependencies_v2_schema.CitationReportItemResultV2
+    ]
     diagnostics: list[BuildDiagnosticV2]
     recoveryActions: list[RecoveryActionV2]
     mediaPreparation: MediaPreparationSummaryV2

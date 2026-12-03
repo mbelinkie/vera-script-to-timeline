@@ -168,7 +168,24 @@ export type EditSavedRowAudioV2 = {
     | { kind: "delete" };
 };
 
+type DraftSupportingPointV2 = Extract<SupportingItemV2["placement"], { kind: "point" }>;
+type DraftSupportingRangeV2 = Extract<SupportingItemV2["placement"], { kind: "range" }>;
+type DraftSupportingInitialPlacementV2 = { kind: "unplaced"; reason: string };
+type DraftSupportingTargetV2 = { itemId: string; expectedItemVersion: number };
+
+/** Bounded Draft-only authoring; callers cannot supply versions or historical evidence on creation. */
+export type DraftSupportingItemCommandV2 =
+  | ({ kind: "create_draft_supporting_item"; itemId: string; orderKey: string; content: string } & (
+      | { role: "editor_note"; placement: DraftSupportingPointV2 | DraftSupportingInitialPlacementV2 }
+      | { role: "citation"; placement: DraftSupportingPointV2 | DraftSupportingRangeV2 | DraftSupportingInitialPlacementV2 }
+    ))
+  | (DraftSupportingTargetV2 & { kind: "edit_draft_supporting_item"; content: string })
+  | (DraftSupportingTargetV2 & { kind: "reattach_draft_supporting_item"; placement: DraftSupportingPointV2 | DraftSupportingRangeV2 })
+  | (DraftSupportingTargetV2 & { kind: "unplace_draft_supporting_item"; reason: string })
+  | (DraftSupportingTargetV2 & { kind: "dismiss_draft_supporting_item" });
+
 export type RowEditCommandV2 =
+  | DraftSupportingItemCommandV2
   | EditSavedRowAudioV2
   | ResearchStashCommandV2
   | { kind: "move_rows"; rowIds: string[]; destination: RowGapV2 }
@@ -658,6 +675,118 @@ function unplaceSupportingItem(item: SupportingItemV2, reason: string): Authorin
   delete item.displayAttachment;
   item.version += 1;
   return null;
+}
+
+function isDraftSupportingCommand(command: RowEditCommandV2): command is DraftSupportingItemCommandV2 {
+  return command.kind === "create_draft_supporting_item" || command.kind === "edit_draft_supporting_item" ||
+    command.kind === "reattach_draft_supporting_item" || command.kind === "unplace_draft_supporting_item" ||
+    command.kind === "dismiss_draft_supporting_item";
+}
+
+function nonblankSupportingText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function validDraftSupportingCommand(value: unknown): boolean {
+  if (!plainObject(value) || !isJsonValue(value) || !uuid(value.itemId)) return false;
+  if (value.kind === "create_draft_supporting_item") {
+    return exactKeys(value, ["kind", "itemId", "role", "orderKey", "content", "placement"]) &&
+      (value.role === "editor_note" || value.role === "citation") &&
+      nonblankSupportingText(value.orderKey) && nonblankSupportingText(value.content) &&
+      plainObject(value.placement) &&
+      (value.placement.kind === "point" || value.role === "citation" && value.placement.kind === "range" ||
+        value.placement.kind === "unplaced" && exactKeys(value.placement, ["kind", "reason"]) &&
+        nonblankSupportingText(value.placement.reason));
+  }
+  if (typeof value.expectedItemVersion !== "number" || !Number.isSafeInteger(value.expectedItemVersion) ||
+      value.expectedItemVersion < 1) return false;
+  const keys = ["kind", "itemId", "expectedItemVersion"];
+  switch (value.kind) {
+    case "edit_draft_supporting_item":
+      return exactKeys(value, [...keys, "content"]) && nonblankSupportingText(value.content);
+    case "reattach_draft_supporting_item":
+      return exactKeys(value, [...keys, "placement"]) && plainObject(value.placement) &&
+        (value.placement.kind === "point" || value.placement.kind === "range");
+    case "unplace_draft_supporting_item":
+      return exactKeys(value, [...keys, "reason"]) && nonblankSupportingText(value.reason);
+    case "dismiss_draft_supporting_item":
+      return exactKeys(value, keys);
+    default:
+      return false;
+  }
+}
+
+/** A new attachment must cite the current row version as well as exact token evidence. */
+function freshSupportingAnchorVersion(item: SupportingItemV2, document: ScriptDocumentV2): boolean {
+  const placement = item.placement;
+  const evidence = placement.kind === "range" ? placement.range :
+    placement.kind === "point" && (placement.anchor.kind === "word" || placement.anchor.kind === "audible_word_end")
+      ? placement.anchor.anchor : null;
+  return !evidence || document.activeDraft.blocks.some((row) =>
+    row.id === evidence.blockId && row.version === evidence.anchorVersion);
+}
+
+/** Only this Draft item changes. The shared document revision guard runs before this helper. */
+function editDraftSupportingItem(
+  document: ScriptDocumentV2, expectedRevision: number, command: DraftSupportingItemCommandV2,
+): RowEditResultV2 {
+  const fail = (message: string) => refused(document, "ROW_CONTENT_INVALID", message);
+  const working = structuredClone(document);
+  const items = working.activeDraft.supportingItems;
+  let item: SupportingItemV2;
+  if (command.kind === "create_draft_supporting_item") {
+    if (documentUuids(document).has(command.itemId.toLowerCase())) return fail("Choose an unused supporting item ID.");
+    item = {
+      id: command.itemId, version: 1, orderKey: command.orderKey, role: command.role,
+      content: command.content, placement: structuredClone(command.placement),
+    };
+    items.push(item);
+  } else {
+    const index = items.findIndex((candidate) => candidate.id === command.itemId);
+    const target = items[index];
+    if (!target || (target.role !== "editor_note" && target.role !== "citation") ||
+        (target.placement.kind !== "unplaced" && !recoverableSupportingPlacement(target))) {
+      return fail("Choose an existing Draft production note or citation with a supported placement.");
+    }
+    if (target.version !== command.expectedItemVersion) {
+      return refused(document, "ROW_REVISION_STALE", "The supporting item changed before this edit.");
+    }
+    item = target;
+    if (command.kind === "dismiss_draft_supporting_item") {
+      items.splice(index, 1);
+    } else {
+      if (!Number.isSafeInteger(item.version) || item.version === Number.MAX_SAFE_INTEGER) {
+        return fail("The supporting item version cannot advance safely.");
+      }
+      if (command.kind === "unplace_draft_supporting_item") {
+        if (!recoverableSupportingPlacement(item)) return fail("Choose a placed Draft production note or citation.");
+        const problem = unplaceSupportingItem(item, command.reason);
+        if (problem) return { ok: false, document, diagnostics: [problem] };
+      } else {
+        if (command.kind === "edit_draft_supporting_item") {
+          item.content = command.content;
+        } else {
+          if (item.role === "editor_note" && command.placement.kind !== "point") {
+            return fail("A production note must use a point anchor.");
+          }
+          item.placement = structuredClone(command.placement);
+          delete item.displayAttachment;
+        }
+        item.version += 1;
+      }
+    }
+  }
+  working.rowEditRevision = expectedRevision + 1;
+  // Schema validation rejects nested extra keys and malformed anchors before inspecting them.
+  const saved = serializedDocument(working);
+  if (!saved) return fail("The supporting item edit must be valid saved JSON.");
+  if (command.kind !== "dismiss_draft_supporting_item" &&
+      (!isSupportingPlacementCurrentV2(item, saved) ||
+        (command.kind === "create_draft_supporting_item" || command.kind === "reattach_draft_supporting_item") &&
+          !freshSupportingAnchorVersion(item, saved))) {
+    return fail("Choose an exact current supporting item placement.");
+  }
+  return { ok: true, document: saved, diagnostics: [] };
 }
 
 /** Exact anchors do not follow a token ID inherited by a split or joined word. */
@@ -1709,6 +1838,9 @@ export function applyRowEditV2(
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
+    if (isDraftSupportingCommand(command) && !validDraftSupportingCommand(command)) {
+      return refused(document, "ROW_COMMAND_INVALID", "Provide an exact Draft production note or citation command.");
+    }
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
     if ((command.kind === "add_row_transition" || command.kind === "remove_row_transition") && !validTransitionCommand(command)) {
@@ -1832,6 +1964,7 @@ export function applyRowEditV2(
   // fail-closed while the link is present.
   if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== (document.rowEditRevision ?? 0) || expectedRevision === Number.MAX_SAFE_INTEGER) return refused(document, "ROW_REVISION_STALE", "The row document changed before this edit, or its revision cannot advance.");
+  if (isDraftSupportingCommand(command)) return editDraftSupportingItem(document, expectedRevision, command);
   if (command.kind === "save_stash_group" && command.expectedRevision !== expectedRevision) {
     return refused(document, "ROW_REVISION_STALE", "A staged group Save must use the exact revision at which its member editor opened.");
   }

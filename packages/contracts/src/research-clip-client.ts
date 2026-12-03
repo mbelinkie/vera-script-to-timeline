@@ -251,11 +251,12 @@ export function createResearchClient(options: {
     return Buffer.concat(chunks, byteCount);
   }
 
-  // Do not return playback bytes or grant placement to unassigned selections.
-  async function verifiedAudioChoice(selection: AudioSelection): Promise<ResearchAudioChoice> {
+  async function verifiedAudioChoice(selection: AudioSelection, verifyUnassignedPlayback = false): Promise<ResearchAudioChoice> {
     const asset = await audioAsset(selection, true);
     if (asset.status !== "candidate") return { status: asset.status, selection };
-    if (selection.role === undefined) return { status: "unassigned", selection };
+    if (selection.role === undefined && !verifyUnassignedPlayback) {
+      return { status: "unassigned", selection: { ...selection, sourceVersion: asset.selection.sourceVersion } };
+    }
     await audioPlayback(selection.researchProjectId, selection.sourceId, asset.mimeType, asset.playbackHash);
     const current = readAudioSelection(await get(libraryPath(selection.researchProjectId, "items", selection.itemId)),
       selection.researchProjectId, selection.itemId);
@@ -263,7 +264,8 @@ export function createResearchClient(options: {
         !isDeepStrictEqual(await audioAsset(selection, true), asset)) {
       throw new ResearchReadError(409, "The saved Audio selection changed.");
     }
-    return { status: "candidate", selection: { ...asset.selection, role: selection.role } };
+    return selection.role === undefined ? { status: "unassigned", selection: asset.selection } :
+      { status: "candidate", selection: { ...asset.selection, role: selection.role } };
   }
 
   function validatedCandidate(input: unknown): ResearchLoggedCandidateInputV2 {
@@ -501,12 +503,30 @@ export function createResearchClient(options: {
       return clip;
     },
 
-    async audioSelection(projectId: string, itemId: string, expectedVersion?: number): Promise<ResearchAudioChoice> {
+    async audioSelection(projectId: string, itemId: string, expectedVersion?: number,
+      { verifyUnassignedPlayback = false } = {}): Promise<ResearchAudioChoice> {
       const selection = readAudioSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
       if (!selection || expectedVersion !== undefined && selection.itemVersion !== expectedVersion) {
         throw new ResearchReadError(409, "The saved Audio selection changed.");
       }
-      return verifiedAudioChoice(selection);
+      return verifiedAudioChoice(selection, verifyUnassignedPlayback);
+    },
+
+    // Host-only preparation read. The occurrence role is chosen separately;
+    // the immutable WAV identity retains the shipped Music pin projection.
+    async audioPreparationSelection(projectId: string, itemId: string, expectedVersion: number) {
+      const selection = readAudioSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
+      if (!selection || selection.itemVersion !== expectedVersion) {
+        throw new ResearchReadError(409, "The saved Audio selection changed.");
+      }
+      const asset = await audioAsset(selection, true);
+      if (asset.status !== "candidate") {
+        throw new ResearchReadError(422, "The saved Audio selection has no verified kept original.");
+      }
+      const { researchProjectId, sourceId, itemVersion, title, startMs, endMs, sourceVersion, playbackHash } = asset.selection;
+      return { role: selection.role, mimeType: asset.mimeType, selection: {
+        researchProjectId, sourceId, itemId: selection.itemId, itemVersion, title, startMs, endMs, sourceVersion, playbackHash,
+      } };
     },
 
     async audioSelections(projectId: string, offset: number): Promise<{ audio: ResearchAudioChoice[]; nextOffset: number | null }> {

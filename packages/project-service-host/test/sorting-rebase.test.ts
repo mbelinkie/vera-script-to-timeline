@@ -22,9 +22,20 @@ describe("#829 Sorting trial rebase", () => {
     expect(sortingConflict(baseline, script(["a", "b", "d", "c"]), [move(["a"], "d", null)])).toBeNull();
   });
 
-  it("flags a row both people relocated, even when replay would succeed", () => {
+  it.each([
+    { peer: ["b", "a", "c"], after: "c", before: null },
+    { peer: ["a", "c", "b"], after: null, before: "a" },
+  ])("#955 flags a row both people relocated in opposite directions: $peer", ({ peer, after, before }) => {
     const baseline = script(["a", "b", "c"]);
-    expect(sortingConflict(baseline, script(["a", "c", "b"]), [move(["b"], null, "a")])).toEqual({ rowIds: ["b"] });
+    expect(sortingConflict(baseline, script(peer), [move(["b"], after, before)])).toEqual({ rowIds: ["b"] });
+  });
+
+  it("#955 considers both participants in an ambiguous swap but not disjoint rows", () => {
+    const baseline = script(["a", "b", "c", "d"]);
+    expect(relocatedIds(baseline, script(["b", "a", "c", "d"]))).toEqual(new Set(["a", "b"]));
+    expect(relocatedIds(baseline, script(["a", "c", "b", "d"]))).toEqual(new Set(["b", "c"]));
+    expect(relocatedIds(baseline, script(["b", "a", "d", "c"]))).toEqual(new Set(["a", "b", "c", "d"]));
+    expect(sortingConflict(baseline, script(["a", "b", "d", "c"]), [move(["b"], null, "a")])).toBeNull();
   });
 
   it("flags a moved row the peer deleted, and a moved section the peer relocated", () => {
@@ -43,6 +54,17 @@ describe("#829 Sorting trial rebase", () => {
     expect(sortingConflict(baseline, script(["b"]), edit)).toEqual({ rowIds: ["a"] });
   });
 
+  it("#955 treats the pinned join destination as edited but leaves adjacency to replay", () => {
+    const baseline = script(["a", "b", "c"]);
+    const operations = [{ kind: "command", command: {
+      kind: "join_rows", rowId: "b", direction: "previous", words: null, destinationRowId: "a",
+    } }];
+    expect(sortingTouchedIds(baseline, operations).edited).toEqual(new Set(["b", "a"]));
+    expect(sortingConflict(baseline, { activeDraft: { blocks: [row("a", "peer words"), row("b"), row("c")] } },
+      operations)).toEqual({ rowIds: ["a"] });
+    expect(sortingConflict(baseline, script(["a", "new", "b", "c"]), operations)).toBeNull();
+  });
+
   it("reads Stash rows, batches and visual edits, and ignores undo markers", () => {
     const baseline = script(["a"], [row("note", "saved note")]);
     const edit = [{ kind: "batch", operations: [{ kind: "undo" },
@@ -53,7 +75,7 @@ describe("#829 Sorting trial rebase", () => {
     expect(sortingTouchedIds(baseline, [{ kind: "visual", command: { blockId: "a" } }]).edited).toEqual(new Set(["a"]));
   });
 
-  it("finds the minimal set of relocated rows", () => {
+  it("finds a unique long relocation and ignores insertions/deletions", () => {
     expect(relocatedIds(script(["a", "b", "c", "r"]), script(["r", "a", "b", "c"]))).toEqual(new Set(["r"]));
     expect(relocatedIds(script(["a", "b", "c"]), script(["a", "x", "c", "y"]))).toEqual(new Set());
     expect(relocatedIds(script(["a", "b", "c"]), script(["a", "b", "c"]))).toEqual(new Set());

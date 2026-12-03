@@ -554,8 +554,17 @@ describe("verified Research #83 Audio selections", () => {
 
   it("describes an unassigned selection without inferring a role or fetching its original", async () => {
     const fake = fixture();
-    expect(await client(fake.request).audioSelection(PROJECT, itemId)).toEqual({ status: "unassigned", selection: base });
+    const catalog = client(fake.request);
+    const unassigned = { ...base, sourceVersion: 2 };
+    expect(await catalog.audioSelection(PROJECT, itemId)).toEqual({ status: "unassigned", selection: unassigned });
+    expect(await catalog.audioSelections(PROJECT, 0)).toEqual({
+      audio: [{ status: "unassigned", selection: unassigned }], nextOffset: null,
+    });
     expect(fake.calls.some(({ url }) => url.pathname.endsWith("/playback"))).toBe(false);
+    expect(await catalog.audioSelection(PROJECT, itemId, 3, { verifyUnassignedPlayback: true })).toEqual({
+      status: "unassigned", selection: { ...unassigned, playbackHash: "sha256:" + hash },
+    });
+    expect(fake.calls.filter(({ url }) => url.pathname.endsWith("/playback"))).toHaveLength(1);
   });
 
   it("keeps preview and incomplete or malformed manifests ineligible", async () => {

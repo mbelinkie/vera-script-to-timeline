@@ -739,6 +739,105 @@ def _validate_inputs(
     _validate_report_semantics(
         manifest, report, dependencies, temporary_presenter_events
     )
+    _validate_citation_rows(document, dependencies, manifest, report)
+
+
+_CITATION_TEXT_EVIDENCE = "report-citation-text/v1"
+
+
+def _validate_citation_rows(
+    document: JsonObject,
+    dependencies: JsonObject,
+    manifest: JsonObject,
+    report: JsonObject,
+) -> None:
+    """Require readable citation rows to come from the report's own frozen document.
+
+    The frozen compiler identity says which rules a build was made under. A build
+    frozen before citation text was retained has no marker and its report never
+    carries text, so it verifies under its original rules. A build frozen with
+    the marker must retain every active citation exactly: the set of citation
+    rows, their versions and their text come from the frozen document, never
+    from what the report claims.
+    """
+    report_rows = cast(list[JsonObject], report.get("itemResults", []))
+    manifest_rows = cast(list[JsonObject], manifest.get("supportingItemResults", []))
+    if any("content" in row for row in manifest_rows):
+        raise _error("citation text is report-only evidence, not manifest content")
+    if any("content" in row and row.get("role") != "citation" for row in report_rows):
+        raise _error("only a citation row may carry readable citation text")
+    citation_rows = [row for row in report_rows if row.get("role") == "citation"]
+    marker = cast(JsonObject, dependencies.get("compiler", {})).get(
+        "reportCitationText"
+    )
+    if marker is None:
+        if any("content" in row for row in citation_rows):
+            raise _error(
+                "citation text needs the frozen compiler's report-citation-text "
+                "provenance"
+            )
+        return
+    if marker != _CITATION_TEXT_EVIDENCE:
+        raise _error(f"unsupported citation text provenance {marker!r}")
+    frozen = {
+        cast(str, item["id"]): item
+        for item in document["activeDraft"]["supportingItems"]
+        if item.get("role") == "citation"
+    }
+    seen: set[str] = set()
+    # Exactly one row per frozen citation id in each artifact, whatever role the
+    # row claims: a second row for the same id could contradict the first.
+    for artifact_rows in (report_rows, manifest_rows):
+        ids = [cast(str, row.get("itemId")) for row in artifact_rows]
+        for item_id in frozen:
+            if ids.count(item_id) != 1:
+                raise _error(
+                    f"citation row {item_id} must appear exactly once per artifact"
+                )
+    manifest_by_id = {cast(str, row["itemId"]): row for row in manifest_rows}
+    for row in citation_rows:
+        item_id = cast(str, row["itemId"])
+        frozen_item = frozen.get(item_id)
+        if (
+            frozen_item is None
+            or item_id in seen
+            or "content" not in row
+            or row.get("content") != frozen_item["content"]
+            or {key: value for key, value in row.items() if key != "content"}
+            != _expected_citation_result(frozen_item)
+            or manifest_by_id.get(item_id) != _expected_citation_result(frozen_item)
+        ):
+            raise _error(
+                f"citation row {item_id} differs from its frozen document item"
+            )
+        seen.add(item_id)
+    manifest_citations = [
+        cast(str, row["itemId"])
+        for row in manifest_rows
+        if row.get("role") == "citation"
+    ]
+    if seen != set(frozen) or sorted(manifest_citations) != sorted(frozen):
+        raise _error(
+            "citation rows do not cover the frozen document's active citations"
+        )
+
+
+def _expected_citation_result(item: JsonObject) -> JsonObject:
+    """The citation's outcome, derived only from the frozen item's own placement.
+
+    A citation is evidence, never a timeline event: an unplaced one says why, any
+    other one is omitted without a range. Neither artifact is trusted for this.
+    """
+    placement = cast(JsonObject, item["placement"])
+    unplaced = placement.get("kind") == "unplaced"
+    return {
+        "itemId": item["id"],
+        "version": item["version"],
+        "role": "citation",
+        "disposition": "unplaced" if unplaced else "omitted",
+        "recordRange": None,
+        "reason": placement.get("reason") if unplaced else None,
+    }
 
 
 def _validate_temporary_presenter_report(
