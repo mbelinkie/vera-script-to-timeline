@@ -10,7 +10,7 @@ Design authority: the accepted #61 final handoff (S15 r3, S16 Research r5, Autho
 | --- | --- | --- | --- |
 | Capture | capture service (#38/#39) | `captureId` + `rasterDigest` (`sha256:…`) | never |
 | Page revision | Research | `pageId` + `revision` (1..n) + `revisionHash` | never; each save appends |
-| Placement pin | Timeline | `placementId` → `{pageId, revision, revisionHash, captureId, cuedGroupIds}` | only by explicit apply |
+| Placement pin | Timeline | `placementId` → `{pageId, revision, revisionHash, captureId, cuedGroupIds, placementVersion}` | only by explicit apply |
 
 A revision is complete: capture reference, ordered groups, every region's geometry and the explicit
 removals made by that save. Comments and Quote items are **not** in a revision. They stay separate and
@@ -78,7 +78,9 @@ pins is opt-in, per placement.
   history. OCR/remap never auto-confirms.
 - **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.
 - **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
-  that names the placement and the pin the author saw (`expectedPin`; otherwise `stale_pin`). A different
+  that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion`;
+  otherwise `stale_pin`). `placementVersion` starts at 1 and increases on every applied change, so an
+  approval cannot be replayed after the placement moves away and back to the same revision. A different
   capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
   target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
   Research, which saves a newer revision). No other function changes a pin, so a refresh cannot alter

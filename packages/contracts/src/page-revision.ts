@@ -61,6 +61,8 @@ export interface PagePlacementPin {
   revisionHash: string;
   captureId: string;
   cuedGroupIds: string[];
+  /** Starts at 1 and increases on every applied change, so an approval never matches a later state. */
+  placementVersion: number;
 }
 
 export class PageRevisionError extends Error {
@@ -726,15 +728,18 @@ export function pinNewPlacement(history: PageHistory, input: { placementId: stri
     return fail("A new placement can cue only distinct groups present in the latest revision.");
   }
   return { schema: PAGE_PLACEMENT_PIN_SCHEMA, placementId: input.placementId, pageId: rev.pageId,
-    revision: rev.revision, revisionHash: rev.revisionHash, captureId: rev.capture.captureId, cuedGroupIds: [...cued] };
+    revision: rev.revision, revisionHash: rev.revisionHash, captureId: rev.capture.captureId, cuedGroupIds: [...cued], placementVersion: 1 };
 }
 
 export interface ExplicitApply {
   kind: "explicit_apply";
   /** Must name exactly the placement being changed. */
   placementId: string;
-  /** The pin the author saw; an approval for an old state cannot apply to a placement that moved on. */
-  expectedPin: { revision: number; revisionHash: string };
+  /**
+   * The pin the author saw, including its `placementVersion`: an approval for an old state cannot apply to
+   * a placement that moved on, even after it moved back to the same revision.
+   */
+  expectedPin: { revision: number; revisionHash: string; placementVersion: number };
   toRevision: number;
   authorized: boolean;
   /** Required when the target revision belongs to a different capture: the exact pair reviewed. */
@@ -753,7 +758,8 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
   if (apply.placementId !== pin.placementId) return { ok: false, reason: "placement_mismatch" };
   const current = resolvePinnedRevision(history, pin);
   if (!current) return { ok: false, reason: "pinned_revision_missing" };
-  if (apply.expectedPin.revision !== pin.revision || apply.expectedPin.revisionHash !== pin.revisionHash) {
+  if (apply.expectedPin.revision !== pin.revision || apply.expectedPin.revisionHash !== pin.revisionHash ||
+      apply.expectedPin.placementVersion !== pin.placementVersion) {
     return { ok: false, reason: "stale_pin" };
   }
   const target = history.revisions[apply.toRevision - 1];
@@ -766,7 +772,7 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
   const missingGroupIds = pin.cuedGroupIds.filter((id) => !target.groups.some((g) => g.id === id));
   if (missingGroupIds.length > 0) return { ok: false, reason: "cued_group_missing", missingGroupIds };
   return { ok: true, pin: { ...pin, revision: target.revision, revisionHash: target.revisionHash,
-    captureId: target.capture.captureId, cuedGroupIds: [...pin.cuedGroupIds] } };
+    captureId: target.capture.captureId, cuedGroupIds: [...pin.cuedGroupIds], placementVersion: pin.placementVersion + 1 } };
 }
 
 export function readPagePlacementPin(value: unknown): PagePlacementPin {
@@ -776,11 +782,12 @@ export function readPagePlacementPin(value: unknown): PagePlacementPin {
   }
   if (!isId(value.placementId) || !isId(value.pageId) || !posInt(value.revision) || typeof value.revisionHash !== "string" ||
       !DIGEST.test(value.revisionHash) || !isId(value.captureId) || !Array.isArray(value.cuedGroupIds) ||
-      !value.cuedGroupIds.every(isId) || new Set(value.cuedGroupIds).size !== value.cuedGroupIds.length) {
+      !value.cuedGroupIds.every(isId) || new Set(value.cuedGroupIds).size !== value.cuedGroupIds.length ||
+      !posInt(value.placementVersion)) {
     return fail("A placement pin has missing or invalid fields.");
   }
   return { schema: PAGE_PLACEMENT_PIN_SCHEMA, placementId: value.placementId, pageId: value.pageId, revision: value.revision,
-    revisionHash: value.revisionHash, captureId: value.captureId, cuedGroupIds: [...value.cuedGroupIds] };
+    revisionHash: value.revisionHash, captureId: value.captureId, cuedGroupIds: [...value.cuedGroupIds], placementVersion: value.placementVersion };
 }
 
 export type StoredPlacementPage =
