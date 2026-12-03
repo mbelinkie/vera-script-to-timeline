@@ -1,0 +1,63 @@
+# Page revisions and Spotlight groups (#1031)
+
+Code: `src/page-revision.ts` (export `@vera/contracts/page-revision`). Tests and fixtures:
+`test/page-revision.test.ts`, `test/page-revision-scenario.ts`, `test/fixtures/page-revision/`.
+Design authority: `docs/prototypes/issue-61/final/README.md` (S15 r3, S16 Research r5, Authoring r6).
+
+## Three distinct records
+
+| Record | Owner | Identity | Mutable? |
+| --- | --- | --- | --- |
+| Capture | capture service (#38/#39) | `captureId` + `rasterDigest` (`sha256:…`) | never |
+| Page revision | Research | `pageId` + `revision` (1..n) + `revisionHash` | never; each save appends |
+| Placement pin | Timeline | `placementId` → `{pageId, revision, revisionHash, captureId, cuedGroupIds}` | only by explicit apply |
+
+A revision is complete: capture reference, ordered groups, every region's geometry and the explicit
+removals made by that save. Comments and Quote items are **not** in a revision. They stay separate and
+share only `sourceId`, which never changes across revisions.
+
+## Versioning
+
+- Schemas `vera.page-revision.v1` and `vera.page-placement-pin.v1`. Added beside existing contracts;
+  no existing schema, generated type or saved format changed.
+- `revisionHash` = SHA-256 of key-sorted JSON of all other fields. Revision *n* names revision *n−1*'s
+  hash, so history is a chain; `readPageHistory` checks numbering, chain, one raster per capture id,
+  and that an id leaves a revision only through a recorded removal.
+- An unknown `schema` is refused (`unsupported_schema`), never read as v1. A later v2 must be additive
+  or add a new reader.
+- Rects are integer capture pixels inside the capture, as in `spotlight-evidence-v1`. A text region keeps
+  its `lineBoxes` and word range and a `box` enclosing them (selection ± 10 px, clamped:
+  `oneBoxFromLines`); `shape` picks which is active, so switching back restores lines. A drawn region
+  is one `box`.
+
+## Old records
+
+A placement with no `pagePin` is `legacy`: `classifyStoredPlacement` returns the same object and nothing
+migrates or rewrites it. Old Builds keep the capture/revision references they already hold. Adopting
+pins is opt-in, per placement.
+
+## Behaviour
+
+- **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit (add, rename,
+  reorder, shape, remove). It needs the head the editor saw; if Research moved on it returns
+  `stale_head` and the same history object.
+- **Reviewed refresh.** `commitRefresh` takes the review (each saved region `carried_over`, `remapped`,
+  `missing` or `ambiguous` on the new capture, per #41's proposals) and the author's commit. Missing or
+  ambiguous regions need an explicit `remove` or `redraw` (a manual box with the same region id). The
+  new capture, geometry and version land in one revision, or nothing does. Cancel, a moved head, a
+  digest that differs from the reviewed capture, a capture id reused for a different raster, an
+  unchanged capture, an incomplete review or an undecided region all return the previous history.
+  OCR/remap never auto-confirms.
+- **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must exist in it.
+- **Existing placements** change only via `applyRevisionToPlacement` with an authorized
+  `explicit_apply` naming that placement. A different capture also needs `comparedCapture`; a cued
+  group missing from the target blocks the apply (remove the cue, or edit groups in Research, which
+  saves a newer revision). No other function takes a pin as something to change, so a refresh cannot
+  alter other placements or earlier Builds.
+
+## Ownership
+
+Research stores Pages and revisions, assigns group/region ids and decides what a save is (#245
+persistence). Timeline stores placements and pins and runs explicit apply. Per-placement capture
+switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.
+Callers supply ids and timestamps. Authorization of who may apply stays with the caller.
