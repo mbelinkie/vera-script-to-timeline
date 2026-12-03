@@ -19,11 +19,11 @@ export const tokenId = (index: number): string => `00000000-0000-4000-8000-00000
 export const rowText = "alpha beta gamma delta epsilon";
 const hash = `sha256:${"a".repeat(64)}`;
 
-export function tableRows(columns: number, bodyRows: number): string[][] {
+export function tableRows(columns: number, bodyRows: number): TableValuesV2["tableData"] {
   const header = Array.from({ length: columns }, (_, column) => `Head ${column + 1}`);
   const body = Array.from({ length: bodyRows }, (_, row) =>
     Array.from({ length: columns }, (_, column) => (column === 1 && row === 1 ? "" : `r${row + 1}c${column + 1}`)));
-  return [header, ...body];
+  return [header, ...body] as TableValuesV2["tableData"];
 }
 
 export const singleTable = (): TableValuesV2 => ({

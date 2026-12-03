@@ -6,10 +6,11 @@ export type Ev24TableLayout = "auto" | "single" | "two_groups";
 export type Ev24TableResolvedLayout = "single" | "two_groups";
 
 /** Template README limits (accepted in #1040). Body rows exclude the header row. */
-export const EV24_TABLE_LIMITS = {
+export interface Ev24TableLimit { minColumns: number; maxColumns: number; maxBodyRows: number }
+export const EV24_TABLE_LIMITS: Record<Ev24TableResolvedLayout, Ev24TableLimit> = {
   single: { minColumns: 1, maxColumns: 6, maxBodyRows: 13 },
   two_groups: { minColumns: 2, maxColumns: 3, maxBodyRows: 26 },
-} as const;
+};
 
 /** Defaults for a new Table. Box Width and Panel Opacity stay at template defaults and are never stored. */
 export const EV24_TABLE_DEFAULTS = {
