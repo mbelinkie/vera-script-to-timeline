@@ -3211,7 +3211,20 @@ describe("browser authoring over the local project service", () => {
           await place.press("Enter");
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
-          expect(saved.document.rowAudioSpans?.at(-1)?.role).toBe(role);
+          const occurrence = saved.document.rowAudioSpans!.at(-1)!;
+          expect(occurrence.role).toBe(role);
+          const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" }[role];
+          const label = `${roleLabel}: ${title} at “alpha”${role === "effects" ? "" : " to “beta”"}`;
+          const panel = page.locator(`[data-audio-occurrence="${occurrence.id}"]`);
+          await expect.poll(() => panel.locator("strong").textContent()).toBe(label);
+          const startMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineIn"]`);
+          await expect.poll(() => startMarker.getAttribute("aria-label"))
+            .toBe(label + " starts at before “alpha” in “alpha … delta”");
+          if (role !== "effects") {
+            const endMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineOut"]`);
+            await expect.poll(() => endMarker.getAttribute("aria-label"))
+              .toBe(label + " ends at after “beta” in “alpha … delta”");
+          }
           expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
         }
         const prior = await read();
@@ -6723,13 +6736,25 @@ describe("browser authoring over the local project service", () => {
             contentHash: `sha256:${createHash("sha256").update("generated effect").digest("hex")}` },
           settings: { gainDb: -12 }, timing: { sourceInFrame: 2, sourceOutFrame: 20, timelineIn: point(1) } };
         const neighbour = { ...original, id: randomUUID(), timing: { ...original.timing, timelineIn: point(3) } };
-        seeded.document.rowAudioSpans = [original, neighbour];
+        const duplicate = { ...original, id: randomUUID() };
+        seeded.document.rowAudioSpans = [neighbour, original, duplicate];
         await saveDocumentFixture(page, projectId, seeded.document);
         await page.goto(`${origin}/?project=${projectId}`);
         const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const spans = async () => (await load()).document.rowAudioSpans;
         const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
         const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
+        const echoLabel = `Sound effect: ${selection.title} at “echo”`;
+        const fourLabel = `Sound effect: ${selection.title} at “four”`;
+        const panels = page.locator(".row-audio-control");
+        const panelByLabel = (label: string) => panels.filter({ has: page.getByText(label, { exact: true }) });
+        await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
+        await expect.poll(() => panelByLabel(echoLabel).getAttribute("data-audio-occurrence")).toBe(cueId);
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(duplicate.id);
+        await expect.poll(() => panelByLabel(fourLabel).getAttribute("data-audio-occurrence")).toBe(neighbour.id);
+        await expect.poll(() => marker.getAttribute("aria-label")).toBe(echoLabel + " starts at before “echo” in “one … four”");
+        await expect.poll(() => page.locator(`[data-audio-cue="${duplicate.id}"]`).getAttribute("aria-label"))
+          .toBe(echoLabel + " (2) starts at before “echo” in “one … four”");
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[1]!.id);
         const baseline = await load();
         const rejectedCommand = { document: baseline.document, expectedRowEditRevision: baseline.document.rowEditRevision ?? 0,
@@ -6757,7 +6782,7 @@ describe("browser authoring over the local project service", () => {
         await marker.press("ArrowRight");
         await marker.press("Enter");
         const moved = { ...original, timing: { ...original.timing, timelineIn: point(2) } };
-        await expect.poll(spans).toEqual([moved, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, moved, duplicate]);
         const gain = panel.getByRole("form", { name: "Sound effect gain" });
         await gain.getByRole("spinbutton").fill("-24");
         await gain.getByRole("button", { name: "Cancel" }).click();
@@ -6765,20 +6790,24 @@ describe("browser authoring over the local project service", () => {
         await gain.getByRole("spinbutton").fill("-24");
         await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
         const gained = { ...moved, settings: { gainDb: -24 } };
-        await expect.poll(spans).toEqual([gained, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, gained, duplicate]);
         const trim = panel.getByRole("form", { name: "Sound effect trim" });
         await trim.getByRole("spinbutton").nth(0).fill("4");
         await trim.getByRole("spinbutton").nth(1).fill("17");
         await trim.getByRole("button", { name: "Save Sound effect trim" }).click();
         const trimmed = { ...gained, timing: { ...gained.timing, sourceInFrame: 4, sourceOutFrame: 17 } };
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         expect((await load()).revision).toBe(baseline.revision + 3);
-        await panel.getByRole("button", { name: "Remove Sound effect" }).click();
-        await expect.poll(spans).toEqual([neighbour]);
+        // The moved occurrence is now the second visible "echo" label in script order.
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
+        await panelByLabel(echoLabel + " (2)").getByRole("button", { name: "Remove Sound effect" }).click();
+        await expect.poll(spans).toEqual([neighbour, duplicate]);
         await page.getByRole("button", { name: "Undo Remove Sound effect" }).click();
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
+        await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
+        await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
         await page.reload();
-        await expect.poll(spans).toEqual([trimmed, neighbour]);
+        await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         await expect.poll(() => marker.getAttribute("data-audio-token")).toBe(row.tokens[2]!.id);
       } finally { await page.close(); }
     }, 90_000);

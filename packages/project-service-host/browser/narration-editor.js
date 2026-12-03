@@ -753,13 +753,46 @@ export function mountMusicBrackets(root, model, command) {
     }
     return best;
   }
+  const audioRoleName = role => ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[role];
+  // Sort a copy by the same document-order targets used by the markers, not
+  // by the order in which the writer happened to place the sounds.
+  const pointOrder = (point, rowId) => {
+    const index = targets.findIndex(target => samePoint(target.point, point));
+    if (index >= 0) return index;
+    const fallback = targets.findIndex(target => target.point.kind === "row_edge" &&
+      target.point.blockId === rowId && target.point.edge === "start");
+    return fallback >= 0 ? fallback : Infinity;
+  };
+  const anchorLabel = point => {
+    if (point?.kind === "word") return `“${point.anchor.quotedWord}”`;
+    if (point?.kind === "row_edge") return targets.find(target => samePoint(target.point, point))?.label ?? `row ${point.edge}`;
+    if (point?.kind === "frame") return `frame ${point.frame}`;
+    return "";
+  };
+  const placedAudio = spans.filter(item => item.role && item.role !== "music").sort((a, b) => {
+    const startA = pointOrder(a.timing?.timelineIn ?? a.timing?.timelineOut, a.startRowId);
+    const startB = pointOrder(b.timing?.timelineIn ?? b.timing?.timelineOut, b.startRowId);
+    const endA = pointOrder(a.timing?.timelineOut ?? a.timing?.timelineIn, a.endRowId);
+    const endB = pointOrder(b.timing?.timelineOut ?? b.timing?.timelineIn, b.endRowId);
+    return startA - startB || endA - endB;
+  });
+  const audioNames = new Map();
+  const labelCounts = new Map();
   const controls = element(doc, "div", "row-audio-controls");
-  for (const span of spans.filter(item => item.role && item.role !== "music")) {
-    const role = ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[span.role];
+  for (const span of placedAudio) {
+    const role = audioRoleName(span.role);
+    const source = span.source.researchSelection?.title || span.source.researchClipAudio?.snapshot.video.title;
+    const start = anchorLabel(span.timing?.timelineIn);
+    const end = anchorLabel(span.timing?.timelineOut);
+    const anchor = start && end ? `${start} to ${end}` : start || end || "an unplaced anchor";
+    const base = `${source ? role + ": " + source : role} at ${anchor}`;
+    const count = (labelCounts.get(base) ?? 0) + 1;
+    labelCounts.set(base, count);
+    const name = count === 1 ? base : `${base} (${count})`;
+    audioNames.set(span.id, name);
     const panel = element(doc, "section", "row-audio-control");
     panel.dataset.audioOccurrence = span.id;
-    const title = span.source.researchSelection?.title || role;
-    panel.append(element(doc, "strong", "", title === role ? role : role + ": " + title));
+    panel.append(element(doc, "strong", "", name));
     const submitEdit = (edit, label) => command({ kind: "edit_saved_row_audio", cueId: span.id,
       expectedRevision: model.rowEditRevision ?? 0, edit }, label);
     function editForm(label, fields, makeEdit) {
@@ -813,8 +846,8 @@ export function mountMusicBrackets(root, model, command) {
   spans.forEach(span => {
     // Keep the existing Music names and selectors independent of other roles.
     const music = (span.role ?? "music") === "music";
-    const role = ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[span.role];
-    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : role + " cue";
+    const role = audioRoleName(span.role);
+    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : audioNames.get(span.id);
     const timing = span.timing ?? (music ? { timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
       timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } } : {});
     for (const endpoint of ["timelineIn", "timelineOut"]) {
