@@ -15,18 +15,28 @@ cue; its Full/Low/Off is the existing `audioPolicy` / source-audio level policy.
 
 ## Defaults and levels
 
-| Source | Saved nominal (Full) |
+| Source | Full (normal level) |
 | --- | --- |
 | Audio file, Music / Effects | -12 dB |
 | Audio file, Ambience | -18 dB |
 | Audio file, Dialogue | -6 dB |
-| Footage audio (logged clip, routes as Dialogue) | -6 dB |
+| Footage audio (logged clip, routes as Dialogue) | the Dialogue level above; no separate target |
 
-`gainDb` absent means the nominal value (compiler default). Audio cues offer
-Full / Low (Off is meaningless); footage offers Full / Low / Off and defaults to
-Off under narration. **Open product question:** the dB for Low, and footage's
-default when it plays on its own (S17 r8 "still to confirm"). No Low value is
-saved or defined until Matthew decides; PR #1036 records the question.
+`gainDb` absent means Full, the compiler's role nominal. A saved `gainDb` is
+that record's own Full and loads unchanged. Footage playing on its own plays at
+Full. A new `allow_overlap` footage use saves no `gainDb`; the
+writer-acknowledged use saves what the unchanged `place_row_audio` saves.
+
+**Low** is a relative attenuation below Full, the same for audio cues and
+footage audio. Producer decision (#1035, 2026-12-03): **-15 dB by default**,
+changeable by the user in the gear (settings) menu. The setting is one numeric
+field, `-60..0` dB (`ROW_AUDIO_LOW_ATTENUATION_DB_*`,
+`validateRowAudioLowAttenuationDb`); out-of-range values are refused, not
+clamped. `rowAudioLevelOffsetV2` gives Full = 0, Low = the setting, Off = none
+(footage only); `rowAudioLevelGainDbV2` applies it to a cue's own Full. Audio
+cues offer Full / Low; footage offers Full / Low / Off and defaults to Off
+under narration. Where the setting is stored (a user preference, not a saved
+cue field) is for package 2.
 
 ## Timing and fades
 
@@ -49,8 +59,8 @@ Provenance is read, never invented (`rowAudioOverlapProvenanceV2`):
 Dialogue). A new explicit `overlapPolicy: "allow_overlap"` records a permitted
 overlap and never writes an acknowledgment. `planDirectClipAudioV2` builds a
 direct audio-only use from the trusted host source (identity is copied, never
-caller-supplied), the word placement, a fixed source window and the nominal
--6 dB. A writer-acknowledged plan is the existing `place_row_audio` command.
+caller-supplied), the word placement, a fixed source window and the Full
+level. A writer-acknowledged plan is the existing `place_row_audio` command.
 `PlaceDirectClipAudioV2` is the command shape; it is not in `RowEditCommandV2`
 yet.
 
@@ -77,7 +87,7 @@ accepted mixer proofs are untouched (no command, host or compiler change).
    the host, keeping #961's acquire-outside-queue. Test: both viewports, one
    Undo per use, cancel places nothing.
 2. **Browser: level and fades fields.** Full/Low (Off for footage) and fade
-   fields, each edit one Undo. Blocked on the Low value decision and package 4.
+   fields, each edit one Undo. Unblocked by the Low decision (-15 dB, gear-menu setting); fade fields still wait on package 4.
 3. **Compiler: `allow_overlap` policy.** Accept `overlapPolicy` for Dialogue,
    keep the acknowledgment rule for old records, add `place_direct_clip_audio`
    to `RowEditCommandV2`. Test: golden unchanged for old records.
