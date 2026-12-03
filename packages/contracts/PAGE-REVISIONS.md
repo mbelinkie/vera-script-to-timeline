@@ -2,7 +2,7 @@
 
 Code: `src/page-revision.ts` (export `@vera/contracts/page-revision`). Tests and fixtures:
 `test/page-revision.test.ts`, `test/page-revision-scenario.ts`, `test/fixtures/page-revision/`.
-Design authority: `docs/prototypes/issue-61/final/README.md` (S15 r3, S16 Research r5, Authoring r6).
+Design authority: the accepted #61 final handoff (S15 r3, S16 Research r5, Authoring r6) under `docs/prototypes/issue-61/final`.
 
 ## Three distinct records
 
