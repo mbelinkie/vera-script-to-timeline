@@ -269,4 +269,44 @@ describe("verified Audio Library", () => {
     expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio" }, [], audio)
       .map((row) => row.item.itemId)).toEqual(["speech"]);
   });
+
+  it.each([
+    { label: "Speech", itemId: "speech", itemRole: "speech", spanRole: "dialogue", status: "candidate" },
+    { label: "Effects", itemId: "effects", itemRole: "sound_effect", spanRole: "effects", status: "candidate" },
+    { label: "Ambience", itemId: "ambience", itemRole: "ambience", spanRole: "ambience", status: "candidate" },
+    { label: "unassigned audio", itemId: "unassigned", itemRole: undefined, spanRole: "effects", status: "unassigned" },
+  ])("counts placed $label by its exact saved pin and hides it as used", ({ itemId, itemRole, spanRole, status }) => {
+    const selection = { ...pin, itemId };
+    const item = { ...selection, status, ...(itemRole ? { role: itemRole } : {}), title: itemId };
+    const span = { id: `use-${itemId}`, startRowId: "placed-row", role: spanRole,
+      source: { researchSelection: selection } };
+    const saved = JSON.parse(JSON.stringify({ rowAudioSpans: [span] }));
+    const uses = researchAudioUsage(saved, [item]);
+
+    expect(uses).toEqual([{ kind: "audio", researchProjectId: projectId, itemId, scriptCount: 1,
+      scriptUses: [{ rowId: "placed-row", useId: `use-${itemId}` }] }]);
+    expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio" }, [], [item])).toEqual([]);
+    expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio", showUsed: true }, [], [item])
+      .map((row) => row.item.itemId)).toEqual([itemId]);
+
+    const mismatchedRole = { ...span, role: spanRole === "dialogue" ? "effects" : "dialogue" };
+    if (status !== "unassigned") {
+      expect(researchAudioUsage({ rowAudioSpans: [mismatchedRole] }, [item])).toEqual([]);
+    }
+    for (const changed of [
+      { researchProjectId: otherProject },
+      { sourceId: "different-source" },
+      { itemId: "different-item" },
+      { itemVersion: pin.itemVersion + 1 },
+      { sourceVersion: pin.sourceVersion + 1 },
+      { startMs: pin.startMs + 1 },
+      { endMs: pin.endMs + 1 },
+      { playbackHash: "sha256:different" },
+    ]) {
+      expect(researchAudioUsage({ rowAudioSpans: [{ ...span, source: { researchSelection: { ...selection, ...changed } } }] },
+        [item])).toEqual([]);
+    }
+    expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "relink_required" }])).toEqual([]);
+    expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "unavailable" }])).toEqual([]);
+  });
 });

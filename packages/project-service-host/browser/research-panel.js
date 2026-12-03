@@ -200,14 +200,18 @@ export function researchStillUsage(model) {
   return [...entries.values()];
 }
 
-/** Count only exact, verified Research Music pins already in saved row spans. */
+/** Count only exact, verified Research Audio pins already in saved row spans. */
 export function researchAudioUsage(model, audio) {
-  const matches = (pin, item) => pin && item.status === "candidate" && item.role === "music" &&
+  const spanRoles = { dialogue: "speech", effects: "sound_effect", ambience: "ambience", music: "music" };
+  const matches = (pin, item) => pin && ["candidate", "unassigned"].includes(item.status) &&
     ["researchProjectId", "sourceId", "itemId", "itemVersion", "sourceVersion", "startMs", "endMs", "playbackHash"]
       .every((field) => pin[field] === item[field]);
   return audio.flatMap((item) => {
-    const uses = (model?.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music" &&
-      matches(span.source?.researchSelection, item));
+    const uses = (model?.rowAudioSpans ?? []).filter((span) => {
+      const spanRole = span.role ?? "music";
+      return (item.status === "unassigned" || spanRoles[spanRole] === item.role) &&
+        matches(span.source?.researchSelection, item);
+    });
     return uses.length ? [{ kind: "audio", researchProjectId: item.researchProjectId, itemId: item.itemId,
       scriptCount: uses.length, scriptUses: uses.map((span) => ({ rowId: span.startRowId, useId: span.id })) }] : [];
   });
