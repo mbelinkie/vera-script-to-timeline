@@ -24,6 +24,7 @@ import {
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { resolveResearchAudioSource, resolveResearchMusicSource } from "./research-music-authoring.js";
+import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleResearchMedia, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 
@@ -698,6 +699,7 @@ export function createAuthoringHandler(
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
+    const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
     const isResearchReplace = path === "/research-replace" && request.method === "POST";
     const isResearchReplaceUndo = path === "/research-replace/undo" && request.method === "POST";
     const isTrim = path === "/research-trim" && request.method === "POST";
@@ -719,7 +721,7 @@ export function createAuthoringHandler(
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search)) {
@@ -780,6 +782,11 @@ export function createAuthoringHandler(
         }
         return researchResponse(503, { error: "research_media_unavailable" });
       }
+    }
+    if (isResearchOverlap) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      // Without verified local media the trims simply stay unknown; the read itself still works.
+      return await handleResearchFootageOverlap(request, researchMedia, research, projects, authorization);
     }
     if (isResearchReplace || isResearchReplaceUndo) {
       const body: unknown = await request.json().catch(() => null);

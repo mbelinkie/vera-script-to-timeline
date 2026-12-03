@@ -1,13 +1,13 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { SqlClient } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import { createResearchClient } from "@vera/contracts/research-clip-client";
+import { createResearchClient, ResearchReadError } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument } from "@vera/project-documents";
@@ -17,6 +17,7 @@ import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler } from "../src/authoring.js";
+import { trimIntervalFromCutClock } from "../src/research-footage-overlap.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -678,7 +679,10 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
-    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false };
+    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
+    // #919: a revised current range and a fuller transcript workspace than the cue-only default.
+    selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
+    transcriptOverride: undefined as unknown };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -773,7 +777,9 @@ function fakeResearchCatalog() {
       { headers: { "Content-Type": "image/webp", "Content-Length": String(thumbnailBytes.length) } },
     ));
     const candidate = researchCandidate();
+    if (state.selectionOverride) Object.assign(candidate.selection, state.selectionOverride);
     if (pathname === `${project}/videos/${candidate.catalogVideoId}/transcript`) {
+      if (state.transcriptOverride !== undefined) return Promise.resolve(Response.json(state.transcriptOverride));
       const { selection, video } = candidate;
       return Promise.resolve(Response.json({
         schemaVersion: 1, catalogState: "active_verified", projectId: state.transcriptProject,
@@ -2236,4 +2242,287 @@ describe("saved occurrence trim HTTP boundary", () => {
     h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await read()).status).toBe(403);
   });
+});
+
+describe("range-aware Library footage counts from verified pinned-trim evidence (#919)", () => {
+  // Frame f of the cut sits at firstFrame + f * frameDuration seconds of the original video.
+  // That origin is not zero and the rate is fractional (24000/1001), so no millisecond or
+  // package-local guess can reproduce these edges: frame 1 starts at 0.54187 s, frame 3 at 0.62529 s,
+  // frame 5 at 0.70871 s and frame 8 ends at 0.83383 s.
+  const clock = {
+    schemaVersion: 1, transcriptVersionId: researchId(919001),
+    trackId: researchCandidate().selection.trackId, trackVersion: researchCandidate().selection.transcriptVersion,
+    trackContentSha256: "a".repeat(64), alignmentFingerprint: "b".repeat(64),
+    alignmentAudioSha256: `sha256:${"c".repeat(64)}`,
+    firstFrame: { numerator: 12004, denominator: 24000 },
+    frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8, mediaSha256: "d".repeat(64),
+  };
+  const OLD_VERSION = 2;
+  const MEDIA = researchId(710008);
+  const binding = { clipId: RESEARCH_CLIP, clipVersion: OLD_VERSION, mediaReferenceId: MEDIA, loggedStartFrame: 0, loggedEndFrame: 8 };
+
+  /** A transcript workspace that Research would serve for the pinned track, consistent with the clock. */
+  function transcript(overrides: { fingerprint?: string } = {}) {
+    const pin = researchCandidate();
+    return {
+      schemaVersion: 1, catalogState: "active_verified", transcriptVersionId: clock.transcriptVersionId,
+      projectId: pin.projectId, catalogVideoId: pin.catalogVideoId, youtubeVideoId: pin.video.youtubeVideoId,
+      english: {
+        track: { id: pin.selection.trackId, version: pin.selection.transcriptVersion, videoId: pin.video.youtubeVideoId,
+          contentSha256: clock.trackContentSha256, alignment: { fingerprint: overrides.fingerprint ?? clock.alignmentFingerprint,
+            audio: { hash: clock.alignmentAudioSha256, sampleRate: 16000, durationSamples: 160_000 } } },
+        segments: [
+          { id: pin.selection.firstSegmentId, trackId: pin.selection.trackId, startMs: 542, endMs: 650, text: "Alpha beta" },
+          { id: pin.selection.lastSegmentId, trackId: pin.selection.trackId, startMs: 650, endMs: 792, text: "Gamma delta" },
+        ],
+        tokens: [],
+      },
+    };
+  }
+
+  /** Two saved trims of one older verified cut, plus the Stash's untrimmed footage of the same clip. */
+  function fixture() {
+    const { doc } = researchStashFixture(false);
+    doc.projectId = TIMELINE_PROJECT;
+    const trim = (rowNumber: number, startFrame: number, durationFrames: number) => {
+      const row = researchOccurrence(rowNumber);
+      row.researchClip!.clipVersion = OLD_VERSION;
+      row.frameBinding = { ...binding };
+      row.payload.source = { kind: "media_reference", mediaReferenceId: MEDIA };
+      row.visualOnlyTiming.selectedSourceRange = { startFrame, durationFrames };
+      return row;
+    };
+    const overlapping = trim(919100, 1, 2);
+    const later = trim(919200, 5, 3);
+    doc.activeDraft.blocks = [overlapping, later];
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const saved = checkedDocument(doc, TIMELINE_PROJECT);
+    const head = { projectId: TIMELINE_PROJECT, revision: 7, digest: saved.digest, document: saved.document };
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: doc.rowEditRevision ?? 0 };
+    return { doc, head, body, overlapping, later };
+  }
+
+  /** A disposable stand-in for the Python worker that records every request it receives. */
+  async function worker(entries: Record<string, unknown>) {
+    const directory = await mkdtemp(join(tmpdir(), "vera-overlap-"));
+    dirs.push(directory);
+    const log = join(directory, "requests.jsonl");
+    const script = join(directory, "worker.cjs");
+    await writeFile(script, `#!/usr/bin/env node
+const fs = require("node:fs");
+const request = JSON.parse(fs.readFileSync(0, "utf8").split("\\n")[0]);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ action: request.action, version: request.pin && request.pin.clipVersion }) + "\\n");
+const entry = request.action === "read_cut_clock" ? ${JSON.stringify(entries)}[request.pin.clipVersion] : undefined;
+if (!entry) process.exit(3);
+console.log(JSON.stringify(entry));
+`, { mode: 0o700 });
+    const mediaRoot = join(directory, "media");
+    await mkdir(mediaRoot);
+    const requests = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { action: string; version: number });
+    const config: ResearchMediaConfig = { projectId: TIMELINE_PROJECT, mediaRoot, python: script, cwd: directory };
+    return { config, requests, mediaRoot };
+  }
+  const evidence = { [OLD_VERSION]: { binding, transcriptClock: clock } };
+
+  async function setup(entries: Record<string, unknown> = evidence, withMedia = true) {
+    const media = await worker(entries);
+    const h = await researchBrowserRequests(withMedia ? media.config : undefined);
+    const f = fixture();
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    h.fake.state.transcriptOverride = transcript();
+    const read = (body: unknown = f.body) => h.read("research-footage-overlap", { method: "POST", body });
+    const candidateOf = async (body: unknown = f.body) => {
+      const response = await read(body);
+      expect(response.status).toBe(200);
+      const result = await response.json() as {
+        basis: unknown; candidates: Array<{ clipId: string; clipVersion: number;
+          script: { count: number | null; confirmedUses: Array<{ rowId: string }> };
+          stash: { count: number | null; confirmedUses: Array<{ rowId: string }> } }>;
+      };
+      return { result, entry: result.candidates[0]! };
+    };
+    return { h, f, media, read, candidateOf };
+  }
+
+  it("maps a cut-local trim onto the original video's clock exactly, without rounding to milliseconds", () => {
+    const first = { firstFrame: clock.firstFrame, frameDuration: clock.frameDuration };
+    expect(trimIntervalFromCutClock(first, { startFrame: 1, durationFrames: 2 })).toEqual({
+      start: { numerator: 867, denominator: 1600 }, end: { numerator: 15007, denominator: 24000 },
+    });
+    expect(trimIntervalFromCutClock(first, { startFrame: 0, durationFrames: 1 })?.start).toEqual({ numerator: 3001, denominator: 6000 });
+    for (const bad of [{ startFrame: -1, durationFrames: 1 }, { startFrame: 0, durationFrames: 0 }, { startFrame: 0.5, durationFrames: 1 }]) {
+      expect(trimIntervalFromCutClock(first, bad)).toBeNull();
+    }
+    expect(trimIntervalFromCutClock({ ...first, frameDuration: { numerator: 0, denominator: 1 } }, { startFrame: 0, durationFrames: 1 })).toBeNull();
+    // An unrepresentable exact time is unknown, never a rounded one.
+    expect(trimIntervalFromCutClock({ firstFrame: { numerator: 1, denominator: 2 ** 52 + 1 },
+      frameDuration: { numerator: 1, denominator: 2 ** 51 + 3 } }, { startFrame: 0, durationFrames: 1 })).toBeNull();
+  });
+
+  it("returns exactly the one overlapping placement of an older verified pin, and exact zero for a disjoint candidate", async () => {
+    const { h, f, media, candidateOf } = await setup();
+    const before = structuredClone(f.head.document);
+    h.fake.state.selectionOverride = { exportStartMs: 600, exportEndMs: 700, transcriptStartMs: 600, transcriptEndMs: 700 };
+    const { result, entry } = await candidateOf();
+    expect(result.basis).toEqual({ revision: 7, digest: f.head.digest, rowEditRevision: f.doc.rowEditRevision ?? 0 });
+    expect(entry).toMatchObject({ clipId: RESEARCH_CLIP, clipVersion: researchCandidate().version });
+    // Version 3 is current; the saved trims are pinned to version 2 and are the ones verified.
+    expect(entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: f.overlapping.id, placementId: f.overlapping.id, kind: "visual_only" }] });
+    // The parked, untrimmed footage keeps its own frozen interval and stays separate.
+    expect(entry.stash.count).toBe(1);
+    // Both trims share one verified cut, which is read exactly once.
+    expect(await media.requests()).toEqual([{ action: "read_cut_clock", version: OLD_VERSION }]);
+    expect(h.fake.calls.filter(call => call.pathname.endsWith("/transcript"))).toHaveLength(1);
+
+    // A verified disjoint revision is an exact zero, not unknown.
+    h.fake.state.selectionOverride = { exportStartMs: 900, exportEndMs: 1000, transcriptStartMs: 900, transcriptEndMs: 1000 };
+    expect((await candidateOf()).entry.script).toEqual({ count: 0, confirmedUses: [] });
+    // Exact edges on the fractional clock: the first trim ends at 15007/24000 s = 625.29 ms.
+    h.fake.state.selectionOverride = { exportStartMs: 625, exportEndMs: 626, transcriptStartMs: 625, transcriptEndMs: 626 };
+    expect((await candidateOf()).entry.script.count).toBe(1);
+    h.fake.state.selectionOverride = { exportStartMs: 626, exportEndMs: 627, transcriptStartMs: 626, transcriptEndMs: 627 };
+    expect((await candidateOf()).entry.script.count).toBe(0);
+    // The later trim begins at 0.70871 s: ending a millisecond short misses it, one over reaches it.
+    h.fake.state.selectionOverride = { exportStartMs: 650, exportEndMs: 708, transcriptStartMs: 650, transcriptEndMs: 708 };
+    expect((await candidateOf()).entry.script).toEqual({ count: 0, confirmedUses: [] });
+    h.fake.state.selectionOverride = { exportStartMs: 650, exportEndMs: 709, transcriptStartMs: 650, transcriptEndMs: 709 };
+    expect((await candidateOf()).entry.script.confirmedUses.map(use => use.rowId)).toEqual([f.later.id]);
+    expect(f.head.document).toEqual(before);
+  }, 120_000);
+
+  it("reports unknown for missing, stale, mismatched or insufficient clock evidence and never borrows another cut", async () => {
+    const cases: Array<[string, Record<string, unknown>, (h: Awaited<ReturnType<typeof setup>>["h"]) => void]> = [
+      // Only the latest version has a cut; the older pin must not borrow it.
+      ["no exact earlier cut", { [researchCandidate().version]: { binding: { ...binding, clipVersion: researchCandidate().version },
+        transcriptClock: { ...clock, firstFrame: { numerator: 0, denominator: 1 } } } }, () => undefined],
+      ["no committed clock", { [OLD_VERSION]: { binding, transcriptClock: null } }, () => undefined],
+      ["another media identity", { [OLD_VERSION]: { binding: { ...binding, mediaReferenceId: researchId(919999) }, transcriptClock: clock } }, () => undefined],
+      ["another clip version binding", { [OLD_VERSION]: { binding: { ...binding, clipVersion: 9 }, transcriptClock: clock } }, () => undefined],
+      ["a clock for another frame count", { [OLD_VERSION]: { binding, transcriptClock: { ...clock, frameCount: 9 } } }, () => undefined],
+      ["a clock far from the logged selection", { [OLD_VERSION]: { binding, transcriptClock: { ...clock, firstFrame: { numerator: 90, denominator: 1 } } } }, () => undefined],
+      ["a clock Research cannot match to its transcript", evidence, (h) => { h.fake.state.transcriptOverride = transcript({ fingerprint: "e".repeat(64) }); }],
+      ["a transcript that is unavailable", evidence, (h) => { h.fake.state.transcriptOverride = { schemaVersion: 1, catalogState: "inactive" }; }],
+      ["another transcript version than the current candidate", evidence, (h) => {
+        h.fake.state.selectionOverride = { transcriptVersion: 5 };
+      }],
+    ];
+    for (const [label, entries, change] of cases) {
+      const { h, f, media, candidateOf } = await setup(entries);
+      change(h);
+      const { entry } = await candidateOf();
+      expect(entry.script, label).toEqual({ count: null, confirmedUses: [] });
+      // Another surface is not affected by the unknown one.
+      expect(entry.stash.count, label).toBe(1);
+      expect((await media.requests()).every(request => request.action === "read_cut_clock"), label).toBe(true);
+      expect(f.head.document.activeDraft.blocks).toHaveLength(2);
+    }
+    // Without the local verified-media configuration the trims are unknown as well.
+    const none = await setup(evidence, false);
+    expect((await none.candidateOf()).entry.script).toEqual({ count: null, confirmedUses: [] });
+    expect((await none.candidateOf()).entry.stash.count).toBe(1);
+    // Untrimmed footage still counts exactly next to an unknown trim.
+    const mixed = await setup(undefined, false);
+    const full = researchOccurrence(919300, false);
+    mixed.f.head.document.activeDraft.blocks.push(full);
+    const refreshed = checkedDocument(mixed.f.head.document, TIMELINE_PROJECT);
+    mixed.f.head.digest = refreshed.digest;
+    mixed.f.head.document = refreshed.document;
+    const body = { ...mixed.f.body, expectedDigest: refreshed.digest };
+    const { entry } = await mixed.candidateOf(body);
+    expect(entry.script.count).toBeNull();
+    expect(entry.script.confirmedUses.map(use => use.rowId)).toEqual([full.id]);
+  }, 300_000);
+
+  it("stays bound to the authorized project and exact saved head and returns no usage when a gate refuses", async () => {
+    const { h, f, media, read } = await setup();
+    const refused = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      const text = await response.text();
+      expect(text).not.toContain("candidates");
+      expect(text).not.toContain("confirmedUses");
+      expect(text).not.toContain("count");
+    };
+    expect((await read()).status).toBe(200);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "view_document");
+    expect(h.authorizeTimelineProject.mock.calls.every(call => call[1] === "view_document")).toBe(true);
+
+    // Another Timeline project and a revoked Timeline permission never reach the saved head or Research.
+    h.projects.mockClear();
+    h.fake.calls.length = 0;
+    await refused(await read({ ...f.body, timelineProjectId: researchId(919777) }), 403);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await refused(await read(), 403);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.fake.calls).toEqual([]);
+
+    // A stale basis is refused before Research or the media worker is touched.
+    const requestsBefore = (await media.requests()).length;
+    await refused(await read({ ...f.body, expectedRevision: 6 }), 409);
+    await refused(await read({ ...f.body, expectedDigest: `sha256:${"b".repeat(64)}` }), 409);
+    await refused(await read({ ...f.body, expectedRowEditRevision: 11 }), 409);
+    expect(h.fake.calls).toEqual([]);
+    expect(await media.requests()).toHaveLength(requestsBefore);
+
+    // An unreadable Research project is refused before the catalog candidates or any media are read.
+    h.fake.state.visible = false;
+    await refused(await read(), 403);
+    expect(h.fake.calls.map(call => call.pathname)).toEqual(["/api/projects"]);
+    expect(await media.requests()).toHaveLength(requestsBefore);
+    h.fake.state.visible = true;
+
+    // The head can change while evidence is being read; the old result is never published.
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ ...f.head, revision: 8 })));
+    await refused(await read(), 409);
+    // Permission can be revoked while evidence is being read.
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ error: "action_not_allowed" }, { status: 403 })));
+    await refused(await read(), 403);
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockImplementationOnce(() => { h.fake.state.visible = false; return Promise.resolve(Response.json(f.head)); }));
+    await refused(await read(), 403);
+    h.fake.state.visible = true;
+    // Research can refuse the independent transcript check, which refuses the whole read.
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    h.fake.catalog.matchedCutTranscript = () => Promise.reject(new ResearchReadError(403, "refused"));
+    await refused(await read(), 403);
+  }, 120_000);
+
+  it("validates the request shape and never accepts documents, pins, clocks or paths from the browser", async () => {
+    const { h, f, read } = await setup();
+    for (const extra of [{ document: f.head.document }, { pin: {} }, { transcriptClock: clock }, { path: "/etc" }, { clipId: RESEARCH_CLIP }]) {
+      expect((await read({ ...f.body, ...extra })).status).toBe(400);
+    }
+    for (const bad of [{ expectedDigest: "not-a-digest" }, { expectedRevision: -1 }, { expectedRowEditRevision: 1.5 },
+      { timelineProjectId: "nope" }, { researchProjectId: "nope" }]) {
+      expect((await read({ ...f.body, ...bad })).status).toBe(400);
+    }
+    const missing: Record<string, unknown> = { ...f.body };
+    delete missing.researchProjectId;
+    expect((await read(missing)).status).toBe(400);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect((await h.read("research-footage-overlap")).status).toBe(404);
+    expect((await h.browser("research-footage-overlap", { method: "POST", body: f.body })).status).toBe(401);
+  });
+
+  it("reads without exporting, materializing, rewriting a script or changing a pin or build", async () => {
+    const { h, f, media, candidateOf } = await setup();
+    const saved = structuredClone(f.head);
+    h.fake.state.selectionOverride = { exportStartMs: 600, exportEndMs: 700, transcriptStartMs: 600, transcriptEndMs: 700 };
+    await candidateOf();
+    await candidateOf();
+    // Only the read-only clock action ran (once per request); nothing was copied into the media root.
+    expect(await media.requests()).toEqual([
+      { action: "read_cut_clock", version: OLD_VERSION }, { action: "read_cut_clock", version: OLD_VERSION },
+    ]);
+    expect(await readdir(media.mediaRoot)).toEqual([]);
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect(h.fake.calls.every(call => (call.method ?? "GET") === "GET")).toBe(true);
+    expect(f.head).toEqual(saved);
+  }, 120_000);
 });
