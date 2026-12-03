@@ -78,16 +78,16 @@ def acquire_research_cut(
 ) -> Path | ResearchAcquisitionFailure:
     """Return the authorized package path for one frozen logged clip.
 
-    Existing packages are returned for the caller's independent manifest and
-    byte verification. Missing packages are cut only after the authenticated
-    catalog matches the frozen selection, and are rechecked after the request.
+    Every reuse requires current catalog authorization and producer revision
+    evidence. Missing packages are cut into a distinct immutable directory,
+    and the catalog and package are rechecked after the request.
     """
-    clip = _frozen_clip(snapshot)
-    root = _export_root(research_export_root)
-    package = root / clip.clip_id
+    from .research_cut_binding import read_cut_manifest, revision_matches, verify_cut
 
-    if _existing_package(package, root):
-        return package
+    clip = _frozen_clip(snapshot)
+    pin = dict(snapshot)
+    root = _export_root(research_export_root)
+    package = root / f"{clip.clip_id}-v{clip.clip_version}"
 
     research_base = _loopback_origin(research_origin, "Research origin")
     catalog_base = _loopback_origin(catalog_origin, "catalog origin")
@@ -99,13 +99,29 @@ def acquire_research_cut(
     )
     _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
 
+    if _existing_package(package, root):
+        verify_cut(package, pin, require_revision=True)
+        return package
+    legacy = root / clip.clip_id
+    if _existing_package(legacy, root):
+        manifest = legacy / f"{clip.clip_id}.json"
+        if (manifest.exists() or manifest.is_symlink()) and revision_matches(
+            read_cut_manifest(legacy, pin), pin
+        ):
+            verify_cut(legacy, pin, require_revision=True)
+            return legacy
+
     cut_path = f"/api/projects/{quote(clip.project_id, safe='')}/clips/cut"
     response = _request(
         opener,
         "POST",
         research_base + cut_path,
         token,
-        {"clipIds": [clip.clip_id], "authorizationConfirmed": True},
+        {
+            "clipIds": [clip.clip_id],
+            "authorizationConfirmed": True,
+            "expectedClipVersion": clip.clip_version,
+        },
     )
 
     # A completed HTTP response is always followed by an exact catalog check,
@@ -127,6 +143,7 @@ def acquire_research_cut(
 
     _verify_cut_result(result, clip, root, package)
     _require_package_directory(root, package)
+    verify_cut(package, pin, require_revision=True)
     return package
 
 
@@ -165,8 +182,10 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     with tempfile.TemporaryDirectory(prefix="vera-logged-audio-") as staging:
         # Reverify the private copy before decoding; the original cut and its
         # sidecars are never modified or used as the output.
-        cut = copy_cut(folder, snapshot, Path(staging).resolve() / "cut")
-        video, digest = verify_cut(cut, snapshot)
+        cut = copy_cut(
+            folder, snapshot, Path(staging).resolve() / "cut", require_revision=True
+        )
+        video, digest = verify_cut(cut, snapshot, require_revision=True)
         try:
             media = inspect_media(
                 video, video_stream_index=0, audio_stream_index=1, tools=tools

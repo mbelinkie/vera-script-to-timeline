@@ -34,20 +34,49 @@ def cut_identity(snapshot: Json) -> Json:
     }
 
 
-def verify_cut(folder: Path, snapshot: Json) -> tuple[Path, str]:
-    """Verify the returned package against the frozen selection and actual bytes."""
-    video, digest, _ = _verified_cut(folder, snapshot)
-    return video, digest
-
-
-def _verified_cut(folder: Path, snapshot: Json) -> tuple[Path, str, Json]:
-    expected = cut_identity(snapshot)
-    clip_id = expected["clipId"]
-    manifest = folder / f"{clip_id}.json"
+def read_cut_manifest(folder: Path, snapshot: Json) -> Json:
+    manifest = folder / f"{cut_identity(snapshot)['clipId']}.json"
     if not manifest.is_file():
         raise ValueError("Research cut manifest is missing")
     hash_file(manifest)
     record = json.loads(manifest.read_bytes())
+    if not isinstance(record, dict):
+        raise ValueError("Research cut manifest is not an object")
+    return record
+
+
+def revision_matches(record: Json, snapshot: Json) -> bool:
+    version = snapshot.get("clipVersion")
+    actual = record.get("clipVersion")
+    return (
+        type(version) is int
+        and version > 0
+        and type(actual) is int
+        and actual == version
+    )
+
+
+def verify_cut(
+    folder: Path, snapshot: Json, *, require_revision: bool = False
+) -> tuple[Path, str]:
+    """Verify the returned package against the frozen selection and actual bytes."""
+    video, digest, _ = _verified_cut(
+        folder, snapshot, require_revision=require_revision
+    )
+    return video, digest
+
+
+def _verified_cut(
+    folder: Path, snapshot: Json, *, require_revision: bool = False
+) -> tuple[Path, str, Json]:
+    expected = cut_identity(snapshot)
+    clip_id = expected["clipId"]
+    manifest = folder / f"{clip_id}.json"
+    record = read_cut_manifest(folder, snapshot)
+    if (require_revision or "clipVersion" in record) and not revision_matches(
+        record, snapshot
+    ):
+        raise ValueError("Research cut does not match the frozen clip revision")
     if any(record.get(key) != value for key, value in expected.items()):
         raise ValueError(
             f"Research cut does not match the frozen clip selection: {folder}. "
@@ -178,15 +207,23 @@ def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def copy_cut(folder: Path, snapshot: Json, clip_directory: Path) -> Path:
+def copy_cut(
+    folder: Path,
+    snapshot: Json,
+    clip_directory: Path,
+    *,
+    require_revision: bool = False,
+) -> Path:
     """Copy then reverify before publishing, leaving the Research package untouched."""
-    _, digest = verify_cut(folder, snapshot)
+    _, digest = verify_cut(folder, snapshot, require_revision=require_revision)
     artifact_id = digest.removeprefix("sha256:")
     destination = clip_directory / artifact_id
     if any(part.is_symlink() for part in (destination, *destination.parents)):
         raise ValueError("Research media destination cannot use symbolic links")
     if destination.exists():
-        _, existing_hash = verify_cut(destination, snapshot)
+        _, existing_hash = verify_cut(
+            destination, snapshot, require_revision=require_revision
+        )
         if existing_hash != digest:
             raise ValueError("Project media already contains a different Research cut")
         return destination
@@ -196,7 +233,7 @@ def copy_cut(folder: Path, snapshot: Json, clip_directory: Path) -> Path:
         shutil.copytree(
             folder, stage, symlinks=True, ignore=shutil.ignore_patterns(".DS_Store")
         )
-        if verify_cut(stage, snapshot)[1] != digest:
+        if verify_cut(stage, snapshot, require_revision=require_revision)[1] != digest:
             raise ValueError("Research cut changed during copy")
         stage.rename(destination)
     return destination

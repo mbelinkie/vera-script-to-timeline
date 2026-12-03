@@ -23,6 +23,7 @@ from .research_cut_binding import (
     find_cached_research_cut,
     research_clip_folder,
     verified_transcript_clock,
+    verify_cut,
 )
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
@@ -32,13 +33,22 @@ def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> No
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
     if cut is None and export_root is not None and request["action"] == "resolve":
-        candidate = export_root / directory.parent.name
-        if candidate.exists():
+        revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
+        if revisioned.exists() or revisioned.is_symlink():
+            verify_cut(revisioned, pin, require_revision=True)
             cut = (
-                copy_cut(candidate, pin, directory)
+                copy_cut(revisioned, pin, directory, require_revision=True)
                 if request["materialize"]
-                else candidate
+                else revisioned
             )
+        else:
+            candidate = export_root / directory.parent.name
+            if candidate.exists():
+                cut = (
+                    copy_cut(candidate, pin, directory)
+                    if request["materialize"]
+                    else candidate
+                )
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
     row = {
