@@ -15,7 +15,7 @@ import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblin
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
 import {
-  appendWordlessV2, defaultWordlessHoldV2, hasNondefaultAuthoredHoldV2, liftWordlessV2, newWordlessPlaceholderV2,
+  appendWordlessV2, defaultWordlessHoldV2, hasNondefaultAuthoredHoldV2, liftWordlessV2, newWallOfTextPlacementV2, newWordlessPlaceholderV2,
   LEGACY_VISUAL_HOLD_MS, NEW_VISUAL_HOLD_MS, preserveWordlessHoldV2,
   promoteWordlessNarrationV2, toNarratedPlacementV2, wordlessPlacementsV2,
 } from "./authoring-v2-wordless.js";
@@ -237,7 +237,9 @@ export type RowEditCommandV2 =
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
   | { kind: "set_visual_only_hold"; rowId: string; payloadId: string; holdSeconds: number }
   /** Add a new source-free picture or promote an empty narration row, in one saved revision. */
-  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" }
+  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" }
+  /** Save the plain copy of one exclusive Wall of Text, without normalization. */
+  | { kind: "set_wall_of_text_copy"; rowId: string; payloadId: string; text: string }
   /** Move one whole wordless placement. A narrated target receives it waiting for words. */
   | { kind: "move_wordless_visual"; sourceRowId: string; payloadId: string; destinationRowId: string;
       destinationSlotId?: string; replacementPayloadId?: string; expectedDestinationSequenceVersion?: number }
@@ -463,7 +465,11 @@ function validVisualOnlyCommand(value: unknown): boolean {
   if (value.kind === "add_visual_to_wordless_row") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) &&
       uuid(value.rowId) && uuid(value.payloadId) && uuid(value.slotId) &&
-      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find");
+      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text");
+  }
+  if (value.kind === "set_wall_of_text_copy") {
+    return exactKeys(value, ["kind", "rowId", "payloadId", "text"]) &&
+      uuid(value.rowId) && uuid(value.payloadId) && typeof value.text === "string";
   }
   if (typeof value.rowId !== "string" || value.rowId.length === 0) return false;
   if (value.kind === "reorder_visual_only") {
@@ -1876,7 +1882,7 @@ export function applyRowEditV2(
     }
     if (groupKind(command.kind) && !validGroupCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact Stash group command with distinct row IDs and an unambiguous location.");
     if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "create_row" || command.kind === "delete_rows") && !validAuthoredRowCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a complete authored row edit command with exact row IDs and destinations.");
-    if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, music cue, audio-match, or wordless picture command.");
+    if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, music cue, audio-match, or wordless picture command.");
     if (command.kind === "rename_visual_placement" && !validRenameVisualPlacementCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide one visual placement and a text name, with no extra fields.");
     if (draftSectionKind(command.kind) && !validDraftSectionCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact script section command with a valid ID, nonblank title, and current row gap.");
     if ((command.kind === "rename_stash_section" || command.kind === "delete_stash_section") && !validStashSectionChangeCommand(command)) {
@@ -1987,7 +1993,7 @@ export function applyRowEditV2(
 
   // Existing single-member edit routes cannot bypass the group's atomic Save boundary.
   const grouped = new Set((document.stashGroups ?? []).flatMap((group) => group.rowIds));
-  if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row") && grouped.has(command.rowId) ||
+  if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy") && grouped.has(command.rowId) ||
     command.kind === "move_wordless_visual" && (grouped.has(command.sourceRowId) || grouped.has(command.destinationRowId)) ||
     isStageDirectionKind(command.kind) && grouped.has((command as StageDirectionEditCommandV2).blockId)) {
     return refused(document, "STASH_GROUP_ATOMIC_REQUIRED", "Edit grouped members with a single group Save, not an independent row command.");
@@ -2575,16 +2581,34 @@ export function applyRowEditV2(
     }
     const index = blocks.findIndex((item) => item.id === command.rowId);
     const row = blocks[index];
+    if (command.visualType === "wall_of_text" && (document.rowTransitions ?? []).some(
+      (pair) => pair.fromRowId === command.rowId || pair.toRowId === command.rowId)) {
+      return refused(document, "WALL_OF_TEXT_NOT_EXCLUSIVE", "Remove the row's transitions before adding a Wall of Text.");
+    }
+    const placement = command.visualType === "wall_of_text"
+      ? newWallOfTextPlacementV2(command.payloadId)
+      : newWordlessPlaceholderV2(command.payloadId, command.visualType);
     if (row?.type === "visual_only") {
-      const issue = appendWordlessV2(row, newWordlessPlaceholderV2(command.payloadId, command.visualType), command.slotId, 1, projectHoldMs);
+      const issue = appendWordlessV2(row, placement, command.slotId, 1, projectHoldMs);
       if (issue) return refused(document, issue.code, issue.message);
       markStashOriginEditedV2(row);
     } else if (row?.type === "narration") {
-      const conversion = promoteWordlessNarrationV2(row, newWordlessPlaceholderV2(command.payloadId, command.visualType), command.slotId);
+      const conversion = promoteWordlessNarrationV2(row, placement, command.slotId);
       if (!("value" in conversion)) return refused(document, conversion.code, conversion.message);
       blocks[index] = conversion.value;
       markStashOriginEditedV2(conversion.value);
     } else return refused(document, "ROW_NOT_FOUND", "Choose an existing wordless Draft row.");
+  } else if (command.kind === "set_wall_of_text_copy") {
+    const row = blocks.find((item) => item.id === command.rowId);
+    if (row?.type !== "visual_only" || row.payload.payloadId !== command.payloadId ||
+        row.payload.pictureKind !== "wall_of_text" || row.payload.source.kind !== "wall_of_text") {
+      return refused(document, "WALL_OF_TEXT_NOT_EXCLUSIVE", "Choose the Wall of Text in its Draft row to edit its copy.");
+    }
+    if (row.payload.source.text === command.text) return refused(document, "ROW_EDIT_NO_CHANGE", "The Wall of Text copy is unchanged.");
+    if (row.version === Number.MAX_SAFE_INTEGER) return refused(document, "ROW_CONTENT_INVALID", "The visual row revision cannot advance safely.");
+    row.payload.source = { kind: "wall_of_text", text: command.text };
+    row.version += 1;
+    markStashOriginEditedV2(row);
   } else if (command.kind === "move_wordless_visual") {
     if (command.sourceRowId === command.destinationRowId) return refused(document, "CROSS_ROW_REQUIRED", "Use Reorder for visuals in the same row.");
     const source = blocks.find((item): item is VisualOnlyBlockV2 => item.type === "visual_only" && item.id === command.sourceRowId);
@@ -2608,6 +2632,8 @@ export function applyRowEditV2(
     }
     const original = wordlessPlacementsV2(source).find((entry) => entry.payload.payloadId === command.payloadId);
     if (!original) return refused(document, "VISUAL_NOT_FOUND", "The picture was not found in its source row.");
+    if (original.payload.pictureKind === "wall_of_text") return refused(document, "WALL_OF_TEXT_NOT_EXCLUSIVE", "Move the entire Wall of Text row instead.");
+    if (target.type === "visual_only" && target.payload.pictureKind === "wall_of_text") return refused(document, "WALL_OF_TEXT_NOT_EXCLUSIVE", "A Wall of Text must be the only visual in its own row.");
     if (target.type === "narration" && spokenTokensV2(target).length > 0) {
       if (!destSequence || destSequence.version === Number.MAX_SAFE_INTEGER || target.version === Number.MAX_SAFE_INTEGER || target.state !== "active" || target.plainDirection) {
         return refused(document, "MOVE_DESTINATION_UNSAFE", "Choose an active narrated destination with a current picture sequence.");
@@ -2700,6 +2726,7 @@ export function applyRowEditV2(
     } else {
       const target = visuals.find((item) => item.payload.payloadId === command.payloadId);
       if (!target) return refused(document, "VISUAL_NOT_FOUND", "Choose an existing visual in this row.");
+      if (target.payload.pictureKind === "wall_of_text") return refused(document, "VISUAL_AUDIO_MATCH_UNSUPPORTED", "A Wall of Text uses a fixed reading hold and cannot match a music cue.");
       if (target.payload.pictureKind === "clip" || target.payload.pictureKind === "unresolved_visual") {
         return refused(document, "VISUAL_AUDIO_MATCH_UNSUPPORTED", "Only a still or other untimed visual can match a music cue; clips use their trimmed length.");
       }
@@ -3288,7 +3315,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
