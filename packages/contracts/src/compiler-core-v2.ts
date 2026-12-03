@@ -1,3 +1,4 @@
+import { countdownPlacementV2, type CountdownPlacement } from "./wall-countdown-v2.js";
 import { defaultWordlessHoldV2 } from "./authoring-v2-wordless.js";
 import { createHash } from "node:crypto";
 
@@ -72,6 +73,16 @@ export type CompileTimelineResultV2 =
       manifestJson: string;
       reportJson: string;
     };
+
+export interface WallCountdownPlanEntryV2 extends CountdownPlacement {
+  wallRowId: string;
+  wallPayloadId: string;
+  predecessorEventId: string;
+}
+
+export type WallCountdownPlanResultV2 =
+  | { ok: false; diagnostics: CompileDiagnosticV2[] }
+  | { ok: true; entries: WallCountdownPlanEntryV2[] };
 
 export interface MediaRequirementsInputV2 {
   timing: readonly NarrationTokenTimingMapV2[];
@@ -218,7 +229,7 @@ const entity = (kind: EntityReferenceV2["kind"], id: string | null, path: string
 const schemaDiagnostics = (errors: ErrorObject[] | null | undefined, prefix: string): CompileDiagnosticV2[] => (errors ?? []).map((error) => ({
   code: graphicProvenanceSchemaCode(error) ?? `${prefix}_SCHEMA_INVALID`, message: `${error.instancePath || "/"}: ${error.message ?? "schema validation failed"}`, jsonPath: error.instancePath || "/",
 }));
-const fail = (...diagnostics: CompileDiagnosticV2[]): CompileTimelineResultV2 => ({ ok: false, diagnostics: diagnostics.sort((a, b) => compareText(a.code, b.code) || compareText(a.entityId ?? "", b.entityId ?? "")) });
+const fail = (...diagnostics: CompileDiagnosticV2[]): Extract<CompileTimelineResultV2, { ok: false }> => ({ ok: false, diagnostics: diagnostics.sort((a, b) => compareText(a.code, b.code) || compareText(a.entityId ?? "", b.entityId ?? "")) });
 const compareDiagnostic = (a: BuildDiagnosticV2, b: BuildDiagnosticV2): number => compareText(a.code, b.code) || compareText(a.entity.id ?? "", b.entity.id ?? "") || compareText(a.id, b.id);
 const stableId = (label: string): string => {
   const hex = createHash("sha256").update(label, "utf8").digest("hex").slice(0, 32);
@@ -1161,6 +1172,7 @@ function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: Resolve
 function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requirePrepared = true,
   transitionHandles: ReadonlyMap<string, TransitionHandles> = new Map(),
   authoringGeometry?: { rowId: string; ranges: Map<string, FrameRangeV2> },
+  wallCountdownPlanning = false,
 ): ResolvedPlan {
   const speechCutCompiler = dependencies.compiler.version === "compiler/v2-speech-cuts";
   const built = buildTimedRows(document, dependencies, requirePrepared);
@@ -1196,6 +1208,9 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       const rowEvents: TimelineEventV2[] = [];
       const block = row.block;
       const payload = row.visual?.payload ?? block.payload;
+      // The internal countdown planner retains the wall's timed interval but
+      // never emits a wall picture or requests source media for it.
+      if (wallCountdownPlanning && payload.pictureKind === "wall_of_text") continue;
       const timing = row.visual?.visualOnlyTiming ?? block.visualOnlyTiming;
       const range = { startFrame: row.startFrame, endFrame: safe(BigInt(row.startFrame) + BigInt(row.durationFrames), "visual-only end") };
       const eventId = stableId(`event:${document.id}:visual_only:${block.id}:${payload.payloadId}`);
@@ -1859,6 +1874,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
   const expectedPayloadIds = new Set<string>();
   for (const block of document.activeDraft.blocks) {
     if (block.type === "visual_only") for (const visual of [block, ...block.additionalVisuals ?? []]) {
+      if (wallCountdownPlanning && visual.payload.pictureKind === "wall_of_text") continue;
       if (visual.payload.source.kind !== "intentional_placeholder" && visual.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(visual.payload.payloadId);
     }
     if (block.type === "narration" && block.state === "active") {
@@ -2594,7 +2610,10 @@ export function editMusicCueSettingsV2(
   return { ...edit, undoLabel: trim ? "Change source trim" : "Change fade" };
 }
 
-export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
+/** Shared frozen input validation; only the internal planner may accept active walls. */
+function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput: unknown, wallCountdownPlanning = false):
+  | Extract<CompileTimelineResultV2, { ok: false }>
+  | { ok: true; document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 } {
   const provenanceJsonProblem = graphicProvenanceJsonProblem(dependenciesInput);
   if (provenanceJsonProblem) return fail(provenanceJsonProblem);
   const validDocument = validateScriptDocumentV2(documentInput);
@@ -2602,8 +2621,10 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   if (!validateDependencies(dependenciesInput)) return fail(...schemaDiagnostics(validateDependencies.errors, "DEPENDENCIES"));
   const document = documentInput as ScriptDocumentV2;
   const dependencies = dependenciesInput;
-  const wallProblem = unsupportedWallOfText(document);
-  if (wallProblem) return fail(wallProblem);
+  if (!wallCountdownPlanning) {
+    const wallProblem = unsupportedWallOfText(document);
+    if (wallProblem) return fail(wallProblem);
+  }
   const musicProblem = musicBindingProblem(document, dependencies);
   if (musicProblem) return fail(musicProblem);
   const unresolved = unresolvedResearchMedia(document);
@@ -2634,9 +2655,64 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   }
   if (dependencies.document.documentId !== document.id || dependencies.document.projectId !== document.projectId || dependencies.document.liveHeadSequence !== document.liveHeadSequence || dependencies.document.contentHash !== document.liveContentHash) return fail({ code: "DOCUMENT_BINDING_MISMATCH", message: "Compiler dependencies do not bind to the exact frozen document identity and live head.", jsonPath: "/document" });
   if (dependencies.document.settingsHash !== dependencies.authoringDefaults.settingsHash) return fail({ code: "SETTINGS_BINDING_MISMATCH", message: "Compiler dependencies do not bind the exact frozen authoring-default settings hash.", jsonPath: "/authoringDefaults/settingsHash" });
-  if (!document.activeDraft.blocks.some((block) => block.type === "visual_only" || block.type === "narration" && block.state === "active")) return fail({ code: "EMPTY_PROGRAM", message: "The frozen draft has no active duration-bearing blocks.", jsonPath: "/activeDraft/blocks", entityId: document.id });
+  if (!wallCountdownPlanning && !document.activeDraft.blocks.some((block) => block.type === "visual_only" || block.type === "narration" && block.state === "active")) return fail({ code: "EMPTY_PROGRAM", message: "The frozen draft has no active duration-bearing blocks.", jsonPath: "/activeDraft/blocks", entityId: document.id });
   const graphicProblems = validateGraphicContentsV2(document, dependencies);
   if (graphicProblems.length) return fail(...graphicProblems);
+  return { ok: true, document, dependencies };
+}
+
+/** Derive in-memory countdown placements without enabling Wall of Text builds. */
+export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: unknown, countdownAssetFrames: number): WallCountdownPlanResultV2 {
+  const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput, true);
+  if (!validated.ok) return validated;
+  const { document, dependencies } = validated;
+  if (!Number.isSafeInteger(countdownAssetFrames) || countdownAssetFrames <= 0) {
+    return fail({ code: "INVALID_COUNTDOWN_ASSET_DURATION", message: "Countdown asset duration must be a positive safe integer in project frames." });
+  }
+  if (!unsupportedWallOfText(document)) return { ok: true, entries: [] };
+  try {
+    const frozenTransitions = freezeRowTransitions(document, dependencies);
+    const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles, undefined, true);
+    const blocking = resolved.diagnostics.filter(item => item.severity === "blocking" || item.severity === "error");
+    if (blocking.length) return fail(...blocking.map(item => ({
+      code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
+    })));
+    const payloads = authoredVisualPayloads(document);
+    const trackIndices = new Map(dependencies.tracks.filter(track => track.kind === "video").map(track => [track.id, track.index]));
+    const pictures = resolved.events.filter(event => trackIndices.has(event.trackId)
+      && (event.kind === "primary_visual" || event.kind === "overlay_visual" || event.kind === "placeholder"));
+    const entries: WallCountdownPlanEntryV2[] = [];
+    for (const row of resolved.timedRows) {
+      if (row.kind !== "visual_only" || row.block.payload.pictureKind !== "wall_of_text") continue;
+      const cut = row.startFrame;
+      const visible = pictures.filter(event => event.recordRange.startFrame < cut && event.recordRange.endFrame >= cut)
+        .sort((a, b) => trackIndices.get(b.trackId)! - trackIndices.get(a.trackId)!);
+      const predecessor = visible[0];
+      if (!predecessor) continue;
+      const trackIndex = trackIndices.get(predecessor.trackId)!;
+      if (visible[1] && trackIndices.get(visible[1].trackId) === trackIndex) {
+        return fail({ code: "TRACK_ROLE_COLLISION", message: "The visible picture at the wall cut is ambiguous.", entityId: row.block.id });
+      }
+      if (predecessor.recordRange.endFrame !== cut || predecessor.kind === "placeholder" || !predecessor.sourceRange
+          || payloads.get(predecessor.provenance.payloadId ?? "")?.pictureKind !== "clip") continue;
+      // Limit the interval to the uninterrupted visible suffix of this clip.
+      const startFrame = pictures.reduce((start, event) =>
+        trackIndices.get(event.trackId)! > trackIndex && event.recordRange.endFrame <= cut
+          ? Math.max(start, event.recordRange.endFrame) : start, predecessor.recordRange.startFrame);
+      const placement = countdownPlacementV2({ startFrame, endFrame: cut }, cut, countdownAssetFrames);
+      if (placement) entries.push({ wallRowId: row.block.id, wallPayloadId: row.block.payload.payloadId,
+        predecessorEventId: predecessor.eventId, ...placement });
+    }
+    return { ok: true, entries };
+  } catch (error) {
+    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
+  const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
+  if (!validated.ok) return validated;
+  const { document, dependencies } = validated;
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
