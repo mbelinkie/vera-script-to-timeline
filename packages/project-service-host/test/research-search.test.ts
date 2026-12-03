@@ -280,7 +280,8 @@ describe("verified Audio Library", () => {
     const item = { ...selection, status, ...(itemRole ? { role: itemRole } : {}), title: itemId };
     const span = { id: `use-${itemId}`, startRowId: "placed-row", role: spanRole,
       source: { researchSelection: selection } };
-    const saved = JSON.parse(JSON.stringify({ rowAudioSpans: [span] }));
+    const model = { rowAudioSpans: [span] };
+    const saved = JSON.parse(JSON.stringify(model)) as typeof model;
     const uses = researchAudioUsage(saved, [item]);
 
     expect(uses).toEqual([{ kind: "audio", researchProjectId: projectId, itemId, scriptCount: 1,
