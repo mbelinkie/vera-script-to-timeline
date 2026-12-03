@@ -161,9 +161,9 @@ function expectHardRefusal(document: ScriptDocumentV2, path: string) {
   expect(diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ jsonPath: path })]));
   expect(diagnostics.every(item => item.severity !== "warning")).toBe(true);
   expect(() => serializeAuthoringDocumentV2(document)).toThrow(/Wall of Text/);
-  expect(deserializeAuthoringDocumentV2(JSON.stringify(document))).toMatchObject({
-    ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code })]),
-  });
+  const decoded = deserializeAuthoringDocumentV2(JSON.stringify(document));
+  if (decoded.ok) throw new Error("Expected Wall of Text reload refusal");
+  expect(decoded.diagnostics).toContainEqual(expect.objectContaining({ code }));
 }
 
 function expectUnchanged(result: ReturnType<typeof applyRowEditV2>, document: ScriptDocumentV2, original: ScriptDocumentV2, expectedCode = code) {
