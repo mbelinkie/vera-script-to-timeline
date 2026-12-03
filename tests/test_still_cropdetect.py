@@ -96,6 +96,15 @@ def test_refuses_noisy_or_over_limit_bars(bar: int) -> None:
     assert result == StillCropAssessment(None, "not_flat_black")
 
 
+def test_refuses_a_colored_border_with_near_black_luma() -> None:
+    pixels = np.repeat(_still()[..., None], 3, axis=2)
+    pixels[: LETTERBOX.y, :, 2] = 110  # Rec. 709 luma rounds to 8.
+
+    assert detect_still_crop(pixels, "pc") == StillCropAssessment(
+        None, "not_flat_black"
+    )
+
+
 @pytest.mark.parametrize(
     ("rect", "size"),
     [
@@ -114,6 +123,23 @@ def test_refuses_windowboxing() -> None:
     pixels = _still(CropRect(10, 8, 140, 86))
 
     assert detect_still_crop(pixels, "pc") == StillCropAssessment(None, "windowboxed")
+
+
+def test_refuses_one_sided_padding() -> None:
+    pixels = _still(CropRect(0, 8, 160, 92))
+
+    assert detect_still_crop(pixels, "pc") == StillCropAssessment(
+        None, "invalid_geometry"
+    )
+
+
+@pytest.mark.parametrize(
+    "rect", [LETTERBOX, CropRect(10, 0, 140, 100)], ids=["letterbox", "pillarbox"]
+)
+def test_accepts_picture_at_the_informative_luma_threshold(rect: CropRect) -> None:
+    pixels = _still(rect, picture=INFORMATIVE_LUMA_DELTA)
+
+    assert detect_still_crop(pixels, "pc") == StillCropAssessment(rect, None)
 
 
 @pytest.mark.parametrize("gradient", [False, True], ids=["dark", "near-black-gradient"])

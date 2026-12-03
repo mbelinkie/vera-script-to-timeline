@@ -56,14 +56,23 @@ def detect_still_crop(
     picture_threshold = black + INFORMATIVE_LUMA_DELTA
     # Use line means for the candidate, then inspect every pixel in the bars.
     # A small intrusion into a bar should be visible to the guard check.
-    rows = np.flatnonzero(np.mean(luma, axis=1) > picture_threshold)
-    columns = np.flatnonzero(np.mean(luma, axis=0) > picture_threshold)
+    rows = np.flatnonzero(np.mean(luma, axis=1) >= picture_threshold)
+    columns = np.flatnonzero(np.mean(luma, axis=0) >= picture_threshold)
+    # On a dim picture the bars can pull the perpendicular line means down.
+    if rows.size and not columns.size:
+        columns = np.flatnonzero(
+            np.mean(luma[rows[0] : rows[-1] + 1], axis=0) >= picture_threshold
+        )
+    elif columns.size and not rows.size:
+        rows = np.flatnonzero(
+            np.mean(luma[:, columns[0] : columns[-1] + 1], axis=1) >= picture_threshold
+        )
     if not rows.size or not columns.size:
         return StillCropAssessment(refusal_reason="too_dark")
 
     top, bottom = int(rows[0]), int(rows[-1]) + 1
     left, right = int(columns[0]), int(columns[-1]) + 1
-    if np.mean(luma[top:bottom, left:right]) <= picture_threshold:
+    if np.mean(luma[top:bottom, left:right]) < picture_threshold:
         return StillCropAssessment(refusal_reason="too_dark")
 
     horizontal = (top, height - bottom)
@@ -72,26 +81,39 @@ def detect_still_crop(
         reason = "windowboxed" if all(horizontal + vertical) else "invalid_geometry"
         return StillCropAssessment(refusal_reason=reason)
     if any(horizontal):
-        bars = (luma[:top], luma[bottom:][::-1])
+        first_bar, last_bar = horizontal
+        pixels = image
         dimension = height
     elif any(vertical):
-        bars = (luma.T[:left], luma.T[right:][::-1])
+        first_bar, last_bar = vertical
+        luma = luma.T
+        pixels = image.swapaxes(0, 1)
         dimension = width
     else:
         return StillCropAssessment(refusal_reason="no_bars_detected")
 
+    if not (first_bar and last_bar):
+        return StillCropAssessment(refusal_reason="invalid_geometry")
     minimum_bar = max(MIN_BAR_SIZE_PX, math.ceil(dimension * MIN_BAR_SIZE_RATIO))
-    if min(bar.shape[0] for bar in bars) < minimum_bar:
+    if min(first_bar, last_bar) < minimum_bar:
         return StillCropAssessment(refusal_reason="bars_too_thin")
 
+    bars = (
+        (luma[:first_bar], pixels[:first_bar]),
+        (luma[-last_bar:][::-1], pixels[-last_bar:][::-1]),
+    )
     bar_limit = black + MAX_BAR_LUMA_DELTA
-    for bar in bars:
-        if not _flat_black(bar[:-BAR_GUARD_PX], bar_limit):
+    for bar_luma, bar_pixels in bars:
+        if not _flat_black(
+            bar_luma[:-BAR_GUARD_PX], bar_pixels[:-BAR_GUARD_PX], bar_limit
+        ):
             return StillCropAssessment(refusal_reason="not_flat_black")
-    for bar in bars:
-        if not _flat_black(bar[-BAR_GUARD_PX:], bar_limit):
+    for bar_luma, bar_pixels in bars:
+        if not _flat_black(
+            bar_luma[-BAR_GUARD_PX:], bar_pixels[-BAR_GUARD_PX:], bar_limit
+        ):
             return StillCropAssessment(refusal_reason="edge_content_in_guard")
-        if not _flat_black(bar, bar_limit):
+        if not _flat_black(bar_luma, bar_pixels, bar_limit):
             return StillCropAssessment(refusal_reason="not_flat_black")
 
     rect = CropRect(left, top, right - left, bottom - top)
@@ -101,5 +123,6 @@ def detect_still_crop(
     return StillCropAssessment(active_rect=rect)
 
 
-def _flat_black(bar: NDArray[np.uint8], limit: int) -> bool:
-    return int(np.max(bar)) <= limit and float(np.std(bar)) <= MAX_BAR_STDDEV
+def _flat_black(luma: NDArray[np.uint8], pixels: NDArray[np.uint8], limit: int) -> bool:
+    # A dark luma value can hide a visibly colored RGB border.
+    return int(np.max(pixels)) <= limit and float(np.std(luma)) <= MAX_BAR_STDDEV
