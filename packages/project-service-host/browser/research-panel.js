@@ -613,6 +613,16 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     }
     results.append(card);
   };
+  const clipAudioRefusalStatus = (reason) => {
+    switch (reason) {
+      case "denied":
+        return "Logged clip audio acquisition was not authorized.";
+      case "stale-selection":
+        return "The selected words changed. Choose the words again.";
+      default:
+        return "Logged clip audio is unavailable. Choose another clip or try again.";
+    }
+  };
   const commitAudio = async (clip, placement) => {
     if (committing) return;
     committing = true;
@@ -622,10 +632,12 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       const result = await insertAudio(clip, placement);
       if (generation === started) {
         close();
-        if (result.ok) onStatus("Logged clip audio added without picture.");
+        onStatus(result?.ok === true
+          ? "Logged clip audio added without picture."
+          : clipAudioRefusalStatus(result?.reason));
       }
     } catch {
-      onStatus("Logged clip audio is unavailable or the script changed.");
+      if (generation === started) onStatus(clipAudioRefusalStatus("unavailable-audio"));
     } finally {
       committing = false;
       render();
