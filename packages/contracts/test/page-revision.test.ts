@@ -55,7 +55,7 @@ function fixtures(): Record<string, unknown> {
   const done = commitRefresh(history, review, refreshed, T);
   if (!done.ok) throw new Error(done.reason);
   return {
-    "normal-refresh.json": { description: "Reviewed refresh: found text accepted, drawn box redrawn, Top comment removed; one atomic revision.",
+    "normal-refresh.json": { description: "Reviewed refresh: found text accepted, drawn box redrawn, Top comment's only region removed (the empty group keeps its id); one atomic revision.",
       history, review, commit: refreshed, expect: { ok: true, revision: 9 } },
     "conflicting-refresh.json": { description: "Conflicting capture/hash: the confirmed capture differs from the reviewed one. Previous revision stays intact.",
       history, review: conflicting, commit: bad, expect: { ok: false, reason: "capture_conflict" } },
@@ -107,11 +107,8 @@ describe("conformance fixtures", () => {
     if (!result.ok) throw new Error(result.reason);
     expect(result.revision.revision).toBe(f.expect.revision);
     expect(result.revision.capture.captureId).toBe(ids.cap2);
-    expect(result.revision.groups.map((g) => g.name)).toEqual(["Revenue figures", "Qualification"]);
-    expect(result.revision.removals).toEqual([
-      { groupId: ids.topComment, regionId: ids.rTop, reason: "missing_on_capture" },
-      { groupId: ids.topComment, reason: "missing_on_capture" },
-    ]);
+    expect(result.revision.groups.map((g) => g.name)).toEqual(["Revenue figures", "Qualification", "Top comment"]);
+    expect(result.revision.removals).toEqual([{ groupId: ids.topComment, regionId: ids.rTop, reason: "missing_on_capture" }]);
     const [text, box] = result.revision.groups[0]!.regions;
     expect(text!.remap).toEqual({ fromRevision: 8, fromRegionId: ids.rRevenueText, outcome: "remapped", evidenceId: ids.evidence });
     expect(text!.lineBoxes).toEqual(movedLines);
@@ -214,18 +211,21 @@ describe("Page edits (Research autosave)", () => {
   });
 
   it("repairs a removed cued group under its original id on the current capture", () => {
-    const { base, refreshed } = refreshedHistory();
+    const { base, refreshed: kept } = refreshedHistory();
+    const dropped = applyPageEdit(kept, pageHead(kept), { kind: "remove_group", groupId: ids.topComment }, T);
+    if (!dropped.ok) throw new Error(dropped.reason);
+    const refreshed = dropped.history;
     const pin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
     const apply = (toRevision: number): ExplicitApply => ({ kind: "explicit_apply", placementId: ids.placementA, authorized: true,
       expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash }, toRevision,
       comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 } });
-    expect(applyRevisionToPlacement(refreshed, pin, apply(9))).toMatchObject({ reason: "cued_group_missing" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(10))).toMatchObject({ reason: "cued_group_missing" });
     const group = { id: ids.topComment, name: "Top comment", regions: [{ id: ids.rTop, kind: "box" as const, shape: "box" as const, box: { x: 100, y: 800, width: 700, height: 120 } }] };
     const repaired = applyPageEdit(refreshed, pageHead(refreshed), { kind: "restore_group", group }, T);
     if (!repaired.ok) throw new Error(repaired.reason);
     expect([...repaired.revision.restores].sort()).toEqual([ids.topComment, ids.rTop].sort());
-    const done = applyRevisionToPlacement(repaired.history, pin, apply(10));
-    expect(done).toMatchObject({ ok: true, pin: { revision: 10, cuedGroupIds: [ids.topComment] } });
+    const done = applyRevisionToPlacement(repaired.history, pin, apply(11));
+    expect(done).toMatchObject({ ok: true, pin: { revision: 11, cuedGroupIds: [ids.topComment] } });
     // Only a removed group can be repaired, and only inside the current capture.
     expect(applyPageEdit(refreshed, pageHead(refreshed), { kind: "restore_group", group: { ...group, id: ids.cap3 } }, T)).toMatchObject({ reason: "invalid_edit" });
     expect(applyPageEdit(refreshed, pageHead(refreshed), { kind: "restore_group", group: { ...group, regions: [{ ...group.regions[0]!, box: { x: 1900, y: 0, width: 100, height: 10 } }] } }, T)).toMatchObject({ reason: "invalid_edit" });
@@ -422,7 +422,8 @@ describe("reviewed refresh failure modes", () => {
     const decisions = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "remove" } : d);
     const removed = commitRefresh(history, review, commitFor(review, decisions), T);
     if (!removed.ok) throw new Error(removed.reason);
-    expect(removed.revision.groups.map((g) => g.id)).toEqual([ids.revenue]);
+    expect(removed.revision.groups.map((g) => g.id)).toEqual([ids.revenue, ids.qualification, ids.topComment]);
+    expect(removed.revision.groups[1]!.regions).toEqual([]);
     expect(removed.revision.removals).toContainEqual({ groupId: ids.qualification, regionId: ids.rQual, reason: "author" });
     const redrawn = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "redraw", box: redrawBox } : d);
     const result = commitRefresh(history, review, commitFor(review, redrawn), T);
@@ -481,7 +482,7 @@ describe("placement pins", () => {
     expect(newPin).toMatchObject({ revision: 9, captureId: ids.cap2 });
     expect(JSON.stringify(oldPin)).toBe(frozen);
     expect(resolvePinnedRevision(refreshed, oldPin)?.capture.captureId).toBe(ids.cap1);
-    expect(() => pinNewPlacement(refreshed, { placementId: ids.placementC, cuedGroupIds: [ids.topComment] })).toThrow(PageRevisionError);
+    expect(() => pinNewPlacement(refreshed, { placementId: ids.placementC, cuedGroupIds: [ids.cap3] })).toThrow(PageRevisionError);
     expect(() => pinNewPlacement(base, { placementId: ids.placementC, cuedGroupIds: [ids.revenue, ids.revenue] })).toThrow(PageRevisionError);
   });
 
@@ -529,10 +530,12 @@ describe("placement pins", () => {
   });
 
   it("a missing cued group blocks the apply until the cue is removed", () => {
+    const dropped = applyPageEdit(refreshed, pageHead(refreshed), { kind: "remove_group", groupId: ids.topComment }, T);
+    if (!dropped.ok) throw new Error(dropped.reason);
     const pin = pinA([ids.topComment]);
-    expect(applyRevisionToPlacement(refreshed, pin, apply(pin))).toEqual({ ok: false, reason: "cued_group_missing", missingGroupIds: [ids.topComment] });
+    expect(applyRevisionToPlacement(dropped.history, pin, apply(pin, { toRevision: 10 }))).toEqual({ ok: false, reason: "cued_group_missing", missingGroupIds: [ids.topComment] });
     const uncued = { ...pin, cuedGroupIds: [] };
-    expect(applyRevisionToPlacement(refreshed, uncued, apply(uncued)).ok).toBe(true);
+    expect(applyRevisionToPlacement(dropped.history, uncued, apply(uncued, { toRevision: 10 })).ok).toBe(true);
   });
 
   it("a tampered, foreign-page or unknown pinned revision is not silently resolved", () => {
@@ -714,5 +717,22 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     last.groups[1]!.regions[0]!.remap = { fromRevision: 7, fromRegionId: ids.rQual, outcome: "carried_over" };
     last.revisionHash = pageRevisionHash(last);
     expect(() => readPageHistory(base)).toThrow(/reviewed remap/u);
+  });
+});
+
+describe("round 5 (Codex review of 6d24dcf)", () => {
+  const history = buildBaseHistory();
+  const review = reviewFor(history);
+
+  it("F1: refresh removing a group's only region keeps the empty group, so a placement cueing it can still adopt", () => {
+    const result = commitRefresh(history, review, commitFor(review), T);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.revision.groups.map((g) => g.id)).toEqual([ids.revenue, ids.qualification, ids.topComment]);
+    expect(result.revision.groups[2]).toEqual({ id: ids.topComment, name: "Top comment", regions: [] });
+    expect(result.revision.removals).toEqual([{ groupId: ids.topComment, regionId: ids.rTop, reason: "missing_on_capture" }]);
+    const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
+    const adopted = applyRevisionToPlacement(result.history, pin, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
+      expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash }, toRevision: 9, comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 } });
+    expect(adopted).toMatchObject({ ok: true, pin: { revision: 9, cuedGroupIds: [ids.topComment] } });
   });
 });

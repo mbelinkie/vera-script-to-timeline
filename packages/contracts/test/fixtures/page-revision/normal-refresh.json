@@ -1,5 +1,5 @@
 {
-  "description": "Reviewed refresh: found text accepted, drawn box redrawn, Top comment removed; one atomic revision.",
+  "description": "Reviewed refresh: found text accepted, drawn box redrawn, Top comment's only region removed (the empty group keeps its id); one atomic revision.",
   "history": {
     "revisions": [
       {

@@ -601,7 +601,6 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
     const groups: PageGroup[] = [];
     for (const g of base.groups) {
       const regions: PageRegion[] = [];
-      let lastReason: PageRemoval["reason"] = "author";
       for (const r of g.regions) {
         const o = outcomes.get(r.id)!;
         const d = decisions.get(r.id)!;
@@ -617,14 +616,15 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
           // A redrawn region is a manual box with the same stable id, no longer tied to words.
           regions.push({ id: r.id, kind: "box", shape: "box", box: { ...d.box } });
         } else if (d.decision === "remove") {
-          lastReason = o.outcome === "missing" || o.outcome === "ambiguous" ? "missing_on_capture" : "author";
-          removals.push({ groupId: g.id, regionId: r.id, reason: lastReason });
+          removals.push({ groupId: g.id, regionId: r.id,
+            reason: o.outcome === "missing" || o.outcome === "ambiguous" ? "missing_on_capture" : "author" });
         } else {
           throw new Error("unreachable: decisions are validated above");
         }
       }
-      if (regions.length === 0 && g.regions.length > 0) removals.push({ groupId: g.id, reason: lastReason });
-      else groups.push({ id: g.id, name: g.name, regions });
+      // A group leaves only by an explicit group removal, never because refresh emptied it: its id
+      // stays so a placement cueing it can still adopt this revision.
+      groups.push({ id: g.id, name: g.name, regions });
     }
     return appendRevision(history, base, { groups, removals, capture: clone(review.capture) }, savedAt, "invalid_review");
   } catch (error) {
