@@ -73,7 +73,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     state = _ServerState(
         [_catalog_record(snapshot)],
         cut_body=_cut_response(export),
-        package_path=export / CLIP_ID,
+        package_path=export / f"{CLIP_ID}-v7",
         package_source=generated,
     )
     project_root = tmp_path / "project"

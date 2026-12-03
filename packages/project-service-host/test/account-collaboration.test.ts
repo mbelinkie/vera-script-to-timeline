@@ -315,7 +315,12 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
     };
     // Close the live socket while ticket renewal is unavailable. Other HTTP
     // requests can still run, as can the peer's independently authorized edit.
-    await editor.evaluate(() => { window.dispatchEvent(new Event("test-disconnect")); });
+    await editor.evaluate(() => {
+      // Bound this fixture's jitter even at the 30-second backoff cap: it
+      // exercises a failed ticket and a failed handshake, not random timing.
+      Math.random = () => 0.1;
+      window.dispatchEvent(new Event("test-disconnect"));
+    });
     await expect.poll(status).toBe("offline");
     await expect.poll(roster).toEqual([h.actors.owner!.principalId]);
     await expect.poll(leaseCount).toBe(openLeases - 1);

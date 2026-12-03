@@ -674,7 +674,10 @@ export class ProjectCollaborationService {
     } finally {
       db.release?.();
     }
-    for (const row of pending) await this.flush(row.project_id).catch(() => undefined);
+    for (const { project_id: projectId } of pending) {
+      this.waiting.add(projectId);
+      await this.flush(projectId).catch(() => { this.schedule(projectId); });
+    }
   }
 
   /** The Yjs update a client needs, given the state vector it already has. */
