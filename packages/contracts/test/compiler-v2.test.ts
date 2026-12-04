@@ -4866,7 +4866,7 @@ describe("#1035 saved audio compatibility", () => {
       const copy = structuredClone(base.doc);
       copy.rowAudioSpans![index]!.timing = Object.assign({}, ...chosen.map((pin) => pinSet[pin])) as MusicCueTimingV2;
       const result = compileTimelineV2(copy, base.deps);
-      const emitted = result.ok ? audioEvents(result).map((event) => event.trackRole).sort() : [];
+      const emitted: string[] = result.ok ? audioEvents(result).map((event) => event.trackRole).sort() : [];
       const codes = (result.ok ? result.report.diagnostics : result.diagnostics).map((item) => item.code);
       const status = result.ok ? result.report.status : "invalid";
       const layer = !result.ok ? "schema" : emitted.includes(role) ? "builds" : codes.includes("MUSIC_SPAN_INVALID") ? "compiler" : "other";
@@ -4893,6 +4893,14 @@ describe("#1035 saved audio compatibility", () => {
       const line = doc.split("\n").find((item) => item.startsWith(`| ${role[0]!.toUpperCase()}${role.slice(1)} | ${pinText} |`));
       return line?.split("|")[3]?.trim().match(/^(builds|schema|compiler)/)?.[1];
     };
+    // Package 3c must require a downstream fixture for every refused Effects and Ambience three-pin shape in this table.
+    const pkg3c = doc.slice(doc.indexOf("3c. **Compiler"), doc.indexOf("4. **Compiler: per-role"));
+    expect(pkg3c).toMatch(/Effects and Ambience/);
+    expect(pkg3c).toMatch(/three\s+refused three-pin combinations/);
+    expect(pkg3c).toMatch(/one fixture per shape/);
+    const refusedShapes = Object.entries(expected).filter(([role]) => role === "effects" || role === "ambience")
+      .flatMap(([, byOmitted]) => Object.entries(byOmitted).filter(([omitted, layer]) => omitted !== "" && layer === "compiler"));
+    expect(refusedShapes).toHaveLength(6);
     for (const { role, index, pins: pinSet } of roles) {
       expect(outcome(index, role, order, pinSet), `${role}, all four pins`).toEqual(detail(expected[role]![""]!, role));
       expect(docResult(role, order), `doc: ${role}, all four pins`).toBe(expected[role]![""]);

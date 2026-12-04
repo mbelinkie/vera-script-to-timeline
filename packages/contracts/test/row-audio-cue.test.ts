@@ -192,7 +192,7 @@ describe("#1035 single audio cue contract", () => {
     const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number; tokens: { id: string; value: string }[] };
     const point = { kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[0]!.id, quotedWord: row.tokens[0]!.value, anchorVersion: row.version, affinity: "before" as const } };
     const music = { kind: "place_row_audio", role: "music", cueId: id(920902), expectedRevision: 0, point, sourceInFrame: 0, sourceOutFrame: 24 } as never;
-    const refused = applyRowEditV2(doc, 0, music, undefined, file as never, [file]);
+    const refused = applyRowEditV2(doc, 0, music, undefined, file, [file]);
     expect(refused.ok).toBe(false);
     expect(refused.diagnostics.map((item) => item.code)).toContain("ROW_COMMAND_INVALID");
     expect(refused.document.rowAudioSpans ?? []).toEqual([]);
@@ -208,7 +208,17 @@ describe("#1035 single audio cue contract", () => {
     const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
     expect(text).not.toMatch(/role chooser only/i);
     expect(text).toMatch(/no role chooser/i);
-    expect(text).toMatch(/source-only/i);
+    // Footage is source-only: Source In and Source Out, zero Script pins, in the timing section and in package 5.
+    const timing = text.slice(text.indexOf("**Source-only**"), text.indexOf("Shipped today, per role"));
+    const pkg5 = text.slice(text.indexOf("5. **Resolve proof"));
+    for (const [name, part] of [["timing section", timing], ["package 5", pkg5]] as const) {
+      expect(part, name).toMatch(/source-only/i);
+      expect(part, name).toMatch(/Source In/);
+      expect(part, name).toMatch(/Source Out/);
+      expect(part, name).toMatch(/no Script pin|never\s+needs a Script pin/i);
+      expect(part, name).not.toMatch(/requires? (a )?Script In/i);
+    }
+    expect(timing).toMatch(/only Source In and Source Out/);
     const rows = Object.fromEntries(["Music", "Effects", "Ambience", "Dialogue"].map((role) => [role, text.split("\n").filter((line) => line.startsWith(`| ${role} |`))]));
     // One table row per three-pin combination and one for all four pins, per role.
     for (const [role, lines] of Object.entries(rows)) expect(lines.length, role).toBe(5);
