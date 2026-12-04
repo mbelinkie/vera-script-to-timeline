@@ -349,9 +349,11 @@ function buildOccurrenceOrders(
       time: timing ? slotTime(slot, row, timing, options, new Set()) : null,
     });
   }
+  const terminal = edgeTerminalResolver(row);
+  const startTime = timing ? overlayStartTimer(row, document, timing) : undefined;
   for (const event of row.overlayEvents) {
     const time = timing
-      ? overlayStartTime(event, row, document, timing, new Set())
+      ? startTime!(event)
       : null;
     if (!event.timing.start && event.timing.end && event.timing.durationMs !== undefined && time === null) {
       diagnostics.push({
@@ -366,7 +368,7 @@ function buildOccurrenceOrders(
     candidates.push({
       id: event.id,
       kind: "overlay",
-      start: pointIndex(event.timing.start, event, row, document, new Set()),
+      start: pointIndex(event.timing.start, event, row, document, terminal),
       time,
     });
   }
@@ -426,53 +428,77 @@ function slotTime(
   ));
 }
 
-function overlayStartTime(
-  event: OverlayEventV2,
-  row: NarrationBlockV2,
-  document: ScriptDocumentV2,
-  timing: ProjectionTiming,
-  visiting: Set<string>,
-): BigFraction | null {
-  if (event.timing.start) return pointTime(event.timing.start, row, document, timing, visiting);
-  if (!event.timing.end || event.timing.durationMs === undefined || event.timing.durationMs <= 0) return null;
-  const end = pointTime(event.timing.end, row, document, timing, visiting);
-  if (!end) return null;
-  const start = subtract(end, fraction(BigInt(event.timing.durationMs), 1000n));
-  return start.n < 0n ? null : start;
+type OverlayStartTime = (event: OverlayEventV2) => BigFraction | null;
+
+/**
+ * Time an overlay's start from the row's narration timing. Event edges are followed iteratively and each edge is
+ * timed once per row, so a long acyclic chain neither overflows the stack nor costs quadratic time; a cycle or a
+ * missing target or edge times to null.
+ */
+function overlayStartTimer(row: NarrationBlockV2, document: ScriptDocumentV2, timing: ProjectionTiming): OverlayStartTime {
+  const events = new Map(row.overlayEvents.map((event) => [event.id, event]));
+  const timed = new Map<string, BigFraction | null>();
+  type Step = { key: string; durationMs: number; sign: -1 | 0 | 1 };
+  // Each edge names one other point, shifted by the overlay's duration when the edge is implied by the other one.
+  const next = (eventId: string, edge: "start" | "end"): { point: PointAnchor; durationMs: number; sign: -1 | 0 | 1 } | null => {
+    const target = events.get(eventId);
+    if (!target) return null;
+    const { start, end, durationMs } = target.timing;
+    if (edge === "start") {
+      if (start) return { point: start, durationMs: 0, sign: 0 };
+      return end && durationMs !== undefined && durationMs > 0 ? { point: end, durationMs, sign: -1 } : null;
+    }
+    if (end) return { point: end, durationMs: 0, sign: 0 };
+    return "verification" in timing && durationMs !== undefined && durationMs > 0
+      ? { point: { kind: "event_edge", eventId, edge: "start" }, durationMs, sign: 1 }
+      : null;
+  };
+  return (event) => {
+    const path: Step[] = [];
+    const onPath = new Set<string>();
+    let point: PointAnchor | null = { kind: "event_edge", eventId: event.id, edge: "start" };
+    let value: BigFraction | null = null;
+    while (point) {
+      if (point.kind !== "event_edge") { value = directPointTime(point, row, document, timing); break; }
+      const key = `${point.eventId}:${point.edge}`;
+      if (timed.has(key)) { value = timed.get(key)!; break; }
+      if (onPath.has(key)) break;
+      onPath.add(key);
+      const step = next(point.eventId, point.edge);
+      path.push({ key, durationMs: step?.durationMs ?? 0, sign: step?.sign ?? 0 });
+      point = step?.point ?? null;
+    }
+    for (let index = path.length - 1; index >= 0; index -= 1) {
+      const { key, durationMs, sign } = path[index]!;
+      if (value && sign !== 0) {
+        const shift = fraction(BigInt(durationMs), 1000n);
+        value = sign < 0 ? subtract(value, shift) : add(value, shift);
+        if (value.n < 0n) value = null;
+      }
+      timed.set(key, value);
+    }
+    return value;
+  };
 }
 
-function pointTime(
-  point: PointAnchor,
+function directPointTime(
+  point: Exclude<PointAnchor, { kind: "event_edge" }>,
   row: NarrationBlockV2,
   document: ScriptDocumentV2,
   timing: ProjectionTiming,
-  visiting: Set<string>,
 ): BigFraction | null {
   if (point.kind === "word" || point.kind === "audible_word_end") {
     return wordIndexV2(point.anchor, row) === null ? null : observedTime(timing, row, point.anchor.tokenId, point.anchor.affinity);
   }
-  if (point.kind === "between_blocks") {
-    const before = document.activeDraft.blocks.findIndex((block) => block.id === point.beforeBlockId);
-    const after = document.activeDraft.blocks.findIndex((block) => block.id === point.afterBlockId);
-    const rowIndex = document.activeDraft.blocks.findIndex((block) => block.id === row.id);
-    if (before === rowIndex - 1 && after === rowIndex) return fraction(0n, 1n);
-    if (before === rowIndex && after === rowIndex + 1) {
-      if ("verification" in timing) return fraction(BigInt(timing.audio.durationSamples), BigInt(timing.audio.sampleRate));
-      const lastIndex = timing.tokens.length - 1;
-      const last = timing.tokens[lastIndex];
-      return last ? wireFraction(timingEnd(timing, lastIndex)) : null;
-    }
-    return null;
-  }
-  if (visiting.has(point.eventId)) return null;
-  visiting.add(point.eventId);
-  const target = row.overlayEvents.find((candidate) => candidate.id === point.eventId);
-  if (!target) return null;
-  if (point.edge === "start") return overlayStartTime(target, row, document, timing, visiting);
-  if (target.timing.end) return pointTime(target.timing.end, row, document, timing, visiting);
-  if ("verification" in timing && target.timing.durationMs !== undefined && target.timing.durationMs > 0) {
-    const start = overlayStartTime(target, row, document, timing, visiting);
-    return start ? add(start, fraction(BigInt(target.timing.durationMs), 1000n)) : null;
+  const before = document.activeDraft.blocks.findIndex((block) => block.id === point.beforeBlockId);
+  const after = document.activeDraft.blocks.findIndex((block) => block.id === point.afterBlockId);
+  const rowIndex = document.activeDraft.blocks.findIndex((block) => block.id === row.id);
+  if (before === rowIndex - 1 && after === rowIndex) return fraction(0n, 1n);
+  if (before === rowIndex && after === rowIndex + 1) {
+    if ("verification" in timing) return fraction(BigInt(timing.audio.durationSamples), BigInt(timing.audio.sampleRate));
+    const lastIndex = timing.tokens.length - 1;
+    const last = timing.tokens[lastIndex];
+    return last ? wireFraction(timingEnd(timing, lastIndex)) : null;
   }
   return null;
 }
@@ -504,8 +530,9 @@ function pointIndex(
   event: OverlayEventV2,
   row: NarrationBlockV2,
   document: ScriptDocumentV2,
-  visiting: Set<string>,
+  terminal: EdgeTerminal,
 ): number | null {
+  if (point?.kind === "event_edge") point = point.eventId === event.id ? undefined : terminal(point) ?? undefined;
   if (!point) return null;
   if (point.kind === "word" || point.kind === "audible_word_end") return wordBoundaryOrderV2(point.anchor, row);
   if (point.kind === "between_blocks") {
@@ -514,17 +541,37 @@ function pointIndex(
     const rowIndex = document.activeDraft.blocks.findIndex((block) => block.id === row.id);
     if (before === rowIndex - 1 && after === rowIndex) return 0;
     if (before === rowIndex && after === rowIndex + 1) return spokenTokensV2(row).length;
-    return null;
   }
-  if (visiting.has(point.eventId) || point.eventId === event.id) return null;
-  visiting.add(point.eventId);
-  const target = row.overlayEvents.find((candidate) => candidate.id === point.eventId);
-  if (!target) return null;
-  return point.edge === "start"
-    ? pointIndex(target.timing.start, target, row, document, visiting)
-    : target.timing.end
-      ? pointIndex(target.timing.end, target, row, document, visiting)
-      : null;
+  return null;
+}
+
+type EdgeTerminal = (point: Extract<PointAnchor, { kind: "event_edge" }>) => Exclude<PointAnchor, { kind: "event_edge" }> | null;
+
+/**
+ * Resolve event edges to the word or gap they finally name. The walk is iterative and each edge is resolved once
+ * per row, so a long acyclic chain neither overflows the stack nor costs quadratic time; a cycle or a missing
+ * target or edge resolves to null.
+ */
+function edgeTerminalResolver(row: NarrationBlockV2): EdgeTerminal {
+  const events = new Map(row.overlayEvents.map((event) => [event.id, event]));
+  const resolved = new Map<string, Exclude<PointAnchor, { kind: "event_edge" }> | null>();
+  return (start) => {
+    const path: string[] = [];
+    const onPath = new Set<string>();
+    let point: PointAnchor | undefined = start;
+    let result: Exclude<PointAnchor, { kind: "event_edge" }> | null = null;
+    while (point) {
+      if (point.kind !== "event_edge") { result = point; break; }
+      const key = `${point.eventId}:${point.edge}`;
+      if (resolved.has(key)) { result = resolved.get(key)!; break; }
+      if (onPath.has(key)) break;
+      path.push(key);
+      onPath.add(key);
+      point = events.get(point.eventId)?.timing[point.edge];
+    }
+    for (const key of path) resolved.set(key, result);
+    return result;
+  };
 }
 
 function rootGroups(slots: (ContentSlot | ReturnSlot)[]): RootGroup[] {

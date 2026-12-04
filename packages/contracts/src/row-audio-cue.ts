@@ -113,7 +113,7 @@ export type RowAudioOverlapProvenanceV2 =
   | { kind: "writer_acknowledged" }
   | { kind: "policy_allow_overlap" }
   /**
-   * The saved overlap fields break the contract (both fields, an unknown
+   * The saved cue breaks the contract (a bad gain or fade, both overlap fields, an unknown
    * policy, a non-true acknowledgment, a non-Dialogue role or a policy on a
    * plain file), so none of them can be trusted. `problems` are the reasons.
    */
@@ -134,7 +134,7 @@ function rowAudioOverlapProblemsV2(span: Pick<RowAudioSpanIntentV2, "role" | "se
 
 /** Reads provenance only from a record `validateRowAudioCueV2` accepts; anything it rejects is a `conflict`. */
 export function rowAudioOverlapProvenanceV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">): RowAudioOverlapProvenanceV2 {
-  const problems = rowAudioOverlapProblemsV2(span);
+  const problems = rowAudioCueProblemsV2(span);
   if (problems.length > 0) return { kind: "conflict", problems };
   if (span.settings.narrationOverlapAcknowledged === true) return { kind: "writer_acknowledged" };
   if (span.settings.overlapPolicy === "allow_overlap") return { kind: "policy_allow_overlap" };
@@ -207,8 +207,8 @@ export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceD
   return { ok: true, span, command };
 }
 
-/** Problems with one saved cue's S17 shape. Legacy records stay valid; this never rewrites them. */
-export function validateRowAudioCueV2(span: RowAudioSpanIntentV2): string[] {
+/** Every S17 shape check, shared by the validator and the provenance reader. */
+function rowAudioCueProblemsV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">): string[] {
   const problems = rowAudioOverlapProblemsV2(span);
   const role = rowAudioRoleV2(span);
   if (span.settings.gainDb !== undefined && !(Number.isFinite(span.settings.gainDb) && span.settings.gainDb >= -60 && span.settings.gainDb <= 0)) {
@@ -217,4 +217,9 @@ export function validateRowAudioCueV2(span: RowAudioSpanIntentV2): string[] {
   if (span.settings.fadeOutMs !== undefined && !ROW_AUDIO_FADE_SUPPORT[role].fadeOutMs) problems.push(`${role} cannot save a fade-out duration yet.`);
   if (Object.hasOwn(span.settings, "fadeInMs")) problems.push("A fade-in duration is not part of the saved contract yet.");
   return problems;
+}
+
+/** Problems with one saved cue's S17 shape. Legacy records stay valid; this never rewrites them. */
+export function validateRowAudioCueV2(span: RowAudioSpanIntentV2): string[] {
+  return rowAudioCueProblemsV2(span);
 }

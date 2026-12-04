@@ -2022,8 +2022,9 @@ async function queueResearchAudioInsert(item, placement) {
     clearAudioTarget();
     return false;
   }
-  const role = item.role ? libraryAudioRole(item.role) :
-    await chooseAudioRole();
+  // A role-less file is placed at once as Music (row-audio-single-cue.md,
+  // package 1): no role chooser on Place.
+  const role = item.role ? libraryAudioRole(item.role) : "music";
   clearAudioTarget();
   if (!role || activeProjectId !== projectId) return false;
   if (placement.pointOnly && (role === "ambience" || role === "dialogue")) {
