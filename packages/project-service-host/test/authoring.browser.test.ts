@@ -3375,6 +3375,15 @@ describe("browser authoring over the local project service", () => {
           startRowId: removed.startRowId, endRowId: removed.endRowId });
         expect(Object.hasOwn(restored, "role")).toBe(false);
         expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
+        // #1100: the same role-less file on a row that now has a Music bed is
+        // an Effects cue on that row (no refusal); the file itself stays role-less.
+        await (await open("Unsorted audio", true)).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        const onBed = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(onBed).toMatchObject({ role: "effects", startRowId: restored.startRowId });
+        expect(onBed.source).toMatchObject({ researchSelection: { title: "Unsorted audio" } });
+        await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
         // A freshly placed NAMED Effects cue keeps its gain edit after reload.
         await (await open("Door closing", true)).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);

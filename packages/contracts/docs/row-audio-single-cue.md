@@ -189,6 +189,8 @@ sends Music through the existing route instead of opening a role chooser).
    an unassigned file to it (tested: "place_row_audio refuses Music" and
    "create_row_audio_span saves a role-less file as a Music cue"). Place audio
    on an unassigned Library file opens no role chooser and saves one Music cue
+   (#1100: if that row already has a Music bed, the host saves an Effects cue
+   instead; the Library file stays role-less and no role chooser appears)
    (built; the browser test "#804 places named and per-use audio" drives the
    real Place button and counts zero chooser calls). Show every
    role as one cue; place and open Trim and timing. There is no role chooser,

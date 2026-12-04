@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
-import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, roleLessRowAudioRoleV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
   ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
@@ -227,6 +227,28 @@ describe("#1035 single audio cue contract", () => {
     expect(Object.hasOwn(cue!, "role")).toBe(false);
     expect(rowAudioRoleV2(cue!)).toBe("music");
     expect(validateRowAudioCueV2(cue!)).toEqual([]);
+  });
+
+  // #1100: a role-less sound on a row that already has a Music bed is placed as
+  // an Effects cue on that row; the source (the Library file) stays role-less.
+  it("routes a role-less sound onto an occupied Music row as an Effects cue, and keeps Music on a free row", () => {
+    const { doc } = setup();
+    const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number; tokens: { id: string; value: string }[] };
+    expect(roleLessRowAudioRoleV2(doc, row.id)).toBe("music");
+    const bed = applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920911), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
+    expect(bed.ok, JSON.stringify(bed.diagnostics)).toBe(true);
+    const again = applyRowEditV2(bed.document, bed.document.rowEditRevision ?? 0, { kind: "create_row_audio_span", cueId: id(920912), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
+    expect(again.diagnostics.map((item) => item.code)).toContain("MUSIC_CUE_ROW_OCCUPIED");
+    expect(roleLessRowAudioRoleV2(bed.document, row.id)).toBe("effects");
+    const point = { kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[0]!.id, quotedWord: row.tokens[0]!.value, anchorVersion: row.version, affinity: "before" as const } };
+    const revision = bed.document.rowEditRevision ?? 0;
+    const effects = applyRowEditV2(bed.document, revision, { kind: "place_row_audio", role: "effects", cueId: id(920913), expectedRevision: revision, point, sourceInFrame: 0, sourceOutFrame: 24 } as never, undefined, file, [file]);
+    expect(effects.ok, JSON.stringify(effects.diagnostics)).toBe(true);
+    const cues = effects.document.rowAudioSpans!;
+    expect(cues.map((cue) => rowAudioRoleV2(cue))).toEqual(["music", "effects"]);
+    expect(cues[1]!.startRowId).toBe(row.id);
+    expect(cues[1]!.source).toEqual(file);
+    expect(Object.hasOwn(file, "role")).toBe(false);
   });
 
   it("place_row_audio refuses Music, so the host must route Music and unassigned files through create_row_audio_span (doc package 1)", () => {
