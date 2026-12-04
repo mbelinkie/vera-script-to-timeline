@@ -255,7 +255,8 @@ export function createResearchClient(options: {
     const asset = await audioAsset(selection, true);
     if (asset.status !== "candidate") return { status: asset.status, selection };
     if (selection.role === undefined && !verifyUnassignedPlayback) {
-      return { status: "unassigned", selection: { ...selection, sourceVersion: asset.selection.sourceVersion } };
+      // Carry the validated manifest hash so placement pins and usage matching agree.
+      return { status: "unassigned", selection: asset.selection };
     }
     await audioPlayback(selection.researchProjectId, selection.sourceId, asset.mimeType, asset.playbackHash);
     const current = readAudioSelection(await get(libraryPath(selection.researchProjectId, "items", selection.itemId)),
@@ -547,7 +548,8 @@ export function createResearchClient(options: {
         }
         if (!selection) continue;
         try {
-          audio.push(await verifiedAudioChoice(selection));
+          // Unassigned items are verified too: a listed hash must be backed by readable playback.
+          audio.push(await verifiedAudioChoice(selection, true));
         } catch (error) {
           if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
           audio.push({ status: "unavailable", selection });

@@ -552,19 +552,32 @@ describe("verified Research #83 Audio selections", () => {
     });
   });
 
-  it("describes an unassigned selection without inferring a role or fetching its original", async () => {
+  it("describes an unassigned selection with its manifest hash, without inferring a role", async () => {
     const fake = fixture();
     const catalog = client(fake.request);
-    const unassigned = { ...base, sourceVersion: 2 };
+    const unassigned = { ...base, sourceVersion: 2, playbackHash: "sha256:" + hash };
+    const playbacks = () => fake.calls.filter(({ url }) => url.pathname.endsWith("/playback")).length;
     expect(await catalog.audioSelection(PROJECT, itemId)).toEqual({ status: "unassigned", selection: unassigned });
+    expect(playbacks()).toBe(0);
+    // The list verifies playback, so a listed unassigned hash is always current.
     expect(await catalog.audioSelections(PROJECT, 0)).toEqual({
       audio: [{ status: "unassigned", selection: unassigned }], nextOffset: null,
     });
-    expect(fake.calls.some(({ url }) => url.pathname.endsWith("/playback"))).toBe(false);
+    expect(playbacks()).toBe(1);
     expect(await catalog.audioSelection(PROJECT, itemId, 3, { verifyUnassignedPlayback: true })).toEqual({
-      status: "unassigned", selection: { ...unassigned, playbackHash: "sha256:" + hash },
+      status: "unassigned", selection: unassigned,
     });
-    expect(fake.calls.filter(({ url }) => url.pathname.endsWith("/playback"))).toHaveLength(1);
+    expect(playbacks()).toBe(2);
+  });
+
+  it("lists unassigned audio as unavailable, without a pin, when its kept playback cannot be read (#1022)", async () => {
+    for (const playback of [() => new Response("gone", { status: 404 }),
+      () => new Response("wrong", { headers: { "Content-Type": "audio/wav" } })]) {
+      const fake = fixture({ playback });
+      expect(await client(fake.request).audioSelections(PROJECT, 0)).toEqual({
+        audio: [{ status: "unavailable", selection: base }], nextOffset: null,
+      });
+    }
   });
 
   it("keeps preview and incomplete or malformed manifests ineligible", async () => {

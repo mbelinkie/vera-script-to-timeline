@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { indexResearchClipUsageV2 } from "../../contracts/src/research-clip-usage-v2.js";
 import { validateScriptDocumentV2 } from "../../contracts/src/authoring-v2-validation.js";
 import { researchClipAudioFixture, researchMirroredNote, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { createResearchClient } from "../../contracts/src/research-clip-client.js";
+import { createHash } from "node:crypto";
 import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
 
 import { footageUsage, researchAudioUsage, researchQuoteUsage, researchStillUsage } from "../browser/research-panel.js";
@@ -309,5 +311,47 @@ describe("verified Audio Library", () => {
     }
     expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "relink_required" }])).toEqual([]);
     expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "unavailable" }])).toEqual([]);
+  });
+  it("counts an unassigned item shaped exactly like the real Library list and detail responses", async () => {
+    const [sourceId, itemId] = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+    const wav = Buffer.alloc(44 + 8000 * 2);
+    wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+    const hash = createHash("sha256").update(wav).digest("hex");
+    const content = { title: "Named excerpt", startMs: 100, endMs: 400 };
+    const entry = { id: itemId, projectId, sourceId, version: 3, kind: "audio", content };
+    const source = { id: sourceId, projectId, version: 2, kind: "audio", bibliography: {}, details: {} };
+    const manifest = { durationMs: 1000, playbackDurationMs: 1000, mimeType: "audio/wav",
+      playbackSha256: hash, origin: { kind: "url" }, peaks: Array(256).fill(0.2) };
+    const request: typeof fetch = (input) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path.endsWith("/items")) return Promise.resolve(Response.json([entry]));
+      if (path.includes("/items/")) return Promise.resolve(Response.json(entry));
+      if (path.includes("/sources/")) return Promise.resolve(Response.json(source));
+      if (path.endsWith("/playback")) {
+        return Promise.resolve(new Response(wav, { headers: { "Content-Type": "audio/wav" } }));
+      }
+      return Promise.resolve(Response.json(manifest));
+    };
+    type Wire = { status: string; selection: { researchProjectId: string; itemId: string; playbackHash?: string } };
+    const wire = (value: unknown) => JSON.parse(JSON.stringify(value)) as Wire;
+    const catalog = createResearchClient({ bearer: "test", request });
+    // Real responses, as the browser receives them over JSON.
+    const detail = wire(await catalog.audioSelection(projectId, itemId));
+    const listed = wire((await catalog.audioSelections(projectId, 0)).audio[0]);
+    // Placement saves the validated, playback-verified pin.
+    const placed = wire(await catalog.audioSelection(projectId, itemId, 3, { verifyUnassignedPlayback: true }));
+    expect(placed.selection.playbackHash).toBe("sha256:" + hash);
+    for (const response of [detail, listed]) {
+      expect(response.status).toBe("unassigned");
+      expect(response.selection.playbackHash).toBe(placed.selection.playbackHash);
+      const library = { ...response.selection, status: response.status };
+      const model = { rowAudioSpans: [{ id: "use", startRowId: "row", role: "effects",
+        source: { researchSelection: placed.selection } }] };
+      expect(researchAudioUsage(model, [library])).toEqual([{ kind: "audio", researchProjectId: projectId, itemId,
+        scriptCount: 1, scriptUses: [{ rowId: "row", useId: "use" }] }]);
+    }
   });
 });
