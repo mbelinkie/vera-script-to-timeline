@@ -653,6 +653,27 @@ describe("guards proven by mutation (round 4)", () => {
     }
   });
 
+  it("distinguishes omitted optional edit fields from supplied invalid values", () => {
+    const textEdit = { kind: "set_region_geometry" as const, groupId: ids.revenue,
+      regionId: ids.rRevenueText, lineBoxes: revenueLines };
+    const boxEdit = { kind: "set_region_geometry" as const, groupId: ids.revenue,
+      regionId: ids.rRevenueBox, box: { x: 1, y: 1, width: 5, height: 5 } };
+    const move = { kind: "move_region" as const, groupId: ids.revenue,
+      regionId: ids.rRevenueBox, toGroupId: ids.qualification };
+    for (const malformed of [{ ...textEdit, box: null }, { ...textEdit, wordRange: false },
+      { ...boxEdit, lineBoxes: null }, { ...boxEdit, wordRange: null }, { ...move, index: false }]) {
+      const result = edit(JSON.parse(JSON.stringify(malformed)) as PageEdit);
+      expect(result).toMatchObject({ ok: false, reason: "invalid_edit" });
+      expect(result.history).toBe(history);
+    }
+    const updated = edit(textEdit);
+    if (!updated.ok) throw new Error(updated.reason);
+    expect(updated.revision.groups[0]!.regions[0]!.wordRange).toBeUndefined();
+    const moved = edit(move);
+    if (!moved.ok) throw new Error(moved.reason);
+    expect(moved.revision.groups[1]!.regions.at(-1)!.id).toBe(ids.rRevenueBox);
+  });
+
   it("reorder refuses duplicates and unknown ids even at the right length", () => {
     expect(edit({ kind: "reorder_groups", order: [ids.revenue, ids.revenue, ids.qualification] })).toMatchObject({ reason: "invalid_edit" });
     expect(edit({ kind: "reorder_groups", order: [ids.revenue, ids.qualification, ids.cap3] })).toMatchObject({ reason: "invalid_edit" });
@@ -790,6 +811,30 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
       regionId: region.id, lineBoxes: region.lineBoxes!, confirmationId: oldId }, T);
     expect(result).toMatchObject({ ok: false, reason: "invalid_edit" });
     expect(result.history).toBe(refreshed);
+  });
+
+  it("preserves confirmation geometry bindings after removal, while allowing identical geometry and fresh confirmations", () => {
+    const history = buildBaseHistory();
+    const old = history.revisions.at(-1)!.groups[0]!.regions[0]!;
+    const edit = { kind: "set_region_geometry" as const, groupId: ids.revenue, regionId: old.id,
+      lineBoxes: old.lineBoxes!, wordRange: old.wordRange!, confirmationId: old.confirmationId! };
+    expect(applyPageEdit(history, pageHead(history), edit, T).ok).toBe(true);
+    const changed = old.lineBoxes!.map((line) => ({ ...line, y: line.y + 10 }));
+    expect(applyPageEdit(history, pageHead(history), { ...edit, lineBoxes: changed, confirmationId: ids.evidence }, T).ok).toBe(true);
+    const removed = applyPageEdit(history, pageHead(history), { kind: "remove_region", groupId: ids.revenue, regionId: old.id }, T);
+    if (!removed.ok) throw new Error(removed.reason);
+    const replacement = { ...old, id: ids.cap3, lineBoxes: changed,
+      box: oneBoxFromLines(changed, removed.revision.capture) };
+    const reused = applyPageEdit(removed.history, pageHead(removed.history), { kind: "add_region", groupId: ids.revenue,
+      region: replacement }, T);
+    expect(reused).toMatchObject({ ok: false, reason: "invalid_edit" });
+    expect(reused.history).toBe(removed.history);
+    const forged = json(history);
+    const last = forged.revisions.at(-1)!;
+    last.groups[0]!.regions[0]!.lineBoxes = changed;
+    last.groups[0]!.regions[0]!.box = oneBoxFromLines(changed, last.capture);
+    last.revisionHash = pageRevisionHash(last);
+    expect(() => readPageHistory(forged)).toThrow(/line geometry/u);
   });
 });
 

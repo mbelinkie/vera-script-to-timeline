@@ -48,7 +48,9 @@ pins is opt-in, per placement.
   it adds and restores no ids, preserves group names and order, and every text region carries a fresh
   `remap` from the parent revision for the same region id with a saved confirmation binding (so old-capture
   lines can never be stored on a new capture). Accepted text keeps its active shape; drawn boxes carry no
-  marker. A confirmation id cannot be reused on a different capture anywhere in the history.
+  marker. Even a standalone revision requires each marker to name its own region in an earlier
+  revision. A confirmation id cannot be reused for a different capture or different line boxes
+  anywhere in the history, even after removal. The active shape may change without changing that binding.
   On an unchanged capture a marker must be one that region already carried on that capture **with the same
   line boxes and word range** (ordinary edits and same-capture Undo keep it; a geometry edit drops it), and
   `restore_group` refuses any region that carries a marker.

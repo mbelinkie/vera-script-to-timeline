@@ -430,7 +430,7 @@ it("A11-4 refuses a serialized add_group with a null region rather than saving a
 });
 
 // PAGE-REVISIONS.md, Reviewed refresh: changing text geometry drops the old binding; a supplied confirmation must be newly verified.
-it.fails("A13-1 refuses reuse of a confirmation id for different line geometry on the same capture", () => {
+it("A13-1 refuses reuse of a confirmation id for different line geometry on the same capture", () => {
   const history = buildBaseHistory();
   const old = history.revisions.at(-1)!.groups[0]!.regions[0]!;
   expect(old.confirmationId).toBeDefined();
@@ -442,7 +442,7 @@ it.fails("A13-1 refuses reuse of a confirmation id for different line geometry o
 });
 
 // PAGE-REVISIONS.md, Carried-over markers: the marker names the same region id; later same-capture edits retain that marker.
-it.fails("A13-2 refuses a standalone revision with a remap marker naming a different region", () => {
+it("A13-2 refuses a standalone revision with a remap marker naming a different region", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -455,7 +455,7 @@ it.fails("A13-2 refuses a standalone revision with a remap marker naming a diffe
 });
 
 // PAGE-REVISIONS.md, Versioning and Carried-over markers: a remap originates from an earlier revision, never its own or a future revision.
-it.fails("A13-3 refuses a standalone revision with a remap marker pointing at itself", () => {
+it("A13-3 refuses a standalone revision with a remap marker pointing at itself", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -468,7 +468,7 @@ it.fails("A13-3 refuses a standalone revision with a remap marker pointing at it
 });
 
 // page-revision.test.ts, "region edits refuse geometry that does not fit the region's kind" and "refuses malformed autosave envelopes".
-it.fails("A13-4 refuses a supplied null word range rather than silently clearing it in a geometry edit", () => {
+it("A13-4 refuses a supplied null word range rather than silently clearing it in a geometry edit", () => {
   const history = buildBaseHistory();
   const old = history.revisions.at(-1)!.groups[0]!.regions[0]!;
   expect(old.wordRange).toBeDefined();
@@ -480,7 +480,7 @@ it.fails("A13-4 refuses a supplied null word range rather than silently clearing
 });
 
 // page-revision.test.ts, "move_region refuses an index outside the target group": a supplied index must be a valid integer.
-it.fails("A13-5 refuses a supplied null move index instead of silently appending the region", () => {
+it("A13-5 refuses a supplied null move index instead of silently appending the region", () => {
   const history = buildBaseHistory();
   const edit = JSON.parse(JSON.stringify({ kind: "move_region", groupId: ids.revenue,
     regionId: ids.rRevenueBox, toGroupId: ids.qualification, index: null })) as Parameters<typeof applyPageEdit>[2];

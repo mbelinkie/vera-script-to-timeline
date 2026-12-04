@@ -212,6 +212,7 @@ export function readPageRevision(value: unknown): PageRevision {
   if (!parentOk) return fail("A revision's parent must be the previous revision (none for revision 1).");
   const capture: PageCaptureRef = { captureId: cap.captureId, rasterDigest: cap.rasterDigest,
     width: cap.width, height: cap.height };
+  const revisionNumber = value.revision;
   const seen = new Set<string>();
   let regionCount = 0;
   const groups = value.groups.map((g): PageGroup => {
@@ -220,6 +221,9 @@ export function readPageRevision(value: unknown): PageRevision {
     seen.add(g.id);
     const regions = g.regions.map((r) => {
       const region = readRegion(r, capture);
+      if (region.remap !== undefined && (region.remap.fromRegionId !== region.id || region.remap.fromRevision >= revisionNumber)) {
+        fail("A reviewed remap must name this region in an earlier revision.");
+      }
       if (seen.has(region.id)) fail("Group and region ids must be unique within a Page.");
       seen.add(region.id);
       return region;
@@ -267,8 +271,8 @@ export function readPageHistory(value: unknown): PageHistory {
   const everSeen = new Map<string, "group" | "region">();
   /** Remap markers (with the geometry they were reviewed with) each region has carried, by capture id and region id. */
   const markers = new Map<string, Set<string>>();
-  // A #41 confirmation identifies one immutable raster, even after its region is removed.
-  const confirmationCaptures = new Map<string, string>();
+  // A #41 confirmation identifies immutable line geometry on one raster, even after removal.
+  const confirmationBindings = new Map<string, string>();
   revisions.forEach((rev, i) => {
     const prev = revisions[i - 1];
     if (rev.revision !== i + 1) fail("Revisions must be numbered 1..n without gaps.");
@@ -314,11 +318,12 @@ export function readPageHistory(value: unknown): PageHistory {
     for (const region of rev.groups.flatMap((g) => g.regions)) {
       const confirmationId = region.remap?.evidenceId ?? region.confirmationId;
       if (confirmationId === undefined) continue;
-      const captureId = confirmationCaptures.get(confirmationId);
-      if (captureId !== undefined && captureId !== rev.capture.captureId) {
-        fail("A reviewed remap or original confirmation cannot reuse an id from another capture.");
+      const binding = canonical({ captureId: rev.capture.captureId, lineBoxes: region.lineBoxes });
+      const knownBinding = confirmationBindings.get(confirmationId);
+      if (knownBinding !== undefined && knownBinding !== binding) {
+        fail("A reviewed remap or original confirmation cannot reuse an id for another capture or line geometry.");
       }
-      confirmationCaptures.set(confirmationId, rev.capture.captureId);
+      confirmationBindings.set(confirmationId, binding);
     }
     for (const [id, info] of now) everSeen.set(id, info.kind);
     for (const id of before.keys()) if (!everSeen.has(id)) everSeen.set(id, before.get(id)!.kind);
@@ -492,13 +497,14 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
       delete region.remap;
       delete region.confirmationId;
       if (region.kind === "box") {
-        if (!edit.box || edit.lineBoxes || edit.wordRange || edit.confirmationId !== undefined) return refuse(history, "invalid_edit");
+        if (!record(edit.box) || edit.lineBoxes !== undefined || edit.wordRange !== undefined || edit.confirmationId !== undefined) return refuse(history, "invalid_edit");
         region.box = clone(edit.box);
       } else {
-        if (!edit.lineBoxes || edit.box) return refuse(history, "invalid_edit");
+        if (!Array.isArray(edit.lineBoxes) || edit.box !== undefined ||
+            (edit.wordRange !== undefined && !record(edit.wordRange))) return refuse(history, "invalid_edit");
         region.lineBoxes = clone(edit.lineBoxes);
         try { region.box = oneBoxFromLines(edit.lineBoxes, base.capture); } catch { return refuse(history, "invalid_edit"); }
-        if (edit.wordRange) region.wordRange = { ...edit.wordRange }; else delete region.wordRange;
+        if (edit.wordRange !== undefined) region.wordRange = { ...edit.wordRange }; else delete region.wordRange;
         if (edit.confirmationId !== undefined) region.confirmationId = edit.confirmationId;
       }
       break;
@@ -518,7 +524,7 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
       const target = groups.find((g) => g.id === targetId);
       if (!group || index < 0 || !target) return refuse(history, "unknown_target");
       const [region] = group.regions.splice(index, 1);
-      const at = edit.index ?? target.regions.length;
+      const at = edit.index === undefined ? target.regions.length : edit.index;
       if (!Number.isSafeInteger(at) || at < 0 || at > target.regions.length) return refuse(history, "invalid_edit");
       target.regions.splice(at, 0, region!);
       break;
