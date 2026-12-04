@@ -165,9 +165,13 @@ accepted mixer proofs are untouched (no command, host or compiler change).
    role as Music) and are placed at once. `place_row_audio` refuses Music with
    `ROW_COMMAND_INVALID` and saves nothing, so a host must never send Music or
    an unassigned file to it (tested: "place_row_audio refuses Music" and
-   "places an unassigned Library audio file at once as a Music cue"). Show every
+   "create_row_audio_span saves a role-less file as a Music cue"). Place audio
+   on an unassigned Library file opens no role chooser and saves one Music cue
+   (built; the browser test "#804 places named and per-use audio" drives the
+   real Place button and counts zero chooser calls). Show every
    role as one cue; place and open Trim and timing. There is no role chooser,
-   for an unassigned item or any other (S17 r10, 3e). Writers change
+   for an unassigned item or any other (S17 r10, 3e); Add to Stash still asks
+   for a role for an unassigned file until this package removes it. Writers change
    the cue's behaviour through its trim and timing fields, never by picking a backend
    role. Calls `planDirectClipAudioV2` through
    the host, keeping #961's acquire-outside-queue. Test: both viewports, one

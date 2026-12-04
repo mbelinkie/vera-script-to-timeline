@@ -176,7 +176,9 @@ describe("#1035 single audio cue contract", () => {
     expect(planDirectClipAudioV2(clip, { ...base, sourceInFrame: 0, sourceOutFrame: Number.MAX_SAFE_INTEGER }).ok).toBe(true);
   });
 
-  it("places an unassigned Library audio file at once as a Music cue, with no role to choose", () => {
+  // The command shape only. The real Place entry point (browser app.js, no
+  // role chooser for a role-less file) is pinned by authoring.browser.test.ts.
+  it("create_row_audio_span saves a role-less file as a Music cue", () => {
     const { doc } = setup();
     const row = doc.activeDraft.blocks[0]!;
     const placed = applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920901), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
@@ -202,6 +204,14 @@ describe("#1035 single audio cue contract", () => {
     expect(pkg1).toMatch(/unassigned[^.]*create_row_audio_span/i);
     expect(pkg1).toMatch(/Effects, Ambience[^.]*place_row_audio/);
     expect(pkg1).toMatch(/never[^.]*place_row_audio[^.]*Music|place_row_audio[^.]*refuses Music/i);
+    // The unassigned-file claim is backed by the real Place entry point, and
+    // the doc names the one chooser that remains (Add to Stash).
+    expect(pkg1).toMatch(/unassigned Library file opens no role chooser[^.]*one Music cue/);
+    expect(pkg1).toMatch(/#804 places named and per-use audio/);
+    expect(pkg1).toMatch(/Add to Stash still asks\s+for a role/);
+    const browser = readFileSync(new URL("../../project-service-host/browser/app.js", import.meta.url), "utf8");
+    const place = browser.slice(browser.indexOf("async function queueResearchAudioInsert"), browser.indexOf("export function queueResearchStillInsert"));
+    expect(place).not.toMatch(/chooseAudioRole/);
   });
 
   it("the contract doc matches the accepted S17 workflow and the shipped timing table", () => {
