@@ -8,6 +8,8 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   let context = { projectId: null, canComment: false, canEdit: false, view: null };
   let draft = null, pending = null, status = "idle", epoch = 0, controller = null;
   const copy = value => structuredClone(value);
+  const olderView = (incoming, held) => held &&
+    (incoming.commentRevision < held.commentRevision || incoming.documentRevision < held.documentRevision);
   const allowed = kind => context.projectId && context.view &&
     (kind === "create" || kind === "reply" ? context.canComment : context.canEdit);
   const choices = () => (directory(context.projectId) ?? []).filter(item =>
@@ -29,8 +31,7 @@ export function createCommentComposer({ client, selection, directory, makeId = (
       else if (status === "refreshing") status = "refresh-required";
     }
     const incoming = next.view?.projectId === next.projectId ? next.view : null;
-    const view = !switched && incoming && context.view &&
-      incoming.commentRevision < context.view.commentRevision ? context.view : incoming;
+    const view = !switched && incoming && olderView(incoming, context.view) ? context.view : incoming;
     context = { ...next, view: copy(view) };
     if (status === "unauthorized" && draft && allowed(draft.kind)) {
       // A new authorized snapshot is required before resuming a rejected draft.
@@ -104,8 +105,15 @@ export function createCommentComposer({ client, selection, directory, makeId = (
       const view = await client.read(projectId, controller.signal);
       if (started !== epoch) return;
       if (view.projectId !== projectId || !Number.isSafeInteger(view.commentRevision) ||
-          view.commentRevision < (context.view?.commentRevision ?? 0)) throw new Error("Unexpected comment view");
-      context.view = copy(view);
+          !Number.isSafeInteger(view.documentRevision) || view.commentRevision < 0) throw new Error("Unexpected comment view");
+      if (olderView(view, context.view)) {
+        // Keep the newer document and comment basis together. If the stale
+        // document carried unseen comments, Retry must obtain a current view.
+        if (view.commentRevision > context.view.commentRevision) {
+          status = "refresh-required";
+          return;
+        }
+      } else context.view = copy(view);
       status = draft ? "confirm" : "idle";
     } catch (error) {
       if (started !== epoch) return;
