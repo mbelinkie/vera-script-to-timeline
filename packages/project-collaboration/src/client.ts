@@ -376,6 +376,8 @@ export class CollaborationClient {
   /** Send again whatever the server refused (for example after a brief outage). */
   retry(): void {
     if (this.pendingDraft) {
+      this.failure = undefined;
+      this.notify();
       void this.saveRestoreDraft();
       return;
     }

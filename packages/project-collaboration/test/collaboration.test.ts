@@ -1116,6 +1116,63 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#1095 re-enables Try again after a retried draft save fails twice, then succeeds", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const online = client();
+    const savedDrafts: RetainedRestoreDraft[] = [];
+    let failures = 3; // the first save plus two retries
+    const store = { load: () => [...savedDrafts], save: async (draft: RetainedRestoreDraft) => {
+      if (failures-- > 0) throw new Error("Quota exceeded");
+      savedDrafts.push(draft);
+    } };
+    const offline = client({ restoreDraftStore: store });
+    try {
+      const owner = await link(h.hub, h.projectId, h.owner, online);
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, editor);
+      const checkpointId = randomUUID();
+      await h.documents.createCheckpoint(h.projectId, h.owner, {
+        checkpointId, clientMutationId: randomUUID(), name: "Before later edits",
+        sourceRevision: online.status!.documentRevision,
+      });
+      editRow(online, row, () => "hello world with later edits");
+      await settle(owner, editor);
+      editor.drop();
+      editRow(offline, row, (text) => text.replace("hello", "goodbye"));
+      const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
+      await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
+        expectedRevision: revision, clientMutationId: randomUUID(),
+      }, (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision, digest: digest!, liveSequence }));
+      const returning = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, returning);
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+
+      // The panel keeps Try again disabled after a click until it sees a render with no retry offered.
+      let retryPending = false, enabled = true;
+      const render = () => {
+        const canRetry = offline.state === "sync failed" && offline.failure === "restore_draft_storage_failed";
+        if (!canRetry) retryPending = false;
+        enabled = canRetry && !retryPending;
+      };
+      offline.onChange(render);
+      render();
+      const clickTryAgain = async () => {
+        expect(enabled).toBe(true);
+        retryPending = true; enabled = false;
+        offline.retry();
+        await settle(owner, returning);
+      };
+      await clickTryAgain();
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+      await clickTryAgain(); // fails again; the button must be usable again
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+      await clickTryAgain(); // storage has room now
+      expect(savedDrafts).toHaveLength(1);
+      expect(offline.hasPendingRestoreDraft).toBe(false);
+    } finally { await h.hub.close(); }
+  });
+
   it("can delay writing saved revisions and still be current the moment something asks", async () => {
     const h = await harness(["hello world"], { materializeDelayMs: 60_000 });
     const [row] = h.rowIds as [string];
