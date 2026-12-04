@@ -7,6 +7,10 @@
 // Optional: VERA_RESEARCH_BEARER (and VERA_RESEARCH_URL) connect a loopback Research
 // service exactly as serve.ts does, for the DF-03 design seed (#1111).
 //
+// Optional: VERA_FIDELITY_PEOPLE (comma-separated keys, e.g. mira,dana) adds one disposable
+// QA credential per person, so the DF-03 seed can comment as the design's people through the
+// ordinary comment API. The READY line then carries each person's bearer and actor id.
+//
 // Prints one line `FIDELITY_APP_READY {"origin":…,"launchCode":…}` and runs
 // until it receives SIGTERM or SIGINT, or its stdin closes.
 
@@ -16,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
-import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
+import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import {
@@ -104,11 +108,16 @@ async function main(): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "vera-fidelity-app-"));
   const authoringToken = randomBytes(32).toString("hex");
   const identityFile = join(directory, "identity.json");
+  const issuer = "urn:vera:stt:development-qa";
+  const people = (process.env.VERA_FIDELITY_PEOPLE ?? "").split(",").map((key) => key.trim()).filter(Boolean)
+    .map((key) => ({ key, subject: `fidelity-person-${key}`, token: randomBytes(32).toString("hex") }));
   await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{
     tokenSha256: createHash("sha256").update(authoringToken).digest("hex"),
-    issuer: "urn:vera:stt:development-qa",
+    issuer,
     subject: "fidelity-gate-owner",
-  }] }), { mode: 0o600 });
+  }, ...people.map((person) => ({
+    tokenSha256: createHash("sha256").update(person.token).digest("hex"), issuer, subject: person.subject,
+  }))] }), { mode: 0o600 });
   await chmod(identityFile, 0o600);
   const config: QaConfig = {
     deploymentMode: "development-qa",
@@ -127,6 +136,12 @@ async function main(): Promise<void> {
   const researchCatalog = researchCatalogFromEnvironment(process.env);
   const host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite, ...(researchCatalog ? { researchCatalog } : {}) });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
+  const auth = new ProjectAuthorizationService(pool);
+  const peopleOut: Record<string, { bearer: string; actorId: string }> = {};
+  for (const person of people) {
+    const actor = await auth.resolveActor({ issuer, subject: person.subject });
+    peopleOut[person.key] = { bearer: `Bearer ${person.token}`, actorId: actor.principalId };
+  }
 
   let stopping = false;
   const stop = async (): Promise<void> => {
@@ -143,6 +158,7 @@ async function main(): Promise<void> {
   process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
     origin: `http://127.0.0.1:${config.port}`,
     launchCode: host.authoringLaunchCode,
+    ...(people.length ? { people: peopleOut } : {}),
   })}\n`);
 }
 

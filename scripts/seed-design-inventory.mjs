@@ -24,7 +24,7 @@ function cardKind(payload) {
 }
 
 /** Design and app side by side; `status` is match, differs or missing. */
-export async function inventory({ seed, document, research, page }) {
+export async function inventory({ seed, document, research, page, comments, members }) {
   const lines = [];
   const check = (item, design, app, note = "") => {
     const same = JSON.stringify(design) === JSON.stringify(app);
@@ -66,8 +66,15 @@ export async function inventory({ seed, document, research, page }) {
   check("Stash notes done", 1, stashRows.filter((row) => row.stashChecklist?.completed).length);
   check("Stash nesting (child notes and clips)", seed.stash.items.filter((item) => item.par).length,
     outline.filter((entry) => entry.parentRowId).length);
-  check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded yet");
-  check("People", Object.values(seed.people.members).sort(), null, "Accounts and memberships not seeded yet");
+  if (comments) {
+    const open = (thread) => !thread.resolved && thread.state !== "resolved" && thread.status !== "resolved";
+    check("Comment threads (open, resolved)", [8, 2], [comments.threads.filter(open).length, comments.threads.filter((thread) => !open(thread)).length]);
+    check("Comment anchors", seed.comments.threads.map((thread) => ({ text: "text", card: "card", gap: "between_blocks", row: "block" })[thread.kind]),
+      comments.threads.map((thread) => thread.attachment?.anchor?.kind ?? thread.anchor?.kind));
+    check("Comment messages", seed.comments.threads.reduce((total, thread) => total + thread.msgs.filter((item) => !item.sys).length, 0),
+      comments.threads.reduce((total, thread) => total + (thread.messages?.length ?? 0), 0));
+  } else check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded");
+  check("People (members)", 4, members ? members.length : null, "Plus the signed-in owner");
   check("Contributions (timed path F11)", 6, null, "Test-only timed path not built yet");
   if (page) {
     check("Rendered rows", designRows.length, await page.locator("[data-row-id]").count());

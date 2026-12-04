@@ -413,6 +413,72 @@ async function writeStashLayer(writer, seed, research) {
   return ids;
 }
 
+/** People and comments: the four members join the project through the ordinary members route,
+ * and each thread, reply and resolve goes through the ordinary comment API as its author. */
+async function writePeopleAndComments(writer, seed, people, rowsByKey) {
+  const { session, projectId } = writer;
+  for (const key of Object.keys(seed.people.members)) {
+    invariant(people[key], `the host has no account for ${key}`);
+    await session.request(`/authoring/projects/${projectId}/members/${people[key].actorId}`, "PATCH", { role: "editor" });
+  }
+  const base = `${session.origin}/v1/projects/${projectId}/comments`;
+  // Resolving is an edit: like the app, the resolver writes inside their own write session.
+  const writeSessions = {};
+  const writeSession = async (who) => {
+    if (writeSessions[who]) return writeSessions[who];
+    const response = await fetch(`${session.origin}/v1/projects/${projectId}/write-session`, { method: "POST",
+      headers: { Authorization: people[who].bearer, "Content-Type": "application/json" }, body: "{}" });
+    invariant(response.ok, `no write session for ${who} (${response.status})`);
+    writeSessions[who] = (await response.json()).writeSessionId;
+    return writeSessions[who];
+  };
+  const call = async (who, pathname = "", body, writeSessionId) => {
+    const response = await fetch(`${base}${pathname}`, { method: body ? "POST" : "GET",
+      headers: { Authorization: people[who].bearer, ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(writeSessionId ? { "X-VERA-Write-Session": writeSessionId } : {}) },
+      body: body && JSON.stringify(body) });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`comments ${pathname || "read"} as ${who} → ${response.status}: ${text.slice(0, 400)}`);
+    return JSON.parse(text);
+  };
+  let revision = (await call("mira")).commentRevision;
+  const send = async (who, operation) => {
+    const edit = operation.kind === "resolve" ? await writeSession(who) : undefined;
+    const result = await call(who, "/operations", { expectedCommentRevision: revision, clientMutationId: seedId("comment-op", projectId, String(revision)), operation }, edit);
+    revision = result.commentRevision;
+  };
+  const anchorFor = (thread) => {
+    const row = writer.row(rowsByKey[thread.rowId]);
+    invariant(row, `comment ${thread.id} has no row ${thread.rowId}`);
+    if (thread.kind === "row") return { kind: "block", blockId: row.id };
+    if (thread.kind === "gap") return { kind: "between_blocks", afterBlockId: row.id, beforeBlockId: rowsByKey[thread.nextId] };
+    if (thread.kind === "card") {
+      const index = seed.script.rows.find((item) => item.id === thread.rowId).visuals.findIndex((visual) => visual.id === thread.slotId);
+      const cardId = row.type === "visual_only" ? (index === 0 ? row.payload.payloadId : row.additionalVisuals[index - 1].payload.payloadId)
+        : row.primaryVisualSequence.slots.filter((slot) => slot.kind === "content")[index].id;
+      return { kind: "card", blockId: row.id, cardId };
+    }
+    const start = row.text.indexOf(typedWords(thread.quote));
+    invariant(start >= 0, `comment ${thread.id}: the quote is not in row ${thread.rowId}`);
+    const end = start + typedWords(thread.quote).length;
+    const covered = row.tokens.filter((token) => token.endOffset > start && token.startOffset < end);
+    return { kind: "text", blockId: row.id, startTokenId: covered[0].id, endTokenId: covered.at(-1).id };
+  };
+  const mentions = (body) => [...new Set([...body.matchAll(/@([a-z]+)/gu)].map((match) => people[match[1]]?.actorId).filter(Boolean))];
+  for (const thread of seed.comments.threads) {
+    const threadId = seedId("comment-thread", thread.id);
+    for (const [index, message] of thread.msgs.filter((item) => !item.sys).entries()) {
+      const fields = { threadId, messageId: seedId("comment-message", thread.id, String(index)), body: message.b, mentionActorIds: mentions(message.b) };
+      const anchor = index === 0 ? anchorFor(thread) : null;
+      // The capture the composer sends: the saved revision the selection was made on.
+      await send(message.a, anchor ? { kind: "create", ...fields, anchor,
+        anchorCapture: { projectId, documentRevision: writer.revision, anchor } } : { kind: "reply", ...fields });
+    }
+    if (thread.resolved) await send(thread.resolved.a, { kind: "resolve", threadId });
+  }
+  return { threads: seed.comments.threads.length, revision };
+}
+
 async function startHost(env = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
@@ -438,7 +504,8 @@ async function main(argv) {
   const mediaDirectory = option(argv, "--media");
   invariant(!researchUrl || mediaDirectory, "--research-url needs --media <dir> (cut by design-seed-extract.mjs --media).");
   const host = argv.includes("--start-host")
-    ? await startHost(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {})
+    ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
+      ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
     : null;
   const origin = host?.origin ?? option(argv, "--origin");
   const launchCode = host?.launchCode ?? option(argv, "--launch-code");
@@ -467,6 +534,7 @@ async function main(argv) {
       placements = await writePlacementLayer(writer, seed, script, library);
       placements.graphics = await writeGraphicLayer(writer, seed, placements.rows);
       placements.stash = await writeStashLayer(writer, seed, library);
+      if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows);
     }
     const report = {
       origin, projectId, revision: writer.revision, commands: writer.commands,
@@ -488,7 +556,15 @@ async function main(argv) {
     await page.goto(`${origin}/?project=${projectId}`);
     await page.locator("[data-row-id]").first().waitFor({ timeout: 30_000 });
     await page.waitForTimeout(2_000);
-    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page });
+    let comments = null;
+    let members = null;
+    if (host?.people && placements?.comments) {
+      const response = await fetch(`${origin}/v1/projects/${projectId}/comments`, { headers: { Authorization: host.people.mira.bearer } });
+      comments = await response.json();
+      const actors = new Set(Object.values(host.people).map((person) => person.actorId));
+      members = (await session.request(`/authoring/projects/${projectId}/members`)).members.filter((member) => actors.has(member.actorId));
+    }
+    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members });
     const shot = option(argv, "--screenshot");
     if (shot) await page.screenshot({ path: shot, fullPage: false });
     const inventoryOut = option(argv, "--inventory");
