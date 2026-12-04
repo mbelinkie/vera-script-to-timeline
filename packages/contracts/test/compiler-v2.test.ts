@@ -129,6 +129,62 @@ function lowerThirdFixture(values: LowerThirdValuesV2) {
   return { doc, deps };
 }
 
+describe("#1117 word-timed graphics after a narration edit", () => {
+  it.each(["quote_box", "lower_third"] as const)("retains the older-version %s word onset", (kind) => {
+    const { doc, deps } = kind === "quote_box" ? quoteBoxFixture() : lowerThirdFixture({
+      country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+    });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const map = deps.narrationTimingMaps[0]!;
+    map.tokens[0]!.startTime = { numerator: 1, denominator: 4 };
+    if (kind === "lower_third") map.tokens[0]!.audibleEnd = { numerator: 13, denominator: 4 };
+    const expectedRange = { startFrame: 6, endFrame: kind === "quote_box" ? 12 : 78 };
+    const before = compileTimelineV2(doc, deps);
+    if (!before.ok) throw new Error(JSON.stringify(before.diagnostics));
+    expect(before.report.status, JSON.stringify(before.report.diagnostics)).toBe("ready");
+    expect(before.manifest.events.find((event) => event.kind === kind)?.recordRange).toEqual(expectedRange);
+
+    const edited = applyRowEditV2(doc, 0, { kind: "edit_narration_text", rowId: row.id,
+      startOffset: 5, endOffset: 5, insertedText: " world", editId: id(303) });
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    const changed = edited.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(changed.version).toBe(2);
+    expect(changed.tokens[0]).toEqual(row.tokens[0]);
+    expect(changed.overlayEvents[0]!.timing).toEqual(row.overlayEvents[0]!.timing);
+    expect(validateScriptDocumentV2(edited.document).valid).toBe(true);
+    map.blockRevision = changed.version;
+    deps.document.textHash = map.textHash = digest(changed.text);
+    map.timingHash = digest("#1117 refreshed timing");
+    map.audio!.timingHash = map.timingHash;
+    map.tokens.push({ tokenId: changed.tokens[1]!.id, startOffset: 6, endOffset: 11, quotedText: "world",
+      startTime: { numerator: 7, denominator: 2 }, audibleEnd: { numerator: 4, denominator: 1 }, endBasis: "evidenced_audible_end" });
+
+    const compiled = compileTimelineV2(edited.document, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.manifest.events.find((event) => event.kind === kind)?.recordRange).toEqual(expectedRange);
+  });
+
+  it.each(["changed", "deleted"] as const)("stale word control: %s", (edit) => {
+    const { doc, deps, overlayId } = quoteBoxFixture();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const tokenId = edit === "changed" ? id(7) : id(40);
+    const text = edit === "changed" ? "hullo" : "world";
+    row.version++;
+    row.text = text;
+    row.tokens = [{ id: tokenId, value: text, startOffset: 0, endOffset: 5 }];
+    const map = deps.narrationTimingMaps[0]!;
+    map.blockRevision = row.version;
+    deps.document.textHash = map.textHash = digest(text);
+    Object.assign(map.tokens[0]!, { tokenId, quotedText: text });
+    // The frozen-input validator refuses a genuinely stale word before overlay planning.
+    expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: false, diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: "STALE_PLACEMENT_ANCHOR", entityId: overlayId,
+        jsonPath: expect.stringMatching(/\/timing\/start$/) }),
+    ]) });
+  });
+});
+
 describe("EV24 Lower Third", () => {
   const withoutYear: LowerThirdValuesV2 = { country: "switzerland", topLineOverride: null,
     bottomLineOverride: "Nemo", badgeOverrideAssetId: null };
