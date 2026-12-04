@@ -75,9 +75,20 @@ describe("#800 / #961 logged clip audio intent", () => {
       expect(preparation?.headers.get("cache-control")).toContain("no-store");
       const { preparedReceipt } = prepared;
       const place = (patch = {}) => post("insert", { preparedReceipt, ...patch });
+      const policy = { cueId: id(20), acknowledgeNarrationOverlap: undefined, overlapPolicy: "allow_overlap" };
+      const policyPreparation = await post("prepare", policy);
+      expect(policyPreparation?.status).toBe(200);
+      const { preparedReceipt: policyReceipt } = await policyPreparation!.json() as { preparedReceipt: string };
+      expect((await place(policy))?.status).toBe(422);
+      expect((await place({ ...policy, acknowledgeNarrationOverlap: true }))?.status).toBe(400);
       // A second worker invocation would now refuse, including on the success path.
       state.workerExit = 4;
       await setWorker();
+      const policyResult = await place({ ...policy, preparedReceipt: policyReceipt });
+      expect(await policyResult!.json()).toMatchObject({ ok: true, document: { rowAudioSpans: [{
+        role: "dialogue", id: policy.cueId, settings: { overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 },
+        timing: { sourceInFrame: 0, timelineOut: { anchor: { tokenId: row.tokens[1]!.id } } },
+      }] } });
       const unrelatedEdit = { ...document, title: document.title + " (edited)", rowEditRevision: body.expectedDocumentRevision + 1 };
       const response = await place({ document: unrelatedEdit, expectedDocumentRevision: unrelatedEdit.rowEditRevision });
       expect(response?.status).toBe(200);
