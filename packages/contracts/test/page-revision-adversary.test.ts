@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it } from "vitest";
 import {
-  applyPageEdit, applyRevisionToPlacement, commitRefresh, pageHead, pageLinesFromSpotlightConfirmation,
+  applyPageEdit, applyRevisionToPlacement, commitRefresh, pageHead, pageLinesFromSpotlightConfirmation, pageRevisionHash,
   pinNewPlacement, readPageHistory, readPagePlacementPin, refreshConfirmationDigest,
   resolvePinnedRevision, type PageHistory, type RefreshCommit, type RefreshReview,
 } from "../src/page-revision.js";
@@ -286,4 +286,43 @@ it("A5-5 does not apply a revision to a pin with an unknown schema", () => {
   const approval = { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true,
     expectedPin: { ...pin }, toRevision: 7 };
   expect(applyRevisionToPlacement(history, malformed, approval).ok).toBe(false);
+});
+
+// PAGE-REVISIONS.md, Reviewed refresh: removing the last region keeps the empty group and its cue identity.
+it.fails("A7-1 refuses a stored capture change that deletes a group instead of retaining it empty", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions[forged.revisions.length - 1]!;
+  next.groups = next.groups.filter((g) => g.id !== ids.topComment);
+  next.removals = next.removals.filter((r) => r.groupId !== ids.topComment);
+  next.removals.push({ groupId: ids.topComment, reason: "author" });
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Reviewed refresh: accept, remove or redraw each saved region; move_region is a separate autosave.
+it.fails("A7-2 refuses a stored refresh that silently moves confirmed text to a different group", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions[forged.revisions.length - 1]!;
+  const from = next.groups.find((g) => g.id === ids.revenue)!;
+  const to = next.groups.find((g) => g.id === ids.qualification)!;
+  const region = from.regions.find((r) => r.id === ids.rRevenueText)!;
+  from.regions = from.regions.filter((r) => r.id !== region.id);
+  to.regions.push(region);
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Reviewed refresh: the adapter requires the exact new raster; malformed evidence is refused without throwing.
+it.fails("A7-3 refuses a null serialized capture at the confirmation adapter", () => {
+  const { review } = refreshFixture();
+  const found = review.regions.find((r) => r.regionId === ids.rRevenueText);
+  if (!found || !("confirmation" in found)) throw new Error("Fixture needs a confirmed text region");
+  const malformed = JSON.parse("null") as typeof review.capture;
+  expect(pageLinesFromSpotlightConfirmation(found.confirmation, malformed)).toBeUndefined();
 });
