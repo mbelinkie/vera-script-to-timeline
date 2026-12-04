@@ -619,6 +619,58 @@ it("#786 round 4: narration typed while a collaborator rebase is pending survive
   });
 }, 180_000);
 
+it("#786 final: narration typed in Sorting survives a collaborator save that lands while its preview is in flight", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const editor = await open("editor");
+    const owner = await open("owner");
+    const { page, errors } = editor;
+    await page.locator("#open-sorting").click();
+    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    // Hold the successful preview of the typed edit until the head has moved.
+    // The page's own fetch delivers the response late, so the request is real.
+    const typedEdit = (body: unknown) => (body as { operations?: unknown[] } | null)?.operations?.length === 1;
+    await page.evaluate(() => {
+      const hold = window as unknown as { releaseTypedPreview?: () => void };
+      const gate = new Promise<void>(resolve => { hold.releaseTypedPreview = resolve; });
+      const send = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const response = await send(input, init);
+        const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (target.endsWith("/sorting-trial") && typeof init?.body === "string" &&
+            (JSON.parse(init.body) as { operations?: unknown[] }).operations?.length === 1 && response.ok) await gate;
+        return response;
+      };
+    });
+    const preview = page.waitForRequest(request => request.url().endsWith("/sorting-trial") && typedEdit(request.postDataJSON()));
+    await editable.click();
+    await page.keyboard.press("End");
+    // One input event, so exactly one typed edit is in flight.
+    await page.keyboard.insertText(" kept");
+    const typed = await editable.innerText();
+    expect(typed).toMatch(/kept$/u);
+    await preview;
+    const gone = rowOf(owner.page, ids[5]!);
+    await gone.hover();
+    await gone.locator("[data-row-action-trigger]").click();
+    owner.page.once("dialog", dialog => void dialog.accept());
+    await gone.getByRole("menuitem", { name: "Delete row" }).click();
+    await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator's change");
+    await page.evaluate(() => (window as unknown as { releaseTypedPreview: () => void }).releaseTypedPreview());
+    // Never silent: the person is told, and the merge that follows keeps the words.
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("collaborator's change was merged");
+    await page.waitForTimeout(500);
+    expect(await rowOf(page, ids[0]!).locator("[data-narration-editor]").innerText()).toBe(typed);
+    expect(await rowOf(page, ids[5]!).count()).toBe(1);
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator("#discard-edit").click();
+    await expect.poll(() => rowOf(page, ids[5]!).count(), wait).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
 it("#786 round 4: a confirmed receipt for comment A does not pull the panel off draft B when the follow-up read lands", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");

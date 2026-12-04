@@ -3261,6 +3261,8 @@ function scheduleSortingRebase() {
     trial.rebasing = false;
     trial.pending--;
     if (sortingTrial !== trial) return;
+    // A refusal that settled while this merge was queued left Discard disabled.
+    if (editRefused) element("discard-edit").disabled = trial.pending > 0;
     updateSortingControls();
     stashPanel?.update();
     // The head may have moved again while this one was being merged.
@@ -3359,7 +3361,12 @@ function queueSortingCommand(command, label, options) {
     }
     if (latest) {
       const originalLength = trial.operations.length;
-      if (!await updateSortingDocument(trial, operations, latest)) return false;
+      if (!await updateSortingDocument(trial, operations, latest)) {
+        // The head moved while this preview was in flight. Typed text exists
+        // only in the editor: refuse it visibly rather than drop it.
+        if (options.expectedRow && sortingTrial === trial) throw new Error("The script changed while you were typing.");
+        return false;
+      }
       trial.history.push(originalLength);
     }
     if (options.focusAfter) structuralFocus = options.focusAfter;
