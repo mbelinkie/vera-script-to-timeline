@@ -307,6 +307,30 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(doc).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
   });
 
+  it("reopens a document saved through stash_rows with a Table parked alone, using the bundle's original gap", () => {
+    // Saved on the earlier rules: the Table starts at the gap after A and ends at delta; gamma is highlighted.
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const [a, b] = [neighbour(doc, 0x100), neighbour(doc, 0x200)];
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    Object.assign(overlayOf(doc).timing as object, {
+      start: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: row.id },
+      end: { kind: "word", anchor: wordAnchor(3) },
+    });
+    doc.activeDraft.blocks = [a, row, b];
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const result = applyRowEditV2(doc, 0, { kind: "stash_rows", rowIds: [row.id], bundleId: uid(0x600) });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.stash?.[0]?.originalGap).toMatchObject({ afterRowId: a.id, beforeRowId: b.id });
+    const saved = serializeAuthoringDocumentV2(result.document);
+    const loaded = deserializeAuthoringDocumentV2(saved);
+    expect(loaded.ok, JSON.stringify(loaded)).toBe(true);
+    // A highlight word outside the original range is still refused after the reopen.
+    const outside = structuredClone(result.document);
+    const parked = outside.stash![0]!.rows[0] as NarrationBlockV2;
+    parked.overlayEvents[0]!.table!.values.highlightWord = wordAnchor(4);
+    expect(diagnosticsOf(outside).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
   it("walks a long acyclic event-edge chain without overflowing the stack", () => {
     const doc = edgeDoc(2);
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;

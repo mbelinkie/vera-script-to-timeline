@@ -6,6 +6,7 @@ import type {
   NarrationBlockV2,
   MusicCueTimingV2,
   ReturnSlot,
+  RowGapV2,
   ScriptDocumentV2,
   StashOutlineEntryV2,
   SupportingItemV2,
@@ -47,6 +48,13 @@ function wallRowProblem(row: VisualOnlyBlockV2, embedded: boolean): boolean {
 /** Validate v2 serialization and authored semantics without repair or inference. */
 export function validateScriptDocumentV2(
   input: unknown,
+): AuthoringValidationResultV2 {
+  return validateDocumentV2(input);
+}
+
+function validateDocumentV2(
+  input: unknown,
+  parkedGap?: RowGapV2,
 ): AuthoringValidationResultV2 {
   if (!validateStructure(input)) {
     return {
@@ -260,7 +268,7 @@ export function validateScriptDocumentV2(
           });
         }
       }
-      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics);
+      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
     });
   }
@@ -300,7 +308,7 @@ export function validateScriptDocumentV2(
         blockId: row.id,
       });
     });
-    const parked = validateScriptDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } });
+    const parked = validateDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } }, bundle.originalGap);
     diagnostics.push(...parked.diagnostics.filter((item) => !["ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "MUSIC_MATCH_INVALID"].includes(item.code)).map((item) => ({
       ...item,
       // Parked authoring may be unfinished, but corrupt row intent and wall
@@ -1236,6 +1244,7 @@ function validateTable(
   path: string,
   eventId: string,
   diagnostics: AuthoringDiagnosticV2[],
+  parkedGap?: RowGapV2,
 ): void {
   const { values } = table;
   const at = (jsonPath: string, code: string, message: string) => diagnostics.push({
@@ -1274,8 +1283,12 @@ function validateTable(
       const blocks = document.activeDraft.blocks;
       const row = blocks.indexOf(block);
       if (row < 0) return "invalid";
-      if (blocks[row - 1]?.id === point.beforeBlockId && point.afterBlockId === block.id) return { at: 0, side: "before" };
-      if (point.beforeBlockId === block.id && blocks[row + 1]?.id === point.afterBlockId) return { at: tokens.length - 1, side: "after" };
+      // A parked bundle is validated alone, so its first and last rows take their former neighbours from the
+      // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
+      const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId : undefined) ?? undefined;
+      const following = blocks[row + 1]?.id ?? (row === blocks.length - 1 ? parkedGap?.beforeRowId : undefined) ?? undefined;
+      if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return { at: 0, side: "before" };
+      if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return { at: tokens.length - 1, side: "after" };
       return "invalid";
     }
     if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
