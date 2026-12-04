@@ -44,6 +44,7 @@ from .timeline_baseline import (
     compose,
     load_baseline,
 )
+from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
     VerifiedPackageV2,
     _current_readback_target,
@@ -257,6 +258,14 @@ def update_once(
     saved, baseline_document = baseline.saved, baseline.document
     current_document = _read_json(options.script)
     current = prepare(options, StageTimings(emit=lambda _: None))
+    if any(
+        is_edge_wipe(plan) and plan["disposition"] == "apply"
+        for manifest in (baseline.manifest, current.manifest)
+        for plan in manifest.get("transitions", ())
+    ):
+        raise NeedsAction(
+            "Edge Wipe is unavailable for in-place Update. Use a fresh Build."
+        )
     output = options.output.absolute()
 
     with exclusive_resolve_build():

@@ -2371,6 +2371,7 @@ export interface TransitionPlanV2 {
   outgoingEventId?: string;
   incomingEventId: string;
   effectIdentity: TransitionEffectIdentityV2;
+  angle?: 90 | 180;
   requestedDurationFrames: number;
   alignment: "left" | "center" | "right";
   startFrame: number;
@@ -2387,7 +2388,7 @@ export interface TransitionEffectIdentityV2 {
   sourceIdentity: string;
   fingerprint: string;
   resolveBuild: string;
-  route: "direct_add_transition";
+  route: "direct_add_transition" | "seeded_native_otio";
 }
 export interface VisualSequenceResolutionV2 {
   documentId: string;

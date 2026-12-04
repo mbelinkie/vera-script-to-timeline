@@ -32,6 +32,7 @@ from vera_timeline_agent.music_input import music_event_id, resolve_music_bindin
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import PackageCache
 from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EDGE_WIPE,
     TransitionRefusal,
     validate_signed_transitions,
 )
@@ -1110,6 +1111,20 @@ def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles(
             signed["events"][1]["provenance"]["blockId"] = "changed-row"
         with pytest.raises(TransitionRefusal):
             validate_signed_transitions(doc, dependencies, signed, ready_report)
+
+
+def test_issue1034_signed_edge_wipe_cannot_change_authored_angle() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = document["rowTransitions"][0]
+    pair["effect"] = "Edge Wipe"
+    pair["settings"]["angle"] = 180
+    plan = manifest["transitions"][0]
+    plan.update(angle=180, effectIdentity=QUALIFIED_EDGE_WIPE)
+    assert validate_signed_transitions(document, deps, manifest, report) == (plan,)
+
+    plan["angle"] = 90
+    with pytest.raises(TransitionRefusal, match="signed Edge Wipe Angle"):
+        validate_signed_transitions(document, deps, manifest, report)
 
 
 @pytest.mark.parametrize("wordless", [False, True])
