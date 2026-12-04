@@ -3149,7 +3149,7 @@ export function validateTransitionMenuCandidateV2(
       const availability = transitionMenuRequestAvailabilityV2(choice.menuId, target, {
         placement: selected.fromRowId === undefined ? "opening" : "adjacent", ...choice.settings,
       }, frozen.pairs.filter(item => item.pair.id !== transitionId && item.disposition === "apply").map(item => item.pair.effect));
-      if (!availability.available) return availability;
+      if (!availability.available) return unavailable(availability.reason);
       const { durationFrames, alignment } = choice.settings;
       const geometry = resolveEffectTransitionSettingsV2(candidate, input, {
         transitionId, ...(selected.fromRowId === undefined ? {} : { fromRowId: selected.fromRowId }), toRowId: selected.toRowId,

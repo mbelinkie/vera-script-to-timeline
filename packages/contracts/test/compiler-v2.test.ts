@@ -2101,7 +2101,9 @@ describe("#1033 qualified menu candidate geometry", () => {
     const candidate = candidateFor(doc);
     candidate.rowTransitions!.push({ id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
       effect: "Cross Dissolve", state: "active", settings: { durationFrames: 24, alignment: "right" } });
-    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target, selected)).toMatchObject({ ok: false, reason: expect.stringMatching(/Mixed/) });
+    const mixed = validateTransitionMenuCandidateV2(doc, candidate, deps, target, selected);
+    expect(mixed.ok).toBe(false);
+    if (!mixed.ok) expect(mixed.reason).toMatch(/Mixed/);
     const crossCandidate = structuredClone(doc);
     const settings = { durationFrames: 12, alignment: "center" as const };
     crossCandidate.rowTransitions![0]!.settings = settings;
