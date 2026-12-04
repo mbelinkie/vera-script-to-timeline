@@ -56,6 +56,25 @@ describe("saved Spotlight cue planning", () => {
     });
   });
 
+  it("keeps a positive-duration placement with no eligible words normal and refuses cue attachment", () => {
+    // A Page can span a gap between audible words. Its half-open word range
+    // is empty even though the placement has positive duration.
+    for (const index of [0, 1, 7]) {
+      const input = { ...fixture(), startTokenIndex: index, endTokenIndexExclusive: index };
+      expect(planSpotlightCues(input)).toEqual({
+        ok: true, initial: { kind: "normal_page" }, transitions: [],
+      });
+    }
+    const input = { ...fixture(), startTokenIndex: 1, endTokenIndexExclusive: 1 };
+    const point = cue(1, on("A"));
+    const failure = { ok: false, code: "SPOTLIGHT_ANCHOR_OUTSIDE", cueId: point.id };
+    expect(planSpotlightCues({ ...input, cues: [point] })).toEqual(failure);
+    expect(editSpotlightCues(input, {
+      kind: "attach", cueId: point.id, anchor: point.anchor, groupIds: ["A"],
+    })).toEqual(failure);
+    expect(input.cues).toEqual([]);
+  });
+
   it("keeps the page normal until the first delayed word and retains an earlier group", () => {
     const first = cue(2, on("B"));
     const second = cue(4, on("A"));
@@ -318,7 +337,8 @@ describe("Spotlight validation boundaries", () => {
     const input = fixture();
     for (const patch of [
       { startTokenIndex: -1 }, { startTokenIndex: 1.5 },
-      { endTokenIndexExclusive: 1 }, { endTokenIndexExclusive: 8 }, { endTokenIndexExclusive: 5.5 },
+      { endTokenIndexExclusive: 0 }, { endTokenIndexExclusive: 8 }, { endTokenIndexExclusive: 5.5 },
+      { startTokenIndex: 8, endTokenIndexExclusive: 8 },
       { row: { ...input.row, state: "excluded" as const } },
       { row: { ...input.row, plainDirection: true as const } },
     ]) {

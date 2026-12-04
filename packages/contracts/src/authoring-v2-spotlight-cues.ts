@@ -13,7 +13,7 @@ export type SpotlightState = { kind: "normal_page" } |
 
 export interface SpotlightInput {
   row: NarrationBlockV2;
-  /** Half-open indices into the row's spoken tokens, not raw token or frame indices. */
+  /** Half-open spoken-token indices; equal bounds contain no eligible cue words. */
   startTokenIndex: number;
   endTokenIndexExclusive: number;
   /** Reviewed group identities from the caller's pinned Page revision. */
@@ -91,7 +91,7 @@ export function planSpotlightCues(input: SpotlightInput): SpotlightPlan {
   const { row, startTokenIndex: start, endTokenIndexExclusive: end, fadeMs } = input;
   if (row.state !== "active" || row.plainDirection === true ||
       !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-      start < 0 || end <= start || end > spokenTokensV2(row).length) {
+      start < 0 || end < start || end > spokenTokensV2(row).length) {
     return fail("SPOTLIGHT_PLACEMENT_INVALID");
   }
   if (!Number.isSafeInteger(fadeMs) || fadeMs < 0) return fail("SPOTLIGHT_FADE_INVALID");
