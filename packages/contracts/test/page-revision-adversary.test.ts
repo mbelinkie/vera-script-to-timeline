@@ -543,3 +543,19 @@ it("A17-1 refuses cyclic confirmation ancestry when a refresh returns to an earl
   next.revisionHash = pageRevisionHash(next);
   expect(() => readPageHistory({ revisions: [...refreshed.history.revisions, next] })).toThrow();
 });
+
+// PAGE-REVISIONS.md, Autosave and Reviewed refresh: move_region is an explicit edit; refresh decisions only accept, remove or redraw.
+it.fails("A19-1 refuses a stored refresh that silently reorders surviving regions within a group", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions.at(-1)!;
+  const revenue = next.groups.find((g) => g.id === ids.revenue)!;
+  expect(revenue.regions.length).toBe(2);
+  expect(revenue.regions[0]!.id).toBe(ids.rRevenueText);
+  expect(revenue.regions[1]!.id).toBe(ids.rRevenueBox);
+  revenue.regions.reverse();
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
