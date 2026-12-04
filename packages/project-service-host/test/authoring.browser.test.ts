@@ -682,9 +682,14 @@ describe("browser authoring over the local project service", () => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
           if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
-          if ((choice.status === "unassigned" || choice.status === "candidate") && options?.verifyUnassignedPlayback && audioPlacementWav) {
-            return Promise.resolve({ ...choice, selection: { ...choice.selection,
-              playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } });
+          const verifiedHash = options?.verifyUnassignedPlayback && audioPlacementWav
+            ? "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") : undefined;
+          if (choice.status === "unassigned" && verifiedHash) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection, playbackHash: verifiedHash } });
+          }
+          // Named candidates verify the same way on the edit path.
+          if (choice.status === "candidate" && verifiedHash) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection, playbackHash: verifiedHash } });
           }
           return Promise.resolve(structuredClone(choice));
         },
