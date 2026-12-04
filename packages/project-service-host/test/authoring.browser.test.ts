@@ -5490,7 +5490,8 @@ describe("browser authoring over the local project service", () => {
       const held = new Promise<void>((resolve) => { release = resolve; });
       let adds = 0;
       await page.route("**/authoring/command", async (route) => {
-        if (route.request().postDataJSON()?.command?.kind === "add_visual_to_wordless_row") {
+        const body = route.request().postDataJSON() as { command?: { kind?: string } } | null;
+        if (body?.command?.kind === "add_visual_to_wordless_row") {
           adds++;
           if (adds === 1) await held;
         }
@@ -5608,8 +5609,12 @@ describe("browser authoring over the local project service", () => {
       let moves = 0;
       let deny = true;
       await page.route("**/authoring/command", async (route) => {
-        const body = route.request().postDataJSON();
-        if (["move_wordless_visual", "move_visual_to_row"].includes(body?.command?.kind)) moves++;
+        const body = route.request().postDataJSON() as {
+          command?: { kind?: string };
+          expectedRowEditRevision: number;
+          document: ScriptDocumentV2;
+        } | null;
+        if (["move_wordless_visual", "move_visual_to_row"].includes(body?.command?.kind ?? "")) moves++;
         if (body?.command?.kind !== "set_wall_of_text_copy") return await route.continue();
         writes++;
         expect(body.expectedRowEditRevision).toBe(body.document.rowEditRevision ?? 0);
@@ -5736,7 +5741,8 @@ describe("browser authoring over the local project service", () => {
       await input.fill("Stale unsaved draft");
       let writes = 0;
       await page.route("**/authoring/command", async (route) => {
-        if (route.request().postDataJSON()?.command?.kind === "set_wall_of_text_copy") {
+        const body = route.request().postDataJSON() as { command?: { kind?: string } } | null;
+        if (body?.command?.kind === "set_wall_of_text_copy") {
           writes++;
           if (writes === 1) await held;
         }
