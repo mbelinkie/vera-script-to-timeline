@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global fetch, localStorage */
+/* global fetch, localStorage, setTimeout, clearTimeout */
 // DF-03 (#1111): enter the S03 r36 design's "Harbor Lights Explainer" into a running
 // Authoring app as a real script, through the app's normal document commands.
 //
@@ -19,7 +19,8 @@
 // test-only timed path) build on the row ids this layer reports.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -170,10 +171,30 @@ class ScriptWriter {
   }
 
   async save() {
-    const receipt = await this.session.request(`/authoring/projects/${this.projectId}/document`, "PUT", {
-      expectedRevision: this.revision, clientMutationId: seedId("save", this.projectId, String(this.revision)), document: this.document,
-    });
+    const body = { expectedRevision: this.revision, clientMutationId: seedId("save", this.projectId, String(this.revision)), document: this.document };
+    if (this.actor) {
+      // A design person's own edit: their bearer and write session, as their own app would save it.
+      const { bearer, writeSessionId } = this.actor;
+      const response = await fetch(`${this.session.origin}/v1/projects/${this.projectId}/document`, { method: "PUT",
+        headers: { Authorization: bearer, "Content-Type": "application/json" }, body: JSON.stringify({ ...body, writeSessionId }) });
+      const text = await response.text();
+      invariant(response.ok, `save as ${this.actor.key} → ${response.status}: ${text.slice(0, 400)}`);
+      this.revision = JSON.parse(text).revision;
+      return;
+    }
+    const receipt = await this.session.request(`/authoring/projects/${this.projectId}/document`, "PUT", body);
     this.revision = receipt.revision;
+  }
+
+  /** Run `work` as one of the design's people (null: the signed-in owner). */
+  async as(person, work) {
+    const previous = this.actor;
+    this.actor = person;
+    try {
+      return await work();
+    } finally {
+      this.actor = previous;
+    }
   }
 
   blocks() {
@@ -204,13 +225,15 @@ class ScriptWriter {
   }
 }
 
-async function writeScriptLayer(writer, seed) {
+async function writeScriptLayer(writer, seed, timed = null) {
   const plan = planScript(seed);
   const created = [];
   let previous = null;
   for (const entry of plan) {
-    const words = typedWords(entry.row.words);
+    let words = typedWords(entry.row.words);
     if (!words) continue; // Wordless footage and still rows come from Research (later layer).
+    if (timed?.heldRows.has(entry.key)) continue; // Added later by its author (F11).
+    words = timed?.baselineText.get(entry.key) ?? words;
     const row = blankNarrationRow(entry.key);
     await writer.command({ kind: "create_row", row, destination: previous ? writer.gapAfter(previous) : { sectionId: null, afterRowId: null, beforeRowId: null } });
     await writer.command({ kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: 0, insertedText: words, editId: seedId("edit", entry.key) });
@@ -242,7 +265,8 @@ async function writeScriptLayer(writer, seed) {
       destination: { sectionId, afterRowId: null, beforeRowId: next.beforeRowId } });
   }
   const deleted = created.filter((entry) => entry.deletedBy);
-  for (const entry of deleted) await writer.command({ kind: "delete_rows", rowIds: [entry.rowId] });
+  // With the timed path, the deletion is Dana's own edit (contribution x3).
+  if (!timed) for (const entry of deleted) await writer.command({ kind: "delete_rows", rowIds: [entry.rowId] });
   return { created, deleted };
 }
 
@@ -261,7 +285,7 @@ function placementOn(row, range) {
 }
 
 /** Place the Library in the script: stills on their words, footage rows, the row-1 cutaway. */
-async function writePlacementLayer(writer, seed, script, research) {
+async function writePlacementLayer(writer, seed, script, research, skip = () => false) {
   const placed = { stills: 0, clips: 0 };
   const rowsByKey = new Map(script.created.map((entry) => [entry.key, entry.rowId]));
   let previous = null;
@@ -296,42 +320,51 @@ async function writePlacementLayer(writer, seed, script, research) {
         const waiting = writer.row(host.id).unattachedVisuals.find((visual) => !before.has(visual.slotId));
         await writer.visual({ kind: "move_visual_to_row", blockId: host.id, slotId: waiting.slotId, destinationBlockId: row.id });
         rowsByKey.set(entry.key, row.id);
-        placed.stills += 1;
+        placed.stills = (placed.stills ?? 0) + 1;
       }
       previous = rowsByKey.get(entry.key);
       continue;
     }
     const rowId = rowsByKey.get(entry.key);
+    if (!rowId) continue; // A row its author adds later (F11).
     const visuals = entry.row.visuals;
     for (const [index, visual] of visuals.entries()) {
-      const row = writer.row(rowId);
-      if (visual.kind === "still" && !research.stills[visual.customText]) {
-        // The design draws this card with no picture (no tile in SRT_TILE): a Still Image
-        // with nothing chosen yet.
-        const range = wordRange(row, visuals, index);
-        const slotId = seedId("slot", entry.key, String(index));
-        await writer.visual({ kind: "add_visual_on_selection", blockId: rowId, slotId, payloadId: seedId("payload", entry.key, String(index)),
-          ...range, visualType: "need_to_find" });
-        // The host does not yet take a media type with nothing picked ("waits for the media-picker
-        // issues"), so the card is a Need to Find named for the still it waits for.
-        await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "need_to_find", description: visual.customText } });
-        placed.wanted = (placed.wanted ?? 0) + 1;
-      } else if (visual.kind === "still") {
-        const still = research.stills[visual.customText];
-        await writer.research("research-still-insert", { researchProjectId: research.projectId, itemId: still.id, itemVersion: still.version,
-          placement: placementOn(row, wordRange(row, visuals, index)) });
-        placed.stills += 1;
-      } else if (visual.kind === "clip") {
-        const clip = research.clips[visual.img];
-        invariant(clip, `no logged clip ${visual.img}`);
-        await writer.research("research-insert", { researchProjectId: research.projectId, clipId: clip.id, clipVersion: clip.version,
-          placement: placementOn(row, wordRange(row, visuals, index)) });
-        placed.clips += 1;
-      }
+      if (skip(entry.key, visual)) continue;
+      await placeNarratedVisual(writer, entry.key, rowId, visuals, index, research, placed);
     }
     previous = rowId;
   }
   return { placed, rows: Object.fromEntries(rowsByKey) };
+}
+
+/** One card on a narrated row, through the Library placement routes (or a Need to Find). */
+async function placeNarratedVisual(writer, rowKey, rowId, visuals, index, research, placed = {}) {
+  const visual = visuals[index];
+  const entry = { key: rowKey };
+  const row = writer.row(rowId);
+  if (visual.kind === "still" && !research.stills[visual.customText]) {
+    // The design draws this card with no picture (no tile in SRT_TILE): a Still Image
+    // with nothing chosen yet.
+    const range = wordRange(row, visuals, index);
+    const slotId = seedId("slot", entry.key, String(index));
+    await writer.visual({ kind: "add_visual_on_selection", blockId: rowId, slotId, payloadId: seedId("payload", entry.key, String(index)),
+      ...range, visualType: "need_to_find" });
+    // The host does not yet take a media type with nothing picked ("waits for the media-picker
+    // issues"), so the card is a Need to Find named for the still it waits for.
+    await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "need_to_find", description: visual.customText } });
+    placed.wanted = (placed.wanted ?? 0) + 1;
+  } else if (visual.kind === "still") {
+    const still = research.stills[visual.customText];
+    await writer.research("research-still-insert", { researchProjectId: research.projectId, itemId: still.id, itemVersion: still.version,
+      placement: placementOn(row, wordRange(row, visuals, index)) });
+    placed.stills = (placed.stills ?? 0) + 1;
+  } else if (visual.kind === "clip") {
+    const clip = research.clips[visual.img];
+    invariant(clip, `no logged clip ${visual.img}`);
+    await writer.research("research-insert", { researchProjectId: research.projectId, clipId: clip.id, clipVersion: clip.version,
+      placement: placementOn(row, wordRange(row, visuals, index)) });
+    placed.clips = (placed.clips ?? 0) + 1;
+  }
 }
 
 /** The graphic layer: the design's Lower third on c3, placed as the Place graphic dialog places it. */
@@ -364,7 +397,7 @@ async function writeGraphicLayer(writer, seed, rowsByKey) {
 }
 
 /** The Stash: two sections, five notes, the clip attached to sn2 and the two clip cards (plan 8.1). */
-async function writeStashLayer(writer, seed, research) {
+async function writeStashLayer(writer, seed, research, held = new Set()) {
   const ids = {};
   for (const section of seed.stash.sections) {
     ids[section.id] = seedId("stash-section", section.id);
@@ -378,6 +411,7 @@ async function writeStashLayer(writer, seed, research) {
     return { researchProjectId: research.stashProjectId, clipId: clip.id, clipVersion: clip.version };
   };
   for (const item of seed.stash.items) {
+    if (held.has(item.id)) continue; // Added later by its author (F11).
     const sectionId = item.sec ? ids[item.sec] : null;
     const parentRowId = item.par ? ids[item.par] : null;
     if (item.clip) {
@@ -401,7 +435,7 @@ async function writeStashLayer(writer, seed, research) {
     if (item.done) await writer.command({ kind: "set_stash_completion", rowId: row.id, completed: true });
   }
   // Library clips land at the top of their section; the outline puts each where the design shows it.
-  const wanted = seed.stash.items.map((item) => outline().find((entry) => entry.rowId === ids[item.id]))
+  const wanted = seed.stash.items.filter((item) => !held.has(item.id)).map((item) => outline().find((entry) => entry.rowId === ids[item.id]))
     .filter(Boolean).map((entry) => {
       const item = seed.stash.items.find((candidate) => ids[candidate.id] === entry.rowId);
       return { ...entry, sectionId: item.sec ? ids[item.sec] : null, parentRowId: item.par ? ids[item.par] : null };
@@ -416,12 +450,18 @@ async function writeStashLayer(writer, seed, research) {
 
 /** People and comments: the four members join the project through the ordinary members route,
  * and each thread, reply and resolve goes through the ordinary comment API as its author. */
-async function writePeopleAndComments(writer, seed, people, rowsByKey) {
-  const { session, projectId } = writer;
+async function addMembers(writer, seed, people) {
   for (const key of Object.keys(seed.people.members)) {
     invariant(people[key], `the host has no account for ${key}`);
-    await session.request(`/authoring/projects/${projectId}/members/${people[key].actorId}`, "PATCH", { role: "editor" });
+    if ((await writer.session.request(`/authoring/projects/${writer.projectId}/members`)).members.some((member) => member.actorId === people[key].actorId)) continue;
+    await writer.session.request(`/authoring/projects/${writer.projectId}/members/${people[key].actorId}`, "PATCH", { role: "editor" });
   }
+}
+
+/** Each thread, reply and resolve goes through the ordinary comment API as its author. */
+async function writePeopleAndComments(writer, seed, people, rowsByKey, clock = null) {
+  const { session, projectId } = writer;
+  await addMembers(writer, seed, people);
   const base = `${session.origin}/v1/projects/${projectId}/comments`;
   // Resolving is an edit: like the app, the resolver writes inside their own write session.
   const writeSessions = {};
@@ -469,18 +509,137 @@ async function writePeopleAndComments(writer, seed, people, rowsByKey) {
   for (const thread of seed.comments.threads) {
     const threadId = seedId("comment-thread", thread.id);
     for (const [index, message] of thread.msgs.filter((item) => !item.sys).entries()) {
+      if (clock) await clock(commentTime(seed, thread, message));
       const fields = { threadId, messageId: seedId("comment-message", thread.id, String(index)), body: message.b, mentionActorIds: mentions(message.b) };
       const anchor = index === 0 ? anchorFor(thread) : null;
       // The capture the composer sends: the saved revision the selection was made on.
       await send(message.a, anchor ? { kind: "create", ...fields, anchor,
         anchorCapture: { projectId, documentRevision: writer.revision, anchor } } : { kind: "reply", ...fields });
     }
-    if (thread.resolved) await send(thread.resolved.a, { kind: "resolve", threadId });
+    if (thread.resolved) {
+      if (clock) await clock(commentTime(seed, thread, thread.resolved));
+      await send(thread.resolved.a, { kind: "resolve", threadId });
+    }
   }
   return { threads: seed.comments.threads.length, revision };
 }
 
+/* ---------- The test-only timed path (plan flag F11) ---------- */
+
+/** The owner's baseline time: before every design event and comment. */
+export const BASELINE_TIME = "2026-10-21T09:00:00.000Z";
+const WEEKDAY_DATES = { Thu: "2026-10-22", Fri: "2026-10-23", Sat: "2026-10-24", Sun: "2026-10-25",
+  Mon: "2026-10-26", Tue: "2026-10-27", Wed: "2026-10-28" };
+const iso = (local) => new Date(`${local.length === 16 ? `${local}:00` : local}${local.endsWith("Z") ? "" : "Z"}`).toISOString();
+
+/**
+ * The design writes comment times as a weekday and clock time ("Tue 09:02"), and contribution
+ * times in full. Comment weekdays are the seven days before Mira's last visit (Thu 22 to Wed 28
+ * October), which keeps every thread's messages in order. Jonah's reply on d9 is contribution x6,
+ * so it takes x6's time.
+ */
+export function commentTime(seed, thread, message) {
+  const reply = seed.contributions.events.find((event) => event.kind === "reply" && event.disc === thread.id && event.who === message.a);
+  if (reply && thread.msgs.indexOf(message) > 0) return iso(reply.at);
+  const [day, time] = String(message.t).split(" ");
+  invariant(WEEKDAY_DATES[day] && /^\d{2}:\d{2}$/u.test(time ?? ""), `comment ${thread.id}: no time in ${message.t}`);
+  return iso(`${WEEKDAY_DATES[day]}T${time}`);
+}
+
+/** The design's contributions shown on the page (the late one arrives after it loads). */
+export function timedEvents(seed) {
+  return [...seed.contributions.events].sort((a, b) => iso(a.at).localeCompare(iso(b.at)));
+}
+
+/** What the owner's baseline leaves out, for the design's people to add at their own times. */
+export function timedPlan(seed) {
+  const events = timedEvents(seed);
+  const heldRows = new Set(events.filter((event) => event.kind === "rowAdd").map((event) => event.row));
+  const baselineText = new Map();
+  for (const event of events.filter((item) => item.kind === "words" && !item.removed)) {
+    const row = seed.script.rows.find((item) => item.id === event.row);
+    const words = typedWords(row.words);
+    invariant(words.includes(`${event.phrase} `), `contribution ${event.id}: "${event.phrase}" is not in ${event.row}`);
+    baselineText.set(event.row, words.replace(`${event.phrase} `, ""));
+  }
+  return { events, heldRows, baselineText,
+    heldVisuals: new Set(events.filter((event) => event.kind === "visual").map((event) => `${event.row}:${event.slot}`)),
+    heldStash: new Set(events.filter((event) => event.kind === "stash").map((event) => event.item)) };
+}
+
+async function openWriteSession(origin, projectId, person) {
+  const response = await fetch(`${origin}/v1/projects/${projectId}/write-session`, { method: "POST",
+    headers: { Authorization: person.bearer, "Content-Type": "application/json" }, body: "{}" });
+  invariant(response.ok, `no write session (${response.status})`);
+  return (await response.json()).writeSessionId;
+}
+
+/** Each design contribution, made by its author in their own write session at its own time. */
+async function writeTimedEvents(writer, seed, research, people, clock, rowsByKey, timed) {
+  const actors = {};
+  const as = async (who, work) => {
+    actors[who] ??= { key: who, bearer: people[who].bearer, writeSessionId: await openWriteSession(writer.session.origin, writer.projectId, people[who]) };
+    return await writer.as(actors[who], work);
+  };
+  const rows = seed.script.rows;
+  const replace = async (rowKey, from, to, editId) => {
+    const row = writer.row(rowsByKey[rowKey]);
+    const at = row.text.indexOf(from);
+    invariant(at >= 0, `"${from}" is not in ${rowKey}`);
+    await writer.command({ kind: "edit_narration_text", rowId: row.id, startOffset: at, endOffset: at + from.length, insertedText: to, editId });
+  };
+  const made = [];
+  for (const event of timed.events) {
+    await clock(iso(event.at));
+    if (event.kind === "words" && !event.removed) {
+      // An insertion: the phrase goes back where the design has it.
+      const words = typedWords(rows.find((row) => row.id === event.row).words);
+      const at = words.indexOf(`${event.phrase} `);
+      await as(event.who, () => writer.command({ kind: "edit_narration_text", rowId: rowsByKey[event.row], startOffset: at, endOffset: at,
+        insertedText: `${event.phrase} `, editId: seedId("event", event.id) }));
+    } else if (event.kind === "words") {
+      await as(event.who, () => replace(event.row, event.removed, event.phrase, seedId("event", event.id)));
+    } else if (event.kind === "rowAdd") {
+      // Dana's row as she typed it, before Jonah's and Mira's rewrites of its phrase.
+      const index = rows.findIndex((row) => row.id === event.row);
+      const later = timed.events.filter((item) => item.row === event.row && item.kind === "words");
+      let words = typedWords(rows[index].words);
+      for (const edit of [...later].reverse()) words = words.replace(edit.phrase, edit.removed);
+      const row = blankNarrationRow(event.row);
+      await as(event.who, async () => {
+        await writer.command({ kind: "create_row", row, destination: writer.gapAfter(rowsByKey[rows[index - 1].id]) });
+        await writer.command({ kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: 0, insertedText: words, editId: seedId("event", event.id) });
+      });
+      rowsByKey[event.row] = row.id;
+    } else if (event.kind === "rowDel") {
+      await as(event.who, () => writer.command({ kind: "delete_rows", rowIds: [seedId("row", "s07")] }));
+    } else if (event.kind === "visual") {
+      const visuals = rows.find((row) => row.id === event.row).visuals;
+      const index = visuals.findIndex((visual) => visual.id.endsWith(event.slot));
+      invariant(index >= 0, `contribution ${event.id}: no visual ${event.slot} on ${event.row}`);
+      await as(event.who, () => placeNarratedVisual(writer, event.row, rowsByKey[event.row], visuals, index, research));
+    } else if (event.kind === "stash") {
+      const item = seed.stash.items.find((candidate) => candidate.id === event.item);
+      const row = blankNarrationRow(`stash:${item.id}`);
+      row.text = item.note;
+      row.tokens = [...item.note.matchAll(/[^\s[\]]+/gu)].map((match, index) => ({ id: seedId("token", item.id, String(index)),
+        value: match[0], startOffset: match.index, endOffset: match.index + match[0].length }));
+      await as(event.who, () => writer.command({ kind: "create_stash_note", bundleId: seedId("stash-bundle", item.id), row,
+        sectionId: null, parentRowId: null, afterRowId: null }));
+    } else if (event.kind === "reply") {
+      continue; // A comment reply: the comment layer posts it at this time.
+    } else {
+      throw new Error(`contribution ${event.id}: no seed step for ${event.kind}`);
+    }
+    made.push(event.id);
+  }
+  return made;
+}
+
 async function startHost(env = {}) {
+  // The people's bearers come back through a private 0600 file, never through stdout.
+  const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
+  if (secrets) env = { ...env, VERA_FIDELITY_PEOPLE_FILE: path.join(secrets, "people.json") };
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
   });
@@ -491,7 +650,24 @@ async function startHost(env = {}) {
       if (line.startsWith("FIDELITY_APP_READY ")) resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
     });
   });
-  return { ...ready, stop: () => child.stdin.end() };
+  let people;
+  if (secrets) {
+    people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
+    await rm(secrets, { recursive: true, force: true });
+  }
+  // F11: set the host's fixture clock and wait until it answers.
+  const clock = (at) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the host did not set its clock to ${at}`)), 10_000);
+    const listen = (line) => {
+      if (line !== `CLOCK_OK ${at}`) return;
+      clearTimeout(timer);
+      lines.off("line", listen);
+      resolve();
+    };
+    lines.on("line", listen);
+    child.stdin.write(`CLOCK ${at}\n`);
+  });
+  return { ...ready, ...(people ? { people } : {}), clock, stop: () => child.stdin.end() };
 }
 
 function option(argv, name) {
@@ -504,8 +680,11 @@ async function main(argv) {
   const researchUrl = option(argv, "--research-url");
   const mediaDirectory = option(argv, "--media");
   invariant(!researchUrl || mediaDirectory, "--research-url needs --media <dir> (cut by design-seed-extract.mjs --media).");
+  const timedRun = argv.includes("--timed");
+  invariant(!timedRun || (argv.includes("--start-host") && researchUrl), "--timed needs --start-host and --research-url (the test host's fixture clock).");
   const host = argv.includes("--start-host")
     ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
+      ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}),
       ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
     : null;
   const origin = host?.origin ?? option(argv, "--origin");
@@ -519,6 +698,9 @@ async function main(argv) {
     await page.waitForFunction(() => Boolean(localStorage.getItem("vera.authoring.sessionProof")), null, { timeout: 30_000 });
     const session = new AppSession(page, origin);
     const projectId = seedId("project", seed.design.id, option(argv, "--run") ?? "default");
+    const timed = timedRun ? timedPlan(seed) : null;
+    const clock = timed ? host.clock : null;
+    if (clock) await clock(BASELINE_TIME);
     const document = {
       schemaVersion: "script-document/v2", id: seedId("document", projectId), projectId, title: seed.script.title,
       activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
@@ -527,15 +709,28 @@ async function main(argv) {
     await session.request("/authoring/projects", "POST", { projectId, title: seed.script.title, clientRequestId: seedId("create", projectId), document });
     const saved = await session.request(`/authoring/projects/${projectId}/document`);
     const writer = new ScriptWriter(session, projectId, saved);
-    const script = await writeScriptLayer(writer, seed);
+    const script = await writeScriptLayer(writer, seed, timed);
     let library = null;
     let placements = null;
     if (researchUrl) {
       library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory);
-      placements = await writePlacementLayer(writer, seed, script, library);
+      const heldVisual = (key, visual) => Boolean(timed?.heldVisuals.has(`${key}:${String(visual.id).split("-").pop()}`));
+      placements = await writePlacementLayer(writer, seed, script, library, heldVisual);
       placements.graphics = await writeGraphicLayer(writer, seed, placements.rows);
-      placements.stash = await writeStashLayer(writer, seed, library);
-      if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows);
+      placements.stash = await writeStashLayer(writer, seed, library, timed?.heldStash);
+      if (timed) {
+        await addMembers(writer, seed, host.people);
+        placements.events = await writeTimedEvents(writer, seed, library, host.people, clock, placements.rows, timed);
+        // The owner then places the cards on the rows the design's people added.
+        const last = timed.events.at(-1);
+        await clock(new Date(Date.parse(iso(last.at)) + 60_000).toISOString());
+        for (const key of timed.heldRows) {
+          const visuals = seed.script.rows.find((row) => row.id === key).visuals;
+          for (const index of visuals.keys()) await placeNarratedVisual(writer, key, placements.rows[key], visuals, index, library, placements.placed);
+        }
+      }
+      if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows, clock);
+      if (clock) await clock("now");
     }
     const report = {
       origin, projectId, revision: writer.revision, commands: writer.commands,
@@ -569,7 +764,22 @@ async function main(argv) {
       const actors = new Set(Object.values(host.people).map((person) => person.actorId));
       members = (await session.request(`/authoring/projects/${projectId}/members`)).members.filter((member) => actors.has(member.actorId));
     }
-    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members });
+    let timedEvidence = null;
+    if (timed) {
+      const revisions = [];
+      for (let before = null; ;) {
+        const query = `limit=100${before === null ? "" : `&beforeRevision=${before}`}`;
+        const response = await fetch(`${origin}/v1/projects/${projectId}/history?${query}`, { headers: { Authorization: host.people.mira.bearer } });
+        invariant(response.ok, `the History readback failed (${response.status})`);
+        const page = await response.json();
+        revisions.push(...page.revisions);
+        if (page.nextBeforeRevision === null) break;
+        before = page.nextBeforeRevision;
+      }
+      timedEvidence = { revisions, baseline: BASELINE_TIME,
+        actors: Object.fromEntries(Object.entries(host.people).map(([key, person]) => [key, person.actorId])) };
+    }
+    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members, timed: timedEvidence });
     const shot = option(argv, "--screenshot");
     if (shot) await page.screenshot({ path: shot, fullPage: false });
     const inventoryOut = option(argv, "--inventory");

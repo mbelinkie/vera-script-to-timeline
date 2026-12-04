@@ -9,7 +9,13 @@
 //
 // Optional: VERA_FIDELITY_PEOPLE (comma-separated keys, e.g. mira,dana) adds one disposable
 // QA credential per person, so the DF-03 seed can comment as the design's people through the
-// ordinary comment API. The READY line then carries each person's bearer and actor id.
+// ordinary comment API. Each person's bearer and actor id go to the 0600 file named by
+// VERA_FIDELITY_PEOPLE_FILE (required with VERA_FIDELITY_PEOPLE); stdout never carries them.
+//
+// Optional: VERA_FIDELITY_CLOCK=1 is the DF-03 timed seed path (plan flag F11). This
+// disposable database then stamps new document revisions and comment events with a fixture
+// clock instead of now(); a stdin line `CLOCK <ISO time>` sets it (`CLOCK now` clears it) and
+// is answered `CLOCK_OK`. No row is ever rewritten, and production hosts have no such clock.
 //
 // Prints one line `FIDELITY_APP_READY {"origin":…,"launchCode":…}` and runs
 // until it receives SIGTERM or SIGINT, or its stdin closes.
@@ -17,6 +23,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -86,6 +93,17 @@ function researchCatalogFromEnvironment(env: NodeJS.ProcessEnv): AuthoringResear
   };
 }
 
+/* F11, test-only: new revisions and comment events take the fixture clock when it is set.
+   Column defaults only; the immutable-row triggers stay as they are. */
+const FIXTURE_CLOCK_SQL = `
+CREATE TABLE vera_fixture_clock (at timestamptz);
+INSERT INTO vera_fixture_clock VALUES (NULL);
+CREATE FUNCTION vera_fixture_now() RETURNS timestamptz LANGUAGE sql STABLE
+  AS 'SELECT coalesce((SELECT at FROM vera_fixture_clock LIMIT 1), now())';
+ALTER TABLE stt_document_revisions ALTER COLUMN created_at SET DEFAULT vera_fixture_now();
+ALTER TABLE stt_comment_events ALTER COLUMN created_at SET DEFAULT vera_fixture_now();
+`;
+
 /* The production SQL migrations, omitting only Postgres role/database identity checks. */
 const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool) => {
   const db = await pool.connect();
@@ -134,13 +152,31 @@ async function main(): Promise<void> {
   await database.waitReady;
   const pool = pglitePool(database);
   const researchCatalog = researchCatalogFromEnvironment(process.env);
-  const host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite, ...(researchCatalog ? { researchCatalog } : {}) });
+  const fixtureClock = process.env.VERA_FIDELITY_CLOCK === "1";
+  const migrate: typeof migratePGlite = fixtureClock ? async (target, qaConfig) => {
+    const applied = await migratePGlite(target, qaConfig);
+    const db = await target.connect();
+    try {
+      if (!db.exec) throw new Error("the fixture clock needs a pool that runs SQL scripts");
+      await db.exec(FIXTURE_CLOCK_SQL);
+    } finally {
+      db.release?.();
+    }
+    return applied;
+  } : migratePGlite;
+  const host = await startQaServer(config, { createPool: () => pool, migrate, ...(researchCatalog ? { researchCatalog } : {}) });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
   const peopleOut: Record<string, { bearer: string; actorId: string }> = {};
   for (const person of people) {
     const actor = await auth.resolveActor({ issuer, subject: person.subject });
     peopleOut[person.key] = { bearer: `Bearer ${person.token}`, actorId: actor.principalId };
+  }
+  if (people.length) {
+    const peopleFile = process.env.VERA_FIDELITY_PEOPLE_FILE;
+    if (!peopleFile) throw new Error("VERA_FIDELITY_PEOPLE needs VERA_FIDELITY_PEOPLE_FILE");
+    await writeFile(peopleFile, JSON.stringify(peopleOut), { mode: 0o600, flag: "wx" });
+    await chmod(peopleFile, 0o600);
   }
 
   let stopping = false;
@@ -154,11 +190,25 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => { void stop(); });
   process.on("SIGINT", () => { void stop(); });
   process.stdin.on("end", () => { void stop(); });
+  if (fixtureClock) {
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const match = /^CLOCK (now|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?Z)$/u.exec(line.trim());
+      if (!match) return;
+      void (async () => {
+        const db = await pool.connect();
+        try {
+          await db.query("UPDATE vera_fixture_clock SET at=$1", [match[1] === "now" ? null : match[1]]);
+        } finally {
+          db.release?.();
+        }
+        process.stdout.write(`CLOCK_OK ${match[1]}\n`);
+      })();
+    });
+  }
   process.stdin.resume();
   process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
     origin: `http://127.0.0.1:${config.port}`,
     launchCode: host.authoringLaunchCode,
-    ...(people.length ? { people: peopleOut } : {}),
   })}\n`);
 }
 

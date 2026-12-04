@@ -25,7 +25,7 @@ function cardKind(payload) {
 }
 
 /** Design and app side by side; `status` is match, differs or missing. */
-export async function inventory({ seed, document, research, page, comments, members }) {
+export async function inventory({ seed, document, research, page, comments, members, timed }) {
   const lines = [];
   const check = (item, design, app, note = "") => {
     const same = JSON.stringify(design) === JSON.stringify(app);
@@ -79,7 +79,28 @@ export async function inventory({ seed, document, research, page, comments, memb
       comments.threads.reduce((total, thread) => total + (thread.messages?.length ?? 0), 0));
   } else check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded");
   check("People (members)", 4, members ? members.length : null, "Plus the signed-in owner");
-  check("Contributions (timed path F11)", 6, null, "Not in this PR: edits by Mira, Dana and Jonah at fixed times (F11)");
+  if (timed) {
+    // Every design contribution, found in the app's History (revision author and time) or,
+    // for the comment reply, in the thread's own history (comment times are not served).
+    const iso = (local) => new Date(`${local.length === 16 ? `${local}:00` : local}${local.endsWith("Z") ? "" : "Z"}`).toISOString();
+    const found = (event) => {
+      const actorId = timed.actors[event.who];
+      if (event.kind === "reply") {
+        return (comments?.threads ?? []).some((thread) => thread.history?.some((entry) => entry.kind === "reply" && entry.actorId === actorId));
+      }
+      return timed.revisions.some((revision) => revision.actorId === actorId && revision.createdAt === iso(event.at));
+    };
+    const events = seed.contributions.events;
+    check("Contributions: author, time, kind", events.map((event) => `${event.who} ${iso(event.at)} ${event.label}`),
+      events.filter(found).map((event) => `${event.who} ${iso(event.at)} ${event.label}`));
+    // The design's review is Mira's (key …-mira): what others changed after her last visit.
+    const lastVisit = iso(seed.contributions.lastVisit);
+    const since = (event) => iso(event.at) > lastVisit && event.who !== "mira";
+    check("Contributions since Mira's last visit", 6, events.filter((event) => since(event) && found(event)).length);
+    check("Baseline revisions before every contribution", true,
+      timed.revisions.filter((revision) => !Object.values(timed.actors).includes(revision.actorId))
+        .every((revision) => revision.createdAt === timed.baseline || revision.createdAt > iso(events.at(-1).at)));
+  } else check("Contributions (timed path F11)", 6, null, "Run with --timed");
   if (page) {
     check("Rendered rows", designRows.length, await page.locator("[data-row-id]").count());
     const rendered = await page.locator("[data-row-id]").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("figure.visual-card").length));
