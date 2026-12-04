@@ -362,3 +362,79 @@ describe("Spotlight validation boundaries", () => {
     }
   });
 });
+
+describe("Spotlight review-gap fixtures", () => {
+  function mixedRow(version = 1): NarrationBlockV2 {
+    const { row } = fixture();
+    return {
+      ...row,
+      text: "[before] one two",
+      version,
+      tokens: [
+        { id: id(10), value: "[before]", startOffset: 0, endOffset: 8, spoken: false },
+        { id: id(11), value: "one", startOffset: 9, endOffset: 12 },
+        { id: id(12), value: "two", startOffset: 13, endOffset: 16 },
+      ],
+    };
+  }
+  const mixedCue = (tokenId: string, quotedWord: string, anchorVersion = 1): SpotlightCue => ({
+    id: id(500),
+    anchor: { blockId: id(1), tokenId, quotedWord, affinity: "before", anchorVersion },
+    changes: [on("A")],
+  });
+
+  it("indexes spoken words, not raw tokens, on a row with a stage direction", () => {
+    const row = mixedRow();
+    const two = mixedCue(id(12), "two");
+    const input = { ...fixture(), row, startTokenIndex: 1, endTokenIndexExclusive: 2, cues: [two] };
+    expect(planSpotlightCues(input)).toMatchObject({ ok: true, transitions: [{ wordIndex: 1 }] });
+    expect(planSpotlightCues({ ...input, cues: [mixedCue(id(11), "one")] }))
+      .toMatchObject({ ok: false, code: "SPOTLIGHT_ANCHOR_OUTSIDE" });
+    // Two spoken words: an end bound of 2 is valid, the raw token count (3) is not.
+    expect(planSpotlightCues({ ...input, cues: [], endTokenIndexExclusive: 2 })).toMatchObject({ ok: true });
+    expect(planSpotlightCues({ ...input, cues: [], endTokenIndexExclusive: 3 }))
+      .toEqual({ ok: false, code: "SPOTLIGHT_PLACEMENT_INVALID" });
+  });
+
+  it("keeps a saved anchor valid after the row version advances with the token unchanged", () => {
+    const input = { ...fixture(), row: mixedRow(2), startTokenIndex: 0, endTokenIndexExclusive: 2, cues: [mixedCue(id(12), "two", 1)] };
+    expect(planSpotlightCues(input)).toMatchObject({ ok: true, transitions: [{ wordIndex: 1 }] });
+  });
+
+  it("derives attachment direction from the latest preceding state, not the earliest", () => {
+    const result = editSpotlightCues(fixture([cue(1, on("A")), cue(2, off("A"))]), {
+      kind: "attach", cueId: cue(3).id, anchor: cue(3).anchor, groupIds: ["A"],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      cues: [{ changes: [on("A")] }, { changes: [off("A")] }, { id: cue(3).id, changes: [on("A")] }],
+      plan: { transitions: [{}, {}, { wordIndex: 3, on: ["A"], inactiveGroupIds: [], state: { kind: "bright_groups", groupIds: ["A"] } }] },
+    });
+  });
+
+  it("reports a missing cue for add_groups", () => {
+    expect(editSpotlightCues(fixture([cue(2, on("A"))]), { kind: "add_groups", cueId: id(999), groupIds: ["B"] }))
+      .toEqual({ ok: false, code: "SPOTLIGHT_CUE_NOT_FOUND", cueId: id(999) });
+  });
+
+  it("orders group lists within a transition regardless of saved change order", () => {
+    const groupIds = ["A", "B", "C", "D"];
+    const build = (reverse: boolean) => {
+      const order = <T,>(items: T[]): T[] => (reverse ? [...items].reverse() : items);
+      return planSpotlightCues({
+        ...fixture([
+          cue(1, ...order([on("A"), on("B")])),
+          cue(3, ...order([on("D"), on("C"), off("B"), off("A")])),
+          cue(5, ...order([on("C"), off("D"), off("A")])),
+        ]),
+        groupIds,
+      });
+    };
+    const forward = build(false);
+    expect(forward).toMatchObject({
+      ok: true,
+      transitions: [{}, { on: ["C", "D"], off: ["A", "B"] }, { on: [], off: ["D"], inactiveGroupIds: ["A", "C"] }],
+    });
+    expect(build(true)).toEqual(forward);
+  });
+});
