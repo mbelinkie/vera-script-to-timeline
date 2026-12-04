@@ -1616,7 +1616,7 @@ export interface RowAudioSpanIntentV2 {
   source: RowAudioSourceV2;
   role?: "music" | "ambience" | "effects" | "dialogue";
   /**
-   * Per-cue Full gain, optional Low choice and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
+   * Per-cue Full gain, optional Low choice and independent fade durations. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
    */
   settings: {
     gainDb?: number;
@@ -1624,6 +1624,10 @@ export interface RowAudioSpanIntentV2 {
      * Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.
      */
     level?: "low";
+    /**
+     * Explicit fade-in in milliseconds, including zero. Omit for the legacy short fade.
+     */
+    fadeInMs?: number;
     /**
      * Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.
      */
@@ -1634,7 +1638,7 @@ export interface RowAudioSpanIntentV2 {
   review?: RowAudioReviewV2;
 }
 /**
- * Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.
+ * Fix three points at normal playback speed. Legacy Dialogue can retain all four. Source points are frame boundaries on the build's timeline rate.
  */
 export interface MusicCueTimingV2 {
   sourceInFrame?: number;
@@ -1758,6 +1762,10 @@ export interface CompilerDependenciesV2 {
   tracks: [TrackV2, ...TrackV2[]];
   roles: TrackRolesV2;
   narrationTimingMaps: NarrationTokenTimingMapV2[];
+  /**
+   * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
+   */
+  rowAudioLowAttenuationDb?: number;
   /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
