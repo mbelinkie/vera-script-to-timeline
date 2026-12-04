@@ -19,7 +19,7 @@ import type {
   AuthoringReferencePort,
   ProjectAuthorizationPort,
 } from "../src/authorization.js";
-import { validateProvenance, validateWorkerMessage } from "../src/contracts.js";
+import { validateApiMessage, validateProvenance, validateWorkerMessage } from "../src/contracts.js";
 import {
   canonicalJson,
   CapabilitySigner,
@@ -40,6 +40,7 @@ import {
   OUTPUT_WIDTH,
 } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
+import { retryPublicPagePicture } from "../src/page-pictures.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const WORKER_ID = "18181818-1818-4818-8818-181818181818";
@@ -239,6 +240,7 @@ function terminalBytes(
   assignment: LeaseAssignment,
   attemptId: string,
   terminalCode: string,
+  retryable = false,
 ): Buffer {
   const value = structuredClone(TERMINAL_FIXTURE);
   value.identity = {
@@ -258,12 +260,14 @@ function terminalBytes(
   value.request.settingsDigest = assignment.settingsDigest;
   value.request.captureProfileDigest = assignment.profile.profileDigest;
   value.runtime.installationId = WORKER_ID;
+  const outcome = retryable || terminalCode === "origin_capture_refused" ? "failed" : "denied";
+  value.honesty.classification = outcome === "failed" ? "terminal_failure" : "terminal_denial";
   value.terminal = {
-    outcome: "denied",
+    outcome,
     code: terminalCode,
     sanitizedMessage: "The capture attempt was denied by public-only policy.",
-    phase: "dns",
-    retryable: false,
+    phase: terminalCode === "origin_capture_refused" ? "render" : retryable ? "connect" : "dns",
+    retryable,
     navigationStarted: false,
     leaseDisposition: "consumed",
   };
@@ -373,6 +377,59 @@ async function runAndCommit(
   const staged = await stageForCommit(service, rasterBytes, warningCodes);
   const response = await service.commitAttempt(staged.request);
   return { ...staged, response };
+}
+
+async function failNextAttempt(service: CaptureService, code: string, retryable: boolean) {
+  const claimed = await service.claimLease({
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "claim_lease",
+    clientRequestId: randomUUID(),
+    workerInstallationId: WORKER_ID,
+    supportedProfileDigests: [CAPTURE_PROFILE_V1.profileDigest],
+  });
+  const started = await service.startAttempt({
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "start_attempt",
+    clientRequestId: randomUUID(),
+    lease: proof(claimed.assignment, null),
+    cleanProfileId: randomUUID(),
+    browserBuild: "chromium-test-1",
+    adapterVersion: CAPTURE_PROFILE_V1.adapterVersion,
+    securityPolicyVersion: CAPTURE_PROFILE_V1.securityPolicyVersion,
+  });
+  const lease = proof(claimed.assignment, started.attemptId);
+  const grants = await service.requestStagingGrants({
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "request_staging_grants",
+    clientRequestId: randomUUID(),
+    lease,
+    purposes: ["raster", "provenance"],
+  });
+  const staged = await service.stageObject(
+    grants.grants[1].rawGrant,
+    WORKER_ID,
+    terminalBytes(claimed.assignment, started.attemptId, code, retryable),
+  );
+  const request: Parameters<CaptureService["failAttempt"]>[0] = {
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "fail_attempt",
+    clientRequestId: randomUUID(),
+    lease,
+    terminalCode: code,
+    navigationStarted: false,
+    retryable,
+    terminalEvidenceObject: {
+      stagingObjectId: staged.stagingObjectId,
+      grantId: staged.grantId,
+      purpose: "provenance",
+      digest: staged.digest,
+      byteLength: staged.byteLength,
+      mimeType: "application/json",
+      encoding: "json",
+    },
+  };
+
+  return { request, response: await service.failAttempt(request) };
 }
 
 afterEach(async () => {
@@ -844,4 +901,75 @@ describe("atomic capture commit", () => {
       jobState: "failed",
     });
   }, 60_000);
+  it("#1028 keeps the saved capture after refusal and through timeout retry, preserving frozen bytes", async () => {
+    const { db, service } = await harness();
+    const captureId = await createCapture(service);
+    const originalBytes = raster();
+    await queue(service, captureId, 1);
+    const original = (await runAndCommit(service, originalBytes)).response.revision;
+    const target: DraftOccurrenceReference = {
+      projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("draft"), occurrenceId: randomUUID(),
+    };
+    const build = { projectId: PROJECT_ID, kind: "preview_build",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("build") } as const;
+    const select = async (selectionTarget: typeof target | typeof build) => await service.selectRevision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "select_revision",
+      projectId: PROJECT_ID, revisionId: original.revisionId, clientRequestId: randomUUID(),
+      idempotencyKey: randomUUID(), target: selectionTarget, expectedPreviousSelectionId: null,
+      reason: "manual", requiredUseDecisionId: null,
+    }, PRINCIPAL);
+    const selected = await select(target);
+    await select(build);
+    const refresh = async () => (await service.requestCaptureJob({
+      schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job",
+      projectId: PROJECT_ID, captureId, clientRequestId: randomUUID(),
+      idempotencyKey: randomUUID(), expectedCaptureRowVersion: 2,
+      trigger: { kind: "now", commandId: randomUUID(), selectionIntent: {
+        kind: "conditional", target, expectedPreviousSelectionId: selected.effectId,
+      } },
+    }, PRINCIPAL)).job;
+    const refused = await refresh();
+    await failNextAttempt(service, "origin_capture_refused", false);
+    const refusalView = await service.getJob(PROJECT_ID, refused.jobId, PRINCIPAL);
+    validateApiMessage(refusalView);
+    expect(refusalView.job).toMatchObject({ state: "failed", failureRecovery: "supplied_picture", outputRevisionId: null });
+    await expect(retryPublicPagePicture(service, PROJECT_ID, PRINCIPAL, refused.jobId, 2))
+      .rejects.toMatchObject({ code: "job_not_committable" });
+    const refreshing = await refresh();
+    for (let index = 0; index <= CAPTURE_PROFILE_V1.limits.retries; index++) {
+      const failure = await failNextAttempt(service, "connection_timeout", true);
+      expect(failure.response.jobState).toBe(index < CAPTURE_PROFILE_V1.limits.retries ? "queued" : "failed");
+      expect((await service.readRasterArtifact(PROJECT_ID, original.revisionId, target, PRINCIPAL)).bytes).toEqual(originalBytes);
+    }
+    const timeoutView = await service.getJob(PROJECT_ID, refreshing.jobId, PRINCIPAL);
+    validateApiMessage(timeoutView);
+    expect(timeoutView.job).toMatchObject({ state: "failed", failureRecovery: "retry", outputRevisionId: null });
+    const retry = await retryPublicPagePicture(service, PROJECT_ID, PRINCIPAL, refreshing.jobId, 2);
+    expect((await retryPublicPagePicture(service, PROJECT_ID, PRINCIPAL, refreshing.jobId, 2)).jobId).toBe(retry.jobId);
+    const newBytes = raster(0);
+    const winner = await runAndCommit(service, newBytes);
+    expect(winner.response.job).toMatchObject({ jobId: retry.jobId, conditionalSelectionResult: "applied" });
+    expect(winner.response.revision.revisionNumber).toBe(2);
+    expect((await service.readRasterArtifact(PROJECT_ID, winner.response.revision.revisionId, target, PRINCIPAL)).bytes).toEqual(newBytes);
+    expect((await service.readRasterArtifact(PROJECT_ID, original.revisionId, build, PRINCIPAL)).bytes).toEqual(originalBytes);
+    await service.commitAttempt(winner.request);
+    expect((await retryPublicPagePicture(service, PROJECT_ID, PRINCIPAL, refreshing.jobId, 2)).jobId).toBe(retry.jobId);
+    expect(await db.query("SELECT count(*)::int AS revisions FROM capture_revisions")).toMatchObject({ rows: [{ revisions: 2 }] });
+    // A later explicit refresh carrying the old predecessor may create an
+    // observation, but it must not replace the current selection.
+    await service.requestCaptureJob({
+      schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job",
+      projectId: PROJECT_ID, captureId, clientRequestId: randomUUID(),
+      idempotencyKey: randomUUID(), expectedCaptureRowVersion: 3,
+      trigger: { kind: "now", commandId: randomUUID(), selectionIntent: {
+        kind: "conditional", target, expectedPreviousSelectionId: selected.effectId,
+      } },
+    }, PRINCIPAL);
+    const stale = await runAndCommit(service, raster(42));
+    expect(stale.response.job.conditionalSelectionResult).toBe("conflict");
+    expect((await service.readRasterArtifact(PROJECT_ID, winner.response.revision.revisionId, target, PRINCIPAL)).bytes).toEqual(newBytes);
+    expect((await service.readRasterArtifact(PROJECT_ID, original.revisionId, build, PRINCIPAL)).bytes).toEqual(originalBytes);
+  }, 120_000);
+
 });

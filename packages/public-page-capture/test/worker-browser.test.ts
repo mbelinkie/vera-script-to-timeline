@@ -28,6 +28,7 @@ import { validateProvenance } from "../src/contracts.js";
 import { sha256 } from "../src/crypto.js";
 import type { StagedObject } from "../src/object-store.js";
 import {
+  CaptureDenied,
   PublicEgressGuard,
   type DnsResolver,
   type PinnedTransport,
@@ -333,7 +334,7 @@ class FixtureResolver implements DnsResolver {
 class FixtureTransport implements PinnedTransport {
   readonly requests: TransportRequest[] = [];
 
-  constructor(private readonly redirectToPrivate = false) {}
+  constructor(private readonly redirectToPrivate = false, private readonly status = 200) {}
 
   request(request: TransportRequest): Promise<TransportResponse> {
     this.requests.push(request);
@@ -349,7 +350,7 @@ class FixtureTransport implements PinnedTransport {
            </body></html>`;
     const redirect = this.redirectToPrivate && path === "/story";
     return Promise.resolve({
-      status: redirect ? 302 : 200,
+      status: redirect ? 302 : this.status,
       headers: redirect
         ? { location: "https://blocked.example.org/internal" }
         : {
@@ -501,4 +502,33 @@ describe("LocalPublicPageCaptureWorker browser boundary", () => {
     validateProvenance(protocol.failedProvenance);
     expect(protocol.events).toEqual(["claim", "start", "fail"]);
   }, 20_000);
+  it.each([401, 403])("#1028 offers a supplied picture for an admitted HTTP %i refusal", async (status) => {
+    const protocol = new FixtureProtocol(assignment());
+    const result = await worker(protocol, new FixtureResolver(), new FixtureTransport(false, status)).runOnce();
+    expect(result).toMatchObject({
+      kind: "failed", denial: { code: "origin_capture_refused" },
+      isolation: { browserLaunched: false, navigationStarted: false },
+    });
+    validateProvenance(protocol.failedProvenance);
+    expect(protocol.failedProvenance).toMatchObject({
+      terminal: { code: "origin_capture_refused", retryable: false },
+    });
+    expect(protocol.events).toEqual(["claim", "start", "fail"]);
+  });
+
+  it.each(["connection_timeout", "connection_failed"])("#1028 distinguishes %s from origin refusal", async (code) => {
+    const protocol = new FixtureProtocol(assignment());
+    const result = await worker(protocol, new FixtureResolver(), {
+      request: () => Promise.reject(code === "connection_timeout"
+        ? new CaptureDenied(code, "Synthetic timeout", "connect")
+        : new Error("Synthetic transport error")),
+    }).runOnce();
+    expect(result).toMatchObject({
+      kind: "failed", denial: { code },
+      isolation: { browserLaunched: false, navigationStarted: false },
+    });
+    validateProvenance(protocol.failedProvenance);
+    expect(protocol.failedProvenance).toMatchObject({ terminal: { code, retryable: true } });
+  });
+
 });
