@@ -186,6 +186,74 @@ class SlotRelation3(TypedDict):
 type SlotRelation = SlotRelation1 | SlotRelation2 | SlotRelation3
 
 
+class LowerThirdValuesV2(TypedDict):
+    country: Literal[
+        "albania",
+        "andorra",
+        "armenia",
+        "australia",
+        "austria",
+        "azerbaijan",
+        "belarus",
+        "belgium",
+        "bosnia-and-herzegovina",
+        "bulgaria",
+        "canada",
+        "croatia",
+        "cyprus",
+        "czechia",
+        "denmark",
+        "estonia",
+        "finland",
+        "france",
+        "georgia",
+        "germany",
+        "greece",
+        "hungary",
+        "iceland",
+        "ireland",
+        "israel",
+        "italy",
+        "latvia",
+        "lithuania",
+        "luxembourg",
+        "malta",
+        "moldova",
+        "monaco",
+        "montenegro",
+        "morocco",
+        "netherlands",
+        "north-macedonia",
+        "norway",
+        "poland",
+        "portugal",
+        "romania",
+        "russia",
+        "san-marino",
+        "serbia",
+        "serbia-and-montenegro",
+        "slovakia",
+        "slovenia",
+        "spain",
+        "sweden",
+        "switzerland",
+        "turkiye",
+        "ukraine",
+        "united-kingdom",
+        "yugoslavia",
+        "otis",
+    ]
+    year: NotRequired[int]
+    topLineOverride: str | None
+    bottomLineOverride: str | None
+    badgeOverrideAssetId: str | None
+
+
+class LowerThirdV2(TypedDict):
+    templateRevision: ContentHash
+    values: LowerThirdValuesV2
+
+
 class ItalicSpan(TypedDict):
     start: NonNegativeSafeInteger
     end: NonNegativeSafeInteger
@@ -784,6 +852,7 @@ class OverlayEventV2(TypedDict):
     payload: NarratedVisualPayloadV2
     timing: TimedPlacement
     quoteBox: NotRequired[QuoteBoxV2]
+    lowerThird: NotRequired[LowerThirdV2]
     version: EntityVersion
 
 

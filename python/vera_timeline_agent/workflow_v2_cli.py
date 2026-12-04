@@ -32,6 +32,9 @@ RUNTIME_FILES = (
     "resolve_native_owner.py",
     "workflow_v2_parent.py",
     "quote_box_native.py",
+    "lower_third_native.py",
+    "ev24_fusion_spike.py",
+    "studio_graphics_runtime.py",
 )
 BUILD_FILES = (
     "timeline-manifest.json",
@@ -74,6 +77,10 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
         Path("python/vera_timeline_agent/source_audio_endpoint.py"),
         Path("python/vera_timeline_agent/workflow_v2.py"),
         Path("python/vera_timeline_agent/quote_box_native.py"),
+        Path("python/vera_timeline_agent/lower_third_native.py"),
+        Path("python/vera_timeline_agent/ev24_fusion_spike.py"),
+        Path("python/vera_timeline_agent/studio_graphics_runtime.py"),
+        Path("packages/contracts/src/ev24-identity.ts"),
         Path("python/vera_timeline_agent/row_timeline_map.py"),
         Path("python/vera_timeline_agent/transition_delivery_v2.py"),
         Path("python/vera_timeline_agent/workflow_v2_cli.py"),
