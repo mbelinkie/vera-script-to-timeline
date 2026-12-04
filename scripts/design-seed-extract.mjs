@@ -297,6 +297,9 @@ async function cutMedia(constants, outputDirectory, stagedEntryDirectory) {
 }
 
 async function main(argv) {
+  // The design builds its review times (CX_NOW, CX_VISIT) from local clock times, so read its
+  // constants in the same zone the browser view uses; otherwise the seed depends on the machine.
+  process.env.TZ = CONTEXT_OPTIONS.timezoneId;
   const check = argv.includes("--check");
   const mediaIndex = argv.indexOf("--media");
   const mediaDirectory = mediaIndex >= 0 ? path.resolve(argv[mediaIndex + 1] ?? "") : null;
