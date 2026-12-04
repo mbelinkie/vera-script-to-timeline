@@ -1,0 +1,312 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.app-window",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "note": "The whole r36 window, for the contact sheet. It spans r29, r30 and r36 regions, so it is never locked; DF-02 splits it into regions, each measured against its own authority.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "selector": "[data-frame]",
+        "setup": [
+          {
+            "action": "click",
+            "viewport": "1024x768",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "new-project",
+        "title": "Harbor Lights Explainer",
+        "selector": null
+      },
+      "routes": [
+        {
+          "name": "focus History",
+          "steps": [
+            {
+              "action": "focus",
+              "design": {
+                "role": "button",
+                "name": "History"
+              },
+              "app": {
+                "selector": "#open-history"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "table-card.main",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Main"
+      },
+      "note": "1 · Add a Table on selected words",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.paste",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Paste"
+      },
+      "note": "2 · Paste from Google Sheets, set title and highlights",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.saved",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Saved"
+      },
+      "note": "3 · Saved Table card in the script",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.edit",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Edit"
+      },
+      "note": "4 · Edit an existing Table, with Undo",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.groups",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Groups"
+      },
+      "note": "5 · Long list: Two Groups and a fit warning",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.refuse",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Refuse"
+      },
+      "note": "6 · Too big: refused before saving",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.expanded",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Expanded"
+      },
+      "note": "7 · Expand the preview to read the table",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.pick",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Pick"
+      },
+      "note": "8 · Set highlight word: pick a word in the range",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "table-card.unticked",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card",
+      "reference": {
+        "design": "table-card",
+        "entry": "Unticked"
+      },
+      "note": "9 · All rows unticked: button off, word kept, marker gone",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "clip-breaker.main",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker",
+      "reference": {
+        "design": "clip-breaker",
+        "entry": "Main"
+      },
+      "note": "1. A long build offers the game",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "clip-breaker.play-long-script",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker",
+      "reference": {
+        "design": "clip-breaker",
+        "entry": "Play-long-script"
+      },
+      "note": "2. Playing: long script, phrase bricks",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "clip-breaker.play-short-script",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker",
+      "reference": {
+        "design": "clip-breaker",
+        "entry": "Play-short-script"
+      },
+      "note": "3. Playing: short script, word bricks, repeated",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "clip-breaker.play-empty-script",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker",
+      "reference": {
+        "design": "clip-breaker",
+        "entry": "Play-empty-script"
+      },
+      "note": "4. Playing: empty script, VERA wall",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "clip-breaker.timeline-ready",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker",
+      "reference": {
+        "design": "clip-breaker",
+        "entry": "Timeline-ready"
+      },
+      "note": "5. Build finished: timeline ready",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    }
+  ]
+}

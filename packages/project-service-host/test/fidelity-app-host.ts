@@ -1,0 +1,126 @@
+// Starts the real Authoring app for the design-fidelity gate (DF-01, #1109):
+// the production host and its SQL migrations on an in-memory PGlite database,
+// exactly as the browser tests run it. Test-only; never part of the product.
+//
+//   node --import tsx packages/project-service-host/test/fidelity-app-host.ts
+//
+// Prints one line `FIDELITY_APP_READY {"origin":…,"launchCode":…}` and runs
+// until it receives SIGTERM or SIGINT, or its stdin closes.
+
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { PGlite } from "@electric-sql/pglite";
+import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
+import { applyProjectBuildsMigration } from "@vera/project-builds";
+import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
+import {
+  applyProjectCommentsMigration,
+  applyProjectDocumentsMigration,
+  applyProjectHistoryMigration,
+  applyProjectIdeasMigration,
+  applyProjectSubtitleCopiesMigration,
+} from "@vera/project-documents";
+
+import type { QaPgPool } from "../src/pg-pool.js";
+import type { QaConfig } from "../src/qa-config.js";
+import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
+import { unusedLoopbackPort } from "./loopback-port.js";
+
+/* The host speaks PostgreSQL through this pool port; serialize PGlite's single session. */
+function pglitePool(database: PGlite): QaPgPool {
+  let previous = Promise.resolve();
+  return {
+    connect: async () => {
+      const waiting = previous;
+      let unlock: () => void = () => undefined;
+      previous = new Promise<void>((resolve) => { unlock = resolve; });
+      await waiting;
+      let released = false;
+      const client: SqlClient = {
+        query: async <R>(sql: string, parameters?: readonly unknown[]) => {
+          const result = await database.query<R>(sql, parameters ? [...parameters] : []);
+          return { rows: result.rows };
+        },
+        exec: async (sql: string) => await database.exec(sql),
+        release: () => {
+          if (released) return;
+          released = true;
+          unlock();
+        },
+      };
+      return client;
+    },
+    close: async () => await database.close(),
+  };
+}
+
+/* The production SQL migrations, omitting only Postgres role/database identity checks. */
+const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool) => {
+  const db = await pool.connect();
+  try {
+    await applyProjectAuthorizationMigration(db);
+    await applyProjectDocumentsMigration(db);
+    await applyProjectCommentsMigration(db);
+    await applyProjectHistoryMigration(db);
+    await applyProjectIdeasMigration(db);
+    await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectBuildsMigration(db);
+    await applyProjectCollaborationMigration(db);
+    return [];
+  } finally {
+    db.release?.();
+  }
+};
+
+async function main(): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), "vera-fidelity-app-"));
+  const authoringToken = randomBytes(32).toString("hex");
+  const identityFile = join(directory, "identity.json");
+  await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{
+    tokenSha256: createHash("sha256").update(authoringToken).digest("hex"),
+    issuer: "urn:vera:stt:development-qa",
+    subject: "fidelity-gate-owner",
+  }] }), { mode: 0o600 });
+  await chmod(identityFile, 0o600);
+  const config: QaConfig = {
+    deploymentMode: "development-qa",
+    bindHost: "127.0.0.1",
+    port: await unusedLoopbackPort(),
+    sourceSha: "f".repeat(40),
+    databaseUrl: `postgresql://qa_fidelity:${randomBytes(12).toString("hex")}@127.0.0.1:5432/vera_stt_qa_fidelity_gate`,
+    databaseName: "vera_stt_qa_fidelity_gate",
+    databaseUser: "qa_fidelity",
+    identityFile,
+    authoringToken,
+  };
+  const database = new PGlite();
+  await database.waitReady;
+  const pool = pglitePool(database);
+  const host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite });
+  if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
+
+  let stopping = false;
+  const stop = async (): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
+    await host.stop();
+    await rm(directory, { recursive: true, force: true });
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => { void stop(); });
+  process.on("SIGINT", () => { void stop(); });
+  process.stdin.on("end", () => { void stop(); });
+  process.stdin.resume();
+  process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
+    origin: `http://127.0.0.1:${config.port}`,
+    launchCode: host.authoringLaunchCode,
+  })}\n`);
+}
+
+main().catch((error: unknown) => {
+  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  process.exit(1);
+});
