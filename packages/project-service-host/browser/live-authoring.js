@@ -4,7 +4,7 @@ const recentEditMs = 5000;
 export async function openLiveAuthoring(access, generation, { signal, onAccessEnded }) {
   const module = await import("/collaboration-client.js");
   signal.throwIfAborted();
-  const client = new module.CollaborationClient();
+  const client = new module.CollaborationClient({ restoreDraftStore: module.browserRestoreDraftStore(access) });
   const lifetime = new AbortController();
   const socketSignal = AbortSignal.any([signal, lifetime.signal]);
   const subscribers = new Set();
@@ -21,7 +21,6 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const extrasRedo = [];
   const recentEdits = new Map();
   let lastAcceptedEdit;
-  const manager = client.undoManager;
   const actionKey = Symbol("authoring action");
 
   const clearRecentEdits = () => {
@@ -50,6 +49,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     for (const listener of subscribers) listener();
   };
   const history = (direction) => {
+    const manager = client.undoManager;
     const undo = direction === "undo";
     const live = (undo ? manager.undoStack : manager.redoStack)
       .slice(-10).map((item) => item.meta.get(actionKey));
@@ -83,13 +83,14 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     document: client.read().document,
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
+    retainedRestoreDrafts: client.retainedRestoreDrafts,
     role: access.role, held, hold: held, failure: client.failure,
     actorId: access.actorId, presence: presence(),
     connectionRefused: connectionRefused && client.state === "offline",
-    recoverableFailure: client.failure === "service_unavailable",
+    recoverableFailure: client.failure === "service_unavailable" || client.failure === "restore_draft_storage_failed",
     acknowledged: client.hasAcknowledgedDocument,
-    canUndo: manager.canUndo() || extrasUndo.length > 0,
-    canRedo: manager.canRedo() || extrasRedo.length > 0,
+    canUndo: client.undoManager.canUndo() || extrasUndo.length > 0,
+    canRedo: client.undoManager.canRedo() || extrasRedo.length > 0,
   });
   const retryLater = () => {
     if (reconnect === undefined && !socketSignal.aborted && !held) {
@@ -137,6 +138,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
   }
   const editable = () => !socketSignal.aborted && !held && ["editor", "producer"].includes(access.role);
+  const canChange = () => editable() && client.failure !== "restore_draft_storage_failed";
   const close = () => {
     if (closed) return;
     closed = true;
@@ -149,9 +151,10 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     client.destroy();
   };
   function replayLive(direction) {
-    if (!editable()) return false;
+    if (!canChange()) return false;
     const action = history(direction).at(-1);
     if (!action || action.extras) return false;
+    const manager = client.undoManager;
     const undo = direction === "undo";
     const stack = undo ? manager.undoStack : manager.redoStack;
     const opposite = undo ? manager.redoStack : manager.undoStack;
@@ -189,7 +192,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
     },
     change(basis, next, { label, draftEdit, continueUndo, groupTyping }) {
-      if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
+      if (!canChange() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
+      const manager = client.undoManager;
       if (!continueUndo) manager.stopCapturing();
       const previous = manager.undoStack.at(-1);
       replaying = true;
@@ -215,6 +219,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     },
     history,
     recordExtras(label, originalMutationId, originalOperation) {
+      const manager = client.undoManager;
       manager.stopCapturing();
       manager.clear(false, true);
       extrasRedo.length = 0;

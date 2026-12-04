@@ -1,9 +1,35 @@
 // esbuild uses this browser-only entry; the host never imports this module.
-import { findDraftRowText, type CollaborationClient } from "@vera/project-collaboration/client";
+import { findDraftRowText, type BrowserAccess, type CollaborationClient, type RetainedRestoreDraft,
+  type RestoreDraftStore } from "@vera/project-collaboration/client";
 
 export { CollaborationClient, captureLiveCommentAnchor, connectBrowserCollaboration,
   CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "@vera/project-collaboration/client";
 export { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
+
+export function browserRestoreDraftStore({ actorId, projectId }: Pick<BrowserAccess, "actorId" | "projectId">): RestoreDraftStore {
+  const prefix = `vera.authoring.restore-draft.${actorId}.${projectId}.`;
+  return {
+    load() {
+      const drafts: RetainedRestoreDraft[] = [];
+      try {
+        for (const key of Object.keys(localStorage)) {
+          if (!key.startsWith(prefix)) continue;
+          const item = localStorage.getItem(key);
+          if (!item) continue;
+          try {
+            const draft = JSON.parse(item) as RetainedRestoreDraft;
+            if (draft?.id === key.slice(prefix.length) && draft.root) drafts.push(draft);
+          } catch { /* A corrupt record does not hide other drafts. */ }
+        }
+      } catch { /* Storage may be disabled by the browser. Saving reports failures. */ }
+      return drafts;
+    },
+    save(draft) {
+      // Each draft has its own key so two tabs can retain edits independently.
+      localStorage.setItem(prefix + draft.id, JSON.stringify(draft));
+    },
+  };
+}
 
 /** Track the exact shared-text changes since this editor displayed the row. */
 export function watchDraftRowText(client: CollaborationClient, rowId: string, basis: string) {
