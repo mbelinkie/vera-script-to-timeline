@@ -6,6 +6,7 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
   let pending = null;
   const emptyPage = () => ({ items: [], cursor: undefined, loading: false, error: null });
   let history = emptyPage(), checkpoints = emptyPage();
+  let newestRequested = false;
   let mutation = { busy: false, error: null };
   const allowed = (action) => context.capabilities.includes(action);
   const canCreate = () => allowed("create_checkpoint") && Number.isSafeInteger(context.savedHead) && context.savedHead >= 0;
@@ -21,42 +22,63 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
     const changed = next.projectId !== context.projectId ||
       next.capabilities.includes("view_history") !== allowed("view_history");
     const lostWrite = ["create_checkpoint", "approve_checkpoint"].some(a => allowed(a) && !next.capabilities.includes(a));
+    const advanced = !changed && !lostWrite && Number.isSafeInteger(next.savedHead) &&
+      next.savedHead > (context.savedHead ?? -1) && next.savedHead > (history.items[0]?.revision ?? -1) &&
+      (history.loading || history.cursor !== undefined);
     if (changed || lostWrite) {
       epoch++;
+      newestRequested = false;
       history = emptyPage(); checkpoints = emptyPage();
       pending = null; mutation = { busy: false, error: null };
     }
     context = { ...next, capabilities: [...next.capabilities] };
+    if (advanced) newestRequested = true;
     notify();
+    if (advanced) return load("history");
   }
   async function load(kind) {
     if (!context.projectId || !allowed("view_history")) return;
     const isHistory = kind === "history";
     const page = isHistory ? history : checkpoints;
-    if (page.loading || page.cursor === null) return;
+    const newest = isHistory && newestRequested;
+    if (page.loading || (!newest && page.cursor === null)) return;
+    if (newest) newestRequested = false;
     const projectId = context.projectId, started = epoch;
+    let failed = false;
     page.loading = true; page.error = null; notify();
     try {
-      const query = { limit: pageSize, ...(page.cursor === undefined ? {} :
+      const query = { limit: pageSize, ...(newest || page.cursor === undefined ? {} :
         { [isHistory ? "beforeRevision" : "beforeCheckpointId"]: page.cursor }) };
       const response = await (isHistory ? api.listDocumentRevisions(projectId, query) : api.listCheckpoints(projectId, query));
       if (started !== epoch) return;
       if (response.projectId !== projectId) throw new Error("Unexpected project");
       const key = isHistory ? "revision" : "checkpointId";
       const incoming = isHistory ? response.revisions : response.checkpoints;
-      const combined = new Map(page.items.map(item => [item[key], item]));
+      // Saved revisions are consecutive. If the newest page cannot connect to
+      // the previous head, restart paging rather than silently hiding a gap.
+      const joinsHistory = newest && page.items.length > 0 && incoming.length > 0 &&
+        incoming.at(-1).revision <= page.items[0].revision + 1;
+      const combined = new Map((newest && !joinsHistory ? [] : page.items).map(item => [item[key], item]));
       for (const item of incoming) combined.set(item[key], item);
       page.items = [...combined.values()];
-      page.cursor = isHistory ? response.nextBeforeRevision : response.nextBeforeCheckpointId;
+      if (isHistory) page.items.sort((a, b) => b.revision - a.revision);
+      if (!joinsHistory) page.cursor = isHistory ? response.nextBeforeRevision : response.nextBeforeCheckpointId;
     } catch {
-      if (started === epoch) page.error = "Couldn’t load " + (isHistory ? "revisions" : "checkpoints") + ". Try again.";
+      failed = true;
+      if (started === epoch) {
+        if (newest) newestRequested = true;
+        page.error = "Couldn’t load " + (isHistory ? "revisions" : "checkpoints") + ". Try again.";
+      }
     } finally {
       if (started === epoch) { page.loading = false; notify(); }
     }
+    // A save acknowledged during any in-flight revision read still needs a
+    // newest-page read. Leave a failed newest read for explicit retry.
+    if (started === epoch && isHistory && newestRequested && (!failed || !newest)) await load(kind);
   }
   async function refresh() {
     if (mutation.busy || pending) return;
-    epoch++; history = emptyPage(); checkpoints = emptyPage(); notify();
+    epoch++; newestRequested = false; history = emptyPage(); checkpoints = emptyPage(); notify();
     await Promise.all([load("history"), load("checkpoints")]);
   }
   async function submit(attempt) {
@@ -222,7 +244,7 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
         const status = node("p", page.loading ? "Loading…" : page.error ?? (page.cursor === null ? "No " + title.toLowerCase() + "." : title + " not loaded."));
         status.setAttribute("role", page.error ? "alert" : "status"); section.append(status);
       }
-      if (!page.loading && page.cursor !== null) section.append(mark(button(page.error ? "Try again" : (page.cursor === undefined ? "Load " : "Load more ") + title.toLowerCase(), () => { void load(); }), title));
+      if (!page.loading && (page.cursor !== null || page.error)) section.append(mark(button(page.error ? "Try again" : (page.cursor === undefined ? "Load " : "Load more ") + title.toLowerCase(), () => { void load(); }), title));
       body.append(section);
     }
     list("Checkpoints", checkpoints, controls.loadCheckpoints, c => {
@@ -259,10 +281,11 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
       const before = controls.snapshot().context;
       if (before.projectId !== context.projectId || before.savedHead !== context.savedHead ||
           before.capabilities.join() !== context.capabilities.join()) clearComparison();
-      controls.setContext(context);
+      const headRefresh = controls.setContext(context);
       // Context changes (e.g. a save acknowledgment) are not pagination requests.
       const state = controls.snapshot();
       await Promise.all([
+        headRefresh,
         state.history.cursor === undefined && !state.history.error && controls.loadHistory(),
         state.checkpoints.cursor === undefined && !state.checkpoints.error && controls.loadCheckpoints(),
       ]);
