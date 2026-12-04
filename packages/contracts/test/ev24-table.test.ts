@@ -86,7 +86,8 @@ describe("Table graphic in the script format", () => {
 
   it("names the empty header in the schema message and path", () => {
     const found = validateScriptDocumentV2(withValues((v) => { v.tableData = [[], ["a"]]; v.highlightRows = []; })).diagnostics;
-    expect(found).toContainEqual(expect.objectContaining({ code: "SCHEMA_INVALID", jsonPath: `${base}/tableData/0` }));
+    expect(found).toContainEqual(expect.objectContaining({ code: "SCHEMA_INVALID", jsonPath: `${base}/tableData/0`,
+      message: expect.stringContaining("fewer than 1 items") as string }));
   });
 
   it("rejects unknown fields, stored Box Width and Panel Opacity, and malformed value types", () => {
@@ -132,9 +133,9 @@ describe("Table graphic in the script format", () => {
     const found = diagnosticsOf(doc).find((item) => item.code === code);
     expect(found, JSON.stringify(diagnosticsOf(doc))).toBeDefined();
     expect(found).toMatchObject({ jsonPath, blockId: tableIds.row, entityId: tableIds.overlay });
-    const expected: Record<string, string> = {
+    const expected: Record<string, string | string[]> = {
       "seven columns in Single": "7 columns", "fourteen body rows in Single": "14 data rows",
-      "one column in Two Groups": "2 to 3 columns", "four columns in Two Groups": "4 columns",
+      "one column in Two Groups": ["2 to 3 columns", "has 1 column"], "four columns in Two Groups": "4 columns",
       "twenty-seven body rows in Two Groups": "27 data rows", "auto with 14 rows and 4 columns": "14 data rows",
       "auto with 27 rows": "27 data rows", "a ragged rectangle": "Row 4 has 2 cells",
       "a header with no body rows": "no data rows", "a highlighted row that does not exist": "row 6 does not exist",
@@ -142,7 +143,8 @@ describe("Table graphic in the script format", () => {
       "an unpaired surrogate in a cell": "cell 2 of row 3", "an unpaired surrogate in a header": "cell 1 of row 1",
       "an unpaired surrogate in the title": "table title",
     };
-    expect(found!.message).toContain(expected[name] ?? "inside the table's own range");
+    const wanted = expected[name] ?? (name.startsWith("a highlight word") ? ["highlight word", "inside the table's own range"] : []);
+    for (const text of Array.isArray(wanted) ? wanted : [wanted]) expect(found!.message).toContain(text);
     expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
   });
 
@@ -235,7 +237,8 @@ describe("Table highlight word range through event edges and parked rows", () =>
     const clone = structuredClone(doc.activeDraft.blocks[0]) as unknown as NarrationBlockV2;
     clone.id = uid(n);
     clone.overlayEvents = [];
-    clone.primaryVisualSequence = { ...clone.primaryVisualSequence, id: uid(n + 1), slots: [{ ...clone.primaryVisualSequence.slots[0]!, id: uid(n + 2) }] };
+    const sequence = clone.primaryVisualSequence!;
+    clone.primaryVisualSequence = { ...sequence, id: uid(n + 1), slots: [{ ...sequence.slots[0]!, id: uid(n + 2) }] };
     clone.tokens = clone.tokens.map((token, index) => ({ ...token, id: uid(n + 10 + index) }));
     return clone;
   };
@@ -318,8 +321,9 @@ describe("Table highlight word range through event edges and parked rows", () =>
     doc.stash = [{ id: "00000000-0000-4000-8000-0000000a0030", rows: [row], supportingItems: [] }] as never;
     expect(diagnosticsOf(doc)).toEqual([]);
     const result = applyRowEditV2(doc, 0, { kind: "make_stage_direction", blockId: tableIds.row, startOffset: 11, endOffset: 16 });
-    // Either the edit is refused with the Table diagnostic, or what it returns saves; never accepted yet unsavable.
-    if (result.ok) expect(() => serializeAuthoringDocumentV2(result.document)).not.toThrow();
-    else expect(JSON.stringify(result.diagnostics)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    const before = serializeAuthoringDocumentV2(doc);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.diagnostics)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    expect(serializeAuthoringDocumentV2(result.document)).toBe(before);
   });
 });
