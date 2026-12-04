@@ -242,6 +242,10 @@ describe("Spotlight cue edits", () => {
     })).toMatchObject({ ok: false, code: "SPOTLIGHT_GROUP_UNRESOLVED", groupId: "missing" });
     expect(editSpotlightCues(input, { kind: "delete", cueId: "missing" }))
       .toMatchObject({ ok: false, code: "SPOTLIGHT_CUE_NOT_FOUND" });
+    expect(editSpotlightCues(input, { kind: "move", cueId: "missing", anchor: cue(1).anchor }))
+      .toMatchObject({ ok: false, code: "SPOTLIGHT_CUE_NOT_FOUND" });
+    expect(editSpotlightCues(input, { kind: "add_groups", cueId: first.id, groupIds: [] }))
+      .toMatchObject({ ok: false, code: "SPOTLIGHT_EMPTY_CUE" });
     const result = editSpotlightCues(input, {
       kind: "attach", cueId: cue(1).id, anchor: cue(1).anchor, groupIds: ["B"],
     });
@@ -286,9 +290,13 @@ describe("Spotlight validation boundaries", () => {
     }
     expect(planSpotlightCues(fixture([first, { ...cue(4, on("B")), id: first.id }])))
       .toMatchObject({ ok: false, code: "SPOTLIGHT_DUPLICATE_CUE" });
+    expect(planSpotlightCues(fixture([{ ...first, id: " " }])))
+      .toMatchObject({ ok: false, code: "SPOTLIGHT_DUPLICATE_CUE" });
     expect(planSpotlightCues(fixture([first, { ...first, id: id(999) }])))
       .toMatchObject({ ok: false, code: "SPOTLIGHT_DUPLICATE_WORD" });
     expect(planSpotlightCues(fixture([cue(2, on("A"), off("A"))])))
+      .toMatchObject({ ok: false, code: "SPOTLIGHT_CHANGE_INVALID", groupId: "A" });
+    expect(planSpotlightCues(fixture([cue(2, { groupId: "A", direction: "toggle" } as unknown as SpotlightChange)])))
       .toMatchObject({ ok: false, code: "SPOTLIGHT_CHANGE_INVALID", groupId: "A" });
     expect(planSpotlightCues(fixture([cue(2)])))
       .toMatchObject({ ok: false, code: "SPOTLIGHT_EMPTY_CUE" });
@@ -310,7 +318,7 @@ describe("Spotlight validation boundaries", () => {
     const input = fixture();
     for (const patch of [
       { startTokenIndex: -1 }, { startTokenIndex: 1.5 },
-      { endTokenIndexExclusive: 1 }, { endTokenIndexExclusive: 8 },
+      { endTokenIndexExclusive: 1 }, { endTokenIndexExclusive: 8 }, { endTokenIndexExclusive: 5.5 },
       { row: { ...input.row, state: "excluded" as const } },
       { row: { ...input.row, plainDirection: true as const } },
     ]) {
