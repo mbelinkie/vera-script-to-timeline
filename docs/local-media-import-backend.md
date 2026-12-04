@@ -160,6 +160,52 @@ attestations from an import receipt. Frozen public schemas/goldens are
 unchanged. Presenter assets (#43), UI (#85/#377), provider acquisition and
 service endpoints are outside #381.
 
+## Relink a missing project copy (#945)
+
+If a project-owned copy goes missing, the writer picks the original file
+again. `relink_local_file` (in-process API, no CLI switch) takes the
+operator's grant for the picked file with the **same** project, import, asset
+and media-reference IDs, kind, clip use, SHA-256 and size as the existing
+receipt. Identity is content only: a different file, even with the same
+name or larger than the approval maximum, is refused with `content_mismatch`
+before anything is written, and the approval's `minimum_free_bytes` reserve is
+enforced like a regular import. A present project copy is never overwritten
+(`publication_conflict`) and nothing is moved or deleted. The copy is restored
+at the receipt's own locator and original filename.
+
+Restore is crash-safe and idempotent. The staged file is journaled durably
+(`relinks/<importId>.<stage>.pending.json`, identity only) before the
+exclusive rename; a retry after a crash or a rejected save recovers a present
+file only if it is exactly that journaled file (or an already recorded relink),
+so no orphan copy is left behind and a retry reuses it.
+
+**No original location is stored** (Producer decision, 2026-12-02). The
+receipt and attempt records are unchanged; a write-once private
+`relinks/<importId>.<identity>.json` names only the restored file's
+inode identity, so `--verify-existing` and replays accept exactly that file
+after close and reopen. Any other replacement still needs inspection.
+
+In the project document, a clip becomes relinkable only when the import is
+placed: `ProjectDocumentService.placeLocalImport` binds the receipt's
+media-reference ID to a script or Stash visual. Order of a relink: (1) Python
+`relink_local_file` restores or reuses the verified project copy; (2) the host
+calls `ProjectDocumentService.relinkLocalFile` with only the clip target and
+`mediaReferenceId`: no caller-supplied hash, size or candidate. The service's
+`LocalCopyVerifier` reads the expected SHA-256 and size from the private
+receipt and measures the copy published at the receipt's locator (no links
+followed; the locator is re-resolved after hashing and must still name the same
+device/inode; the file must be the worker's own recorded or journaled
+publication). It commits only if they match, else `content_mismatch` and
+nothing is saved. A stale
+revision after step 1 leaves a verified copy that the retry reuses. One revision
+is one Undo entry; its stored request digest is its provenance, so Undo must
+present the original relink request. The head must be exactly that relink's
+saved result (the revision itself, or a later one back at the same bytes), so
+relink A, relink B, undo B, undo A works; any other head, including an
+ordinary save that only bumps a row version, is refused. Waiting visuals
+(`unattachedVisuals`) are found like any other; placing an import on an attached
+note clip updates the clip and regenerates its primary-slot mirror. Research clips (#84) are excluded.
+
 ## Repeatable focused checks
 
 ```sh

@@ -13,7 +13,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
-  SubtitleCopyService } from "@vera/project-documents";
+  SubtitleCopyService, type LocalCopyVerifier } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -24,6 +24,7 @@ import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
   type AuthoringResearchCatalog } from "./authoring.js";
+import { createLocalCopyVerifier } from "./local-copy-verifier.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -61,6 +62,17 @@ export interface QaHostInfrastructure {
   /** Optional, host-owned Research interface; never exposed as a proxy. */
   researchCatalog?: AuthoringResearchCatalog;
   researchMedia?: ResearchMediaConfig;
+  /** Measures published project copies for #945 relink; required for relink to succeed. */
+  localCopies?: LocalCopyVerifier;
+}
+
+/** The one place the document service is built, so production always carries the #945 verifier. */
+export function createQaDocumentService(
+  pool: ConstructorParameters<typeof ProjectDocumentService>[0],
+  auth: ProjectAuthorizationService,
+  infrastructure: Pick<QaHostInfrastructure, "localCopies">,
+): ProjectDocumentService {
+  return new ProjectDocumentService(pool, auth, infrastructure.localCopies);
 }
 
 /** Fail before binding if credentials, migrations or database checks fail. */
@@ -121,7 +133,7 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth);
+    const documents = createQaDocumentService(pool, auth, infrastructure);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -224,7 +236,20 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT));
+    // #945: where the local-import worker publishes copies and keeps receipts.
+    const copyProject = env.VERA_LOCAL_IMPORT_PROJECT_ROOT;
+    const copyState = env.VERA_LOCAL_IMPORT_STATE_ROOT;
+    let localCopies: LocalCopyVerifier | undefined;
+    if (copyProject || copyState) {
+      if (!copyProject || !isAbsolute(copyProject) || !copyState || !isAbsolute(copyState)) {
+        throw new QaStartupRefusal();
+      }
+      localCopies = createLocalCopyVerifier({ projectRoot: copyProject, stateRoot: copyState });
+    }
+    if (!authoring) {
+      return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT),
+        localCopies ? { localCopies } : {});
+    }
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -274,6 +299,7 @@ export async function serveQaFromEnvironment(
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
     return await startQaServer({ ...config, authoringToken }, {
+      ...(localCopies ? { localCopies } : {}),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });

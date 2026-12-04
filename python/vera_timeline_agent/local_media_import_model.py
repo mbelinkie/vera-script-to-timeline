@@ -34,6 +34,7 @@ RefusalCode = Literal[
     "content_mismatch",
     "size_limit",
     "root_overlap",
+    "wrong_project",
     "unsafe_filesystem",
     "unsupported_media",
     "undecodable_media",
@@ -63,6 +64,10 @@ _ERROR_MESSAGES: dict[RefusalCode, str] = {
     "content_mismatch": "The selected source does not match approved bytes.",
     "size_limit": "The selected source exceeds approved size limits.",
     "root_overlap": "The source and project roots must be separate.",
+    "wrong_project": (
+        "This file was not imported into this project, or the import is too old "
+        "to relink. Import the file again."
+    ),
     "unsafe_filesystem": "The filesystem cannot guarantee a safe import.",
     "unsupported_media": "The selected media format is unsupported.",
     "undecodable_media": "The selected media could not be decoded safely.",

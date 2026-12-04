@@ -24,6 +24,7 @@
     "./compiler-core-v2": "./src/compiler-core-v2.ts",
     "./row-audio-music": "./src/row-audio-music.ts",
     "./research-clip-replacement": "./src/research-clip-replacement.ts",
+    "./authoring-v2-local-relink": "./src/authoring-v2-local-relink.ts",
     "./prompter-export": "./src/prompter-export.ts",
     "./template-library": "./src/template-library.ts",
     "./ev24-identity": "./src/ev24-identity.ts",
