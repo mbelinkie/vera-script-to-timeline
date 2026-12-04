@@ -869,7 +869,7 @@ describe("browser authoring over the local project service", () => {
       await panel.getByRole("button", { name: "Save checkpoint" }).click();
       const response = await created;
       expect(response.status()).toBe(201);
-      expect(response.request().postDataJSON().sourceRevision).toBe(head.revision);
+      expect(response.request().postDataJSON()).toMatchObject({ sourceRevision: head.revision });
       const receipt = await response.json() as { checkpointId: string; sourceDigest: string };
       expect(receipt.sourceDigest).toBe(head.digest);
       await page.reload();
