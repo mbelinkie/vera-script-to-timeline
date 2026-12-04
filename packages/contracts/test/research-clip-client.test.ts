@@ -552,17 +552,17 @@ describe("verified Research #83 Audio selections", () => {
     });
   });
 
-  it("describes an unassigned selection without inferring a role or fetching its original", async () => {
+  it("describes an unassigned selection with its manifest hash, without inferring a role or fetching its original", async () => {
     const fake = fixture();
     const catalog = client(fake.request);
-    const unassigned = { ...base, sourceVersion: 2 };
+    const unassigned = { ...base, sourceVersion: 2, playbackHash: "sha256:" + hash };
     expect(await catalog.audioSelection(PROJECT, itemId)).toEqual({ status: "unassigned", selection: unassigned });
     expect(await catalog.audioSelections(PROJECT, 0)).toEqual({
       audio: [{ status: "unassigned", selection: unassigned }], nextOffset: null,
     });
     expect(fake.calls.some(({ url }) => url.pathname.endsWith("/playback"))).toBe(false);
     expect(await catalog.audioSelection(PROJECT, itemId, 3, { verifyUnassignedPlayback: true })).toEqual({
-      status: "unassigned", selection: { ...unassigned, playbackHash: "sha256:" + hash },
+      status: "unassigned", selection: unassigned,
     });
     expect(fake.calls.filter(({ url }) => url.pathname.endsWith("/playback"))).toHaveLength(1);
   });

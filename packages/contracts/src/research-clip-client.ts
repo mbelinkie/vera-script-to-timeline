@@ -255,7 +255,8 @@ export function createResearchClient(options: {
     const asset = await audioAsset(selection, true);
     if (asset.status !== "candidate") return { status: asset.status, selection };
     if (selection.role === undefined && !verifyUnassignedPlayback) {
-      return { status: "unassigned", selection: { ...selection, sourceVersion: asset.selection.sourceVersion } };
+      // Carry the validated manifest hash so placement pins and usage matching agree.
+      return { status: "unassigned", selection: asset.selection };
     }
     await audioPlayback(selection.researchProjectId, selection.sourceId, asset.mimeType, asset.playbackHash);
     const current = readAudioSelection(await get(libraryPath(selection.researchProjectId, "items", selection.itemId)),
