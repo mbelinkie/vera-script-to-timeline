@@ -642,6 +642,43 @@ export interface RefreshCommit {
   decisions: RefreshDecision[];
 }
 
+/**
+ * Research-owned correspondence and immutable #41 records, obtained independently of the review.
+ * Bound to the exact Page head; the serialized author review is not a source of trust.
+ */
+export interface TrustedRefreshEvidence {
+  pageId: string;
+  baseHead: PageHead;
+  oldConfirmationByRegion: Readonly<Record<string, string>>;
+  proposals: readonly { recordType: "remap_proposal"; recordId: string; oldConfirmationId: string;
+    newRaster: SpotlightConfirmation["raster"] }[];
+  decisions: readonly { recordType: "remap_decision"; recordId: string; remapProposalId: string;
+    decision: "accept_remap" | "keep_old" | "redraw"; newConfirmationId: string | null }[];
+}
+
+function matchesTrustedRemap(evidence: TrustedRefreshEvidence | undefined, base: PageRevision,
+  outcome: FoundOutcome, capture: PageCaptureRef): boolean {
+  // A non-remap carry-over remains legal; a remap cannot be disguised by its outcome label.
+  if (outcome.outcome === "carried_over" && outcome.confirmation.remapDecisionId === null) return true;
+  const typedEvidence = evidence;
+  if (!record(evidence) || evidence.pageId !== base.pageId || !record(evidence.baseHead) ||
+      evidence.baseHead.revision !== base.revision || evidence.baseHead.revisionHash !== base.revisionHash ||
+      !record(evidence.oldConfirmationByRegion) || !Array.isArray(evidence.proposals) || !Array.isArray(evidence.decisions)) return false;
+  const oldId = evidence.oldConfirmationByRegion[outcome.regionId];
+  const decisionId = outcome.confirmation.remapDecisionId;
+  if (!isId(oldId) || !isId(decisionId)) return false;
+  const decisions = typedEvidence!.decisions.filter((d) => record(d) && d.recordId === decisionId);
+  const decision = decisions[0];
+  if (decisions.length !== 1 || !decision || decision.recordType !== "remap_decision" ||
+      decision.decision !== "accept_remap" || decision.newConfirmationId !== outcome.confirmation.recordId) return false;
+  const proposals = typedEvidence!.proposals.filter((p) => record(p) && p.recordId === decision.remapProposalId);
+  const proposal = proposals[0];
+  return proposals.length === 1 && !!proposal && proposal.recordType === "remap_proposal" &&
+    proposal.oldConfirmationId === oldId && record(proposal.newRaster) &&
+    proposal.newRaster.captureRevisionId === capture.captureId && proposal.newRaster.rasterDigest === capture.rasterDigest &&
+    proposal.newRaster.width === capture.width && proposal.newRaster.height === capture.height;
+}
+
 /** Digest binding the whole reviewed outcome set (with its capture and base head) to the decisions. */
 export function refreshConfirmationDigest(review: RefreshReview, decisions: readonly RefreshDecision[]): string {
   // Array.isArray narrows readonly arrays to any[]; sort the original typed reference.
@@ -658,7 +695,8 @@ export function refreshConfirmationDigest(review: RefreshReview, decisions: read
  * region or a decision not allowed for the region's kind and outcome all return the previous history.
  * Remap never auto-confirms: every region needs an explicit accept, remove or redraw.
  */
-export function commitRefresh(history: PageHistory, review: RefreshReview, commit: RefreshCommit, savedAt: string): PageSaveResult {
+export function commitRefresh(history: PageHistory, review: RefreshReview, commit: RefreshCommit, savedAt: string,
+  evidence?: TrustedRefreshEvidence): PageSaveResult {
   const base = latest(history);
   if (!record(commit) || (commit.action !== "cancel" && (!record(review) ||
       !record(commit.expected) || !record(review.baseHead) || !record(review.capture) || !record(commit.capture)))) {
@@ -672,6 +710,7 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
       review.baseHead.revision !== base.revision || review.baseHead.revisionHash !== base.revisionHash) {
     return refuse(history, "stale_head");
   }
+  if (!history.revisions.every((r) => record(r) && record(r.capture))) return refuse(history, "invalid_review");
   const prior = history.revisions.find((r) => r.capture.captureId === review.capture.captureId)?.capture;
   if (!sameCapture(commit.capture, review.capture) || (prior !== undefined && !sameCapture(prior, review.capture))) {
     return refuse(history, "capture_conflict");
@@ -720,6 +759,10 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
   if (commit.decisions.some((d) => !(d.decision === "accept" ? isFound(outcomes.get(d.regionId)!)
     : d.decision === "redraw" ? record(d.box) : d.decision === "remove"))) {
     return refuse(history, "invalid_decision");
+  }
+
+  for (const o of review.regions) {
+    if (isFound(o) && !matchesTrustedRemap(evidence, base, o, review.capture)) return refuse(history, "invalid_review");
   }
 
   const removals: PageRemoval[] = [];
@@ -787,10 +830,10 @@ export interface ExplicitApply {
   /** Must name exactly the placement being changed. */
   placementId: string;
   /**
-   * The pin the author saw, including its `placementVersion`: an approval for an old state cannot apply to
-   * a placement that moved on, even after it moved back to the same revision.
+   * The pin the author saw, including its `placementVersion` and ordered cues: an approval for an old
+   * state cannot apply after a cue change or after moving away and back to the same revision.
    */
-  expectedPin: { revision: number; revisionHash: string; placementVersion: number };
+  expectedPin: { revision: number; revisionHash: string; placementVersion: number; cuedGroupIds: readonly string[] };
   toRevision: number;
   authorized: boolean;
   /** Required when the target revision belongs to a different capture: the exact pair reviewed. */
@@ -817,6 +860,8 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
       apply.expectedPin.placementVersion !== pin.placementVersion) {
     return { ok: false, reason: "stale_pin" };
   }
+  if (!Array.isArray(apply.expectedPin.cuedGroupIds) || apply.expectedPin.cuedGroupIds.length !== pin.cuedGroupIds.length ||
+      !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])) return { ok: false, reason: "stale_pin" };
   const target = history.revisions[apply.toRevision - 1];
   if (!target) return { ok: false, reason: "unknown_revision" };
   if (target.revision === pin.revision) return { ok: false, reason: "already_pinned" };
@@ -827,6 +872,7 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
   const missingGroupIds = pin.cuedGroupIds.filter((id) => !target.groups.some((g) => g.id === id));
   if (missingGroupIds.length > 0) return { ok: false, reason: "cued_group_missing", missingGroupIds };
   if (!posInt(pin.placementVersion) || pin.placementVersion >= Number.MAX_SAFE_INTEGER) return { ok: false, reason: "stale_pin" };
+  if (new Set(pin.cuedGroupIds).size !== pin.cuedGroupIds.length) return { ok: false, reason: "stale_pin" };
   return { ok: true, pin: { ...pin, revision: target.revision, revisionHash: target.revisionHash,
     captureId: target.capture.captureId, cuedGroupIds: [...pin.cuedGroupIds], placementVersion: pin.placementVersion + 1 } };
 }

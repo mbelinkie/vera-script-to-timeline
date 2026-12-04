@@ -182,7 +182,7 @@ it("A2-2-ok valid serialized records, geometry, edit, refresh, and apply remain 
 
 // Finding 5 neighbour: nested malformed serialized histories must not throw native exceptions.
 // Extend the same deterministic corpus to a valid outer history containing a bad capture record.
-it.fails("A4-6 [in] malformed nested capture in refresh history refuses or raises only PageRevisionError", () => {
+it("A4-6 [in] malformed nested capture in refresh history refuses or raises only PageRevisionError", () => {
   const { history, review, commit } = fixture();
   const failures: string[] = [];
   for (const value of corpus().filter((entry) => entry === null || typeof entry === "string" || typeof entry === "number")) {

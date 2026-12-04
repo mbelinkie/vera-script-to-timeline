@@ -32,7 +32,7 @@ function refusesSave(history: PageHistory, result: ReturnType<typeof commitRefre
 }
 
 // Finding 1: the trusted accept_remap must link the old region to its new confirmation.
-it.fails("S-1 [in] swapped Qualification evidence under Revenue with an empty remap decision", () => {
+it("S-1 [in] swapped Qualification evidence under Revenue with an empty remap decision", () => {
   const { history, review, commit } = fixture();
   const revenue = found(review, ids.rRevenueText);
   const qualification = found(review, ids.rQual);
@@ -51,7 +51,7 @@ it("S-1-ok original reviewed Revenue and Qualification confirmations save their 
 });
 
 // Finding 1 neighbour: a nonempty but unrelated decision must not authorize swapped evidence either.
-it.fails("A2-1 [in] swapped same-raster confirmation with its nonempty unrelated decision", () => {
+it("A2-1 [in] swapped same-raster confirmation with its nonempty unrelated decision", () => {
   const { history, review, commit } = fixture();
   const revenue = found(review, ids.rRevenueText);
   const qualification = found(review, ids.rQual);
@@ -67,7 +67,7 @@ it("A2-1-ok the nonempty decision on its original region is accepted", () => {
 });
 
 // Finding 1 neighbour: distinct valid confirmation ids do not prove their region correspondence.
-it.fails("A2-3 [in] exchanging both confirmations preserves uniqueness but not region binding", () => {
+it("A2-3 [in] exchanging both confirmations preserves uniqueness but not region binding", () => {
   const { history, review, commit } = fixture();
   const revenue = found(review, ids.rRevenueText);
   const qualification = found(review, ids.rQual);
@@ -172,7 +172,7 @@ function missingCue() {
 }
 
 // Finding 4: the pin the author saw must include its cues, or cue changes must advance version.
-it.fails("S-4 [in] removing a missing cue cannot revive the same approval", () => {
+it("S-4 [in] removing a missing cue cannot revive the same approval", () => {
   const { pin, history, toRevision } = missingCue();
   const old = approval(pin, toRevision);
   assert.equal(applyRevisionToPlacement(history, pin, old).ok, false);
@@ -251,7 +251,7 @@ it("S-8-ok same confirmation with unchanged raster height is accepted", () => {
 
 
 // Finding 1: legacy request envelopes lack the trusted old-to-new linkage, not stored history.
-it.fails("A4-1 [in] a remapped refresh without trusted correspondence refuses unchanged", () => {
+it("A4-1 [in] a remapped refresh without trusted correspondence refuses unchanged", () => {
   const { history, review, commit } = fixture();
   refusesSave(history, commitRefresh(history, review, commit, T));
 });
@@ -261,7 +261,7 @@ it("A4-1-ok the same reviewed refresh with trusted correspondence saves", () => 
 });
 
 // Finding 1: a carried_over label cannot bypass linkage for evidence produced by a remap.
-it.fails("A4-2 [in] relabeling swapped remap evidence as carried_over does not authorize it", () => {
+it("A4-2 [in] relabeling swapped remap evidence as carried_over does not authorize it", () => {
   const { history, review, commit } = fixture();
   const revenue = found(review, ids.rRevenueText);
   const qualification = found(review, ids.rQual);
@@ -274,7 +274,7 @@ it("A4-2-ok original carried-over confirmation and original remapped confirmatio
 });
 
 // Finding 1 and #41 RemapDecision: only accept_remap naming the actual new confirmation is authority.
-it.fails("A4-3 [in] trusted redraw decision cannot authorize a remapped confirmation", () => {
+it("A4-3 [in] trusted redraw decision cannot authorize a remapped confirmation", () => {
   const { history, review, commit } = fixture();
   const trusted = trustedEvidence(history, commit.capture);
   trusted.decisions[0] = { ...trusted.decisions[0]!, decision: "redraw", newConfirmationId: null };
@@ -286,7 +286,7 @@ it("A4-3-ok trusted accept_remap decision for the same evidence saves", () => {
 });
 
 // Finding 4: an approval with no cue snapshot cannot establish what the author saw.
-it.fails("A4-4 [in] snapshot-less approval cannot authorize even an uncued pin", () => {
+it("A4-4 [in] snapshot-less approval cannot authorize even an uncued pin", () => {
   const { history, pin, input } = versionCase(1);
   const legacy = { ...input, expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash,
     placementVersion: pin.placementVersion } };
@@ -299,7 +299,7 @@ it("A4-4-ok explicit approval with the empty cue snapshot applies", () => {
 });
 
 // Finding 7 neighbour: apply may not emit a pin its own reader refuses (duplicate cue ids).
-it.fails("A4-5 [in] apply refuses duplicate cues instead of emitting an unreadable pin", () => {
+it("A4-5 [in] apply refuses duplicate cues instead of emitting an unreadable pin", () => {
   const { history } = fixture();
   const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
   const duplicate = { ...pin, cuedGroupIds: [ids.revenue, ids.revenue] };

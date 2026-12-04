@@ -5,11 +5,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   PAGE_REVISION_SCHEMA, PageRevisionError, activeRegionBoxes, applyPageEdit, applyRevisionToPlacement, classifyStoredPlacement,
-  commitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
+  commitRefresh as rawCommitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
   pageLinesFromSpotlightConfirmation, readPageRevision, refreshConfirmationDigest, resolvePinnedRevision, type ExplicitApply, type PageHistory,
   type SpotlightConfirmation, type PageRect,
   type PageEdit, type PagePlacementPin, type PageRegion, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview, type RegionOutcome,
 } from "../src/page-revision.js";
+import { trustedEvidence } from "./fixtures/page-revision/trusted-refresh.js";
 import { buildBaseHistory, capture, digest, ids, revenueLines } from "./page-revision-scenario.js";
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "page-revision");
@@ -47,6 +48,9 @@ function reviewFor(history: PageHistory): RefreshReview {
       { regionId: ids.rTop, outcome: "missing" },
     ],
   };
+}
+function commitRefresh(history: PageHistory, review: RefreshReview, commit: RefreshCommit, savedAt: string) {
+  return rawCommitRefresh(history, review, commit, savedAt, trustedEvidence(history, capture(ids.cap2, "b")));
 }
 const goodDecisions: RefreshDecision[] = [
   { regionId: ids.rRevenueText, decision: "accept" },
@@ -234,7 +238,7 @@ describe("Page edits (Research autosave)", () => {
     const refreshed = dropped.history;
     const pin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
     const apply = (toRevision: number): ExplicitApply => ({ kind: "explicit_apply", placementId: ids.placementA, authorized: true,
-      expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion }, toRevision,
+      expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision,
       comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 } });
     expect(applyRevisionToPlacement(refreshed, pin, apply(10))).toMatchObject({ reason: "cued_group_missing" });
     const group = { id: ids.topComment, name: "Top comment", regions: [{ id: ids.rTop, kind: "box" as const, shape: "box" as const, box: { x: 100, y: 800, width: 700, height: 120 } }] };
@@ -489,7 +493,7 @@ describe("placement pins", () => {
   })();
   const pinA = (cued: string[] = []) => pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: cued });
   const apply = (pin: PagePlacementPin, over: Partial<ExplicitApply> = {}): ExplicitApply => ({
-    kind: "explicit_apply", placementId: pin.placementId, expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion },
+    kind: "explicit_apply", placementId: pin.placementId, expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion, cuedGroupIds: [...pin.cuedGroupIds] },
     toRevision: 9, authorized: true, comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 }, ...over });
 
   it("new placements pin the latest revision; existing pins and old Builds are untouched by a refresh", () => {
@@ -523,13 +527,13 @@ describe("placement pins", () => {
       expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { comparison }))).toEqual({ ok: false, reason: "comparison_required" });
     }
     // Each field of the expected pin is independent.
-    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 7, revisionHash: pin.revisionHash, placementVersion: 1 } }))).toEqual({ ok: false, reason: "stale_pin" });
-    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 8, revisionHash: digest("1"), placementVersion: 1 } }))).toEqual({ ok: false, reason: "stale_pin" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 7, revisionHash: pin.revisionHash, placementVersion: 1, cuedGroupIds: [...pin.cuedGroupIds] } }))).toEqual({ ok: false, reason: "stale_pin" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 8, revisionHash: digest("1"), placementVersion: 1, cuedGroupIds: [...pin.cuedGroupIds] } }))).toEqual({ ok: false, reason: "stale_pin" });
     const moved = applyRevisionToPlacement(refreshed, pin, apply(pin));
     if (!moved.ok) throw new Error(moved.reason);
     // An outstanding approval for the old pin cannot apply to the placement after it moved on.
     expect(applyRevisionToPlacement(refreshed, moved.pin, apply(pin, { toRevision: 8 }))).toEqual({ ok: false, reason: "stale_pin" });
-    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 8, revisionHash: digest("1"), placementVersion: 1 } }))).toEqual({ ok: false, reason: "stale_pin" });
+    expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { expectedPin: { revision: 8, revisionHash: digest("1"), placementVersion: 1, cuedGroupIds: [...pin.cuedGroupIds] } }))).toEqual({ ok: false, reason: "stale_pin" });
   });
 
   it("a same-capture apply needs no comparison", () => {
@@ -552,6 +556,7 @@ describe("placement pins", () => {
     const pin = pinA([ids.topComment]);
     expect(applyRevisionToPlacement(dropped.history, pin, apply(pin, { toRevision: 10 }))).toEqual({ ok: false, reason: "cued_group_missing", missingGroupIds: [ids.topComment] });
     const uncued = { ...pin, cuedGroupIds: [] };
+    expect(applyRevisionToPlacement(dropped.history, uncued, apply(pin, { toRevision: 10 })).ok).toBe(false);
     expect(applyRevisionToPlacement(dropped.history, uncued, apply(uncued, { toRevision: 10 })).ok).toBe(true);
   });
 
@@ -765,7 +770,7 @@ describe("round 5 (Codex review of 6d24dcf)", () => {
     expect(result.revision.removals).toEqual([{ groupId: ids.topComment, regionId: ids.rTop, reason: "missing_on_capture" }]);
     const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
     const adopted = applyRevisionToPlacement(result.history, pin, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
-      expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion }, toRevision: 9, comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 } });
+      expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: 9, comparison: { fromCaptureId: ids.cap1, toCaptureId: ids.cap2 } });
     expect(adopted).toMatchObject({ ok: true, pin: { revision: 9, cuedGroupIds: [ids.topComment] } });
   });
 });
@@ -902,7 +907,7 @@ describe("round 5: apply approvals (F6)", () => {
     const { base, refreshed } = refreshedHistory();
     const pin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
     const approve = (p: PagePlacementPin, toRevision: number): ExplicitApply => ({ kind: "explicit_apply", placementId: p.placementId, authorized: true,
-      expectedPin: { revision: p.revision, revisionHash: p.revisionHash, placementVersion: p.placementVersion }, toRevision,
+      expectedPin: { revision: p.revision, revisionHash: p.revisionHash, placementVersion: p.placementVersion, cuedGroupIds: [...p.cuedGroupIds] }, toRevision,
       comparison: { fromCaptureId: p.captureId, toCaptureId: refreshed.revisions[toRevision - 1]!.capture.captureId } });
     const first = approve(pin, 9);
     const to9 = applyRevisionToPlacement(refreshed, pin, first);
@@ -939,7 +944,7 @@ describe("round 5: missing guard coverage (F7, F8)", () => {
     const absent = { ...pin, revision: 99 };
     expect(resolvePinnedRevision(history, absent)).toBeUndefined();
     expect(applyRevisionToPlacement(history, absent, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
-      expectedPin: { revision: 99, revisionHash: pin.revisionHash, placementVersion: 1 }, toRevision: 7 })).toEqual({ ok: false, reason: "pinned_revision_missing" });
+      expectedPin: { revision: 99, revisionHash: pin.revisionHash, placementVersion: 1, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: 7 })).toEqual({ ok: false, reason: "pinned_revision_missing" });
   });
 });
 

@@ -62,7 +62,14 @@ pins is opt-in, per placement.
   `packages/spotlight-evidence` record passed unchanged), read by `pageLinesFromSpotlightConfirmation`: an
   `ocr_proposal` confirmation of the exact new raster (capture id = `raster.captureRevisionId`, digest and
   size), rectangles of one granularity that are integer pixels inside the capture, and a matching
-  `geometryDigest`; a `remapped` outcome also needs `remapDecisionId` (the author accepted the remap). The
+  `geometryDigest`; a `remapped` outcome (or a `carried_over` confirmation produced by remap) also needs
+  a trusted `accept_remap` decision linking the old region’s confirmation to the new confirmation. Research
+  supplies `TrustedRefreshEvidence` separately from the untrusted review: the exact Page and head,
+  the old confirmation identity for each region, and the immutable #41 proposal and decision records.
+  The proposal must name the old confirmation and exact destination raster; the decision must name
+  that proposal and the new confirmation. Missing or inconsistent linkage refuses the refresh. The
+  caller must obtain these records independently from the evidence service, never synthesize them from
+  review outcomes. The
   marker's `evidenceId` is that confirmation's `recordId` and is required on every stored marker. Anything
   else, including malformed rectangles, is `invalid_review` with the previous history (never a throw).
   Conformance fixture: `test/fixtures/page-revision/spotlight-confirmations.json` (real #41 records).
@@ -79,9 +86,11 @@ pins is opt-in, per placement.
   history. OCR/remap never auto-confirms.
 - **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.
 - **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
-  that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion`;
+  that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion` and exact ordered `cuedGroupIds` snapshot;
   otherwise `stale_pin`). `placementVersion` starts at 1 and increases on every applied change, so an
-  approval cannot be replayed after the placement moves away and back to the same revision. Apply
+  approval cannot be replayed after the placement moves away and back to the same revision. A cue
+  change invalidates an outstanding approval even at the same placement version; reapprove the new
+  cue snapshot. Duplicate cues are refused rather than persisted. Apply
   refuses an update at the safe-integer version limit rather than writing an unreadable pin. A different
   capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
   target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
