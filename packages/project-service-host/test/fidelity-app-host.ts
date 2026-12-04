@@ -24,7 +24,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
@@ -43,6 +44,7 @@ import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import type { QaConfig } from "../src/qa-config.js";
+import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -91,6 +93,20 @@ function researchCatalogFromEnvironment(env: NodeJS.ProcessEnv): AuthoringResear
     quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
     retainedQuotePicture: readRetainedResearchQuotePicture,
   };
+}
+
+/* DF-03, test-only: the research-media worker (footage binding, music), configured as serve.ts
+   configures it from VERA_RESEARCH_MEDIA_PROJECT, _ROOT, _PYTHON and VERA_RESEARCH_EXPORT_ROOT. */
+function researchMediaFromEnvironment(env: NodeJS.ProcessEnv): ResearchMediaConfig | undefined {
+  const { VERA_RESEARCH_MEDIA_PROJECT: projectId, VERA_RESEARCH_MEDIA_ROOT: mediaRoot,
+    VERA_RESEARCH_MEDIA_PYTHON: python, VERA_RESEARCH_EXPORT_ROOT: exportRoot } = env;
+  if (!projectId && !mediaRoot && !python) return undefined;
+  if (!projectId || !mediaRoot || !isAbsolute(mediaRoot) || !python || !isAbsolute(python) ||
+      (exportRoot !== undefined && !isAbsolute(exportRoot))) {
+    throw new Error("VERA_RESEARCH_MEDIA_* needs a project id and absolute media root, Python and export root");
+  }
+  return { projectId, mediaRoot, python, cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../.."),
+    ...(exportRoot ? { exportRoot } : {}) };
 }
 
 /* F11, test-only: new revisions and comment events take the fixture clock when it is set.
@@ -164,7 +180,9 @@ async function main(): Promise<void> {
     }
     return applied;
   } : migratePGlite;
-  const host = await startQaServer(config, { createPool: () => pool, migrate, ...(researchCatalog ? { researchCatalog } : {}) });
+  const researchMedia = researchMediaFromEnvironment(process.env);
+  const host = await startQaServer(config, { createPool: () => pool, migrate, ...(researchCatalog ? { researchCatalog } : {}),
+    ...(researchMedia ? { researchMedia } : {}) });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
   const peopleOut: Record<string, { bearer: string; actorId: string }> = {};

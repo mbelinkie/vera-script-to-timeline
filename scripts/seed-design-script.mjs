@@ -19,12 +19,14 @@
 // test-only timed path) build on the row ids this layer reports.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { ResearchStandin } from "./design-research-standin.mjs";
+import { makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
 import { inventory, inventoryMarkdown } from "./seed-design-inventory.mjs";
 import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
 
@@ -223,16 +225,48 @@ class ScriptWriter {
   row(id) {
     return this.blocks().find((block) => block.id === id);
   }
+
+  /** A revisioned row edit (music cues), sent as rows-editor.js sends it. */
+  async rowEdit(command) {
+    const result = await this.session.request("/authoring/command", "POST", {
+      document: this.document, command, expectedRowEditRevision: this.document.rowEditRevision ?? 0,
+    });
+    this.document = result.document;
+    this.commands += 1;
+    await this.save();
+    return result;
+  }
+
+  /** Bind one placed Research clip to its verified cut, as the footage panel's Bind button does
+   * (app.js researchMediaRequest "bind"). The host saves the binding itself. */
+  async bind(owner) {
+    const head = await this.session.request(`/authoring/projects/${this.projectId}/document`);
+    await this.session.request("/authoring/research-media", "POST", { timelineProjectId: this.projectId, ...owner,
+      expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+      action: "bind" });
+    const saved = await this.session.request(`/authoring/projects/${this.projectId}/document`);
+    this.document = saved.document;
+    this.revision = saved.revision;
+    this.commands += 1;
+  }
 }
 
 async function writeScriptLayer(writer, seed, timed = null) {
   const plan = planScript(seed);
   const created = [];
   let previous = null;
+  let heldSection = null;
   for (const entry of plan) {
     let words = typedWords(entry.row.words);
     if (!words) continue; // Wordless footage and still rows come from Research (later layer).
-    if (timed?.heldRows.has(entry.key)) continue; // Added later by its author (F11).
+    if (timed?.heldRows.has(entry.key)) {
+      // Added later by its author (F11). The section it opens is already there: it opens
+      // above the next row, and the author's row goes in at the section's top.
+      heldSection = entry.opensSection ?? heldSection;
+      continue;
+    }
+    if (heldSection && !entry.opensSection) entry.opensSection = heldSection;
+    heldSection = null;
     words = timed?.baselineText.get(entry.key) ?? words;
     const row = blankNarrationRow(entry.key);
     await writer.command({ kind: "create_row", row, destination: previous ? writer.gapAfter(previous) : { sectionId: null, afterRowId: null, beforeRowId: null } });
@@ -397,6 +431,71 @@ async function writeGraphicLayer(writer, seed, rowsByKey) {
 }
 
 /** The Stash: two sections, five notes, the clip attached to sn2 and the two clip cards (plan 8.1). */
+/** Every Research clip occurrence in the active script: narrated cards by payload, wordless rows by row. */
+export function clipOccurrences(document) {
+  const found = [];
+  for (const block of document.activeDraft.blocks) {
+    if (block.type === "visual_only" && block.researchClip) {
+      found.push({ owner: { clipRowId: block.id }, pin: block.researchClip, bound: Boolean(block.frameBinding) });
+    }
+    if (block.type !== "narration") continue;
+    for (const slot of block.primaryVisualSequence?.slots ?? []) {
+      if (slot.kind !== "content" || !slot.payload.researchClip) continue;
+      found.push({ owner: { payloadId: slot.payload.payloadId }, pin: slot.payload.researchClip, bound: Boolean(slot.payload.frameBinding) });
+    }
+  }
+  return found;
+}
+
+/** Footage: each logged clip's stand-in cut goes where Research's exporter puts it, then the
+ * research-media worker verifies and binds it (frame binding is real; only the pixels stand in). */
+async function bindFootage(writer, library, standinDirectory, exportRoot) {
+  const sources = new Map([...Object.values(library.clips), ...Object.values(library.stashClips)]
+    .map((clip) => [clip.id, clip.sourceFile]));
+  const cut = new Set();
+  let bound = 0;
+  for (const { owner, pin, bound: already } of clipOccurrences(writer.document)) {
+    if (already) continue;
+    if (!cut.has(pin.clipId)) {
+      invariant(sources.has(pin.clipId), `no stand-in source for Research clip ${pin.clipId}`);
+      await makeCutPackage(standinDirectory, sources.get(pin.clipId), pin, exportRoot);
+      cut.add(pin.clipId);
+    }
+    await writer.bind(owner).catch((error) => {
+      throw new Error(`binding ${JSON.stringify(owner)} (clip ${pin.clipId}, ${sources.get(pin.clipId)}): ${error.message}`);
+    });
+    bound += 1;
+  }
+  return bound;
+}
+
+/** Music: the design's tracks enter Research's Library; the one bed (plan 8.1: across s16-s18)
+ * is an ordinary music cue: Music menu choice on the first row, then its end bracket. */
+async function writeMusicLayer(writer, seed, api, researchProjectId, rowsByKey) {
+  const base = `/api/projects/${researchProjectId}`;
+  const items = {};
+  for (const track of musicStandins(seed)) {
+    const source = await api.call("alex", `${base}/audio/from-url`, { body: { title: track.title, role: "music",
+      idempotencyKey: `df03:music:${track.title}`, url: `https://standin.invalid/music/${encodeURIComponent(track.file)}` } });
+    items[track.title] = await api.call("alex", `${base}/items`, { body: { kind: "audio", sourceId: source.id,
+      idempotencyKey: `df03:music-item:${track.title}`, content: { title: track.title, role: "music", startMs: 0, endMs: track.seconds * 1000 } } });
+  }
+  const [first, , last] = seed.script.music.bedRows;
+  const title = seed.script.music.cues.M1.title;
+  const menu = await writer.session.request(`/authoring/research/${writer.projectId}/projects/${researchProjectId}/music?offset=0`);
+  const choice = menu.music.find((entry) => entry.selection.itemId === items[title].id);
+  invariant(choice?.status === "candidate", `the Music menu does not offer ${title} (${choice?.status ?? "absent"})`);
+  const cueId = seedId("music-cue", "M1");
+  const startRow = writer.row(rowsByKey[first]);
+  await writer.rowEdit({ kind: "create_row_audio_span", cueId, rowId: startRow.id, expectedRowVersion: startRow.version,
+    selection: choice.selection });
+  await writer.rowEdit({ kind: "move_music_cue_endpoint", cueId, endpoint: "timelineOut",
+    point: { kind: "row_edge", blockId: rowsByKey[last], edge: "end" }, expectedRevision: writer.document.rowEditRevision ?? 0 });
+  // The design's 2.5 s trim and 2 s fade use the cue settings commands, which need prepared
+  // timeline inputs (a build) that the test host does not have: not entered.
+  return { tracks: Object.keys(items).length, beds: 1 };
+}
+
 async function writeStashLayer(writer, seed, research, held = new Set()) {
   const ids = {};
   for (const section of seed.stash.sections) {
@@ -607,7 +706,10 @@ async function writeTimedEvents(writer, seed, research, people, clock, rowsByKey
       for (const edit of [...later].reverse()) words = words.replace(edit.phrase, edit.removed);
       const row = blankNarrationRow(event.row);
       await as(event.who, async () => {
-        await writer.command({ kind: "create_row", row, destination: writer.gapAfter(rowsByKey[rows[index - 1].id]) });
+        const opens = rows[index].section;
+        await writer.command({ kind: "create_row", row, destination: opens
+          ? { sectionId: seedId("section", opens), afterRowId: null, beforeRowId: rowsByKey[rows[index + 1].id] }
+          : writer.gapAfter(rowsByKey[rows[index - 1].id]) });
         await writer.command({ kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: 0, insertedText: words, editId: seedId("event", event.id) });
       });
       rowsByKey[event.row] = row.id;
@@ -677,14 +779,39 @@ function option(argv, name) {
 
 export async function main(argv) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
-  const researchUrl = option(argv, "--research-url");
+  const useStandin = argv.includes("--research-standin");
+  let researchUrl = option(argv, "--research-url");
+  invariant(!(useStandin && researchUrl), "Give --research-url or --research-standin, not both.");
   const mediaDirectory = option(argv, "--media");
-  invariant(!researchUrl || mediaDirectory, "--research-url needs --media <dir> (cut by design-seed-extract.mjs --media).");
+  invariant(!(researchUrl || useStandin) || mediaDirectory, "Research needs --media <dir> (cut by design-seed-extract.mjs --media).");
   const timedRun = argv.includes("--timed");
-  invariant(!timedRun || (argv.includes("--start-host") && researchUrl), "--timed needs --start-host and --research-url (the test host's fixture clock).");
+  invariant(!timedRun || (argv.includes("--start-host") && (researchUrl || useStandin)),
+    "--timed needs --start-host and Research (the test host's fixture clock).");
+  const projectId = seedId("project", seed.design.id, option(argv, "--run") ?? "default");
+  // Labelled stand-in footage and music (DF-82 replaces them with the Producer's files).
+  const standinOption = option(argv, "--standins");
+  const standinDirectory = standinOption ? path.resolve(standinOption) : null;
+  if (standinDirectory) {
+    invariant(mediaDirectory, "--standins needs --media <dir> (the design thumbnails)");
+    await access(path.join(standinDirectory, "footage")).catch(() => makeStandins(seed, mediaDirectory, standinDirectory));
+  }
+  const research = useStandin
+    ? await new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }).listen() : null;
+  if (research) researchUrl = research.url;
+  // The research-media worker's project media root and Research export root (test host only).
+  // The worker refuses cache paths through symlinks (macOS /var and /tmp are links).
+  const work = standinDirectory && argv.includes("--start-host") ?
+    await realpath(await mkdtemp(path.join(os.tmpdir(), "vera-df03-media-"))) : null;
+  const mediaEnv = work ? { VERA_RESEARCH_MEDIA_PROJECT: projectId, VERA_RESEARCH_MEDIA_ROOT: path.join(work, "media"),
+    VERA_RESEARCH_EXPORT_ROOT: path.join(work, "exports"),
+    VERA_RESEARCH_MEDIA_PYTHON: path.resolve(option(argv, "--python") ?? path.join(ROOT, ".venv/bin/python")) } : {};
+  if (work) {
+    await mkdir(mediaEnv.VERA_RESEARCH_MEDIA_ROOT);
+    await mkdir(mediaEnv.VERA_RESEARCH_EXPORT_ROOT);
+  }
   const host = argv.includes("--start-host")
     ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
-      ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}),
+      ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...mediaEnv,
       ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
     : null;
   const origin = host?.origin ?? option(argv, "--origin");
@@ -697,7 +824,6 @@ export async function main(argv) {
     await page.goto(`${origin}/#launch=${launchCode}`);
     await page.waitForFunction(() => Boolean(localStorage.getItem("vera.authoring.sessionProof")), null, { timeout: 30_000 });
     const session = new AppSession(page, origin);
-    const projectId = seedId("project", seed.design.id, option(argv, "--run") ?? "default");
     const timed = timedRun ? timedPlan(seed) : null;
     const clock = timed ? host.clock : null;
     if (clock) await clock(BASELINE_TIME);
@@ -728,6 +854,11 @@ export async function main(argv) {
           const visuals = seed.script.rows.find((row) => row.id === key).visuals;
           for (const index of visuals.keys()) await placeNarratedVisual(writer, key, placements.rows[key], visuals, index, library, placements.placed);
         }
+      }
+      if (work) {
+        placements.footage = await bindFootage(writer, library, standinDirectory, mediaEnv.VERA_RESEARCH_EXPORT_ROOT);
+        // Real Research imports music only from a public URL; the stand-in serves its own files.
+        if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows);
       }
       if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows, clock);
       if (clock) await clock("now");
@@ -779,7 +910,8 @@ export async function main(argv) {
       timedEvidence = { revisions, baseline: BASELINE_TIME,
         actors: Object.fromEntries(Object.entries(host.people).map(([key, person]) => [key, person.actorId])) };
     }
-    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members, timed: timedEvidence });
+    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members,
+      timed: timedEvidence, rowKeys: placements ? Object.entries(placements.rows) : null });
     const shot = option(argv, "--screenshot");
     if (shot) await page.screenshot({ path: shot, fullPage: false });
     const inventoryOut = option(argv, "--inventory");
@@ -798,6 +930,8 @@ export async function main(argv) {
   } finally {
     await browser.close();
     host?.stop();
+    await research?.close();
+    if (work && !process.env.VERA_DF03_KEEP_WORK) await rm(work, { recursive: true, force: true });
   }
 }
 

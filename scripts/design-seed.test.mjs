@@ -97,3 +97,33 @@ test("the inventory marks a missing layer as missing, not as a match", async () 
   assert.equal(lines.find((line) => line.item === "Comment threads").status, "missing");
   assert.match(inventoryMarkdown(lines), /^\| Item \| Design \| App \| Status \| Note \|/u);
 });
+
+test("stand-in media: one footage file per media-list name, and the two music beds", async () => {
+  const { footageStandins, musicStandins } = await import("./design-seed-standins.mjs");
+  const footage = footageStandins(seed);
+  const names = footage.map((item) => item.file);
+  assert.equal(new Set(names).size, names.length, "one stand-in per source file");
+  assert.ok(names.includes("channel-light-dusk_0809.mov"));
+  assert.ok(!names.includes("night-ferry-departure.mov"), "the Night ferry source stays unavailable, as the design shows");
+  assert.ok(footage.every((item) => item.seconds > 0 && /^(stills|footage)\/.+\.png$/u.test(item.picture)));
+  assert.deepEqual(musicStandins(seed).map((item) => [item.title, item.seconds]), [["Harbor Tide Bed", 160], ["Harbor Lights Theme", 115]]);
+});
+
+test("clip occurrences: footage rows by row, narrated clip cards by payload", async () => {
+  const { clipOccurrences } = await import("./seed-design-script.mjs");
+  const pin = { clipId: "c" };
+  const document = { activeDraft: { blocks: [
+    { type: "section" },
+    { type: "visual_only", id: "row-1", researchClip: pin },
+    { type: "visual_only", id: "row-2", payload: {} },
+    { type: "narration", primaryVisualSequence: { slots: [
+      { kind: "content", payload: { payloadId: "p-1", researchClip: pin, frameBinding: {} } },
+      { kind: "content", payload: { payloadId: "p-2" } },
+      { kind: "return" },
+    ] } },
+  ] } };
+  assert.deepEqual(clipOccurrences(document), [
+    { owner: { clipRowId: "row-1" }, pin, bound: false },
+    { owner: { payloadId: "p-1" }, pin, bound: true },
+  ]);
+});

@@ -4,6 +4,9 @@
 
 const spoken = (row) => (row.tokens ?? []).filter((token) => token.spoken !== false).length;
 
+// The known difference in card counts (named in the PR): s11's return to On Camera.
+const RETURN_SLOT = "s11's return to On Camera is a return slot in the app, not a third card";
+
 /** The cards one saved row shows: its pictures (On Camera included) and its overlays. */
 export function rowCards(block) {
   if (block.type === "visual_only") return [block.payload, ...(block.additionalVisuals ?? []).map((item) => item.payload ?? item)];
@@ -25,7 +28,7 @@ function cardKind(payload) {
 }
 
 /** Design and app side by side; `status` is match, differs or missing. */
-export async function inventory({ seed, document, research, page, comments, members, timed }) {
+export async function inventory({ seed, document, research, page, comments, members, timed, rowKeys }) {
   const lines = [];
   const check = (item, design, app, note = "") => {
     const same = JSON.stringify(design) === JSON.stringify(app);
@@ -41,19 +44,31 @@ export async function inventory({ seed, document, research, page, comments, memb
   check("Spoken words", seed.script.spokenWords, rows.reduce((total, row) => total + spoken(row), 0));
   check("Words per row", designRows.map((row) => row.words ? row.words.split(/\s+/u).filter(Boolean).length : 0),
     rows.map((row) => row.tokens?.length ?? 0));
-  check("Visual cards", seed.script.rendered.cards, rows.reduce((total, row) => total + rowCards(row).length, 0));
+  check("Visual cards", seed.script.rendered.cards, rows.reduce((total, row) => total + rowCards(row).length, 0), RETURN_SLOT);
   check("Cards per row, by kind", designRows.map((row) => row.visuals.map((visual) => visual.kind).join(" ")),
-    rows.map((row) => rowCards(row).map(cardKind).join(" ")));
+    rows.map((row) => rowCards(row).map(cardKind).join(" ")), `${RETURN_SLOT}; the Blank slate sign is a Need to Find (DF-32)`);
   check("Row 1 On Camera framing", "tight", rows[0]?.primaryVisualSequence?.slots?.[0]?.payload?.framing ?? "wide");
   check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length,
-    "The fixture clips have no video files (media list: to supply), so these rows show an unresolved clip");
+    "Stand-in footage (DF-82 brings the Producer's files), bound through the research-media worker");
+  // The design draws "Blank slate sign" as a Still Image with no picture chosen.
+  const blank = rows.flatMap(rowCards).find((payload) => payload.source?.description === "Blank slate sign");
+  lines.push({ item: "Picture-less Still Image (Blank slate sign)", design: "still, no picture",
+    app: blank ? cardKind(blank) : null, status: blank ? "differs" : "missing",
+    note: "differs: host requires a picked medium; owned by DF-32" });
   // Read the saved document: s07's text must not be on any active row (it was written, then deleted).
   const s07Text = String(seed.script.notShown.s07.words).replace(/\*\*/gu, "");
   check("s07 deleted (Dana)", "absent", rows.some((row) => row.text === s07Text) ? "present" : "absent");
   check("Lower third on c3", 1, rows.flatMap((row) => row.overlayEvents ?? []).filter((event) => event.lowerThird).length,
     "The app's one lower third is the EV24 template");
-  check("Music beds", Object.keys(seed.script.music.beds).length, (document.rowAudioSpans ?? []).length || null,
-    "Needs a music track in Research; none in the fixtures (media list 8.3: to supply)");
+  // Plan 8.1: one music bed, across rows s16-s18 (the design's bedRows), on Harbor Tide Bed.
+  const beds = (document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music");
+  const keyOf = Object.fromEntries((rowKeys ?? []).map(([key, id]) => [id, key]));
+  const bedRows = seed.script.music.bedRows;
+  check("Music beds", 1, beds.length || null, "Stand-in tone tracks (DF-82 brings the Producer's music)");
+  check("Music bed rows and track", [bedRows[0], bedRows.at(-1), seed.script.music.cues.M1.title],
+    beds[0] ? [keyOf[beds[0].startRowId], keyOf[beds[0].timing?.timelineOut?.blockId ?? beds[0].endRowId],
+      beds[0].source?.researchSelection?.title] : null,
+    "The 2.5 s trim and 2 s fade need prepared timeline inputs (a build), which the test host has not");
   if (research) {
     check("Library clips", seed.library.footage.length, research.clips);
     check("Library source videos", 9, research.videos);
@@ -104,8 +119,8 @@ export async function inventory({ seed, document, research, page, comments, memb
   if (page) {
     check("Rendered rows", designRows.length, await page.locator("[data-row-id]").count());
     const rendered = await page.locator("[data-row-id]").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("figure.visual-card").length));
-    check("Rendered cards", seed.script.rendered.cards, rendered.reduce((total, count) => total + count, 0));
-    check("Rendered cards per row", designRows.map((row) => row.visuals.length), rendered);
+    check("Rendered cards", seed.script.rendered.cards, rendered.reduce((total, count) => total + count, 0), RETURN_SLOT);
+    check("Rendered cards per row", designRows.map((row) => row.visuals.length), rendered, RETURN_SLOT);
     check("Rendered section headings", seed.script.sections.length, await page.locator(".script-section-heading[data-section-id]").count());
   }
   return lines;
