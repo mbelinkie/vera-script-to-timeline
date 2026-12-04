@@ -41,8 +41,8 @@ below the saved -60 dB floor (for example nominal Music at Low -60 dB). Today
 the saved narrated-Footage `audioPolicy` has only `mute` (Off) and `quiet`
 (the fixed -18 dB Quiet), so Full under narration and an adjustable Low both
 need package 2b below; this setting does not reach pictured Footage. Builds freeze the preference as `rowAudioLowAttenuationDb` in compiler
-dependencies. Signed verification recomputes the effective gain. The user
-preference belongs to the browser follow-up.
+dependencies. Signed verification recomputes the effective gain. DF-71 owns the
+browser preference. [DF-71](https://github.com/mbelinkie/vera-script-to-timeline/issues/1124)
 
 ### Saved cue level
 
@@ -136,9 +136,11 @@ writer-acknowledged plan uses the legacy `place_row_audio` command.
   compiler and signed verifier. Audio can overlap narration and other audio
   roles on separate lanes. #646 owns native lane and mix proof.
 - The native guard still refuses A6–A8 before Resolve opens.
-- The browser work on #692 owns the cue UI, preview, and preference control.
+- DF-71 (#1124) owns Library placement, cue editing, preview, Undo, and the
+  preference control in the rebuilt browser. #692 owns integrated design
+  verification.
 
-## Downstream work packages (Zodex-sized)
+## Downstream work packages
 
 1. **Browser: one ♪ cue.** The host exposes authorized audio-only placement
    with explicit `overlapPolicy: "allow_overlap"` in both prepare and insert.
