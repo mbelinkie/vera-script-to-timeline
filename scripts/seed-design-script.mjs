@@ -761,10 +761,12 @@ async function startHost(env = {}) {
   const clock = (at) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`the host did not set its clock to ${at}`)), 10_000);
     const listen = (line) => {
-      if (line !== `CLOCK_OK ${at}`) return;
+      const failed = line.startsWith(`CLOCK_FAILED ${at} `);
+      if (line !== `CLOCK_OK ${at}` && !failed) return;
       clearTimeout(timer);
       lines.off("line", listen);
-      resolve();
+      if (failed) reject(new Error(`the host could not set its clock to ${at}: ${line.slice(`CLOCK_FAILED ${at} `.length)}`));
+      else resolve();
     };
     lines.on("line", listen);
     child.stdin.write(`CLOCK ${at}\n`);

@@ -216,10 +216,13 @@ async function main(): Promise<void> {
         const db = await pool.connect();
         try {
           await db.query("UPDATE vera_fixture_clock SET at=$1", [match[1] === "now" ? null : match[1]]);
+          process.stdout.write(`CLOCK_OK ${match[1]}\n`);
+        } catch (error) {
+          // Answer every request, so the seed reports the real error rather than a timeout.
+          process.stdout.write(`CLOCK_FAILED ${match[1]} ${String(error instanceof Error ? error.message : error).replace(/\s+/gu, " ")}\n`);
         } finally {
           db.release?.();
         }
-        process.stdout.write(`CLOCK_OK ${match[1]}\n`);
       })();
     });
   }
