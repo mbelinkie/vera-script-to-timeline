@@ -103,7 +103,7 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
   return { snapshot, setContext, loadHistory: () => load("history"), loadCheckpoints: () => load("checkpoints"), refresh, create, approve, retry };
 }
 
-export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRestore }) {
+export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRestore, showCheckpointDetails = false }) {
   const node = (tag, text = "") => {
     const element = root.ownerDocument.createElement(tag);
     element.textContent = text;
@@ -114,29 +114,38 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
   };
   root.classList.add("history-panel");
   const heading = node("h2", "History");
+  if (root.id) heading.id = root.id + "-heading";
   const body = node("div"); body.className = "history-panel__body";
   const compareMount = node("div"); compareMount.className = "history-panel__comparison";
   root.replaceChildren(heading, body, compareMount);
   let name = "", priorProject = null, comparisonEpoch = 0;
   let previouslyEditable = false;
   const controls = createHistoryControls({ api, makeId, pageSize, onChange: render });
-  const chooseComparison = async (state, checkpoint) => {
+  const chooseCheckpoint = async (state, checkpoint, compare = false) => {
     const current = controls.snapshot();
     if (current.context.projectId !== state.context.projectId || current.context.savedHead !== state.context.savedHead ||
         !current.context.capabilities.includes("view_history")) return;
     const request = ++comparisonEpoch;
-    compareMount.replaceChildren(node("p", "Loading saved comparison…"));
+    compareMount.replaceChildren(node("p", compare ? "Loading saved comparison…" : "Loading saved checkpoint…"));
     try {
       const saved = await api.getCheckpoint(state.context.projectId, checkpoint.checkpointId);
       if (request !== comparisonEpoch) return;
       if (saved.projectId !== state.context.projectId || saved.checkpointId !== checkpoint.checkpointId ||
           saved.sourceRevision !== checkpoint.sourceRevision || saved.sourceDigest !== checkpoint.sourceDigest) throw new Error();
       compareMount.replaceChildren();
-      onCompare?.({ mount: compareMount, checkpoint: saved, toRevision: state.context.savedHead });
+      if (compare) onCompare?.({ mount: compareMount, checkpoint: saved, toRevision: state.context.savedHead });
+      else {
+        const detail = node("section");
+        detail.setAttribute("aria-label", "Selected checkpoint");
+        detail.append(node("h3", saved.name), node("p", "Saved revision " + saved.sourceRevision),
+          node("p", saved.approval ? "Approved · " + saved.approval.approvedBy : "Not approved"));
+        compareMount.append(detail);
+      }
     } catch { if (request === comparisonEpoch) compareMount.replaceChildren(node("p", "Couldn’t load saved checkpoint. Try again.")); }
   };
   function render(state) {
     const { context, history, checkpoints, mutation } = state;
+    if (mutation.busy && showCheckpointDetails) { comparisonEpoch++; compareMount.replaceChildren(); }
     const editable = context.capabilities.includes("create_checkpoint");
     if (previouslyEditable && !editable) name = "";
     previouslyEditable = editable;
@@ -145,6 +154,7 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     }
     const focused = root.ownerDocument.activeElement;
     const focusKey = body.contains(focused) ? focused.dataset.historyFocus : undefined;
+    const selection = focusKey === "name" ? [focused.selectionStart, focused.selectionEnd] : null;
     body.replaceChildren();
     if (!context.projectId || !context.capabilities.includes("view_history")) {
       body.append(node("p", "History unavailable.")); return;
@@ -182,7 +192,8 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
       const li = node("li"); li.dataset.checkpointId = c.checkpointId;
       li.append(node("strong", c.name), node("p", "Revision " + c.sourceRevision + " · " + c.createdBy + " · " + c.createdAt),
         node("p", c.approval ? "Approved · " + c.approval.approvedBy + " · " + c.approval.approvedAt : "Not approved"));
-      if (Number.isSafeInteger(context.savedHead) && onCompare) li.append(mark(button("Compare with now", () => { void chooseComparison(state, c); }), "compare-" + c.checkpointId));
+      if (showCheckpointDetails) li.append(mark(button("View " + c.name, () => { void chooseCheckpoint(state, c); }), "view-" + c.checkpointId));
+      if (Number.isSafeInteger(context.savedHead) && onCompare) li.append(mark(button("Compare with now", () => { void chooseCheckpoint(state, c, true); }), "compare-" + c.checkpointId));
       if (state.canApprove && !c.approval) {
         const approve = mark(button("Approve", () => { if (sameProject()) void controls.approve(c.checkpointId); }), "approve-" + c.checkpointId);
         approve.disabled = mutation.busy || !!mutation.pending; li.append(approve);
@@ -199,7 +210,11 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
       if (revision.restoreOrigin) li.append(node("p", "Restored checkpoint " + revision.restoreOrigin.checkpointId + " · revision " + revision.restoreOrigin.sourceRevision));
       return li;
     });
-    if (focusKey) [...body.querySelectorAll("[data-history-focus]")].find(el => el.dataset.historyFocus === focusKey)?.focus();
+    if (focusKey) {
+      const target = [...body.querySelectorAll("[data-history-focus]")].find(el => el.dataset.historyFocus === focusKey);
+      target?.focus();
+      if (selection && target) target.setSelectionRange(...selection);
+    }
   }
   return {
     comparisonMount: compareMount,
@@ -207,9 +222,14 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
       const before = controls.snapshot().context;
       if (before.projectId !== context.projectId || before.savedHead !== context.savedHead || !context.capabilities.includes("view_history")) { comparisonEpoch++; compareMount.replaceChildren(); }
       controls.setContext(context);
-      await Promise.all([controls.loadHistory(), controls.loadCheckpoints()]);
+      // Context changes (e.g. a save acknowledgment) are not pagination requests.
+      const state = controls.snapshot();
+      await Promise.all([
+        state.history.cursor === undefined && !state.history.error && controls.loadHistory(),
+        state.checkpoints.cursor === undefined && !state.checkpoints.error && controls.loadCheckpoints(),
+      ]);
     },
-    refresh: controls.refresh,
+    refresh() { comparisonEpoch++; compareMount.replaceChildren(); return controls.refresh(); },
     destroy() { controls.setContext({ projectId: null, capabilities: [], savedHead: null }); root.replaceChildren(); },
   };
 }

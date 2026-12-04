@@ -50,6 +50,8 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
+  ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
+  ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
@@ -78,6 +80,15 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
+// R2 History exposes only the saved list/detail and checkpoint operations.
+// The document API independently validates the exact query/body and membership.
+export function isHistoryBrowserRoute(path: string, method: string): boolean {
+  const match = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/(history|checkpoints)(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/approve)?)?$/u.exec(path);
+  if (!match) return false;
+  if (match[1] === "history") return method === "GET" && !match[2];
+  return method === "GET" ? !match[3] : method === "POST" && (!match[2] || !!match[3]);
+}
+
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
@@ -796,6 +807,7 @@ export function createAuthoringHandler(
     }
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
+    const historyRoute = isHistoryBrowserRoute(path, request.method);
     const accountRestore = trustedAccountBrowser && request.method === "POST" &&
       /^\/projects\/[0-9a-f-]{36}\/checkpoints\/[0-9a-f-]{36}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
@@ -835,7 +847,7 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
-    const allowed = accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (researchRoute && request.method === "GET" && request.body === null));
@@ -843,7 +855,7 @@ export function createAuthoringHandler(
         !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search)) {
+        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -2038,7 +2050,7 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    return await projects(new Request(`${origin}/v1${path}`, {
+    return await projects(new Request(`${origin}/v1${path}${historyRoute ? url.search : ""}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,

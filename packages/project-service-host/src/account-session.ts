@@ -6,7 +6,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler } from "./authoring.js";
+import { createAuthoringHandler, isHistoryBrowserRoute } from "./authoring.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
  * The bearer is independently verified by SuiteIdentityPort on every request.
@@ -187,7 +187,8 @@ export function createAccountAuthoringHandler(
     if (!url.pathname.startsWith("/authoring/")) return await assets.handle(request);
     const apiPath = "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
-    if (url.origin !== origin || (url.search && !comments) || request.headers.get("sec-fetch-site") !== "same-origin" ||
+    const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+    if (url.origin !== origin || (url.search && !comments && !history) || request.headers.get("sec-fetch-site") !== "same-origin" ||
         request.headers.get("x-vera-authoring") !== "1" ||
         (request.headers.get("origin") !== null && request.headers.get("origin") !== origin) ||
         (request.method !== "GET" && request.headers.get("origin") !== origin)) {
@@ -213,9 +214,11 @@ export function createAccountAuthoringHandler(
         }
         return response;
       }
-      if (comments) {
+      if (comments || history) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
+        // Checkpoint creation/approval also have their own transactional role checks;
+        // unlike Restore they never mutate the live document or require a write lease.
         const headers = new Headers({ authorization: session.authorization });
         for (const key of ["content-type", "x-vera-write-session"]) {
           const value = request.headers.get(key);
