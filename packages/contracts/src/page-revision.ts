@@ -135,13 +135,15 @@ function deepFreeze<T>(value: T): T {
 
 /** Union of line boxes plus padding, clamped to the capture: the "One box" geometry. */
 export function oneBoxFromLines(lineBoxes: readonly PageRect[], capture: Pick<PageCaptureRef, "width" | "height">): PageRect {
+  // Keep the declared element type through the runtime array/record envelope check.
+  const boxes = lineBoxes;
   if (!Array.isArray(lineBoxes) || lineBoxes.length === 0 || !lineBoxes.every(record) || !record(capture)) {
     return fail("A text region needs line boxes and capture dimensions.");
   }
-  const x0 = Math.max(0, Math.min(...lineBoxes.map((r) => r.x)) - ONE_BOX_PADDING);
-  const y0 = Math.max(0, Math.min(...lineBoxes.map((r) => r.y)) - ONE_BOX_PADDING);
-  const x1 = Math.min(capture.width, Math.max(...lineBoxes.map((r) => r.x + r.width)) + ONE_BOX_PADDING);
-  const y1 = Math.min(capture.height, Math.max(...lineBoxes.map((r) => r.y + r.height)) + ONE_BOX_PADDING);
+  const x0 = Math.max(0, Math.min(...boxes.map((r) => r.x)) - ONE_BOX_PADDING);
+  const y0 = Math.max(0, Math.min(...boxes.map((r) => r.y)) - ONE_BOX_PADDING);
+  const x1 = Math.min(capture.width, Math.max(...boxes.map((r) => r.x + r.width)) + ONE_BOX_PADDING);
+  const y1 = Math.min(capture.height, Math.max(...boxes.map((r) => r.y + r.height)) + ONE_BOX_PADDING);
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
@@ -642,8 +644,10 @@ export interface RefreshCommit {
 
 /** Digest binding the whole reviewed outcome set (with its capture and base head) to the decisions. */
 export function refreshConfirmationDigest(review: RefreshReview, decisions: readonly RefreshDecision[]): string {
+  // Array.isArray narrows readonly arrays to any[]; sort the original typed reference.
+  const typedDecisions = decisions;
   if (!Array.isArray(decisions) || !decisions.every((d) => record(d) && typeof d.regionId === "string")) return fail("Invalid refresh decisions.");
-  const sorted = [...decisions].sort((a, b) => a.regionId.localeCompare(b.regionId));
+  const sorted = [...typedDecisions].sort((a, b) => a.regionId.localeCompare(b.regionId));
   return `sha256:${createHash("sha256").update(canonical({ review, decisions: sorted }), "utf8").digest("hex")}`;
 }
 
