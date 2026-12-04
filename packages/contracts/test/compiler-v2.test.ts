@@ -136,8 +136,8 @@ describe("#1117 word-timed graphics after a narration edit", () => {
     });
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
     const map = deps.narrationTimingMaps[0]!;
-    map.tokens[0]!.startTime = { numerator: 1, denominator: 4 };
-    if (kind === "lower_third") map.tokens[0]!.audibleEnd = { numerator: 13, denominator: 4 };
+    map.tokens[0].startTime = { numerator: 1, denominator: 4 };
+    if (kind === "lower_third") map.tokens[0].audibleEnd = { numerator: 13, denominator: 4 };
     const expectedRange = { startFrame: 6, endFrame: kind === "quote_box" ? 12 : 78 };
     const before = compileTimelineV2(doc, deps);
     if (!before.ok) throw new Error(JSON.stringify(before.diagnostics));
@@ -176,12 +176,14 @@ describe("#1117 word-timed graphics after a narration edit", () => {
     const map = deps.narrationTimingMaps[0]!;
     map.blockRevision = row.version;
     deps.document.textHash = map.textHash = digest(text);
-    Object.assign(map.tokens[0]!, { tokenId, quotedText: text });
+    Object.assign(map.tokens[0], { tokenId, quotedText: text });
     // The frozen-input validator refuses a genuinely stale word before overlay planning.
-    expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: false, diagnostics: expect.arrayContaining([
-      expect.objectContaining({ code: "STALE_PLACEMENT_ANCHOR", entityId: overlayId,
-        jsonPath: expect.stringMatching(/\/timing\/start$/) }),
-    ]) });
+    const compiled = compileTimelineV2(doc, deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) throw new Error("Expected stale word refusal");
+    expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "STALE_PLACEMENT_ANCHOR" &&
+      diagnostic.entityId === overlayId && /\/timing\/start$/.test(diagnostic.jsonPath ?? "")),
+    JSON.stringify(compiled.diagnostics)).toBe(true);
   });
 });
 
