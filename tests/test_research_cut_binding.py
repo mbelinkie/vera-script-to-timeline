@@ -842,3 +842,34 @@ def test_cut_commits_transcript_clock_refuses_non_zero_trailing_bytes(
     video.write_bytes(_HEAD + b"\x00\x00\x01")
     with pytest.raises(ValueError):
         cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_scans_every_box_through_eof(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    # More than 100,000 legal empty free boxes: the scan has no box-count
+    # limit (each box is at least 8 bytes, so the walk is bounded by size).
+    padding = _box(b"free", b"") * 100_005
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + padding)
+    assert cut_commits_transcript_clock(video) is False
+    video.write_bytes(_HEAD + padding + _tail_box(_CLOCK_UUID))
+    assert cut_commits_transcript_clock(video) is True
+
+
+@pytest.mark.parametrize("uuid_hex", [_CLOCK_UUID, _OFFSET_UUID])
+def test_cut_commits_transcript_clock_refuses_malformed_marker_after_valid_one(
+    tmp_path: Path, uuid_hex: str
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(
+        _HEAD
+        + _tail_box(_CLOCK_UUID)
+        + _box(b"uuid", bytes.fromhex(uuid_hex) + bytes(31))
+    )
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)

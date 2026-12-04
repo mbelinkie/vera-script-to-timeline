@@ -1583,3 +1583,80 @@ def test_logged_cut_refuses_window_crossing_real_trailing_empty_edit(
     with pytest.raises(adapter.ResearchCutError, match="does not cover"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
+
+
+def _refresh_clock_media_hash(cut: Path) -> None:
+    """Re-bind the manifest clock and artifact hashes to edited MP4 bytes."""
+    video = cut / f"{CLIP_ID}.mp4"
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["transcriptClock"]["mediaSha256"] = hashlib.sha256(
+        video.read_bytes()
+    ).hexdigest()
+    manifest.write_text(json.dumps(record))
+    _recommit_media(cut)
+
+
+_CLOCK_UUID = bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("detector_passes", [False, True])
+def test_logged_cut_refuses_malformed_clock_marker_after_valid_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detector_passes: bool
+) -> None:
+    # A valid clock box followed by the same producer UUID with a 31-byte
+    # digest. The detector refuses it; with the detector bypassed, the
+    # verifier must refuse it too rather than authenticate the earlier box.
+    from vera_timeline_agent import research_cut_binding as binding
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    video = cut / f"{CLIP_ID}.mp4"
+    with video.open("ab") as stream:
+        stream.write((8 + 16 + 31).to_bytes(4, "big") + b"uuid" + _CLOCK_UUID)
+        stream.write(bytes(31))
+    _refresh_clock_media_hash(cut)
+    if detector_passes:
+        monkeypatch.setattr(binding, "cut_commits_transcript_clock", lambda _v: True)
+    output = tmp_path / "selection.wav"
+    message = "could not be verified" if detector_passes else "could not be inspected"
+    with pytest.raises(adapter.ResearchCutError, match=message):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_second_clock_marker_with_other_digest(
+    tmp_path: Path,
+) -> None:
+    # Every producer clock marker must match the manifest clock, not just one.
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    video = cut / f"{CLIP_ID}.mp4"
+    data = video.read_bytes()
+    assert data[-48:-32] == _CLOCK_UUID
+    video.write_bytes(data[:-56] + data[-56:-32] + bytes(32) + data[-56:])
+    _refresh_clock_media_hash(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_verifier_refuses_clock_digest_under_another_producer_uuid(
+    tmp_path: Path,
+) -> None:
+    # Same box shape and correct digest, but an unrelated uuid usertype.
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    video = cut / f"{CLIP_ID}.mp4"
+    data = video.read_bytes()
+    assert data[-48:-32] == _CLOCK_UUID
+    video.write_bytes(data[:-48] + bytes.fromhex("11" * 16) + data[-32:])
+    _refresh_clock_media_hash(cut)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
