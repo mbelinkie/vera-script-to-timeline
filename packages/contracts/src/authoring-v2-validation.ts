@@ -1257,20 +1257,30 @@ function validateTable(
   const events = new Map(block.overlayEvents.map((event) => [event.id, event]));
   // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
   type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
-  const bound = (point: PointAnchor | undefined, edge: "start" | "end", visited: ReadonlySet<string>): Bound => {
-    if (!point) return "unresolved";
-    if (point.kind === "event_edge") {
+  const bound = (start: PointAnchor | undefined): Bound => {
+    // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack.
+    const visited = new Set<string>([eventId]);
+    let point = start;
+    while (point?.kind === "event_edge") {
       const target = events.get(point.eventId);
       if (!target || visited.has(target.id)) return "invalid";
-      return bound(target.timing[point.edge], point.edge, new Set([...visited, target.id]));
+      visited.add(target.id);
+      point = target.timing[point.edge];
+    }
+    if (!point) return "unresolved";
+    if (point.kind === "between_blocks") {
+      // Only the gaps right next to this row resolve: the one before it is the row start, the one after it the row end.
+      if (point.afterBlockId === block.id) return { at: 0, side: "before" };
+      if (point.beforeBlockId === block.id) return { at: tokens.length - 1, side: "after" };
+      return "unresolved";
     }
     if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
-    if (point.anchor.blockId !== block.id) return "invalid";
+    if (point.anchor.blockId !== block.id || !isWordAnchorCurrentV2(point.anchor, block)) return "invalid";
     const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
     return at < 0 ? "invalid" : { at, side: point.kind === "word" ? "before" : "after" };
   };
-  const first = bound(timing.start, "start", new Set([eventId]));
-  const last = bound(timing.end, "end", new Set([eventId]));
+  const first = bound(timing.start);
+  const last = bound(timing.end);
   const lowest = first === "unresolved" ? 0 : first === "invalid" ? Infinity : first.side === "before" ? first.at : first.at + 1;
   const highest = last === "unresolved" ? tokens.length - 1 : last === "invalid" ? -1 : last.side === "after" ? last.at : last.at - 1;
   const inRange = index >= lowest && index <= highest;

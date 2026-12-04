@@ -230,6 +230,63 @@ describe("Table highlight word range through event edges and parked rows", () =>
       expect(diagnosticsOf(edgeDoc(outside)).map((item) => item.code), `word ${outside}`).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
     }
   });
+  const uid = (n: number) => `00000000-0000-4000-8000-${(0xb00000000000 + n).toString(16).padStart(12, "0")}`;
+  const neighbour = (doc: ScriptDocumentV2, n: number) => {
+    const clone = structuredClone(doc.activeDraft.blocks[0]) as unknown as NarrationBlockV2;
+    clone.id = uid(n);
+    clone.overlayEvents = [];
+    clone.primaryVisualSequence = { ...clone.primaryVisualSequence, id: uid(n + 1), slots: [{ ...clone.primaryVisualSequence.slots[0]!, id: uid(n + 2) }] };
+    clone.tokens = clone.tokens.map((token, index) => ({ ...token, id: uid(n + 10 + index) }));
+    return clone;
+  };
+  it("resolves the gaps next to the row as the row start and end", () => {
+    const build = (index: number) => {
+      const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+      const [before, after] = [neighbour(doc, 0x100), neighbour(doc, 0x200)];
+      const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+      doc.activeDraft.blocks = [before, row, after];
+      row.overlayEvents.push({ ...second({}), timing: { kind: "timed",
+        start: { kind: "between_blocks", beforeBlockId: before.id, afterBlockId: row.id },
+        end: { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: after.id } } } as never);
+      const timing = row.overlayEvents[0]!.timing as unknown as { start: unknown; end: unknown };
+      timing.start = { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: "start" };
+      timing.end = { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: "end" };
+      return doc;
+    };
+    expect(diagnosticsOf(build(2))).toEqual([]);
+    expect(diagnosticsOf(build(0))).toEqual([]);
+    expect(diagnosticsOf(build(4))).toEqual([]);
+  });
+
+  it("walks a long acyclic event-edge chain without overflowing the stack", () => {
+    const doc = edgeDoc(2);
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const links = 6500;
+    const chain = Array.from({ length: links }, (_, i) => ({ ...second({}), id: uid(0x1000 + i), payload: { ...second({}).payload, payloadId: uid(0x9000 + i) } }));
+    chain.forEach((link, i) => {
+      (link.timing as { end: unknown }).end = i === links - 1
+        ? { kind: "audible_word_end", anchor: { ...wordAnchor(3), affinity: "after" } }
+        : { kind: "event_edge", eventId: chain[i + 1]!.id, edge: "end" };
+    });
+    row.overlayEvents.push(...chain as never[]);
+    (overlayOf(doc).timing as { end: unknown }).end = { kind: "event_edge", eventId: chain[0]!.id, edge: "end" };
+    expect(() => validateScriptDocumentV2(doc)).not.toThrow();
+    expect(diagnosticsOf(doc).filter((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID")).toEqual([]);
+  });
+
+  it("refuses a bound whose word became a stage direction, and a parked edit that would leave it stale", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0]!;
+    doc.activeDraft.blocks = [];
+    doc.stash = [{ id: "00000000-0000-4000-8000-0000000a0030", rows: [row], supportingItems: [] }] as never;
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const before = serializeAuthoringDocumentV2(doc);
+    const result = applyRowEditV2(doc, 0, { kind: "make_stage_direction", blockId: tableIds.row, startOffset: 6, endOffset: 10 });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.diagnostics)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    expect(serializeAuthoringDocumentV2(result.document)).toBe(before);
+  });
+
   it("refuses an event-edge cycle", () => {
     const doc = edgeDoc(2);
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
