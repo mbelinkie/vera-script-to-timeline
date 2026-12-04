@@ -1122,9 +1122,10 @@ describe("live collaboration", () => {
     const online = client();
     const savedDrafts: RetainedRestoreDraft[] = [];
     let failures = 3; // the first save plus two retries
-    const store = { load: () => [...savedDrafts], save: async (draft: RetainedRestoreDraft) => {
-      if (failures-- > 0) throw new Error("Quota exceeded");
+    const store = { load: () => [...savedDrafts], save: (draft: RetainedRestoreDraft) => {
+      if (failures-- > 0) return Promise.reject(new Error("Quota exceeded"));
       savedDrafts.push(draft);
+      return Promise.resolve();
     } };
     const offline = client({ restoreDraftStore: store });
     try {
