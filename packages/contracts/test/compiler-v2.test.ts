@@ -2153,6 +2153,22 @@ describe("#1033 review fixes: candidate validation", () => {
     return { doc, deps, ids: [id(200), id(201)] as const, rows: [first!.id, second!.id, third.id, fourth.id] as const };
   }
 
+  it("explains needed and available handle frames when the requested transition does not fit", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    const settings = { durationFrames: 24, alignment: "center" as const };
+    const candidate = structuredClone(doc);
+    candidate.rowTransitions![0]!.settings = settings;
+    const choices = [{ transitionId: doc.rowTransitions![0]!.id, choice: { menuId: cross, settings } }];
+    const refused = validateTransitionMenuCandidateV2(doc, candidate, deps, { ...target, build: "21.1.1.10" }, choices);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    // Q200 and the product spec: shorten, change alignment, or use Cut. No other recovery is invented.
+    expect(refused.reason).toMatch(/needs 12 frames/i);
+    expect(refused.reason).toMatch(/Needs 12 frames of incoming handle before the cut; 1 available\./);
+    expect(refused.reason).toMatch(/Shorten.*alignment.*Cut/);
+    expect(refused.reason).not.toMatch(/verified source range/);
+  });
+
   it("rejects a valid 24-frame dissolve beside a disjoint saved 12-frame dissolve on 21.2.0.6", () => {
     const { doc, deps, ids, rows } = fourRows();
     const saved = { id: ids[1], fromRowId: rows[2], toRowId: rows[3], effect: "Cross Dissolve" as const,

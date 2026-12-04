@@ -89,7 +89,14 @@ export interface V2BoundaryGeometry {
 
 export type V2BoundaryDecision =
   | { kind: "apply"; startFrame: number; endFrame: number; durationFrames: number }
-  | { kind: "cut_insufficient_handles"; reason: string; durationFrames: number };
+  | { kind: "cut_insufficient_handles"; reason: string; durationFrames: number; shortfall?: V2HandleShortfall };
+
+/** The first limiting source, for an accepted "needs N, M available" explanation. */
+export interface V2HandleShortfall {
+  readonly side: "outgoing_handle" | "incoming_handle" | "clip_duration" | "timeline_start";
+  readonly neededFrames: number;
+  readonly availableFrames: number;
+}
 
 export function decideTransitionBoundary(
   geometry: V2BoundaryGeometry,
@@ -134,10 +141,18 @@ export function decideTransitionBoundary(
     geometry.incomingLeftHandleFrames < left ||
     startFrame < 0
   ) {
+    const limits: V2HandleShortfall[] = [
+      { side: "incoming_handle", neededFrames: left, availableFrames: geometry.incomingLeftHandleFrames },
+      { side: "outgoing_handle", neededFrames: right, availableFrames: geometry.outgoingRightHandleFrames },
+      { side: "clip_duration", neededFrames: frames, availableFrames: Math.min(geometry.outgoingDurationFrames, geometry.incomingDurationFrames) },
+      { side: "timeline_start", neededFrames: left, availableFrames: geometry.boundaryFrame },
+    ];
+    const shortfall = limits.find((item) => item.availableFrames < item.neededFrames);
     return {
       kind: "cut_insufficient_handles",
       reason: "delivered source handles or adjacent clip duration cannot cover exact effect",
       durationFrames: frames,
+      ...(shortfall ? { shortfall } : {}),
     };
   }
   return { kind: "apply", startFrame, endFrame, durationFrames: frames };
@@ -183,6 +198,18 @@ export function checkedCrossDissolveEditV2(
   }
   const frames = requestedTransitionFrames(settings, rate);
   const decision = decideTransitionBoundary(geometry, frames, settings.alignment);
-  if (decision.kind !== "apply") throw new RangeError("The requested transition is too long for the adjacent clips or available handles. Shorten it or choose Cut.");
+  if (decision.kind !== "apply") throw new RangeError(transitionShortfallMessageV2(decision));
   return decision;
+}
+
+const SHORTFALL_PLACE: Record<V2HandleShortfall["side"], string> = {
+  incoming_handle: "of incoming handle before the cut", outgoing_handle: "of outgoing handle after the cut",
+  clip_duration: "of clip duration", timeline_start: "before the start of the timeline",
+};
+/** Needed and available frames, with only the recoveries the spec names: shorten, alignment or Cut. */
+export function transitionShortfallMessageV2(decision: { shortfall?: V2HandleShortfall }): string {
+  const item = decision.shortfall;
+  const detail = item ? `Needs ${item.neededFrames} frames ${SHORTFALL_PLACE[item.side]}; ${item.availableFrames} available. ` :
+    "The adjacent clips or available handles are too short. ";
+  return `${detail}Shorten the transition, change its alignment, or choose Cut.`;
 }

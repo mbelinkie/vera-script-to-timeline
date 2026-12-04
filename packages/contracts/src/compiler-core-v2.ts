@@ -3156,9 +3156,15 @@ export function validateTransitionMenuCandidateV2(
     for (const { transitionId, choice } of choices) {
       const descriptor = transitionMenuDescriptorV2(choice.menuId);
       const selected = candidate.rowTransitions?.find(item => item.id === transitionId);
-      if (!descriptor || !selected || selected.state !== "active" || selected.effect !== descriptor.effect || !sameAuthoringJsonV2(selected.settings, choice.settings) ||
-          frozen.pairs.find(item => item.pair.id === transitionId)?.disposition !== "apply") {
+      if (!descriptor || !selected || selected.state !== "active" || selected.effect !== descriptor.effect || !sameAuthoringJsonV2(selected.settings, choice.settings)) {
         return unavailable("The requested transition does not fit the current verified source range.");
+      }
+      if (frozen.pairs.find(item => item.pair.id === transitionId)?.disposition !== "apply") {
+        // Explain the exact shortfall (needed and available frames) when the geometry resolver can.
+        const detail = resolveEffectTransitionSettingsV2(candidate, input, {
+          transitionId, ...(selected.fromRowId === undefined ? {} : { fromRowId: selected.fromRowId }), toRowId: selected.toRowId,
+        }, { durationFrames: choice.settings.durationFrames, alignment: choice.settings.alignment }, descriptor.effect);
+        return unavailable(detail.ok ? "The requested transition does not fit the current verified source range." : detail.reason);
       }
       const availability = transitionMenuRequestAvailabilityV2(choice.menuId, target, {
         placement: selected.fromRowId === undefined ? "opening" : "adjacent", ...choice.settings,
