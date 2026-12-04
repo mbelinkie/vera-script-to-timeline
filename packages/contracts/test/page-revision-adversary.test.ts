@@ -1,0 +1,205 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { expect, it } from "vitest";
+import {
+  applyPageEdit, applyRevisionToPlacement, commitRefresh, pageHead, pageLinesFromSpotlightConfirmation,
+  pinNewPlacement, readPageHistory, readPagePlacementPin, refreshConfirmationDigest,
+  resolvePinnedRevision, type PageHistory, type RefreshCommit, type RefreshReview,
+} from "../src/page-revision.js";
+import { buildBaseHistory, ids } from "./page-revision-scenario.js";
+
+const T = "2026-12-02T09:00:00.000Z";
+
+function refreshFixture() {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/page-revision/normal-refresh.json", import.meta.url), "utf8")) as {
+    history: PageHistory; review: RefreshReview; commit: RefreshCommit;
+  };
+  return { ...fixture, history: readPageHistory(fixture.history) };
+}
+
+function expectRefreshRefused(history: PageHistory, review: RefreshReview, commit: RefreshCommit) {
+  const result = commitRefresh(history, review, commit, T);
+  expect(result.ok).toBe(false);
+  expect(result.history).toBe(history);
+}
+
+function swappedConfirmation(blankDecision: boolean) {
+  const { history, review, commit } = refreshFixture();
+  const qualification = review.regions.find((region) => region.regionId === ids.rQual);
+  if (!qualification || !("confirmation" in qualification)) throw new Error("Fixture needs the Qualification confirmation");
+  const swapped = { ...review, regions: review.regions.map((region) => {
+    if (region.regionId !== ids.rRevenueText || !("confirmation" in region)) return region;
+    return { ...region, confirmation: { ...qualification.confirmation,
+      remapDecisionId: blankDecision ? "" : qualification.confirmation.remapDecisionId } };
+  }) };
+  expectRefreshRefused(history, swapped, { ...commit,
+    confirmationDigest: refreshConfirmationDigest(swapped, commit.decisions) });
+}
+
+// Finding 1: a trusted accept_remap must link this old region to this new confirmation.
+it.fails("S-1 refuses Qualification's confirmation under Revenue's ID with a blank decision", () => {
+  swappedConfirmation(true);
+});
+
+// Finding 1: a nonempty decision for a different region is still not this region's decision.
+it.fails("A1-1 refuses Qualification's actual confirmation and decision under Revenue's ID", () => {
+  swappedConfirmation(false);
+});
+
+// Finding 2: the typed boundary accepts the real SpotlightEvidenceService.confirm return without a cast.
+// Compile a virtual consumer so the deliberately red type assertion does not break the package's
+// own typecheck. The compiler resolves both real source modules, not a reconstructed interface.
+it.fails("S-2 assigns the service's actual confirm result to a found refresh outcome without a cast", () => {
+  const virtual = fileURLToPath(new URL("./page-revision-adversary-conformance.mts", import.meta.url));
+  const source = `
+    import { SpotlightEvidenceService } from "../../spotlight-evidence/src/index.js";
+    import type { RegionOutcome } from "../src/page-revision.js";
+    const service = new SpotlightEvidenceService();
+    const confirmation = service.confirm({
+      proposalId: "00000000-0000-4000-8000-000000004111",
+      actorId: "editor-1", actorKind: "editor",
+      authorizationDigest: "sha256:" + "c".repeat(64), expectedBindingSequence: 0,
+    });
+    export const outcome: RegionOutcome = {
+      regionId: "00000000-0000-4000-8000-000000000200",
+      outcome: "carried_over", confirmation,
+    };
+  `;
+  const options: ts.CompilerOptions = {
+    noEmit: true, strict: true, exactOptionalPropertyTypes: true, skipLibCheck: true,
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, types: ["node"],
+  };
+  const host = ts.createCompilerHost(options);
+  const readSource = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) =>
+    name === virtual ? ts.createSourceFile(name, source, languageVersion, true)
+      : readSource(name, languageVersion, onError, shouldCreateNewSourceFile);
+  const program = ts.createProgram([virtual], options, host);
+  const probe = program.getSourceFile(virtual);
+  if (!probe) throw new Error("Compiler did not load the consumer probe");
+  const diagnostics = program.getSemanticDiagnostics(probe).map((d) =>
+    ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+  expect(diagnostics).toEqual([]);
+}, 30_000);
+
+// Finding 3: Research persistence must atomically condition the append on its stored head.
+it.fails("S-3 requires atomic conditional persistence and preserves the first writer's revision 9 pin", () => {
+  const base = buildBaseHistory();
+  const expected = pageHead(base);
+  const first = applyPageEdit(base, expected, { kind: "rename_group", groupId: ids.revenue, name: "First writer" }, T);
+  const second = applyPageEdit(base, expected, { kind: "rename_group", groupId: ids.qualification, name: "Second writer" }, T);
+  if (!first.ok || !second.ok) throw new Error("Both edits from revision 8 must be valid proposals");
+  expect(first.revision.revision).toBe(9);
+  expect(second.revision.revision).toBe(9);
+  expect(first.revision.revisionHash).not.toBe(second.revision.revisionHash);
+  const firstPin = pinNewPlacement(first.history, { placementId: ids.placementA });
+  // An unconditional replacement strands the first writer's committed pin.
+  expect(resolvePinnedRevision(second.history, firstPin)).toBeUndefined();
+
+  // Reference consumer: compare and publish in one synchronous operation on the stored head.
+  let stored = base;
+  function conditionalAppend(candidate: PageHistory) {
+    const next = candidate.revisions.at(-1)!;
+    const head = pageHead(stored);
+    if (next.parentRevision !== head.revision || next.parentHash !== head.revisionHash) return false;
+    stored = candidate;
+    return true;
+  }
+  expect(conditionalAppend(first.history)).toBe(true);
+  expect(conditionalAppend(second.history)).toBe(false);
+  expect(stored).toBe(first.history);
+  expect(resolvePinnedRevision(stored, firstPin)).toBe(first.revision);
+
+  // The pure contract has no storage implementation; its normative consumer contract must require
+  // the above comparison and append to be one atomic operation, not merely an advisory head check.
+  const contract = readFileSync(new URL("../PAGE-REVISIONS.md", import.meta.url), "utf8");
+  expect(contract).toMatch(/atomic[\s\S]{0,120}(?:compare.and.swap|conditional append)|(?:compare.and.swap|conditional append)[\s\S]{0,120}atomic/iu);
+  expect(contract).toMatch(/stored head/iu);
+});
+
+// Finding 4: approval must cover the cues the author saw, not just revision and version.
+it.fails("S-4 rejects an old approval after the missing cue is removed without advancing its version", () => {
+  const base = buildBaseHistory();
+  const dropped = applyPageEdit(base, pageHead(base), { kind: "remove_group", groupId: ids.topComment }, T);
+  if (!dropped.ok) throw new Error(dropped.reason);
+  const pin = pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.topComment] });
+  const approval = { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true,
+    expectedPin: { ...pin }, toRevision: dropped.revision.revision };
+  expect(applyRevisionToPlacement(dropped.history, pin, approval)).toMatchObject({ ok: false, reason: "cued_group_missing" });
+  const uncued = { ...pin, cuedGroupIds: [] };
+  expect(applyRevisionToPlacement(dropped.history, uncued, approval)).toMatchObject({ ok: false, reason: "stale_pin" });
+});
+
+// Finding 4: cue addition at the same placement version also invalidates the old approval.
+it.fails("A1-2 rejects an old approval after adding a cue that exists in the target", () => {
+  const history = buildBaseHistory();
+  const pin = pinNewPlacement(history, { placementId: ids.placementA });
+  const approval = { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true,
+    expectedPin: { ...pin }, toRevision: 7 };
+  const cued = { ...pin, cuedGroupIds: [ids.revenue] };
+  expect(applyRevisionToPlacement(history, cued, approval)).toMatchObject({ ok: false, reason: "stale_pin" });
+});
+
+// Finding 5: malformed serialized expected head must refuse, preserving the identical history.
+it.fails("S-5 refuses a serialized commit with expected null without throwing", () => {
+  const { history, review, commit } = refreshFixture();
+  const malformed = JSON.parse(JSON.stringify({ ...commit, expected: null })) as RefreshCommit;
+  expectRefreshRefused(history, review, malformed);
+});
+
+// Finding 5: the other nested head must be checked before dereferencing.
+it.fails("A1-3 refuses a serialized review with baseHead null without throwing", () => {
+  const { history, review, commit } = refreshFixture();
+  const malformed = JSON.parse(JSON.stringify({ ...review, baseHead: null })) as RefreshReview;
+  expectRefreshRefused(history, malformed, commit);
+});
+
+// Finding 5: a malformed reviewed capture must not throw.
+it.fails("A1-4 refuses a serialized review with capture null without throwing", () => {
+  const { history, review, commit } = refreshFixture();
+  const malformed = JSON.parse(JSON.stringify({ ...review, capture: null })) as RefreshReview;
+  expectRefreshRefused(history, malformed, commit);
+});
+
+// Finding 5: the corresponding confirmed capture must be validated before comparison.
+it.fails("A1-5 refuses a serialized commit with capture null without throwing", () => {
+  const { history, review, commit } = refreshFixture();
+  const malformed = JSON.parse(JSON.stringify({ ...commit, capture: null })) as RefreshCommit;
+  expectRefreshRefused(history, review, malformed);
+});
+
+// Finding 6: a stored cue must name a group in the exact revision the pin resolves.
+it.fails("S-6 refuses a stored pin cue naming the capture UUID rather than a group", () => {
+  const history = buildBaseHistory();
+  const pin = pinNewPlacement(history, { placementId: ids.placementA });
+  const stored = readPagePlacementPin({ ...pin, cuedGroupIds: [pin.captureId] });
+  expect(resolvePinnedRevision(history, stored)).toBeUndefined();
+});
+
+// Finding 7: the safe-integer limit is readable but cannot be incremented.
+it.fails("S-7 refuses apply at Number.MAX_SAFE_INTEGER instead of producing an unreadable pin", () => {
+  const history = buildBaseHistory();
+  const pin = readPagePlacementPin({ ...pinNewPlacement(history, { placementId: ids.placementA }),
+    placementVersion: Number.MAX_SAFE_INTEGER });
+  const approval = { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true,
+    expectedPin: { ...pin }, toRevision: 7 };
+  expect(applyRevisionToPlacement(history, pin, approval).ok).toBe(false);
+});
+
+// Finding 8: independent coverage of the existing adapter height guard; already green on main.
+// This is a normal regression, not an expected failure: removing the guard must turn it red.
+it("S-8 refuses a confirmation whose only changed field is raster height", () => {
+  const { history, review, commit } = refreshFixture();
+  const changed = { ...review, regions: review.regions.map((region) => {
+    if (region.regionId !== ids.rRevenueText || !("confirmation" in region)) return region;
+    const confirmation = { ...region.confirmation, raster: {
+      ...region.confirmation.raster, height: region.confirmation.raster.height + 1,
+    } };
+    expect(pageLinesFromSpotlightConfirmation(region.confirmation, review.capture)).toBeDefined();
+    expect(pageLinesFromSpotlightConfirmation(confirmation, review.capture)).toBeUndefined();
+    return { ...region, confirmation };
+  }) };
+  expectRefreshRefused(history, changed, { ...commit,
+    confirmationDigest: refreshConfirmationDigest(changed, commit.decisions) });
+});
