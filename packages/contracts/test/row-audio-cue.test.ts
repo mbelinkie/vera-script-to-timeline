@@ -164,6 +164,19 @@ describe("#1035 single audio cue contract", () => {
     expect(rowAudioOverlapProvenanceV2({ ...good, settings: { gainDb: -6, narrationOverlapAcknowledged: true } })).toEqual({ kind: "writer_acknowledged" });
   });
 
+  it("the doc's provenance section says a field is read only after cue validation succeeds, as the reader does", () => {
+    const acknowledgedLoud = { id: id(7), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip,
+      settings: { gainDb: 3, narrationOverlapAcknowledged: true } };
+    expect(rowAudioOverlapProvenanceV2(acknowledgedLoud)).toMatchObject({ kind: "conflict" });
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const section = text.slice(text.indexOf("## Overlap and acknowledgment"), text.indexOf("## Not supported yet"));
+    expect(section).toMatch(/only\s+after\s+cue\s+validation\s+succeeds/i);
+    expect(section).toMatch(/otherwise the reader returns `conflict`/i);
+    expect(section).toMatch(/gainDb: 3/);
+    // The acknowledgment alone is never described as sufficient.
+    expect(section).not.toMatch(/`narrationOverlapAcknowledged: true` means the writer confirmed it/);
+  });
+
   it("refuses an unsafe-integer source bound, each bound on its own", () => {
     const { request } = setup();
     const { sourceOutFrame: _out, ...base } = request({ kind: "allow_overlap" });

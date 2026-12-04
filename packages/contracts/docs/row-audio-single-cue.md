@@ -113,10 +113,15 @@ audio has no fade fields in 5a.
 
 ## Overlap and acknowledgment
 
-Provenance is read, never invented (`rowAudioOverlapProvenanceV2`):
-`narrationOverlapAcknowledged: true` means the writer confirmed it (old and new
-Dialogue). A new explicit `overlapPolicy: "allow_overlap"` records a permitted
-overlap and never writes an acknowledgment. `planDirectClipAudioV2` builds a
+Provenance is read, never invented (`rowAudioOverlapProvenanceV2`), and only
+after cue validation succeeds (`validateRowAudioCueV2` returns no problems);
+otherwise the reader returns `conflict` with those problems, whatever the
+overlap fields say. For example, a Dialogue cue with
+`narrationOverlapAcknowledged: true` and `gainDb: 3` is a `conflict` (tested).
+On a valid cue, `narrationOverlapAcknowledged: true` means the writer confirmed
+the overlap (old and new Dialogue), and a new explicit
+`overlapPolicy: "allow_overlap"` records a permitted overlap and never writes
+an acknowledgment. `planDirectClipAudioV2` builds a
 direct audio-only use from the trusted host source (identity is copied, never
 caller-supplied), the word placement, Source In with an optional Source Out,
 and the Full level. Only a writer-acknowledged four-pin plan returns a
