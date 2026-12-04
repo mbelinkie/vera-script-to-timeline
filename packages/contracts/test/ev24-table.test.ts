@@ -369,6 +369,24 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(doc).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
   });
 
+  it("refuses a downstream event-edge cycle that never returns to the Table", () => {
+    const doc = edgeDoc(2);
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const third = { ...second({ kind: "event_edge", eventId: row.overlayEvents[1]!.id, edge: "end" }), id: uid(0x500), payload: { ...second({}).payload, payloadId: uid(0x501) } };
+    row.overlayEvents.push(third as never);
+    // Table -> A -> B -> A
+    (row.overlayEvents[1]!.timing as { end: unknown }).end = { kind: "event_edge", eventId: third.id, edge: "end" };
+    expect(diagnosticsOf(doc).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    // Projection follows the same edges, untimed and timed, and must also stop.
+    for (const options of [{}, { narrationTimingMaps: [timingMap(row)] }]) {
+      const cycled = structuredClone(doc);
+      const cycledRow = cycled.activeDraft.blocks[0] as NarrationBlockV2;
+      for (const event of cycledRow.overlayEvents) (event.timing as { start: unknown }).start = { kind: "event_edge", eventId: event === cycledRow.overlayEvents[1] ? third.id : cycledRow.overlayEvents[1]!.id, edge: "start" };
+      const overlays = projectPrimarySequenceV2(cycled, options).rows[0]!.overlays;
+      expect(overlays.map((item) => item.humanOrdinal)).toEqual([null, null, null]);
+    }
+  });
+
   it("refuses making the highlight word a stage direction", () => {
     const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
     const result = applyRowEditV2(doc, 0, { kind: "make_stage_direction", blockId: tableIds.row, startOffset: 11, endOffset: 16 });
