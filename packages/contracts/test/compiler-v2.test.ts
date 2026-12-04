@@ -5,12 +5,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
-import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { deserializeAuthoringDocumentV2, editMusicCueV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
+
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { planDirectClipAudioV2, ROW_AUDIO_FADE_SUPPORT, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
+import { planDirectClipAudioV2, ROW_AUDIO_FADE_SUPPORT, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
@@ -4897,6 +4898,35 @@ describe("#1035 saved audio compatibility", () => {
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     return result.manifest.events.filter((event) => event.kind === "row_audio" || event.kind === "music");
   };
+
+  it("round-trips a saved Low choice while preserving a legacy Music cue's Full gain", () => {
+    const { doc, span } = wordMusicFixture();
+    const legacy = { ...span, settings: { gainDb: -9 } };
+    const saved = { ...legacy, settings: { ...legacy.settings, level: "low" as const } };
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2({ ...doc, rowAudioSpans: [saved] }));
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded.diagnostics));
+    const low = loaded.document.rowAudioSpans![0]!;
+    expect(low).toEqual(saved);
+    expect(rowAudioLevelGainDbV2(low)).toEqual({ ok: true, offsetDb: -24 });
+    const repeatedLow = { ...low, settings: { ...low.settings, level: "low" as const } };
+    expect(repeatedLow).toEqual(low);
+    expect(rowAudioLevelGainDbV2(repeatedLow)).toEqual({ ok: true, offsetDb: -24 });
+    expect(rowAudioLevelGainDbV2(low, undefined, -10)).toEqual({ ok: true, offsetDb: -19 });
+    expect(low.settings).toEqual({ gainDb: -9, level: "low" });
+
+    const full = structuredClone(low);
+    delete full.settings.level;
+    expect(full).toEqual(legacy);
+    expect(rowAudioLevelGainDbV2(full)).toEqual({ ok: true, offsetDb: -9 });
+  });
+
+  it("rejects Off as a saved audio cue level", () => {
+    const { doc, span } = wordMusicFixture();
+    const off = { ...span, settings: { ...span.settings, level: "off" } };
+    const loaded = deserializeAuthoringDocumentV2(JSON.stringify({ ...doc, rowAudioSpans: [off] }));
+    if (loaded.ok) throw new Error("Off unexpectedly loaded as a cue level");
+    expect(loaded.diagnostics.map(({ code }) => code)).toContain("SCHEMA_INVALID");
+  });
 
   const MUSIC_RANGE = { startFrame: 0, endFrame: 192 }, MUSIC_SOURCE = { startFrame: 0, endFrame: 192 };
   const AMBIENCE_RANGE = { startFrame: 0, endFrame: 138 }, AMBIENCE_SOURCE = { startFrame: 0, endFrame: 138 };
