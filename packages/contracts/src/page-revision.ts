@@ -178,6 +178,7 @@ function readRegion(value: unknown, capture: PageCaptureRef): PageRegion {
     region.confirmationId = value.confirmationId;
   }
   if (value.remap !== undefined) {
+    if (region.kind !== "text") return fail("A drawn box cannot carry a reviewed remap marker.");
     const m = value.remap;
     if (!record(m) || !posInt(m.fromRevision) || !isId(m.fromRegionId) ||
         (m.outcome !== "carried_over" && m.outcome !== "remapped") ||
@@ -266,6 +267,8 @@ export function readPageHistory(value: unknown): PageHistory {
   const everSeen = new Map<string, "group" | "region">();
   /** Remap markers (with the geometry they were reviewed with) each region has carried, by capture id and region id. */
   const markers = new Map<string, Set<string>>();
+  // A #41 confirmation identifies one immutable raster, even after its region is removed.
+  const confirmationCaptures = new Map<string, string>();
   revisions.forEach((rev, i) => {
     const prev = revisions[i - 1];
     if (rev.revision !== i + 1) fail("Revisions must be numbered 1..n without gaps.");
@@ -308,6 +311,15 @@ export function readPageHistory(value: unknown): PageHistory {
     }
     if (!rev.restores.every((id) => now.has(id) && !before.has(id))) fail("Only a previously removed id can be restored.");
     checkRemapMarkers(rev, prev, before, markers);
+    for (const region of rev.groups.flatMap((g) => g.regions)) {
+      const confirmationId = region.remap?.evidenceId ?? region.confirmationId;
+      if (confirmationId === undefined) continue;
+      const captureId = confirmationCaptures.get(confirmationId);
+      if (captureId !== undefined && captureId !== rev.capture.captureId) {
+        fail("A reviewed remap or original confirmation cannot reuse an id from another capture.");
+      }
+      confirmationCaptures.set(confirmationId, rev.capture.captureId);
+    }
     for (const [id, info] of now) everSeen.set(id, info.kind);
     for (const id of before.keys()) if (!everSeen.has(id)) everSeen.set(id, before.get(id)!.kind);
   });
@@ -321,7 +333,7 @@ const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBox
  * A capture change is a reviewed refresh: it adds and restores nothing, keeps every group's name
  * and order and each surviving region's parent group, and every text region on the new capture
  * carries a fresh marker from a bound text region in the parent revision (its old lines belong to
- * the old raster).
+ * the old raster), keeping its active shape.
  * On an unchanged capture a marker can only be one this region already carried on this capture with
  * the same line boxes and word range, so a caller can never attach carried-over provenance to new pixels.
  */
@@ -349,9 +361,9 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
       const old = prevRegions.get(r.id);
       const fresh = r.kind === "text"
         ? r.remap?.fromRevision === prev.revision && r.remap.fromRegionId === r.id && old?.kind === "text" &&
-          (old.remap?.evidenceId ?? old.confirmationId) !== undefined
+          (old.remap?.evidenceId ?? old.confirmationId) !== undefined && r.shape === old.shape
         : r.remap === undefined;
-      if (!fresh) fail("Text geometry on a new capture needs a reviewed remap marker from the parent revision.");
+      if (!fresh) fail("Text geometry on a new capture needs a reviewed remap marker from the parent revision and the same active shape.");
     }
   } else {
     for (const r of regions) {
@@ -448,7 +460,8 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
   const group = "groupId" in edit ? groups.find((g) => g.id === edit.groupId) : undefined;
   switch (edit.kind) {
     case "add_group":
-      groups.push({ id: edit.groupId, name: edit.name, regions: edit.region ? [clone(edit.region)] : [] });
+      if (edit.region !== undefined && !record(edit.region)) return refuse(history, "invalid_edit");
+      groups.push({ id: edit.groupId, name: edit.name, regions: edit.region === undefined ? [] : [clone(edit.region)] });
       break;
     case "rename_group":
       if (!group) return refuse(history, "unknown_target");

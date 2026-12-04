@@ -47,7 +47,8 @@ pins is opt-in, per placement.
 - **Carried-over markers are never caller-supplied.** A revision that changes capture is a reviewed refresh:
   it adds and restores no ids, preserves group names and order, and every text region carries a fresh
   `remap` from the parent revision for the same region id with a saved confirmation binding (so old-capture
-  lines can never be stored on a new capture). Drawn boxes carry none.
+  lines can never be stored on a new capture). Accepted text keeps its active shape; drawn boxes carry no
+  marker. A confirmation id cannot be reused on a different capture anywhere in the history.
   On an unchanged capture a marker must be one that region already carried on that capture **with the same
   line boxes and word range** (ordinary edits and same-capture Undo keep it; a geometry edit drops it), and
   `restore_group` refuses any region that carries a marker.

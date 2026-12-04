@@ -314,6 +314,21 @@ describe("Page edits (Research autosave)", () => {
     }
   });
 
+  it("allows an omitted add_group region but refuses other supplied non-record values", () => {
+    const history = buildBaseHistory();
+    const head = pageHead(history);
+    const edit = { kind: "add_group" as const, groupId: ids.cap3, name: "Empty group" };
+    const empty = applyPageEdit(history, head, edit, T);
+    if (!empty.ok) throw new Error(empty.reason);
+    expect(empty.revision.groups.at(-1)?.regions).toEqual([]);
+    for (const region of [false, 0, "", []]) {
+      const malformed = JSON.parse(JSON.stringify({ ...edit, region })) as PageEdit;
+      const result = applyPageEdit(history, head, malformed, T);
+      expect(result).toMatchObject({ ok: false, reason: "invalid_edit" });
+      expect(result.history).toBe(history);
+    }
+  });
+
   it("keeps comments and quotes out of revisions", () => {
     const keys = new Set<string>();
     JSON.stringify(buildBaseHistory(), (key, value: unknown) => { keys.add(key); return value; });
@@ -750,6 +765,31 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     last.groups[1]!.regions[0]!.remap = { fromRevision: 7, fromRegionId: ids.rQual, outcome: "carried_over", evidenceId: ids.evidence };
     last.revisionHash = pageRevisionHash(last);
     expect(() => readPageHistory(base)).toThrow(/reviewed remap/u);
+  });
+
+  it("keeps accepted text shape through refresh and allows a subsequent explicit shape edit", () => {
+    const base = buildBaseHistory();
+    const shaped = applyPageEdit(base, pageHead(base), { kind: "set_region_shape", groupId: ids.revenue,
+      regionId: ids.rRevenueText, shape: "box" }, T);
+    if (!shaped.ok) throw new Error(shaped.reason);
+    const review = reviewFor(shaped.history);
+    const refreshed = commitRefresh(shaped.history, review, commitFor(review), T);
+    if (!refreshed.ok) throw new Error(refreshed.reason);
+    expect(refreshed.revision.groups[0]!.regions[0]!.shape).toBe("box");
+    const switched = applyPageEdit(refreshed.history, pageHead(refreshed.history), { kind: "set_region_shape",
+      groupId: ids.revenue, regionId: ids.rRevenueText, shape: "lines" }, T);
+    if (!switched.ok) throw new Error(switched.reason);
+    expect(switched.revision.groups[0]!.regions[0]!.shape).toBe("lines");
+  });
+
+  it("rejects reuse of an earlier capture's confirmation id even after refresh and a geometry edit", () => {
+    const { refreshed } = refreshedHistory();
+    const oldId = refreshed.revisions[7]!.groups[0]!.regions[0]!.confirmationId!;
+    const region = refreshed.revisions[8]!.groups[0]!.regions[0]!;
+    const result = applyPageEdit(refreshed, pageHead(refreshed), { kind: "set_region_geometry", groupId: ids.revenue,
+      regionId: region.id, lineBoxes: region.lineBoxes!, confirmationId: oldId }, T);
+    expect(result).toMatchObject({ ok: false, reason: "invalid_edit" });
+    expect(result.history).toBe(refreshed);
   });
 });
 

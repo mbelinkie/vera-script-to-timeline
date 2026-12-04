@@ -375,7 +375,7 @@ it("A9-3 refuses a stored capture change that silently reorders groups", () => {
 });
 
 // PAGE-REVISIONS.md, Reviewed refresh: the marker's evidenceId is the exact NEW raster's confirmation recordId.
-it.fails("A11-1 refuses a stored refresh marker that reuses the old raster confirmation id", () => {
+it("A11-1 refuses a stored refresh marker that reuses the old raster confirmation id", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -391,7 +391,7 @@ it.fails("A11-1 refuses a stored refresh marker that reuses the old raster confi
 });
 
 // PAGE-REVISIONS.md, Carried-over markers: drawn boxes carry none; the single revision reader validates stored geometry.
-it.fails("A11-2 refuses a standalone stored drawn box bearing a text remap marker", () => {
+it("A11-2 refuses a standalone stored drawn box bearing a text remap marker", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -405,7 +405,7 @@ it.fails("A11-2 refuses a standalone stored drawn box bearing a text remap marke
 });
 
 // PAGE-REVISIONS.md, Autosave and Reviewed refresh: a shape change is a separate edit; accept replaces lines, word range and derived box.
-it.fails("A11-3 refuses a stored refresh that silently changes the accepted text's active shape", () => {
+it("A11-3 refuses a stored refresh that silently changes the accepted text's active shape", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -420,7 +420,7 @@ it.fails("A11-3 refuses a stored refresh that silently changes the accepted text
 });
 
 // page-revision.test.ts, "refuses malformed autosave envelopes": null is not a valid supplied region in an add_group edit.
-it.fails("A11-4 refuses a serialized add_group with a null region rather than saving an empty group", () => {
+it("A11-4 refuses a serialized add_group with a null region rather than saving an empty group", () => {
   const history = buildBaseHistory();
   const edit = JSON.parse(JSON.stringify({ kind: "add_group", groupId: ids.cap3,
     name: "Malformed selection", region: null })) as Parameters<typeof applyPageEdit>[2];
