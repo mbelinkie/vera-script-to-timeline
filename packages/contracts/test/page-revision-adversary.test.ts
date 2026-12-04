@@ -38,6 +38,10 @@ it("S-1 [in] swapped Qualification evidence under Revenue with an empty remap de
   const qualification = found(review, ids.rQual);
   const swapped = replaceOutcome(review, { ...revenue, confirmation: { ...qualification.confirmation, remapDecisionId: "" } });
   refusesSave(history, saveReview(history, swapped, commit));
+  // The empty ID is independently refused by the review/confirmation provenance comparison.
+  // Also preserve the genuine, nonempty provenance so only the old-to-new region link can refuse.
+  const linkedToOtherRegion = replaceOutcome(review, { ...revenue, confirmation: qualification.confirmation });
+  refusesSave(history, saveReview(history, linkedToOtherRegion, commit));
 });
 it("S-1-ok original reviewed Revenue and Qualification confirmations save their own geometry", () => {
   const { history, review, commit } = fixture();
@@ -143,9 +147,19 @@ it("S-3 [in] consumer contract requires atomic conditional append against stored
   assert.equal(conditionalAppend(head, b), false);
   assert.equal(stored, a);
   assert.ok(resolvePinnedRevision(stored, pin));
+  // The pure contract cannot implement storage; the consumer obligation must be in Research's
+  // ownership section, not accidentally satisfied by Timeline's separate pin CAS.
   const prose = readFileSync(new URL("../PAGE-REVISIONS.md", import.meta.url), "utf8");
-  assert.match(prose, /compare[-\s]+and[-\s]+swap|\bCAS\b|atomic(?:ally)?[^.]{0,180}conditional|conditional[^.]{0,180}atomic/iu);
-  assert.match(prose, /(?:stored|persisted|durable)[\s\S]{0,100}head|head[\s\S]{0,100}(?:stored|persisted|durable)/iu);
+  const research = prose.split("## Ownership")[1]?.split("Timeline stores")[0] ?? "";
+  assert.match(research, /compare[-\s]+and[-\s]+swap|\bCAS\b|atomic(?:ally)?[^.]{0,180}conditional|conditional[^.]{0,180}atomic/iu);
+  assert.match(research, /(?:stored|persisted|durable)[\s\S]{0,100}head|head[\s\S]{0,100}(?:stored|persisted|durable)/iu);
+  assert.match(research, /head revision number and hash/iu);
+  // Independently exercise the real edit boundary with competing heads of equal number.
+  const wrong = pageHead(b);
+  const actual = pageHead(a);
+  assert.equal(wrong.revision, actual.revision);
+  assert.notEqual(wrong.revisionHash, actual.revisionHash);
+  refusesSave(a, applyPageEdit(a, wrong, { kind: "rename_group", groupId: ids.qualification, name: "Writer B" }, T));
 });
 it("S-3-ok a second writer recomputed against the winning head appends without stranding its pin", () => {
   const { head, a, pin } = twoWriters();
@@ -511,6 +525,12 @@ it("C-1 [in] clearing review remap metadata cannot disguise a trusted remap as c
   const disguised = { ...qualification.confirmation, remapDecisionId: null, remapProposalId: null };
   const swapped = replaceOutcome(review, { ...revenue, outcome: "carried_over", confirmation: disguised });
   refusesSave(history, saveWithConfirmations(history, swapped, commit));
+  // A swapped record also fails the independent region link. Keep the genuine region and
+  // geometry so the provenance equality guard alone must refuse the erased decision.
+  const erased = replaceOutcome(review, { ...revenue, outcome: "carried_over", confirmation: {
+    ...revenue.confirmation, remapDecisionId: null,
+  } });
+  refusesSave(history, saveWithConfirmations(history, erased, commit));
 });
 it("C-1-ok original independently loaded carry-over and remap records save", () => {
   const { history, review, commit } = fixture();

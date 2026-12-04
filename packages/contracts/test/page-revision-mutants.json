@@ -15,7 +15,8 @@
     "replace": "if (expected.revision !== base.revision)",
     "killedBy": [
       "refuses a stale head field-by-field",
-      "C-6 [in]"
+      "C-6 [in]",
+      "S-3 [in]"
     ]
   },
   {
@@ -521,7 +522,8 @@
     "find": "if (trusted.remapDecisionId !== o.confirmation.remapDecisionId) return refuse(history, \"invalid_review\");",
     "replace": "",
     "killedBy": [
-      "phase7 independently loaded remap provenance"
+      "phase7 independently loaded remap provenance",
+      "C-1 [in]"
     ]
   },
   {
