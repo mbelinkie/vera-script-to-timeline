@@ -15,10 +15,14 @@ from typing import Any
 
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
+from .three_way_compare import _document_rows
+from .timeline_mixed import MixedLayoutError, project_mixed
 from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
 
 RECORD_NAME = "timeline-update.json"
 RECORD_SCHEMA = "vera-timeline-update/v1"
+# Some rows changed length and the rest kept their earlier clips (#593).
+MIXED_MODE = "mixed"
 _MAX_JSON = 16 * 1024 * 1024
 _MAX_CHAIN = 200
 
@@ -100,7 +104,7 @@ def read_record(root: Path) -> dict[str, Any] | None:
     full = record.get("mode") == "full"
     if (
         record.get("schemaVersion") != RECORD_SCHEMA
-        or record.get("mode") not in (None, "full")
+        or record.get("mode") not in (None, "full", MIXED_MODE)
         or (
             not full
             and (
@@ -162,13 +166,28 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"
         ) from error
-    manifest, view = compose(
-        earlier.manifest,
-        earlier.view,
-        package.manifest,
-        package.view,
-        record["updatedRows"],
-    )
+    if record.get("mode") == MIXED_MODE:
+        try:
+            manifest, view = project_mixed(
+                earlier.manifest,
+                earlier.view,
+                package.manifest,
+                package.view,
+                record["updatedRows"],
+                _document_rows(earlier.document),
+            )
+        except (MixedLayoutError, KeyError) as error:
+            raise ValueError(
+                f"the mixed update record does not fit: {error}"
+            ) from error
+    else:
+        manifest, view = compose(
+            earlier.manifest,
+            earlier.view,
+            package.manifest,
+            package.view,
+            record["updatedRows"],
+        )
     validate_saved_row_map(manifest, view, saved)
     if any(
         saved.get(key) != earlier.saved.get(key)
