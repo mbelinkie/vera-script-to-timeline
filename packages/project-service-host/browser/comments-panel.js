@@ -47,6 +47,14 @@ function targetTitle(anchor, label) {
   return (anchor.kind === "text" ? "Words in " : "Whole row · ") + "“" + label + "”";
 }
 
+const historyAction = {
+  create: "Posted",
+  reply: "Replied",
+  resolve: "Resolved",
+  reopen: "Reopened",
+  reattach: "Reattached",
+};
+
 /**
  * Standalone projection, with no transport or shared shell dependencies.
  * view is the delivered CommentView; null means not loaded. labelForAnchor returns
@@ -204,7 +212,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     }
   }
 
-  function renderDiscussion(thread) {
+  function renderDiscussion(thread, previousHistory) {
     root.append(button("Back to all comments", closeThread));
     const heading = node("h3", summaryTitle(thread));
     heading.tabIndex = -1;
@@ -223,6 +231,18 @@ export function mountCommentsPanel({ root, ...initial }) {
       messages.append(entry);
     }
     root.append(messages);
+    if (thread.history?.length) {
+      const history = node("details", undefined, "comments-panel__history");
+      history.dataset.commentHistory = thread.id;
+      history.open = previousHistory?.dataset.commentHistory === thread.id && previousHistory.open;
+      const summary = node("summary", "Thread history");
+      const actions = node("ol");
+      for (const { kind, actorId } of thread.history) {
+        actions.append(node("li", historyAction[kind] + " by " + labelForActor(actorId)));
+      }
+      history.append(summary, actions);
+      root.append(history);
+    }
     if (canCompose()) composer(root, threadKey(thread.id), { kind: "reply", threadId: thread.id }, true);
     if (props.view && !props.error && props.canEdit && !props.actionPending?.(thread.id)) {
       root.append(button(thread.resolved ? "Reopen" : "Resolve",
@@ -241,6 +261,8 @@ export function mountCommentsPanel({ root, ...initial }) {
   function render() {
     root.classList.add("comments-panel");
     root.setAttribute("aria-label", "Comments");
+    const previousHistory = root.querySelector("[data-comment-history]");
+    const focusedHistory = previousHistory?.firstElementChild === doc.activeElement;
     root.replaceChildren();
     actionSlot = null;
     const heading = node("h2", "Comments");
@@ -254,7 +276,13 @@ export function mountCommentsPanel({ root, ...initial }) {
       return;
     }
     const thread = selectedThread();
-    if (thread) return renderDiscussion(thread);
+    if (thread) {
+      renderDiscussion(thread, previousHistory);
+      if (focusedHistory && previousHistory.dataset.commentHistory === thread.id) {
+        root.querySelector("[data-comment-history] summary")?.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (creating) {
       root.append(button("Back to all comments", closeThread));
       const label = currentLabel(creating);

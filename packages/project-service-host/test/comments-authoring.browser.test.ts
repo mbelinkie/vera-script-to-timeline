@@ -252,6 +252,19 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await expect.poll(async () => (await view(h)).threads[0]?.resolved, wait).toBe(true);
     await transition("Reopen", "reopen");
     await expect.poll(async () => (await view(h)).threads[0]?.resolved, wait).toBe(false);
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await panel(viewer.page).locator('[data-comment-thread="' + thread.id + '"]').click();
+    const history = panel(viewer.page).locator("details").filter({ hasText: "Thread history" });
+    await history.locator("summary").click({ timeout: wait.timeout });
+    expect(await history.getByRole("listitem").allTextContents()).toEqual([
+      "Posted by " + h.actors.viewer!.principalId,
+      "Replied by " + h.actors.viewer!.principalId,
+      "Reattached by " + h.actors.editor!.principalId,
+      "Resolved by " + h.actors.editor!.principalId,
+      "Reopened by " + h.actors.editor!.principalId,
+    ]);
     expect([...editor.errors, ...viewer.errors, ...outsider.errors]).toEqual([]);
   } finally {
     await Promise.all(browsers.map(browser => browser.close()));
