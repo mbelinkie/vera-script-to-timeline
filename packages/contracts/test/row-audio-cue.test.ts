@@ -187,6 +187,23 @@ describe("#1035 single audio cue contract", () => {
     expect(validateRowAudioCueV2(cue!)).toEqual([]);
   });
 
+  it("place_row_audio refuses Music, so the host must route Music and unassigned files through create_row_audio_span (doc package 1)", () => {
+    const { doc } = setup();
+    const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number; tokens: { id: string; value: string }[] };
+    const point = { kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[0]!.id, quotedWord: row.tokens[0]!.value, anchorVersion: row.version, affinity: "before" as const } };
+    const music = { kind: "place_row_audio", role: "music", cueId: id(920902), expectedRevision: 0, point, sourceInFrame: 0, sourceOutFrame: 24 } as never;
+    const refused = applyRowEditV2(doc, 0, music, undefined, file as never, [file]);
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics.map((item) => item.code)).toContain("ROW_COMMAND_INVALID");
+    expect(refused.document.rowAudioSpans ?? []).toEqual([]);
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const pkg1 = text.slice(text.indexOf("1. **Browser: one"), text.indexOf("2. **Browser: level"));
+    expect(pkg1).toMatch(/Music[^.]*create_row_audio_span/);
+    expect(pkg1).toMatch(/unassigned[^.]*create_row_audio_span/i);
+    expect(pkg1).toMatch(/Effects, Ambience[^.]*place_row_audio/);
+    expect(pkg1).toMatch(/never[^.]*place_row_audio[^.]*Music|place_row_audio[^.]*refuses Music/i);
+  });
+
   it("the contract doc matches the accepted S17 workflow and the shipped timing table", () => {
     const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
     expect(text).not.toMatch(/role chooser only/i);

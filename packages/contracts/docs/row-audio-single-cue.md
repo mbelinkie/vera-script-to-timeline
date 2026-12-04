@@ -157,13 +157,17 @@ accepted mixer proofs are untouched (no command, host or compiler change).
    three-pin request returns `command: null`, the row editor refuses the
    command, and nothing is saved or Undone. The only logged-clip use that
    saves today is the writer-acknowledged four-pin `place_row_audio`. Audio
-   file placement saves through the existing `place_row_audio` with only its
-   role's shipped pins (table above). Show every role as one cue; place and
-   open Trim and timing. There is no role chooser, for an unassigned item or any other (S17 r10, 3e).
-   An audio file with no saved role is routed by the host as Music and placed
-   at once: `rowAudioRoleV2` reads an absent role as Music, and the existing
-   `create_row_audio_span` saves it with no `role` (tested: "places an
-   unassigned Library audio file at once as a Music cue"). Writers change
+   file placement is routed by the file's saved role, one command per route.
+   **Effects, Ambience and Dialogue** files save through the existing
+   `place_row_audio` with only the role's shipped pins (table above).
+   **Music and every unassigned file** save through the existing
+   `create_row_audio_span` (no `role` is saved; `rowAudioRoleV2` reads an absent
+   role as Music) and are placed at once. `place_row_audio` refuses Music with
+   `ROW_COMMAND_INVALID` and saves nothing, so a host must never send Music or
+   an unassigned file to it (tested: "place_row_audio refuses Music" and
+   "places an unassigned Library audio file at once as a Music cue"). Show every
+   role as one cue; place and open Trim and timing. There is no role chooser,
+   for an unassigned item or any other (S17 r10, 3e). Writers change
    the cue's behaviour through its trim and timing fields, never by picking a backend
    role. Calls `planDirectClipAudioV2` through
    the host, keeping #961's acquire-outside-queue. Test: both viewports, one
