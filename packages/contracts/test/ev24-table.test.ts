@@ -516,7 +516,7 @@ describe("Table highlight word range through event edges and parked rows", () =>
     chain.forEach((link, i) => {
       link.timing = { kind: "timed", start: { kind: "word", anchor: wordAnchor(2) }, end: i === links - 1
         ? { kind: "word", anchor: wordAnchor(3) }
-        : { kind: "event_edge", eventId: chain[i + 1]!.id, edge: "end" } } as never;
+        : { kind: "event_edge", eventId: chain[i + 1]!.id, edge: "end" } };
     });
     row.overlayEvents.push(...chain as never[]);
     // The Table ends where the chain ends (delta, 1.2 s) and lasts 900 ms, so it starts at 0.3 s: before every link (gamma, 0.8 s).
