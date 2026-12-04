@@ -1944,7 +1944,9 @@ describe("#1029 trusted transition authoring geometry", () => {
     const { doc, deps } = transitionRowsFixture("short");
     delete doc.rowTransitions;
     deps.occurrenceResolutions[0]!.logicalSourceBounds.endFrame = 121;
-    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider)).toMatchObject({ ok: false, reason: expect.stringMatching(/No legal/) });
+    const unavailable = resolveAuthoringTransitionSettingsV2(doc, deps, divider);
+    if (unavailable.ok) throw new Error("Expected no legal transition duration");
+    expect(unavailable.reason).toMatch(/No legal/);
   });
 
   it("refuses stale, foreign, missing and ambiguous source or timing evidence", () => {
