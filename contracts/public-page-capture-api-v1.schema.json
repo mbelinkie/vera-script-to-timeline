@@ -630,6 +630,10 @@
           "type": "string",
           "enum": ["not_requested", "applied", "conflict", "blocked_review"]
         },
+        "failureRecovery": {
+          "type": "string",
+          "enum": ["supplied_picture", "retry", "none"]
+        },
         "requestedAt": { "$ref": "#/$defs/UtcTimestamp" },
         "enqueuedAt": {
           "oneOf": [{ "$ref": "#/$defs/UtcTimestamp" }, { "type": "null" }]
