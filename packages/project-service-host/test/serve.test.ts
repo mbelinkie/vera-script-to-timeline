@@ -779,6 +779,103 @@ describe("browser transition menu commands (#1033)", () => {
   });
 });
 
+describe("browser transition chooser at the selected divider (#1033 review)", () => {
+  /** Two adjacent clip rows; the incoming clip has `lead` frames of source lead-in. */
+  async function dividerHarness(build: string, lead: number) {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const incoming = narrated.primaryVisualSequence!.slots[0]!;
+    if (incoming.kind !== "content" || incoming.payload.kind !== "visual") throw new Error("missing incoming clip");
+    incoming.payload.sourceUsage = { sourceInFrame: lead };
+    const dir = await mkdtemp(join(tmpdir(), "transition-divider-evidence-"));
+    dirs.push(dir);
+    let head = document;
+    const revision = 5;
+    const projects = vi.fn(() => Promise.resolve(Response.json({
+      document: head, revision, digest: head.liveContentHash })));
+    const refresh = async (input: ScriptDocumentV2) => {
+      head = input;
+      await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(input, revision)));
+    };
+    await refresh(document);
+    const { authorized } = await authoringRequests(projects, undefined, {
+      projectId: document.projectId, preparedInputs: dir, resolveTarget: () => ({ ...transitionTargetFixture(), build }) });
+    const divider = { fromRowId: source.id, toRowId: narrated.id };
+    const projection = async (input = head) => {
+      const response = await authorized("projection", { document: input, includeTransitionMenu: true, divider });
+      expect(response.status).toBe(200);
+      return await response.json() as { transitionMenu: { inMenu: Array<{ id: string; choices: Array<{
+        placement: string; isDefault?: true; settings: { durationFrames: number; alignment: string };
+        availability: { available: boolean; reason?: string }; fit?: { fits: boolean; reason?: string } }> }> } };
+    };
+    const add = (settings: { durationFrames: number; alignment: string }, input = head) => ({
+      document: input, expectedRowEditRevision: input.rowEditRevision ?? 0,
+      command: { kind: "add_row_transition", transitionId: randomUUID(), ...divider,
+        expectedFromVersion: source.version, expectedToVersion: narrated.version,
+        choice: { menuId: cross, settings } } });
+    return { document, source, narrated, authorized, projection, add, refresh, divider };
+  }
+
+  it("offers and saves the delivered short-handle default resolved at the selected divider", async () => {
+    const h = await dividerHarness("21.1.1.10", 4);
+    const choices = (await h.projection()).transitionMenu.inMenu.find(entry => entry.id === cross)!.choices
+      .filter(choice => choice.placement === "adjacent");
+    const fallback = choices.find(choice => choice.isDefault);
+    expect(fallback).toMatchObject({ settings: { durationFrames: 8, alignment: "center" }, availability: { available: true } });
+    // Larger explicit choices stay visible, but the host reports why they do not fit this divider.
+    expect(choices.find(choice => choice.settings.durationFrames === 24)?.fit?.fits).toBe(false);
+    const saved = await commandResult(await h.authorized("command", h.add(fallback!.settings)));
+    expect(saved.ok, JSON.stringify(saved.diagnostics)).toBe(true);
+    expect(saved.document.rowTransitions).toMatchObject([{ effect: "Cross Dissolve", settings: { durationFrames: 8, alignment: "center" } }]);
+  });
+
+  it("does not present the unqualified logical default on 21.2.0.6 and explains a short-handle refusal", async () => {
+    const h = await dividerHarness("21.2.0.6", 2);
+    const entry = (await h.projection()).transitionMenu.inMenu.find(item => item.id === cross)!;
+    const adjacent = entry.choices.filter(choice => choice.placement === "adjacent");
+    expect(adjacent.filter(choice => choice.availability.available).map(choice => choice.settings.durationFrames)).toEqual([24]);
+    const twentyFour = adjacent.find(choice => choice.settings.durationFrames === 24)!;
+    expect(twentyFour.fit).toMatchObject({ fits: false });
+    expect(twentyFour.fit?.reason).toMatch(/Needs 12 frames of incoming handle before the cut; \d+ available/);
+    expect(twentyFour.fit?.reason).toMatch(/Shorten.*alignment.*Cut/);
+    const refused = await h.authorized("command", h.add(twentyFour.settings));
+    const body = await refused.json() as { ok: boolean; diagnostics: Array<{ message: string }> };
+    expect(body.ok).toBe(false);
+    expect(body.diagnostics[0]!.message).toMatch(/Needs 12 frames of incoming handle before the cut; \d+ available/);
+  });
+
+  it("qualifies an edited occurrence against the Build target while keeping the legacy edit route", async () => {
+    const h = await dividerHarness("21.2.0.6", 30);
+    const added = await commandResult(await h.authorized("command", h.add({ durationFrames: 24, alignment: "center" })));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    const saved = added.document.rowTransitions![0]!;
+    await h.refresh(added.document);
+    const edit = (settings: { durationFrames: number; alignment: string }) => ({
+      document: added.document, expectedRowEditRevision: added.document.rowEditRevision,
+      command: { kind: "edit_row_transition", transitionId: saved.id, ...h.divider,
+        expectedFromVersion: h.source.version, expectedToVersion: h.narrated.version, settings } });
+    // 12 frames has enough handles but is not qualified for native Build on 21.2.0.6.
+    const refused = await commandResult(await h.authorized("command", edit({ durationFrames: 12, alignment: "center" })));
+    expect(refused).toMatchObject({ ok: false, document: added.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    // The same edit is qualified on the earlier Build target.
+    const earlier = await dividerHarness("21.1.1.10", 30);
+    const first = await commandResult(await earlier.authorized("command", earlier.add({ durationFrames: 24, alignment: "center" })));
+    await earlier.refresh(first.document);
+    const edited = await commandResult(await earlier.authorized("command", {
+      document: first.document, expectedRowEditRevision: first.document.rowEditRevision,
+      command: { kind: "edit_row_transition", transitionId: first.document.rowTransitions![0]!.id, ...earlier.divider,
+        expectedFromVersion: earlier.source.version, expectedToVersion: earlier.narrated.version,
+        settings: { durationFrames: 12, alignment: "center" } } }));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+  });
+});
+
 async function setup(): Promise<QaConfig> {
   const dir = await mkdtemp(join(tmpdir(), "stt159-server-"));
   dirs.push(dir);

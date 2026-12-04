@@ -3016,6 +3016,7 @@ function resolveEffectTransitionSettingsV2(
   divider: { transitionId: string; fromRowId?: string; toRowId: string },
   settings?: V2ExplicitTransitionSettings,
   effect: "Cross Dissolve" | "Edge Wipe" = "Cross Dissolve",
+  provisional = false,
 ): { ok: true; settings: V2ExplicitTransitionSettings; mediaQualification: "verified_delivered" | "requires_preparation" } |
    { ok: false; reason: string } {
   const unavailable = (reason: string) => ({ ok: false as const, reason });
@@ -3034,7 +3035,7 @@ function resolveEffectTransitionSettingsV2(
     }
     const existing = document.rowTransitions ?? [];
     const selected = existing.find((item) => item.id === transitionId);
-    if (settings ? !selected || selected.state !== "active" || selected.effect !== effect ||
+    if (settings && !provisional ? !selected || selected.state !== "active" || selected.effect !== effect ||
       selected.fromRowId !== fromRowId || selected.toRowId !== toRowId : !!selected) {
       return unavailable("The selected transition occurrence is not current.");
     }
@@ -3119,6 +3120,16 @@ function resolveEffectTransitionSettingsV2(
   } catch (error) {
     return unavailable(error instanceof Error ? error.message : "Current transition geometry is unavailable.");
   }
+}
+
+/** Read-only probe of a not-yet-saved choice at one divider: the logical default when
+ * `settings` is omitted, otherwise whether those exact settings fit. Never mutates. */
+export function probeTransitionChoiceV2(
+  document: ScriptDocumentV2, input: unknown,
+  divider: { transitionId: string; fromRowId?: string; toRowId: string },
+  effect: "Cross Dissolve" | "Edge Wipe", settings?: V2ExplicitTransitionSettings,
+) {
+  return resolveEffectTransitionSettingsV2(document, input, divider, settings, effect, true);
 }
 
 /** Verify exact selected intents against one frozen head and the final candidate,

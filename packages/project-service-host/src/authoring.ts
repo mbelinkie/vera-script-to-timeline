@@ -14,7 +14,7 @@ import {
 import { validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, probeTransitionChoiceV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -1816,43 +1816,81 @@ export function createAuthoringHandler(
     if (isProjection) {
       try {
         const body: unknown = await request.json();
-        if (!record(body) || !exact(body, Object.hasOwn(body, "includeTransitionMenu") ? ["document", "includeTransitionMenu"] : ["document"]) ||
+        const dividerBody = record(body) && Object.hasOwn(body, "divider") ? body.divider : undefined;
+        if (!record(body) || !exact(body, Object.hasOwn(body, "includeTransitionMenu") ?
+              ["document", "includeTransitionMenu", ...Object.hasOwn(body, "divider") ? ["divider"] : []] : ["document"]) ||
             Object.hasOwn(body, "includeTransitionMenu") && body.includeTransitionMenu !== true ||
+            Object.hasOwn(body, "divider") && !(record(dividerBody) &&
+              exact(dividerBody, Object.hasOwn(dividerBody, "fromRowId") ? ["fromRowId", "toRowId"] : ["toRowId"]) &&
+              uuid(dividerBody.toRowId) && (!Object.hasOwn(dividerBody, "fromRowId") || uuid(dividerBody.fromRowId))) ||
             !validateScriptDocumentV2(body.document).valid) {
           return Response.json({ error: "invalid_projection" }, { status: 400 });
         }
         // Read-only: a projection cannot create, redeem or invalidate D124 split context.
         const projection = projectPrimarySequenceV2(body.document);
         if (body.includeTransitionMenu !== true) return Response.json({ projection });
+        const divider = Object.hasOwn(body, "divider") ? body.divider as { fromRowId?: string; toRowId: string } : undefined;
         const document = body.document as ScriptDocumentV2;
         // The ordinary projection is pure. An explicit capability request
         // may use scoped host facts, only for the current authorized saved head.
         let target: TransitionBuildTargetV2 | undefined;
         let editable = false;
+        let frozen: unknown;
         if (!trustedAccountBrowser) {
           try {
             const saved = await projects(new Request(
               `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
             if (saved.ok) {
-              const head = await saved.json() as { document: ScriptDocumentV2 };
+              const head = await saved.json() as { document: ScriptDocumentV2; revision: number };
               editable = isDeepStrictEqual(head.document, document);
               if (editable) target = resolveTransitionTarget(head.document);
+              const scoped = transitionEvidence?.projectId === document.projectId ? transitionEvidence : undefined;
+              if (editable && divider !== undefined && scoped?.preparedInputs) {
+                try {
+                  const inputs: unknown = JSON.parse(await readFile(join(scoped.preparedInputs, "compiler-dependencies.json"), "utf8"));
+                  // Same binding as the command: the exact saved storage revision.
+                  if (record(inputs) && record(inputs.document) && inputs.document.revision === head.revision) frozen = inputs;
+                } catch { /* Without current timing, per-divider fit is unknown. */ }
+              }
             }
           } catch { /* Missing or stale head is unavailable. */ }
         }
         const menu = projectTransitionMenuV2(document.scriptSettings, target);
         // Display explicit supported settings, without implying that the
         // current divider has enough handles (the command checks geometry).
-        const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
-          ...entry,
-          choices: (["opening", "adjacent"] as const).flatMap(placement =>
-            (placement === "opening" ? [24] : [12, 24]).map(durationFrames => {
-              const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
-                ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
-              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
-                { placement, ...settings }, []) };
-            })),
-        });
+        const opening = divider !== undefined && divider.fromRowId === undefined;
+        const withChoices = (entry: (typeof menu.inMenu)[number]) => {
+          const effect = entry.descriptor?.effect;
+          const probe = (settings?: { durationFrames: number; alignment: "left" | "center" | "right" }) =>
+            divider === undefined || frozen === undefined || effect === undefined ? undefined :
+              probeTransitionChoiceV2(document, frozen, { transitionId: randomUUID(), ...divider }, effect, settings);
+          // The delivered default is resolved at this divider within the target's limits.
+          const resolved = effect === "Cross Dissolve" && !opening ? probe() : undefined;
+          const fallback = resolved?.ok ? resolved.settings : undefined;
+          const choices = (["opening", "adjacent"] as const).flatMap(placement => {
+            const durations = placement === "opening" ? [24] : [12, 24];
+            const options: Array<readonly [number, "left" | "center" | "right"]> = placement === "opening" ? [[24, "right"]] :
+              durations.flatMap(frames => (["center", "left", "right"] as const).map(alignment => [frames, alignment] as const));
+            if (placement === "adjacent" && fallback && !options.some(([frames, alignment]) =>
+              frames === fallback.durationFrames && alignment === fallback.alignment)) {
+              options.unshift([fallback.durationFrames, fallback.alignment]);
+            }
+            return options.flatMap(([durationFrames, alignment]) => {
+              const settings = { durationFrames, alignment: alignment as "left" | "center" | "right",
+                ...(effect === "Edge Wipe" ? { angle: 180 } : {}) };
+              const availability = transitionMenuRequestAvailabilityV2(entry.id, target, { placement, ...settings }, []);
+              const isDefault = placement === "adjacent" && fallback !== undefined &&
+                durationFrames === fallback.durationFrames && alignment === fallback.alignment;
+              // Alignment alternatives are recovery choices only; hide unqualified ones.
+              if (alignment !== "center" && placement === "adjacent" && !availability.available && !isDefault) return [];
+              const matches = (placement === "opening") === opening;
+              const checked = divider !== undefined && matches ? probe({ durationFrames, alignment: settings.alignment }) : undefined;
+              return [{ placement, settings, availability, ...(isDefault ? { isDefault: true as const } : {}),
+                ...(checked === undefined ? {} : { fit: checked.ok ? { fits: true } : { fits: false, reason: checked.reason } }) }];
+            });
+          });
+          return { ...entry, choices };
+        };
         return Response.json({ projection, transitionMenu: { inMenu: menu.inMenu.map(withChoices),
           outsideMenu: menu.outsideMenu.map(withChoices) },
           transitionMenuEditable: editable,
@@ -2048,6 +2086,7 @@ export function createAuthoringHandler(
           if (menuCommand && trustedAccountBrowser) {
             return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
           }
+          const editTransition = rowCommand.kind === "edit_row_transition";
           let currentMenuHead = false;
           let target: TransitionBuildTargetV2 | undefined;
           if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
@@ -2067,7 +2106,7 @@ export function createAuthoringHandler(
                       frozen = JSON.parse(await readFile(join(scoped.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
                     } catch { /* Menu-only actions do not need timing. */ }
                   }
-                  if (menuCommand) target = resolveTransitionTarget(head.document);
+                  if (menuCommand || editTransition) target = resolveTransitionTarget(head.document);
                   const latest = await readHead();
                   if (latest.ok) {
                     const current = await latest.json() as typeof head;
@@ -2089,7 +2128,7 @@ export function createAuthoringHandler(
             undefined, undefined, verifiedSourceFrames,
             transitionInputs === undefined ? undefined : (current, divider, settings) =>
               resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
-            menuCommand && currentMenuHead ? {
+            (menuCommand || editTransition) && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,

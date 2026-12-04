@@ -10,7 +10,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
+import { transitionMenuIdsV2, transitionMenuIdForEffectV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
@@ -2302,6 +2302,17 @@ export function applyRowEditV2(
             return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the saved transition unchanged.");
           }
           selected.settings = savedSettings;
+          // Historical settings stay as saved; a changed setting must qualify for this Build target.
+          const target = trustedTransitionMenu?.target;
+          if (target) {
+            const menuId = transitionMenuIdForEffectV2("Cross Dissolve")!;
+            const availability = transitionMenuRequestAvailabilityV2(menuId, target, {
+              placement: fromId === undefined ? "opening" : "adjacent", ...savedSettings }, []);
+            if (!availability.available) return refused(document, "ROW_TRANSITION_UNAVAILABLE", availability.reason);
+            const checked = trustedTransitionMenu.validateCandidate(document, working, [{
+              transitionId: command.transitionId, choice: { menuId, settings: savedSettings } }]);
+            if (!checked.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", checked.reason);
+          }
         } else {
           (working.rowTransitions ??= []).push({
             id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
