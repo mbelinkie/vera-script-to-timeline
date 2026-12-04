@@ -254,6 +254,12 @@ describe("#1035 single audio cue contract", () => {
       expect(part, name).not.toMatch(/requires? (a )?Script In/i);
     }
     expect(timing).toMatch(/only Source In and Source Out/);
+    // Both Footage modes are named in the timing section: the script-lane mode
+    // uses the three-of-four rule, the source-only mode does not.
+    const modes = text.slice(text.indexOf("Footage has two modes"), text.indexOf("Shipped today, per role"));
+    expect(modes).toMatch(/- \*\*With a script lane\*\*[^\n]*\n?[^-]*three-of-four rule/);
+    expect(modes).toMatch(/- \*\*Source-only\*\*/);
+    expect(modes.match(/^- \*\*/gm)).toHaveLength(2);
     const rows = Object.fromEntries(["Music", "Effects", "Ambience", "Dialogue"].map((role) => [role, text.split("\n").filter((line) => line.startsWith(`| ${role} |`))]));
     // One table row per three-pin combination and one for all four pins, per role.
     for (const [role, lines] of Object.entries(rows)) expect(lines.length, role).toBe(5);
