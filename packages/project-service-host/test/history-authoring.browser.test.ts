@@ -38,7 +38,7 @@ async function assertFits(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 }
 
-it("#790 mounts paginated saved History and checkpoint controls for all three account roles", async () => {
+it("#790/#777 mount paginated History, checkpoints and exact saved comparisons for all three account roles", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
@@ -47,7 +47,13 @@ it("#790 mounts paginated saved History and checkpoint controls for all three ac
     for (let i = 1; i <= 21; i++) {
       const receipt = await h.documents.putDocument(h.projectId, h.actors.owner!, {
         expectedRevision: revision, clientMutationId: randomUUID(),
-        document: { ...h.document, title: "Generated revision " + i },
+        document: { ...h.document, title: "Generated revision " + i, activeDraft: {
+          ...h.document.activeDraft, blocks: h.document.activeDraft.blocks.map(row => {
+            if (row.type !== "narration") return row;
+            const text = "word" + String(i).padStart(2, "0");
+            return { ...row, text, tokens: [{ ...row.tokens[0]!, value: text, startOffset: 0, endOffset: text.length }] };
+          }),
+        } },
       });
       revision = receipt.revision;
       await h.documents.createCheckpoint(h.projectId, h.actors.editor!, {
@@ -55,7 +61,9 @@ it("#790 mounts paginated saved History and checkpoint controls for all three ac
         sourceRevision: revision,
       });
     }
+    await h.documents.approveCheckpoint(h.projectId, h.actors.owner!, checkpointId(1), { clientMutationId: randomUUID() });
     const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const originalCut = await h.documents.getCheckpoint(h.projectId, h.actors.owner!, checkpointId(1));
     browser = await chromium.launch();
     const viewer = await actor(browser, h, "viewer", 1024);
     const editor = await actor(browser, h, "editor", 1280);
@@ -65,7 +73,32 @@ it("#790 mounts paginated saved History and checkpoint controls for all three ac
       await expect.poll(() => list(page, "checkpoint-id").count(), wait).toBe(20);
       await expect.poll(() => list(page, "revision").count(), wait).toBe(20);
       await assertFits(page);
-      expect(await history(page).getByRole("button", { name: "Compare with now" }).count()).toBe(0);
+      await expect.poll(() => history(page).getByRole("button", { name: "Compare with now" }).count(), wait).toBe(20);
+      const undo = await page.locator("#undo").isEnabled();
+      const undoHistory = await page.locator("#undo-history").textContent();
+      const compare = history(page).locator(".history-compare");
+      const requested = page.waitForResponse(r => r.url().endsWith(endpoint(h, "history/compare?fromRevision=2&toRevision=" + head.revision)));
+      await history(page).locator('[data-checkpoint-id="' + checkpointId(2) + '"]').getByRole("button", { name: "Compare with now" }).click();
+      expect((await requested).status()).toBe(200);
+      await expect.poll(() => compare.innerText(), wait).toContain("word02");
+      expect(await compare.innerText()).toContain("word21");
+      const picker = compare.getByRole("combobox");
+      expect(await picker.locator("option").count()).toBe(21);
+      await picker.focus();
+      await picker.selectOption(checkpointId(1));
+      await expect.poll(() => compare.innerText(), wait).toContain("Before: word01");
+      expect(await compare.innerText()).toContain("After: word21");
+      expect(await compare.innerText()).toContain("Approved by " + h.actors.owner!.principalId);
+      expect(await picker.evaluate(el => document.activeElement === el)).toBe(true);
+      await picker.selectOption(checkpointId(21));
+      await expect.poll(() => compare.innerText(), wait).toContain("No changes between these saved revisions.");
+      expect(await compare.innerText()).toContain("Not approved");
+      await assertFits(page);
+      expect(await page.locator("#undo").isEnabled()).toBe(undo);
+      expect(await page.locator("#undo-history").textContent()).toBe(undoHistory);
+      await history(page).getByRole("button", { name: "Refresh history" }).click();
+      await expect.poll(() => list(page, "checkpoint-id").count(), wait).toBe(20);
+      expect(await compare.count()).toBe(0);
       expect(await history(page).getByRole("button", { name: "Restore", exact: true }).count()).toBe(0);
     }
     expect(await history(viewer.page).getByRole("textbox").count()).toBe(0);
@@ -135,7 +168,13 @@ it("#790 mounts paginated saved History and checkpoint controls for all three ac
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientMutationId: randomUUID() }),
     })).status).toBe(403);
     expect((await h.request(endpoint(h, "history?unscoped=1"))).status).toBe(400);
-    expect((await h.request(endpoint(h, "history/compare?fromRevision=1&toRevision=2"))).ok).toBe(false);
+    expect((await h.request(endpoint(h, "history/compare?fromRevision=1&toRevision=2"), "viewer")).status).toBe(200);
+    expect((await h.request(endpoint(h, "history/1"), "viewer")).status).toBe(200);
+    expect((await h.request(endpoint(h, "history/compare?fromRevision=1"), "viewer")).status).toBe(400);
+    expect((await h.request(endpoint(h, "history/compare?fromRevision=1&toRevision=2"), "outsider")).status).toBe(403);
+    expect((await h.request(endpoint(h, "history/1"), "outsider")).status).toBe(403);
+    expect(await h.documents.getCheckpoint(h.projectId, h.actors.owner!, checkpointId(1))).toEqual(originalCut);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(head);
     expect(viewer.errors.concat(editor.errors, producer.errors)).toEqual([]);
   } finally { await browser?.close(); await h.stop(); }
 }, 180_000);
@@ -172,10 +211,31 @@ it("#790 rejects wrong-project and delayed revoked History responses without rep
     await page.locator("#close-history").click();
     await openHistory(page);
     await expect.poll(() => list(page, "checkpoint-id").count(), wait).toBe(1);
+    // A comparison response held across close must never paint on reopening.
+    const compareRoute = /\/history\/compare\?/u;
+    const heldComparison = new Promise<void>(resolve => { release = resolve; });
+    let comparisonFetched = false;
+    await page.route(compareRoute, async route => {
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      comparisonFetched = true;
+      await heldComparison;
+      await route.fulfill({ response }).catch(() => {});
+    });
+    await history(page).getByRole("button", { name: "Compare with now" }).click();
+    await expect.poll(() => comparisonFetched, wait).toBe(true);
+    await page.locator("#close-history").click();
+    release();
+    await page.unroute(compareRoute);
+    expect(await history(page).locator(".history-compare").count()).toBe(0);
+    await openHistory(page);
+    await expect.poll(() => list(page, "checkpoint-id").count(), wait).toBe(1);
+    await history(page).getByRole("button", { name: "Compare with now" }).click();
+    await expect.poll(() => history(page).locator(".history-compare").innerText(), wait).toContain("No changes between these saved revisions.");
     const title = page.locator("#project-title");
     await title.fill("");
     await expect.poll(() => history(page).getByRole("button", { name: "Save checkpoint" }).isDisabled(), wait).toBe(true);
     expect(await title.inputValue()).toBe("");
+    expect(await history(page).locator(".history-compare").count()).toBe(0);
     const held = new Promise<void>(resolve => { release = resolve; });
     let fetched = false;
     await page.route(routePattern, async route => {

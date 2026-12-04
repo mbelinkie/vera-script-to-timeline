@@ -39,11 +39,12 @@ export function createHistoryControls(options: Options & {onChange?: (state: His
 export function mountHistoryPanel(options: Options & {
   root: HTMLElement;
   showCheckpointDetails?: boolean;
-  onCompare?: (selection: {mount: HTMLElement; checkpoint: CheckpointView; toRevision: number}) => void;
+  onCompare?: (selection: {mount: HTMLElement; checkpoint: CheckpointView; checkpoints: CheckpointSummary[]; toRevision: number}) => void | {destroy(): void};
   onRestore?: (selection: {projectId: string; checkpointId: string}) => void;
 }): {
   comparisonMount: HTMLElement;
   setContext(context: HistoryContext): Promise<void>;
   refresh(): Promise<void>;
+  clearComparison(): void;
   destroy(): void;
 };

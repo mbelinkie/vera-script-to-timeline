@@ -887,6 +887,9 @@ describe("browser authoring over the local project service", () => {
         el.getBoundingClientRect().top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom)).toBe(true);
       const checkpoint = panel.locator(`[data-checkpoint-id="${receipt.checkpointId}"]`);
       await expect.poll(() => checkpoint.innerText()).toContain("Local saved cut");
+      await checkpoint.getByRole("button", { name: "Compare with now" }).click();
+      await expect.poll(() => panel.locator(".history-compare").innerText()).toContain("No changes between these saved revisions.");
+      expect(await panel.locator(".history-compare").innerText()).toContain("Local saved cut");
       expect((await appRequest(page, `/authoring/projects/${projectId}/document`)).body).toEqual(head);
     } finally { await page.close(); }
   });
