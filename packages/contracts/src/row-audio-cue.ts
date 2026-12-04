@@ -1,7 +1,6 @@
 /**
  * S17 r10 single audio cue (#1035). One user-facing ♪ cue over the saved,
- * role-routed `rowAudioSpans`. Pure functions only: no saved format changes,
- * and `place_row_audio` / the compiler keep their current behaviour.
+ * role-routed `rowAudioSpans`.
  */
 import type { MusicCueTimingV2, RowAudioSourceV2, RowAudioSpanIntentV2 } from "./generated/contracts-v2.js";
 import type { PlaceRowAudioV2 } from "./authoring-v2-rows.js";
@@ -98,17 +97,8 @@ export function rowAudioLevelGainDbV2(span: Pick<RowAudioSpanIntentV2, "role" | 
   return { ok: true, offsetDb: gain };
 }
 
-/**
- * Fade support the compiler delivers today. Fades are off by default in S17
- * r8, but the compiler still applies the fixed legacy ramp. Only Music accepts
- * a saved `fadeOutMs`; a fade-in is never saved.
- */
-export const ROW_AUDIO_FADE_SUPPORT: Readonly<Record<RowAudioRoleV2, { fixedFrames: number; fadeOutMs: boolean; fadeInMs: false }>> = {
-  music: { fixedFrames: 6, fadeOutMs: true, fadeInMs: false },
-  ambience: { fixedFrames: 6, fadeOutMs: false, fadeInMs: false },
-  effects: { fixedFrames: 1, fadeOutMs: false, fadeInMs: false },
-  dialogue: { fixedFrames: 2, fadeOutMs: false, fadeInMs: false },
-};
+/** When a saved cue predates explicit fades, preserve its role's safety ramps. */
+export const ROW_AUDIO_LEGACY_FADE_FRAMES = { music: 6, ambience: 6, effects: 1, dialogue: 2 } as const;
 
 /** Where an overlap with narration came from. Only `writer_acknowledged` is a writer's act. */
 export type RowAudioOverlapProvenanceV2 =
@@ -152,7 +142,7 @@ export type DirectClipAudioOverlapV2 =
   | { kind: "allow_overlap" };
 
 /** Authoring command shape. Source identity is supplied by the trusted host, never by the caller. */
-export interface PlaceDirectClipAudioV2 {
+export type PlaceDirectClipAudioV2 = {
   kind: "place_direct_clip_audio";
   cueId: string;
   expectedRevision: number;
@@ -165,10 +155,10 @@ export interface PlaceDirectClipAudioV2 {
    */
   sourceOutFrame?: number;
   overlap: DirectClipAudioOverlapV2;
-}
+};
 
 export type DirectClipAudioPlanV2 =
-  | { ok: true; span: RowAudioSpanIntentV2; command: PlaceRowAudioV2 | null }
+  | { ok: true; span: RowAudioSpanIntentV2; command: PlaceRowAudioV2 | PlaceDirectClipAudioV2 }
   | { ok: false; code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP"; message: string };
 
 const refuse = (code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP", message: string): DirectClipAudioPlanV2 => ({ ok: false, code, message });
@@ -176,9 +166,8 @@ const refuse = (code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP", messag
 /**
  * Plan a new audio-only use of a logged clip. The source is the trusted
  * host's verified pin and must be a logged clip's cut audio. The span is the
- * record a save would write. `command` is the existing `place_row_audio` only
- * for a writer-acknowledged four-pin overlap; a three-pin use and an `allow_overlap` policy has no saved
- * command yet (see row-audio-single-cue.md).
+ * record a save writes. The four-pin writer-acknowledged window retains
+ * the existing `place_row_audio` command.
  */
 export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceDirectClipAudioV2): DirectClipAudioPlanV2 {
   if (!trusted.researchClipAudio) return refuse("ROW_COMMAND_INVALID", "A direct audio-only use needs a verified logged clip source.");
@@ -189,35 +178,41 @@ export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceD
   if (overlap === "refuse") return refuse("SPEECH_NARRATION_OVERLAP", "This audio will play over the existing narration. Confirm the overlap to place it without changing narration.");
   const { point, endPoint, sourceInFrame: from, sourceOutFrame: out } = request;
   if (point?.kind !== "word" || point.anchor?.affinity !== "before" || endPoint?.kind !== "word" || endPoint.anchor?.affinity !== "after" ||
-      !Number.isSafeInteger(from) || from < 0 || (out !== undefined && (!Number.isSafeInteger(out) || out <= from))) {
+      !Number.isSafeInteger(from) || from < 0 ||
+      (out !== undefined && (overlap !== "writer_acknowledged" || !Number.isSafeInteger(out) || out <= from))) {
     return refuse("ROW_COMMAND_INVALID", "Choose a spoken-word start, an audible word end and a whole-frame source start, with an optional later source end.");
   }
   const span: RowAudioSpanIntentV2 = {
     id: request.cueId, role: "dialogue",
     startRowId: request.point.anchor.blockId, endRowId: request.endPoint.anchor.blockId,
     source: structuredClone(trusted),
-    settings: overlap === "writer_acknowledged" ? { gainDb: ROW_AUDIO_NOMINAL_GAIN_DB.dialogue, narrationOverlapAcknowledged: true } : { overlapPolicy: "allow_overlap" },
+    settings: {
+      ...(overlap === "writer_acknowledged" ? { gainDb: ROW_AUDIO_NOMINAL_GAIN_DB.dialogue, narrationOverlapAcknowledged: true } : { overlapPolicy: "allow_overlap" }),
+      ...(out === undefined ? { fadeInMs: 0, fadeOutMs: 0 } : {}),
+    },
     timing: { sourceInFrame: request.sourceInFrame, ...(out === undefined ? {} : { sourceOutFrame: out }),
       timelineIn: structuredClone(request.point), timelineOut: structuredClone(request.endPoint) },
   };
-  // The unchanged command needs the four-pin window; a three-pin use has no command yet.
-  const command: PlaceRowAudioV2 | null = overlap === "writer_acknowledged" && out !== undefined ? {
+  const command: PlaceRowAudioV2 | PlaceDirectClipAudioV2 = overlap === "writer_acknowledged" && out !== undefined ? {
     kind: "place_row_audio", role: "dialogue", cueId: request.cueId, expectedRevision: request.expectedRevision,
     point: request.point, endPoint: request.endPoint, sourceInFrame: request.sourceInFrame,
     sourceOutFrame: out, acknowledgeNarrationOverlap: true,
-  } : null;
+  } : request;
   return { ok: true, span, command };
 }
 
 /** Every S17 shape check, shared by the validator and the provenance reader. */
 function rowAudioCueProblemsV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">): string[] {
   const problems = rowAudioOverlapProblemsV2(span);
-  const role = rowAudioRoleV2(span);
   if (span.settings.gainDb !== undefined && !(Number.isFinite(span.settings.gainDb) && span.settings.gainDb >= -60 && span.settings.gainDb <= 0)) {
     problems.push("gainDb must be between -60 and 0.");
   }
-  if (span.settings.fadeOutMs !== undefined && !ROW_AUDIO_FADE_SUPPORT[role].fadeOutMs) problems.push(`${role} cannot save a fade-out duration yet.`);
-  if (Object.hasOwn(span.settings, "fadeInMs")) problems.push("A fade-in duration is not part of the saved contract yet.");
+  for (const edge of ["fadeInMs", "fadeOutMs"] as const) {
+    const duration = span.settings[edge];
+    if (duration !== undefined && (!Number.isSafeInteger(duration) || duration < 0)) {
+      problems.push(`${edge} must be a nonnegative whole number of milliseconds.`);
+    }
+  }
   return problems;
 }
 
