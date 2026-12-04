@@ -28,6 +28,8 @@
     "check:contracts-generated": "node packages/contracts/scripts/generate-contracts.mjs --check",
     "lint:typescript": "eslint scripts/*.mjs --max-warnings=0 && npm run lint --workspaces --if-present",
     "typecheck:typescript": "npm run typecheck --workspaces --if-present",
+    "test:typescript:root": "npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
+    "test:typescript:others": "node scripts/ci-workspace-tests.mjs --except @vera/project-service-host",
     "test:typescript": "npm run test --workspaces --if-present && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
     "test:typescript:fast": "node scripts/verify-fast-workspaces.mjs && node scripts/fast-workspace-tests.mjs && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
     "check:typescript": "npm run lint:typescript && npm run typecheck:typescript && npm run test:typescript",
@@ -51,7 +53,7 @@
     "validate": "npm run check:contracts-generated && npm run check:typescript && npm run check:python",
     "test:python:fast": "uv run --frozen pytest -m \"(not slow) or fast\" -n 8 --dist=worksteal",
     "validate:fast": "npm exec --yes --package=\"node@$(cat .nvmrc)\" -- node scripts/validate-fast.mjs",
-    "test:ci": "node --test scripts/ci-docs-only.test.mjs"
+    "test:ci": "node --test scripts/ci-docs-only.test.mjs scripts/ci-workspace-coverage.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

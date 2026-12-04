@@ -467,17 +467,15 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     pair.toRowId = to as string;
   }
   for (const span of working.rowAudioSpans ?? []) {
-    if (span.role === "effects" && span.timing?.timelineIn?.kind === "word") {
-      retargetAnchors(span.timing.timelineIn.anchor, move);
-      span.startRowId = span.endRowId = span.timing.timelineIn.anchor.blockId;
-      continue;
-    }
-    if ((span.role === "ambience" || span.role === "dialogue") &&
-        span.timing?.timelineIn?.kind === "word" && span.timing.timelineOut?.kind === "word") {
-      retargetAnchors(span.timing.timelineIn.anchor, move);
-      retargetAnchors(span.timing.timelineOut.anchor, move);
-      span.startRowId = span.timing.timelineIn.anchor.blockId;
-      span.endRowId = span.timing.timelineOut.anchor.blockId;
+    const first = span.timing?.timelineIn;
+    const last = span.timing?.timelineOut;
+    if (span.role && span.role !== "music" && (first?.kind === "word" || last?.kind === "word")) {
+      const start = first?.kind === "word" ? first.anchor : undefined;
+      const end = last?.kind === "word" ? last.anchor : undefined;
+      if (start) retargetAnchors(start, move);
+      if (end) retargetAnchors(end, move);
+      span.startRowId = (start ?? end)!.blockId;
+      span.endRowId = (end ?? start)!.blockId;
       continue;
     }
     const start = follow(edges.leading, span.startRowId);
