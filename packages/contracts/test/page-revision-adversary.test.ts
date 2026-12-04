@@ -488,3 +488,26 @@ it("A13-5 refuses a supplied null move index instead of silently appending the r
   expect(result.ok).toBe(false);
   expect(result.history).toBe(history);
 });
+
+// Finding 1 and PAGE-REVISIONS.md, Reviewed refresh: the accept_remap must link this region's old binding to its exact new confirmation.
+it.fails("A15-1 refuses a stored refresh sharing a new confirmation between distinct old confirmation bindings", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const old = history.revisions.at(-1)!;
+  const oldRevenue = old.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  const oldQual = old.groups.find((g) => g.id === ids.qualification)!.regions.find((r) => r.id === ids.rQual)!;
+  expect(oldRevenue.confirmationId).toBeDefined();
+  expect(oldQual.confirmationId).toBeDefined();
+  expect(oldRevenue.confirmationId).not.toBe(oldQual.confirmationId);
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions.at(-1)!;
+  const revenue = next.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  const qual = next.groups.find((g) => g.id === ids.qualification)!.regions.find((r) => r.id === ids.rQual)!;
+  expect(revenue.remap!.evidenceId).not.toBe(qual.remap!.evidenceId);
+  qual.remap!.evidenceId = revenue.remap!.evidenceId;
+  qual.lineBoxes = structuredClone(revenue.lineBoxes!);
+  qual.box = structuredClone(revenue.box);
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
