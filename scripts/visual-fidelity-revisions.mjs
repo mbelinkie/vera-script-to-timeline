@@ -1,3 +1,4 @@
+/* global document */
 // r30 versus r36 region comparison (DF-02, #1110; plan 2.1).
 //
 // r36 is the S03 reference, but r29 and r30 keep authority for their own
