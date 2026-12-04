@@ -43,6 +43,20 @@ the saved narrated-Footage `audioPolicy` has only `mute` (Off) and `quiet`
 need package 2b below; this setting does not reach pictured Footage. Where the setting is stored (a user preference, not a saved
 cue field) is for package 2.
 
+### Saved cue level
+
+`settings.gainDb` stores the cue's Full gain. If it is absent, Full uses the
+role nominal. Save Low as `settings.level: "low"`. Selecting Full removes
+`settings.level`, restoring the legacy shape. Existing cues have no level
+field and require no migration. Selecting Low again writes the same value.
+Undo can restore the prior settings exactly.
+
+With no explicit level argument, `rowAudioLevelGainDbV2` reads the saved
+choice and computes the effective gain using the current Low attenuation.
+For example, a cue with `gainDb: -9` resolves to -24 dB in Low at the
+default setting and to -9 dB in Full. Changing the preference changes the effective
+Low and requires no cue edits.
+
 ## Timing and fades
 
 S17 r10's shared timing rule (D191) for every cue with a script lane: pin
@@ -186,6 +200,14 @@ sends Music through the existing route instead of opening a role chooser).
    Undo per use, cancel places nothing.
 2. **Browser: level and fades fields.** Full/Low (Off for footage) and fade
    fields, each edit one Undo. Unblocked by the Low decision (-15 dB, gear-menu setting); fade fields still wait on package 4.
+2a. **Saved cue level delivery (#1038).** Package 2 depends on this for the
+   cue level controls. Accept `settings.level` in the compiler's per-role
+   allowlists and deliver the effective gain. Bind the Low attenuation used
+   for compilation to the signed build inputs. Update Python signed-package
+   verification (`v2_package.py`, `_validate_music_event`) to accept the same
+   saved shape and independently verify the effective gain. Test all cue
+   roles and legacy package compatibility. The current delivery gates
+   refuse a cue carrying the new field until this package lands.
 2b. **Footage Full and Low delivery.** Add Full for pictured Footage under
    narration, replace the fixed -18 dB Quiet policy with the adjustable Low,
    and test Full, Low, Off and the -60..0 limits through build.

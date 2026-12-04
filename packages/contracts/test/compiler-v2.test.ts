@@ -5,12 +5,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
-import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { deserializeAuthoringDocumentV2, editMusicCueV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
+
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { planDirectClipAudioV2, ROW_AUDIO_FADE_SUPPORT, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
+import { planDirectClipAudioV2, ROW_AUDIO_FADE_SUPPORT, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
@@ -242,6 +243,36 @@ describe("EV24 Table build guard", () => {
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
     expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN", "TABLE_BUILD_UNAVAILABLE"]));
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+  });
+
+  it("returns the Table beside a track-role failure", () => {
+    const { doc, deps, overlay } = tableFixture();
+    const narration = deps.tracks.find((track) => track.id === deps.roles.narrationTrackId)!;
+    (narration as { kind: string }).kind = "video";
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) return;
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["TRACK_ROLE_COLLISION", "TABLE_BUILD_UNAVAILABLE"]));
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+  });
+
+  it.each([
+    ["an unplaced note whose reason is too long for the manifest", "MANIFEST_SCHEMA_INVALID", (doc: ScriptDocumentV2) => {
+      doc.activeDraft.supportingItems.push({ id: id(9931), orderKey: "a2", version: 1, role: "editor_note", content: "Check this",
+        placement: { kind: "unplaced", reason: "r".repeat(4097) } });
+    }],
+    ["a section title too long for the report", "REPORT_SCHEMA_INVALID", (doc: ScriptDocumentV2) => {
+      doc.activeDraft.blocks.unshift({ type: "section", id: id(9932), orderKey: "a", title: "t".repeat(4097), version: 1 });
+    }],
+  ] as const)("returns the Table beside %s", (_name, code, change) => {
+    const { doc, deps, overlay } = tableFixture();
+    change(doc);
+    expect(validateScriptDocumentV2(doc).valid, JSON.stringify(validateScriptDocumentV2(doc).diagnostics)).toBe(true);
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) return;
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([code, "TABLE_BUILD_UNAVAILABLE"]));
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
   });
 
@@ -4867,6 +4898,35 @@ describe("#1035 saved audio compatibility", () => {
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     return result.manifest.events.filter((event) => event.kind === "row_audio" || event.kind === "music");
   };
+
+  it("round-trips a saved Low choice while preserving a legacy Music cue's Full gain", () => {
+    const { doc, span } = wordMusicFixture();
+    const legacy = { ...span, settings: { gainDb: -9 } };
+    const saved = { ...legacy, settings: { ...legacy.settings, level: "low" as const } };
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2({ ...doc, rowAudioSpans: [saved] }));
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded.diagnostics));
+    const low = loaded.document.rowAudioSpans![0]!;
+    expect(low).toEqual(saved);
+    expect(rowAudioLevelGainDbV2(low)).toEqual({ ok: true, offsetDb: -24 });
+    const repeatedLow = { ...low, settings: { ...low.settings, level: "low" as const } };
+    expect(repeatedLow).toEqual(low);
+    expect(rowAudioLevelGainDbV2(repeatedLow)).toEqual({ ok: true, offsetDb: -24 });
+    expect(rowAudioLevelGainDbV2(low, undefined, -10)).toEqual({ ok: true, offsetDb: -19 });
+    expect(low.settings).toEqual({ gainDb: -9, level: "low" });
+
+    const full = structuredClone(low);
+    delete full.settings.level;
+    expect(full).toEqual(legacy);
+    expect(rowAudioLevelGainDbV2(full)).toEqual({ ok: true, offsetDb: -9 });
+  });
+
+  it("rejects Off as a saved audio cue level", () => {
+    const { doc, span } = wordMusicFixture();
+    const off = { ...span, settings: { ...span.settings, level: "off" } };
+    const loaded = deserializeAuthoringDocumentV2(JSON.stringify({ ...doc, rowAudioSpans: [off] }));
+    if (loaded.ok) throw new Error("Off unexpectedly loaded as a cue level");
+    expect(loaded.diagnostics.map(({ code }) => code)).toContain("SCHEMA_INVALID");
+  });
 
   const MUSIC_RANGE = { startFrame: 0, endFrame: 192 }, MUSIC_SOURCE = { startFrame: 0, endFrame: 192 };
   const AMBIENCE_RANGE = { startFrame: 0, endFrame: 138 }, AMBIENCE_SOURCE = { startFrame: 0, endFrame: 138 };

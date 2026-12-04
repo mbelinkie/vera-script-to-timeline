@@ -6,6 +6,7 @@ import type {
   NarrationBlockV2,
   MusicCueTimingV2,
   ReturnSlot,
+  RowGapV2,
   ScriptDocumentV2,
   StashOutlineEntryV2,
   SupportingItemV2,
@@ -47,6 +48,13 @@ function wallRowProblem(row: VisualOnlyBlockV2, embedded: boolean): boolean {
 /** Validate v2 serialization and authored semantics without repair or inference. */
 export function validateScriptDocumentV2(
   input: unknown,
+): AuthoringValidationResultV2 {
+  return validateDocumentV2(input);
+}
+
+function validateDocumentV2(
+  input: unknown,
+  parkedGap?: RowGapV2,
 ): AuthoringValidationResultV2 {
   if (!validateStructure(input)) {
     return {
@@ -260,7 +268,7 @@ export function validateScriptDocumentV2(
           });
         }
       }
-      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics);
+      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
     });
   }
@@ -300,7 +308,7 @@ export function validateScriptDocumentV2(
         blockId: row.id,
       });
     });
-    const parked = validateScriptDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } });
+    const parked = validateDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } }, bundle.originalGap);
     diagnostics.push(...parked.diagnostics.filter((item) => !["ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "MUSIC_MATCH_INVALID"].includes(item.code)).map((item) => ({
       ...item,
       // Parked authoring may be unfinished, but corrupt row intent and wall
@@ -1236,6 +1244,7 @@ function validateTable(
   path: string,
   eventId: string,
   diagnostics: AuthoringDiagnosticV2[],
+  parkedGap?: RowGapV2,
 ): void {
   const { values } = table;
   const at = (jsonPath: string, code: string, message: string) => diagnostics.push({
@@ -1257,20 +1266,56 @@ function validateTable(
   const events = new Map(block.overlayEvents.map((event) => [event.id, event]));
   // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
   type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
-  const bound = (point: PointAnchor | undefined, edge: "start" | "end", visited: ReadonlySet<string>): Bound => {
-    if (!point) return "unresolved";
-    if (point.kind === "event_edge") {
+  const bound = (start: PointAnchor | undefined, role: "lower" | "upper"): Bound => {
+    // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack. A visit
+    // is one edge of an overlay, not the overlay: a chain may legitimately reach both edges of the same overlay.
+    const visited = new Set<string>();
+    let point = start;
+    // An edge the target only derives from its other anchor and duration sits earlier (start) or later (end) than that
+    // anchor. It still bounds the range on one side only: a start shifted later cannot go below the anchor's word, an
+    // end shifted earlier cannot go above it. On the other side, or when both directions meet, the bound is open.
+    let earlier = false;
+    let later = false;
+    while (point?.kind === "event_edge") {
       const target = events.get(point.eventId);
-      if (!target || visited.has(target.id)) return "invalid";
-      return bound(target.timing[point.edge], point.edge, new Set([...visited, target.id]));
+      if (!target || target.id === eventId) return "invalid";
+      const key = `${target.id}:${point.edge}`;
+      if (visited.has(key)) return "invalid";
+      visited.add(key);
+      const direct: PointAnchor | undefined = target.timing[point.edge];
+      if (direct) { point = direct; continue; }
+      const other: PointAnchor | undefined = target.timing[point.edge === "start" ? "end" : "start"];
+      const duration = target.timing.durationMs;
+      if (other && duration !== undefined && duration > 0) {
+        if (point.edge === "start") earlier = true; else later = true;
+      }
+      point = other && duration !== undefined && duration > 0 ? other : undefined;
+    }
+    const drifted = role === "lower" ? earlier : later;
+    if (!point) return "unresolved";
+    const open = (found: Bound): Bound => (drifted && found !== "invalid" ? "unresolved" : found);
+    if (point.kind === "between_blocks") {
+      // Only the current gaps right next to this row resolve: the one before it is the row start, the one after it
+      // the row end. A gap elsewhere, a stale one, or any gap of a parked row cannot bound the range.
+      const blocks = document.activeDraft.blocks;
+      const row = blocks.indexOf(block);
+      if (row < 0) return "invalid";
+      // A parked bundle is validated alone, so its first and last rows take their former neighbours from the
+      // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
+      // At the start of a section the gap's row before is null: the section heading is the block before the gap.
+      const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId ?? parkedGap?.sectionId : undefined) ?? undefined;
+      const following = blocks[row + 1]?.id ?? (row === blocks.length - 1 ? parkedGap?.beforeRowId : undefined) ?? undefined;
+      if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return open({ at: 0, side: "before" });
+      if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return open({ at: tokens.length - 1, side: "after" });
+      return "invalid";
     }
     if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
-    if (point.anchor.blockId !== block.id) return "invalid";
+    if (point.anchor.blockId !== block.id || !isWordAnchorCurrentV2(point.anchor, block)) return "invalid";
     const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
-    return at < 0 ? "invalid" : { at, side: point.kind === "word" ? "before" : "after" };
+    return at < 0 ? "invalid" : open({ at, side: point.kind === "word" ? "before" : "after" });
   };
-  const first = bound(timing.start, "start", new Set([eventId]));
-  const last = bound(timing.end, "end", new Set([eventId]));
+  const first = bound(timing.start, "lower");
+  const last = bound(timing.end, "upper");
   const lowest = first === "unresolved" ? 0 : first === "invalid" ? Infinity : first.side === "before" ? first.at : first.at + 1;
   const highest = last === "unresolved" ? tokens.length - 1 : last === "invalid" ? -1 : last.side === "after" ? last.at : last.at - 1;
   const inRange = index >= lowest && index <= highest;
