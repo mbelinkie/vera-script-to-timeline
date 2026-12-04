@@ -186,7 +186,7 @@ it.fails("A4-6 [in] malformed nested capture in refresh history refuses or raise
   const { history, review, commit } = fixture();
   const failures: string[] = [];
   for (const value of corpus().filter((entry) => entry === null || typeof entry === "string" || typeof entry === "number")) {
-    const malformed = { revisions: history.revisions.map((rev) => ({ ...rev, capture: value as page.PageCaptureRef })) };
+    const malformed = { revisions: history.revisions.map((rev) => ({ ...rev, capture: value as unknown as page.PageCaptureRef })) };
     try {
       const result = page.commitRefresh(malformed, review, commit, T);
       assert.equal(result.ok, false);
