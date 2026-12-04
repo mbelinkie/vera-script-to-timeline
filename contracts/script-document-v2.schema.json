@@ -1858,6 +1858,53 @@
         "values": { "$ref": "#/$defs/LowerThirdValuesV2" }
       }
     },
+    "TableV2": {
+      "description": "An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templateRevision", "values"],
+      "properties": {
+        "templateRevision": {
+          "description": "The accepted EV24 Table .setting hash (#1040).",
+          "const": "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+        },
+        "values": { "$ref": "#/$defs/TableValuesV2" }
+      }
+    },
+    "TableValuesV2": {
+      "description": "Template column and row limits depend on the layout and are checked by semantic validation, which reports what does not fit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "tableData", "layout", "highlightRows", "tableTextSize", "shrinkToFit"],
+      "properties": {
+        "title": { "type": "string" },
+        "tableData": {
+          "description": "The pasted rectangle: header row first, every cell plain text, blank cells kept as empty strings.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        },
+        "layout": { "type": "string", "enum": ["auto", "single", "two_groups"] },
+        "highlightRows": {
+          "description": "One-based data row numbers; the header row cannot be highlighted.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "tableTextSize": { "type": "number", "exclusiveMinimum": 0 },
+        "shrinkToFit": { "type": "boolean" },
+        "columnWidths": {
+          "description": "Optional, one positive width per column.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "exclusiveMinimum": 0 }
+        },
+        "highlightWord": {
+          "description": "A word token inside the overlay's own range, anchored by token id like a visual cue.",
+          "$ref": "#/$defs/WordInpointAnchor"
+        }
+      }
+    },
     "QuoteBoxV2": {
       "type": "object",
       "additionalProperties": false,
@@ -2394,6 +2441,9 @@
         "lowerThird": {
           "$ref": "#/$defs/LowerThirdV2"
         },
+        "table": {
+          "$ref": "#/$defs/TableV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
@@ -2403,11 +2453,18 @@
           "if": {
             "anyOf": [
               { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
-              { "properties": { "lowerThird": {} }, "required": ["lowerThird"] }
+              { "properties": { "lowerThird": {} }, "required": ["lowerThird"] },
+              { "properties": { "table": {} }, "required": ["table"] }
             ]
           },
           "then": {
-            "not": { "properties": { "quoteBox": {}, "lowerThird": {} }, "required": ["quoteBox", "lowerThird"] },
+            "not": {
+              "anyOf": [
+                { "properties": { "quoteBox": {}, "lowerThird": {} }, "required": ["quoteBox", "lowerThird"] },
+                { "properties": { "quoteBox": {}, "table": {} }, "required": ["quoteBox", "table"] },
+                { "properties": { "lowerThird": {}, "table": {} }, "required": ["lowerThird", "table"] }
+              ]
+            },
             "properties": {
               "payload": {
                 "type": "object",

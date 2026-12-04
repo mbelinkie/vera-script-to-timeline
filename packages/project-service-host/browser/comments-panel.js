@@ -117,6 +117,7 @@ export function mountCommentsPanel({ root, ...initial }) {
   }
 
   function composer(parent, key, intent, isReply) {
+    if (props.renderComposer) { props.renderComposer(parent, intent); return; }
     const form = node("form", undefined, "comments-panel__composer");
     const label = node("label", isReply ? "Reply" : "New comment");
     const input = node("textarea");
@@ -140,7 +141,31 @@ export function mountCommentsPanel({ root, ...initial }) {
     parent.append(form);
   }
 
+  function renderDrafts() {
+    const list = (props.listDrafts?.() ?? []).filter(item => canCompose());
+    if (!list.length) return;
+    const group = node("section", undefined, "comments-panel__group");
+    group.append(node("h3", "Unposted (" + list.length + ")"));
+    for (const draft of list) {
+      const label = currentLabel(draft.anchor);
+      const item = button(label ? targetTitle(draft.anchor, label) : "Original " +
+        ({ text: "words", card: "visual", block: "row", between_blocks: "gap" }[draft.anchor.kind]), () => {
+        creating = structuredClone(draft.anchor);
+        selected = null;
+        render();
+        root.querySelector("textarea")?.focus();
+      });
+      item.className = "comments-panel__thread";
+      item.dataset.commentDraft = "";
+      item.append(node("span", label ? "Draft · not posted" : "Draft · not posted · target unavailable", "comments-panel__status"),
+        node("span", draft.body));
+      group.append(item);
+    }
+    root.append(group);
+  }
+
   function renderList() {
+    renderDrafts();
     const sections = [["active", "Active"], ["orphaned", "Orphaned comments"], ["resolved", "Resolved"]];
     for (const [key, title] of sections) {
       const list = threads().filter(thread => groupFor(thread) === key);
@@ -171,7 +196,7 @@ export function mountCommentsPanel({ root, ...initial }) {
             node("span", thread.attachment.quotedText || last?.body || "No comments yet"),
             node("span", thread.messages.length + (thread.messages.length === 1 ? " comment" : " comments") +
               (last ? " · last " + labelForActor(last.actorId) : "") +
-              (drafts.get(threadKey(thread.id))?.trim() ? " · Draft" : ""), "comments-panel__status"));
+              (drafts.get(threadKey(thread.id))?.trim() || props.hasReplyDraft?.(thread.id) ? " · Draft" : ""), "comments-panel__status"));
           group.append(item);
         }
       }
@@ -199,7 +224,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     }
     root.append(messages);
     if (canCompose()) composer(root, threadKey(thread.id), { kind: "reply", threadId: thread.id }, true);
-    if (props.view && !props.error && props.canEdit) {
+    if (props.view && !props.error && props.canEdit && !props.actionPending?.(thread.id)) {
       root.append(button(thread.resolved ? "Reopen" : "Resolve",
         () => dispatch({ kind: thread.resolved ? "reopen" : "resolve", threadId: thread.id })));
       if (thread.attachment.status === "stale") root.append(button("Reattach…",
@@ -210,6 +235,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     slot.dataset.commentsActionSlot = "";
     root.append(slot);
     actionSlot = slot;
+    props.renderActions?.(slot, thread.id);
   }
 
   function render() {
@@ -232,8 +258,8 @@ export function mountCommentsPanel({ root, ...initial }) {
     if (creating) {
       root.append(button("Back to all comments", closeThread));
       const label = currentLabel(creating);
-      if (label && canCompose()) {
-        root.append(node("h3", targetTitle(creating, label)));
+      if ((label || props.renderComposer) && canCompose()) {
+        root.append(node("h3", label ? targetTitle(creating, label) : "Original target unavailable"));
         composer(root, createKey(creating), { kind: "create", anchor: structuredClone(creating) }, false);
         const slot = node("div");
         slot.dataset.commentsActionSlot = "";
@@ -279,6 +305,8 @@ export function mountCommentsPanel({ root, ...initial }) {
     },
     openThread,
     closeThread,
+    creatingAnchor: () => creating && !selected ? structuredClone(creating) : null,
+    reset() { selected = creating = null; drafts.clear(); groups.orphaned = groups.resolved = false; render(); },
     beginCreate(anchor) {
       if (!canCompose() || anchor.kind === "between_blocks" || !currentLabel(anchor)) return false;
       creating = structuredClone(anchor);

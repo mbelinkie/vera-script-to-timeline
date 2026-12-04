@@ -621,7 +621,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
       for (const slot of block.primaryVisualSequence?.slots ?? []) {
         if (slot.kind === "content") {
           list.append(renderVisualCard(document, slot.payload, slot.payload.researchClip, {
-            footagePlacementId: slot.id, quotePicture,
+            slotId: slot.id, footagePlacementId: slot.id, quotePicture,
           }));
         } else if (slot.kind === "return") {
           const parent = byId.get(slot.parentSlotId);
@@ -643,7 +643,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
         }));
       }
       for (const { slotId, payload } of block.unattachedVisuals ?? []) {
-        list.append(renderVisualCard(document, payload, payload.researchClip, { footagePlacementId: slotId }));
+        list.append(renderVisualCard(document, payload, payload.researchClip, { slotId, footagePlacementId: slotId }));
       }
     }
   }

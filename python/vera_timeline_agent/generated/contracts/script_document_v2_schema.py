@@ -254,6 +254,26 @@ class LowerThirdV2(TypedDict):
     values: LowerThirdValuesV2
 
 
+type TableDatum = list[str]
+
+
+type HighlightRow = int
+
+
+type ColumnWidth = float
+
+
+class TableValuesV2(TypedDict):
+    title: str
+    tableData: list[TableDatum]
+    layout: Literal["auto", "single", "two_groups"]
+    highlightRows: list[HighlightRow]
+    tableTextSize: float
+    shrinkToFit: bool
+    columnWidths: NotRequired[list[ColumnWidth]]
+    highlightWord: NotRequired[WordInpointAnchor]
+
+
 class ItalicSpan(TypedDict):
     start: NonNegativeSafeInteger
     end: NonNegativeSafeInteger
@@ -609,6 +629,13 @@ class TimedPlacement3(TypedDict):
 type TimedPlacement = TimedPlacement1 | TimedPlacement2 | TimedPlacement3
 
 
+class TableV2(TypedDict):
+    templateRevision: Literal[
+        "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+    ]
+    values: TableValuesV2
+
+
 class UnplacedPlacement(TypedDict):
     kind: Literal["unplaced"]
     reason: str
@@ -853,6 +880,7 @@ class OverlayEventV2(TypedDict):
     timing: TimedPlacement
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
+    table: NotRequired[TableV2]
     version: EntityVersion
 
 

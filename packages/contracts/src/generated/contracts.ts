@@ -124,6 +124,7 @@ export type CaptureJobView = {
   outputRevisionId: string | null;
   conditionalSelectionResult:
     "not_requested" | "applied" | "conflict" | "blocked_review";
+  failureRecovery?: "supplied_picture" | "retry" | "none";
   requestedAt: string;
   enqueuedAt: string | null;
   availableAt: string | null;

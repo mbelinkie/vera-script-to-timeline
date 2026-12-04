@@ -1,0 +1,256 @@
+import { describe, expect, it } from "vitest";
+import {
+  applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
+} from "@vera/contracts/authoring-v2";
+import type { NarrationBlockV2, ScriptDocumentV2, TableValuesV2 } from "@vera/contracts/v2";
+import {
+  EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH, resolveEv24TableLayout,
+} from "@vera/contracts/ev24-table";
+import {
+  TABLE_REVISION, rowText, singleTable, tableDocument, tableIds, tableRows, tokenId, twoGroupsTable, withValues, wordAnchor,
+} from "./table-fixtures.js";
+
+const base = "/activeDraft/blocks/0/overlayEvents/0/table/values";
+const overlayOf = (doc: ScriptDocumentV2) => (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]! as unknown as Record<string, unknown>;
+const diagnosticsOf = (doc: unknown) => validateScriptDocumentV2(doc).diagnostics.filter((item) => item.severity !== "warning");
+
+describe("EV24 Table limits module", () => {
+  it("pins the accepted template and exports the template limits and defaults", () => {
+    expect(EV24_TABLE_SETTING_HASH).toBe(TABLE_REVISION);
+    expect(EV24_TABLE_LIMITS).toEqual({
+      single: { minColumns: 1, maxColumns: 6, maxBodyRows: 13 },
+      two_groups: { minColumns: 2, maxColumns: 3, maxBodyRows: 26 },
+    });
+    expect(EV24_TABLE_DEFAULTS).toMatchObject({ layout: "auto", highlightRows: [], tableTextSize: 60, shrinkToFit: false });
+  });
+
+  it.each([
+    ["auto", 3, 13, "single"], ["auto", 3, 14, "two_groups"], ["auto", 2, 26, "two_groups"],
+    ["auto", 4, 14, "single"], ["auto", 1, 14, "single"], ["single", 3, 20, "single"], ["two_groups", 3, 2, "two_groups"],
+  ] as const)("resolves %s with %i columns and %i body rows to %s", (layout, columns, rows, expected) => {
+    expect(resolveEv24TableLayout(layout, columns, rows)).toBe(expected);
+  });
+});
+
+describe("Table graphic in the script format", () => {
+  it.each([["single", singleTable()], ["two groups", twoGroupsTable()]])("accepts a valid %s table and round-trips it byte for byte", (_name, values) => {
+    const doc = tableDocument(values);
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const saved = serializeAuthoringDocumentV2(doc);
+    const loaded = deserializeAuthoringDocumentV2(saved);
+    expect(loaded.ok, JSON.stringify(loaded)).toBe(true);
+    if (loaded.ok) expect(serializeAuthoringDocumentV2(loaded.document)).toBe(saved);
+  });
+
+  it("accepts blank cells, auto layout over 13 rows with two columns, and a highlight word inside the range", () => {
+    expect(diagnosticsOf(withValues((v) => { v.tableData = tableRows(2, 20); v.layout = "auto"; v.highlightRows = [20]; }))).toEqual([]);
+    expect(diagnosticsOf(withValues((v) => { v.highlightWord = wordAnchor(2); }))).toEqual([]);
+    expect(diagnosticsOf(withValues((v) => { v.tableData = [["A", ""], ["", ""]]; v.highlightRows = []; }))).toEqual([]);
+  });
+
+  it.each([
+    ["a quote box", { quoteBox: { researchQuoteId: tableIds.row, displayText: "q", speakerName: "", speakerTitle: "", citationText: "c", italicSpan: null, templateRevision: "r", backgroundPayloadId: tableIds.payload } }],
+    ["a lower third", { lowerThird: { templateRevision: TABLE_REVISION, values: { country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: null, badgeOverrideAssetId: null } } }],
+  ])("refuses a table together with %s", (_name, other) => {
+    const alone = tableDocument();
+    delete (overlayOf(alone)).table;
+    Object.assign(overlayOf(alone), other);
+    expect(validateScriptDocumentV2(alone).valid, JSON.stringify(validateScriptDocumentV2(alone).diagnostics)).toBe(true);
+    const both = tableDocument();
+    Object.assign(overlayOf(both), other);
+    expect(validateScriptDocumentV2(both).valid).toBe(false);
+  });
+
+  // The base payload schema ties graphic, graphic_revision and mute together, so a single field cannot be
+  // changed on its own: these inputs validate without a Table, and only the Table rule refuses them.
+  it.each([
+    ["a still image", { pictureKind: "image", source: { kind: "media_reference", mediaReferenceId: tableIds.graphic } }],
+    ["a clip with its own audio", { pictureKind: "clip", sourceUsage: { sourceInFrame: 0 }, audioPolicy: "quiet",
+      source: { kind: "media_reference", mediaReferenceId: tableIds.graphic } }],
+  ])("requires a muted graphic revision overlay: refuses %s", (_name, change) => {
+    const alone = tableDocument();
+    delete overlayOf(alone).table;
+    Object.assign(overlayOf(alone).payload as Record<string, unknown>, change);
+    expect(validateScriptDocumentV2(alone).valid, JSON.stringify(validateScriptDocumentV2(alone).diagnostics)).toBe(true);
+    const doc = tableDocument();
+    Object.assign(overlayOf(doc).payload as Record<string, unknown>, change);
+    expect(validateScriptDocumentV2(doc).valid).toBe(false);
+  });
+
+  it("refuses a table that does not carry the accepted template revision, even one that is a well-formed hash", () => {
+    const doc = tableDocument();
+    (overlayOf(doc).table as { templateRevision: string }).templateRevision = `sha256:${"0".repeat(64)}`;
+    expect(validateScriptDocumentV2(doc).valid).toBe(false);
+    expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
+  });
+
+  it("names the empty header in the schema message and path", () => {
+    const found = validateScriptDocumentV2(withValues((v) => { v.tableData = [[], ["a"]]; v.highlightRows = []; })).diagnostics;
+    expect(found).toContainEqual(expect.objectContaining({ code: "SCHEMA_INVALID", jsonPath: `${base}/tableData/0` }));
+  });
+
+  it("rejects unknown fields, stored Box Width and Panel Opacity, and malformed value types", () => {
+    for (const change of [
+      (v: Record<string, unknown>) => { v.boxWidth = 800; },
+      (v: Record<string, unknown>) => { v.panelOpacity = 0.5; },
+      (v: Record<string, unknown>) => { v.layout = "triple"; },
+      (v: Record<string, unknown>) => { v.tableData = [["a", 1]]; },
+      (v: Record<string, unknown>) => { v.tableData = []; },
+      (v: Record<string, unknown>) => { v.tableData = [[]]; },
+      (v: Record<string, unknown>) => { v.tableData = "a\tb"; },
+      (v: Record<string, unknown>) => { v.highlightRows = [0]; },
+      (v: Record<string, unknown>) => { v.highlightRows = [1.5]; },
+      (v: Record<string, unknown>) => { v.highlightRows = [2, 2]; },
+      (v: Record<string, unknown>) => { v.tableTextSize = 0; },
+      (v: Record<string, unknown>) => { v.shrinkToFit = "yes"; },
+      (v: Record<string, unknown>) => { delete v.title; },
+      (v: Record<string, unknown>) => { v.columnWidths = [1, 0, 1]; },
+    ]) expect(validateScriptDocumentV2(withValues(change)).valid).toBe(false);
+  });
+
+  it.each([
+    ["seven columns in Single", (v: Record<string, unknown>) => { v.tableData = tableRows(7, 3); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["fourteen body rows in Single", (v: Record<string, unknown>) => { v.tableData = tableRows(3, 14); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["one column in Two Groups", (v: Record<string, unknown>) => { v.layout = "two_groups"; v.tableData = tableRows(1, 14); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["four columns in Two Groups", (v: Record<string, unknown>) => { v.layout = "two_groups"; v.tableData = tableRows(4, 14); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["twenty-seven body rows in Two Groups", (v: Record<string, unknown>) => { v.layout = "two_groups"; v.tableData = tableRows(3, 27); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["auto with 14 rows and 4 columns", (v: Record<string, unknown>) => { v.layout = "auto"; v.tableData = tableRows(4, 14); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["auto with 27 rows", (v: Record<string, unknown>) => { v.layout = "auto"; v.tableData = tableRows(3, 27); v.highlightRows = []; }, "TABLE_LAYOUT_LIMIT_EXCEEDED", `${base}/tableData`],
+    ["a ragged rectangle", (v: Record<string, unknown>) => { (v.tableData as string[][])[3] = ["only", "two"]; }, "TABLE_DATA_RAGGED", `${base}/tableData/3`],
+    ["a header with no body rows", (v: Record<string, unknown>) => { v.tableData = [["A", "B"]]; v.highlightRows = []; }, "TABLE_DATA_EMPTY", `${base}/tableData`],
+    ["a highlighted row that does not exist", (v: Record<string, unknown>) => { v.highlightRows = [2, 6]; }, "TABLE_HIGHLIGHT_ROW_INVALID", `${base}/highlightRows/1`],
+    ["column widths that do not match the columns", (v: Record<string, unknown>) => { v.columnWidths = [1, 1]; }, "TABLE_COLUMN_WIDTHS_INVALID", `${base}/columnWidths`],
+    ["an unpaired surrogate in a cell", (v: Record<string, unknown>) => { (v.tableData as string[][])[2]![1] = "bad\ud83c"; }, "TABLE_TEXT_INVALID", `${base}/tableData/2/1`],
+    ["an unpaired surrogate in a header", (v: Record<string, unknown>) => { (v.tableData as string[][])[0]![0] = "\udf0d"; }, "TABLE_TEXT_INVALID", `${base}/tableData/0/0`],
+    ["an unpaired surrogate in the title", (v: Record<string, unknown>) => { v.title = "x\ud83c"; }, "TABLE_TEXT_INVALID", `${base}/title`],
+    ["a highlight word before the range", (v: Record<string, unknown>) => { v.highlightWord = wordAnchor(0); }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
+    ["a highlight word after the range", (v: Record<string, unknown>) => { v.highlightWord = wordAnchor(4); }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
+    ["a highlight word whose token is gone", (v: Record<string, unknown>) => { v.highlightWord = { ...wordAnchor(2), tokenId: tokenId(42) }; }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
+    ["a highlight word whose quoted word differs", (v: Record<string, unknown>) => { v.highlightWord = { ...wordAnchor(2), quotedWord: "other" }; }, "TABLE_HIGHLIGHT_WORD_INVALID", `${base}/highlightWord`],
+  ])("refuses %s with a plain message and the JSON path", (name, change, code, jsonPath) => {
+    const doc = withValues(change);
+    const found = diagnosticsOf(doc).find((item) => item.code === code);
+    expect(found, JSON.stringify(diagnosticsOf(doc))).toBeDefined();
+    expect(found).toMatchObject({ jsonPath, blockId: tableIds.row, entityId: tableIds.overlay });
+    const expected: Record<string, string> = {
+      "seven columns in Single": "7 columns", "fourteen body rows in Single": "14 data rows",
+      "one column in Two Groups": "2 to 3 columns", "four columns in Two Groups": "4 columns",
+      "twenty-seven body rows in Two Groups": "27 data rows", "auto with 14 rows and 4 columns": "14 data rows",
+      "auto with 27 rows": "27 data rows", "a ragged rectangle": "Row 4 has 2 cells",
+      "a header with no body rows": "no data rows", "a highlighted row that does not exist": "row 6 does not exist",
+      "column widths that do not match the columns": "2 column widths for 3 columns",
+      "an unpaired surrogate in a cell": "cell 2 of row 3", "an unpaired surrogate in a header": "cell 1 of row 1",
+      "an unpaired surrogate in the title": "table title",
+    };
+    expect(found!.message).toContain(expected[name] ?? "highlight word");
+    expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
+  });
+
+  it("names the numbers that do not fit", () => {
+    const found = diagnosticsOf(withValues((v) => { v.tableData = tableRows(7, 3); v.highlightRows = []; }))[0]!;
+    expect(found.message).toContain("7 columns");
+    expect(found.message).toContain("6");
+  });
+});
+
+describe("Table highlight word follows text edits like a visual cue", () => {
+  const withWord = () => withValues((v) => { v.highlightWord = wordAnchor(2); });
+  const edit = (doc: ScriptDocumentV2, startOffset: number, endOffset: number, insertedText: string) => {
+    const session = createRowEditSessionV2(doc);
+    const result = session.apply({ kind: "edit_narration_text", rowId: tableIds.row, startOffset, endOffset, insertedText,
+      editId: "00000000-0000-4000-8000-0000000b0001" });
+    return { result, session };
+  };
+  const tableOf = (doc: ScriptDocumentV2) => (overlayOf(doc).table as { values: TableValuesV2 }).values;
+
+  it("keeps the word anchored by token id when words are added before and after it", () => {
+    for (const [start, end, text] of [[0, 0, "new words "], [rowText.length, rowText.length, " tail"], [6, 6, "extra "]] as const) {
+      const { result } = edit(withWord(), start, end, text);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(tableOf(result.document).highlightWord).toMatchObject({ tokenId: tokenId(2), quotedWord: "gamma" });
+      expect(diagnosticsOf(result.document)).toEqual([]);
+    }
+  });
+
+  it("refuses an edit that deletes the highlight word from the range, and Undo is not needed", () => {
+    const { result } = edit(withWord(), 11, 17, "");
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
+  it("refuses deleting the word through the omission path as it does for visual cues", () => {
+    const doc = withWord();
+    (overlayOf(doc).table as { values: TableValuesV2 }).values.highlightWord = { ...wordAnchor(2), quotedWord: "gamma" };
+    const stale = structuredClone(doc);
+    (stale.activeDraft.blocks[0] as NarrationBlockV2).tokens.splice(2, 1);
+    expect(diagnosticsOf(stale).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+});
+
+describe("Table highlight word respects which edge bounds the range", () => {
+  const edged = (startKind: "word" | "audible_word_end", endKind: "word" | "audible_word_end", index: number) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const timing = overlayOf(doc).timing as { start: unknown; end: unknown };
+    timing.start = { kind: startKind, anchor: { ...wordAnchor(1), affinity: startKind === "word" ? "before" : "after" } };
+    timing.end = { kind: endKind, anchor: { ...wordAnchor(3), affinity: endKind === "word" ? "before" : "after" } };
+    return diagnosticsOf(doc).some((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+  };
+  it("includes the last word when the range ends at its audible end", () => expect(edged("word", "audible_word_end", 3)).toBe(false));
+  it("excludes the last word when the range ends at its onset", () => {
+    expect(edged("word", "word", 3)).toBe(true);
+    expect(edged("word", "word", 2)).toBe(false);
+  });
+  it("includes the first word when the range starts at its onset", () => expect(edged("word", "audible_word_end", 1)).toBe(false));
+  it("excludes the first word when the range starts after its audible end", () => {
+    expect(edged("audible_word_end", "audible_word_end", 1)).toBe(true);
+    expect(edged("audible_word_end", "audible_word_end", 2)).toBe(false);
+  });
+});
+
+describe("Table highlight word range through event edges and parked rows", () => {
+  const second = (end: unknown) => ({
+    id: "00000000-0000-4000-8000-0000000a0020",
+    payload: { kind: "visual", payloadId: "00000000-0000-4000-8000-0000000a0021", pictureKind: "graphic",
+      source: { kind: "graphic_revision", graphicId: tableIds.graphic, revisionId: tableIds.revision },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+    timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(0) }, end },
+    version: 1,
+  });
+  const edgeDoc = (index: number) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    // The Table ends where the other overlay starts its end at the onset of delta.
+    row.overlayEvents.push(second({ kind: "word", anchor: wordAnchor(3) }) as never);
+    (overlayOf(doc).timing as { end: unknown }).end = { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: "end" };
+    return doc;
+  };
+  it("resolves an event-edge end to the referenced overlay's edge", () => {
+    expect(diagnosticsOf(edgeDoc(2))).toEqual([]);
+    for (const outside of [3, 4]) {
+      expect(diagnosticsOf(edgeDoc(outside)).map((item) => item.code), `word ${outside}`).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    }
+  });
+  it("refuses an event-edge cycle", () => {
+    const doc = edgeDoc(2);
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    (row.overlayEvents[1]!.timing as { end: unknown }).end = { kind: "event_edge", eventId: tableIds.overlay, edge: "end" };
+    expect(diagnosticsOf(doc).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
+  it("refuses making the highlight word a stage direction", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const result = applyRowEditV2(doc, 0, { kind: "make_stage_direction", blockId: tableIds.row, startOffset: 11, endOffset: 16 });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.diagnostics)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
+  it("keeps an invalid Table in a parked Stash row an error, not a warning", () => {
+    const doc = withValues((v) => { v.highlightWord = { ...wordAnchor(2), quotedWord: "other" }; });
+    const row = doc.activeDraft.blocks[0]!;
+    doc.activeDraft.blocks = [];
+    doc.stash = [{ id: "00000000-0000-4000-8000-0000000a0030", rows: [row], supportingItems: [] }] as never;
+    const found = validateScriptDocumentV2(doc).diagnostics.filter((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.every((item) => item.severity !== "warning")).toBe(true);
+  });
+});
