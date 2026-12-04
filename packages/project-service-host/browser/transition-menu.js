@@ -54,7 +54,7 @@ export function createTransitionControls({ dialog, read, submit }) {
   dialog.querySelector("[data-transition-close]").addEventListener("click", () => {
     if (!busy) { if (back) back(); else close(); }
   });
-  async function open(trigger, title, render) {
+  async function open(trigger, title, render, divider) {
     if (dialog.open || busy) return;
     opener = trigger;
     gapKey = trigger.closest("[data-row-gap]")?.dataset.rowGap;
@@ -64,7 +64,7 @@ export function createTransitionControls({ dialog, read, submit }) {
     status.textContent = "Reading saved transition menu…";
     dialog.showModal();
     try {
-      const result = await read();
+      const result = await read(divider);
       if (current !== generation || !dialog.open) return;
       basis = result.document;
       projection = result.projection;
@@ -74,7 +74,7 @@ export function createTransitionControls({ dialog, read, submit }) {
       if (current === generation && dialog.open) status.textContent = error.message;
     }
   }
-  async function commit(command, label) {
+  async function commit(command, label, onRefused) {
     if (busy) return;
     busy = true;
     const controls = [...dialog.querySelectorAll("button, input, select")].filter(item => !item.disabled);
@@ -86,6 +86,7 @@ export function createTransitionControls({ dialog, read, submit }) {
       else status.textContent = "Change refused. Review the current saved script and try again.";
     } catch (error) {
       status.textContent = error.message;
+      onRefused?.(error.message);
     } finally {
       busy = false;
       controls.forEach(item => { item.disabled = false; });
@@ -215,6 +216,39 @@ export function createTransitionControls({ dialog, read, submit }) {
     }
     cancel.focus();
   }
+  // Recovery for a refused adjacent choice: only controls the host qualified for this exact divider.
+  function showRecovery(row, entry, all, refusedChoice, message) {
+    row.querySelector("[data-transition-recovery]")?.remove();
+    const group = node("div", undefined, row);
+    group.dataset.transitionRecovery = entry.id;
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Recover from refused " + name(entry));
+    node("small", message, group);
+    const fitting = choice => choice.availability.available && choice.fit?.fits === true;
+    const requested = refusedChoice.settings;
+    if (refusedChoice.placement === "adjacent") {
+      const shorter = all.filter(choice => choice.settings.alignment === requested.alignment &&
+        choice.settings.durationFrames < requested.durationFrames && fitting(choice))
+        .sort((left, right) => right.settings.durationFrames - left.settings.durationFrames)[0];
+      const shorten = button(shorter ? "Shorten to " + shorter.settings.durationFrames + " frames" : "Shorten", () => {
+        if (shorter) void commit({ ...recoveryBase, choice: { menuId: entry.id, settings: shorter.settings } }, "Add transition",
+          next => showRecovery(row, entry, all, shorter, next));
+      }, group, !shorter);
+      shorten.dataset.transitionRecoveryAction = "shorten";
+      if (!shorter) shorten.title = "No shorter duration is qualified for this divider.";
+      for (const alternative of all.filter(choice => choice.settings.durationFrames === requested.durationFrames &&
+        choice.settings.alignment !== requested.alignment && fitting(choice))) {
+        const align = button("Align " + alternative.settings.alignment, () => {
+          void commit({ ...recoveryBase, choice: { menuId: entry.id, settings: alternative.settings } }, "Add transition",
+            next => showRecovery(row, entry, all, alternative, next));
+        }, group);
+        align.dataset.transitionRecoveryAction = "alignment";
+      }
+    }
+    const cut = button("Cut (no transition)", close, group);
+    cut.dataset.transitionRecoveryAction = "cut";
+  }
+  let recoveryBase = null;
   function renderChooser(intent) {
     reset("Choose transition");
     const opening = !intent.fromRowId;
@@ -223,19 +257,23 @@ export function createTransitionControls({ dialog, read, submit }) {
     const from = rows.find(row => row.id === intent.fromRowId);
     if (!to || !opening && !from) { status.textContent = "The divider changed. Choose it again."; return; }
     const command = { ...intent, expectedToVersion: to.version, ...(from ? { expectedFromVersion: from.version } : {}) };
+    recoveryBase = command;
     button("Cut (no transition)", close);
     if (!projection.transitionMenuEditable) status.textContent = projection.transitionMenuUnavailableReason;
     for (const entry of projection.transitionMenu.inMenu) {
       const row = node("div");
       row.className = "transition-menu-entry";
       const reason = unavailable(entry, opening);
-      const options = choices(entry, opening);
+      // Alignment alternatives are recovery choices; the duration list is for the primary (centered/opening) alignment.
+      const all = choices(entry, opening);
+      const primary = opening ? all : all.filter(choice => choice.settings.alignment === "center");
+      const options = primary;
       const supported = options.filter(choice => choice.availability.available);
       const duration = options.length > 1 && entry.descriptor?.effect !== "Edge Wipe" ? node("select", undefined, row) : null;
       if (duration) {
         duration.setAttribute("aria-label", name(entry) + " duration");
         for (const choice of options) {
-          const option = node("option", choice.settings.durationFrames + " frames" +
+          const option = node("option", choice.settings.durationFrames + " frames" + (choice.isDefault ? " (default)" : "") +
             (choice.availability.available ? "" : " — " + choice.availability.reason), duration);
           option.value = String(choice.settings.durationFrames);
           option.disabled = !choice.availability.available;
@@ -249,9 +287,13 @@ export function createTransitionControls({ dialog, read, submit }) {
         }
       }
       const selected = () => supported.find(choice => !duration || String(choice.settings.durationFrames) === duration.value);
+      function applyChoice(choice) {
+        void commit({ ...command, choice: { menuId: entry.id, settings: choice.settings } }, "Add transition",
+          message => showRecovery(row, entry, all, choice, message));
+      }
       const add = button(name(entry), () => {
         const choice = selected();
-        if (choice) void commit({ ...command, choice: { menuId: entry.id, settings: choice.settings } }, "Add transition");
+        if (choice) applyChoice(choice);
       }, row, !projection.transitionMenuEditable || Boolean(reason) || !selected());
       add.dataset.transitionChoice = entry.id;
       duration?.addEventListener("change", () => { add.disabled = !projection.transitionMenuEditable || !selected(); });
@@ -283,7 +325,8 @@ export function createTransitionControls({ dialog, read, submit }) {
   }
   return {
     openMenu: trigger => open(trigger, "Edit this project's menu…", renderMenu),
-    openChooser: (trigger, intent) => open(trigger, "Choose transition", () => renderChooser(intent)),
+    openChooser: (trigger, intent) => open(trigger, "Choose transition", () => renderChooser(intent),
+      { toRowId: intent.toRowId, ...(intent.fromRowId ? { fromRowId: intent.fromRowId } : {}) }),
     openEdit: (trigger, intent) => open(trigger, "Edit Cross Dissolve", () => renderEdit(intent)),
     close,
   };

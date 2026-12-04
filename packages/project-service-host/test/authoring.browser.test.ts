@@ -9074,6 +9074,104 @@ describe("browser authoring over the local project service", () => {
       }
     }, 150_000);
 
+  it.each([{ width: 1024, height: 768 }, { width: 1280, height: 800 }])(
+    "#1033 review: resolves the short-handle default, explains the shortfall and recovers at $width × $height", async viewport => {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const projectId = await createProject(page, origin, "Short handle chooser");
+      const { document, rowIds } = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip", "Third clip"]);
+      prepareTransitionFixture(document);
+      const incoming = document.activeDraft.blocks.find(row => row.id === rowIds[1]);
+      if (incoming?.type !== "narration") throw new Error("Missing incoming clip");
+      const slot = incoming.primaryVisualSequence?.slots[0];
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing incoming visual");
+      slot.payload.sourceUsage = { sourceInFrame: 4 };
+      await saveDocumentFixture(page, projectId, document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const before = await read();
+      try {
+        await installTransitionEvidence(before, "21.1.1.10");
+        await page.goto(`${origin}/?project=${projectId}`);
+        const dialog = page.getByRole("dialog", { name: "Choose transition" });
+        const add = page.locator(`[data-row-gap][data-before-row-id="${rowIds[1]}"]`).getByRole("button", { name: /^Add transition /u });
+        await add.click();
+        const duration = dialog.getByRole("combobox", { name: "Cross Dissolve duration" });
+        // The delivered default fits eight centered frames; 12 and 24 do not.
+        await duration.waitFor({ state: "visible" });
+        expect(await duration.inputValue()).toBe("8");
+        expect(await duration.locator("option").evaluateAll(items => items.map(item => item.textContent))).toEqual(
+          ["8 frames (default)", "12 frames", "24 frames"]);
+        // Requesting 24 centered frames explains needed and available frames and offers recovery.
+        await duration.selectOption("24");
+        await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
+        const recovery = dialog.getByRole("group", { name: /Recover from refused/u });
+        await recovery.waitFor({ state: "visible" });
+        expect(await recovery.textContent()).toMatch(/Needs 12 frames of incoming handle before the cut; 4 available\./);
+        expect(await recovery.textContent()).toMatch(/Shorten the transition, change its alignment, or choose Cut/);
+        expect(await recovery.getByRole("button", { name: "Shorten to 8 frames" }).isEnabled()).toBe(true);
+        expect(await recovery.getByRole("button", { name: "Align right" }).isEnabled()).toBe(true);
+        expect(await recovery.getByRole("button", { name: "Cut (no transition)" }).isEnabled()).toBe(true);
+        expect(await read()).toEqual(before);
+        await recovery.getByRole("button", { name: "Shorten to 8 frames" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
+        expect((await read()).document.rowTransitions).toMatchObject([{ effect: "Cross Dissolve",
+          fromRowId: rowIds[0], toRowId: rowIds[1], settings: { durationFrames: 8, alignment: "center" } }]);
+      } finally {
+        transitionEvidence = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 150_000);
+
+  it.each([{ width: 1024, height: 768 }, { width: 1280, height: 800 }])(
+    "#1033 review: an unknown saved identity stays disabled beside a qualified target at $width × $height", async viewport => {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const projectId = await createProject(page, origin, "Unknown identity chooser");
+      const { document, rowIds } = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip", "Third clip"]);
+      prepareTransitionFixture(document);
+      const unknown = "resolve/native/simple/future-effect";
+      document.scriptSettings = { ...document.scriptSettings, transitionMenu: ["resolve/native/simple/cross-dissolve", unknown] };
+      await saveDocumentFixture(page, projectId, document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const before = await read();
+      try {
+        await installTransitionEvidence(before, "21.1.1.10");
+        await page.goto(`${origin}/?project=${projectId}`);
+        const dialog = page.getByRole("dialog", { name: "Choose transition" });
+        const add = page.locator(`[data-row-gap][data-before-row-id="${rowIds[1]}"]`).getByRole("button", { name: /^Add transition /u });
+        await add.click();
+        const choice = dialog.locator(`[data-transition-choice="${unknown}"]`);
+        await choice.waitFor({ state: "visible" });
+        // Otherwise fully qualified: the sibling Cross Dissolve is still selectable.
+        expect(await dialog.locator('[data-transition-choice="resolve/native/simple/cross-dissolve"]').isEnabled()).toBe(true);
+        expect(await choice.isDisabled()).toBe(true);
+        expect(await dialog.textContent()).toContain("Unknown or ambiguous verified transition identity.");
+        // The command refuses the same unknown identity even if the browser is bypassed.
+        const refused = await appRequest(page, "/authoring/command", "POST", {
+          document: before.document, expectedRowEditRevision: before.document.rowEditRevision ?? 0,
+          command: { kind: "add_row_transition", transitionId: randomUUID(), fromRowId: rowIds[0], toRowId: rowIds[1],
+            expectedFromVersion: 1, expectedToVersion: 1, choice: { menuId: unknown, settings: { durationFrames: 24, alignment: "center" } } } });
+        expect(JSON.stringify(refused.body)).toContain("ROW_");
+        expect((refused.body as { ok?: boolean }).ok).not.toBe(true);
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        expect(await add.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        expect(await read()).toEqual(before);
+      } finally {
+        transitionEvidence = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 150_000);
+
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();

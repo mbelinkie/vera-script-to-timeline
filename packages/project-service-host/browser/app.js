@@ -79,12 +79,12 @@ const composingRows = new Set();
 const undoStack = [];
 const transitionControls = createTransitionControls({
   dialog: element("transition-menu-dialog"),
-  async read() {
+  async read(divider) {
     const basis = scriptDocument;
     if (!basis || sortingTrial || !canEditAccount() || !await waitForDocumentSave() || scriptDocument !== basis) {
       throw new Error("Save the current script before choosing a transition.");
     }
-    const projection = await authoringVisualPost("projection", { document: basis, includeTransitionMenu: true });
+    const projection = await authoringVisualPost("projection", { document: basis, includeTransitionMenu: true, ...(divider ? { divider } : {}) });
     if (scriptDocument !== basis) throw new Error("The script changed. Choose again.");
     return { document: basis, projection };
   },
