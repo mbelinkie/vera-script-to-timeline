@@ -682,7 +682,7 @@ describe("browser authoring over the local project service", () => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
           if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
-          if (choice.status === "unassigned" && options?.verifyUnassignedPlayback && audioPlacementWav) {
+          if ((choice.status === "unassigned" || choice.status === "candidate") && options?.verifyUnassignedPlayback && audioPlacementWav) {
             return Promise.resolve({ ...choice, selection: { ...choice.selection,
               playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } });
           }
@@ -3338,7 +3338,13 @@ describe("browser authoring over the local project service", () => {
         const stale = await open("Unsorted audio");
         await stale.waitFor();
         audioStale = true;
+        // The stale request must reach the host and be refused there; a Place
+        // that exits before enqueueing cannot satisfy this.
+        const staleResponse = page.waitForResponse(response =>
+          response.url().includes("research-audio-insert") && response.request().method() === "POST");
         await stale.click();
+        const staleReply = await staleResponse;
+        expect(staleReply.status()).toBe(409);
         await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
         expect(await read()).toEqual(prior);
         audioStale = false;
@@ -3358,9 +3364,25 @@ describe("browser authoring over the local project service", () => {
         await (await open("Unsorted audio", true)).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
         const restored = (await read()).document.rowAudioSpans!.at(-1)!;
-        expect(restored).toMatchObject({ source: removed.source });
+        // Pointer and keyboard placement save the same row endpoints.
+        expect(removed.startRowId).toBe(seeded.rowId);
+        expect(restored).toMatchObject({ source: removed.source,
+          startRowId: removed.startRowId, endRowId: removed.endRowId });
         expect(Object.hasOwn(restored, "role")).toBe(false);
         expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
+        // A freshly placed NAMED Effects cue keeps its gain edit after reload.
+        await (await open("Door closing", true)).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        const effects = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(effects.role).toBe("effects");
+        await page.locator(`[data-audio-cue="${effects.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const gain = page.locator(`[data-audio-occurrence="${effects.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
@@ -3390,7 +3412,7 @@ describe("browser authoring over the local project service", () => {
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
         await addClip.press("Enter");
         expect(message).toContain("over the selected narration");
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(6);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
         });
