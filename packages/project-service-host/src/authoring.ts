@@ -52,6 +52,8 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
+  ["/history-compare.css", ["history-compare.css", "text/css; charset=utf-8"]],
+  ["/history-compare.js", ["history-compare.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
@@ -80,13 +82,13 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
-// R2 History exposes only the saved list/detail and checkpoint operations.
+// History exposes saved list/detail/comparison reads and checkpoint operations.
 // The document API independently validates the exact query/body and membership.
 export function isHistoryBrowserRoute(path: string, method: string): boolean {
-  const match = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/(history|checkpoints)(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/approve)?)?$/u.exec(path);
+  if (method === "GET" && /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/history(?:\/(?:compare|[0-9]+))?$/u.test(path)) return true;
+  const match = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/approve)?)?$/u.exec(path);
   if (!match) return false;
-  if (match[1] === "history") return method === "GET" && !match[2];
-  return method === "GET" ? !match[3] : method === "POST" && (!match[2] || !!match[3]);
+  return method === "GET" ? !match[2] : method === "POST" && (!match[1] || !!match[2]);
 }
 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document)?$/u;
