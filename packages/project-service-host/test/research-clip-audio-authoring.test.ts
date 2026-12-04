@@ -177,6 +177,18 @@ describe("#800 / #961 logged clip audio intent", () => {
         source: result.document.rowAudioSpans![0]!.source });
       expect(captured.document.activeDraft).toEqual(document.activeDraft);
       expect(captured.document.rowAudioSpans).toBeUndefined();
+      // The Stash verify step compares the exact live clip pin: a changed source window
+      // under the same clip ID and version is refused, and the saved item is kept.
+      const step = async (path: string, payload: unknown) => (await host.handle(new Request(origin + "/authoring/" + path, {
+        method: "POST", headers: { ...headers, "x-vera-session": sessionProof }, body: JSON.stringify(payload),
+      })))!;
+      const stashPrepared = await (await step("research-stash-audio-prepare", capture)).json() as { preparedReceipt: string };
+      state.changedPin = true;
+      const pinRefused = await step("research-stash-audio-verify", { ...capture, preparedReceipt: stashPrepared.preparedReceipt });
+      expect(pinRefused.status).toBe(409);
+      expect(await pinRefused.json()).toMatchObject({ error: "The logged clip changed. Choose it again." });
+      state.changedPin = false;
+      expect((await step("research-stash-audio-verify", { ...capture, preparedReceipt: stashPrepared.preparedReceipt })).status).toBe(200);
       const stashPlace = { action: "place", timelineProjectId: document.projectId, document: captured.document,
         expectedDocumentRevision: captured.document.rowEditRevision, itemId: saved.id, cueId: body.cueId,
         placement: body.placement, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };

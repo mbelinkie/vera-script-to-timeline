@@ -584,3 +584,13 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
     },
   };
 }
+
+/** Identity of one audio capture intent: the same audio into the same, unchanged
+ * destination note in the same project session. A rewritten note is a new intent. */
+export function audioCaptureKey(documentModel, source, location, session) {
+  const noteId = location?.noteRowId ?? null;
+  const note = noteId ? (documentModel?.stash ?? []).flatMap((bundle) => bundle.rows).find((row) => row.id === noteId) : null;
+  const entry = noteId ? documentModel?.stashOutline?.find((item) => item.rowId === noteId) : null;
+  return JSON.stringify([session, source.kind, source.researchProjectId, source.itemId, source.itemVersion,
+    source.sourceVersion ?? null, source.role ?? null, location, note ?? null, entry ?? null]);
+}

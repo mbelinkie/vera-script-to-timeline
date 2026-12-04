@@ -84,6 +84,18 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it("allows bounded receipt overhead only on the Stash audio commit routes", async () => {
+    const handler = vi.fn(() => Promise.resolve(new Response("ok")));
+    const { port } = await listener(handler);
+    const near = String(MAX_PROJECT_API_BODY_BYTES + 4096);
+    const body = [Buffer.alloc(MAX_PROJECT_API_BODY_BYTES), Buffer.alloc(4096)];
+    expect((await rawRequest(port, "/authoring/research-stash", body)).status).toBe(200);
+    expect((await rawRequest(port, "/authoring/research-stash-audio-verify", body)).status).toBe(200);
+    expect((await rawRequest(port, "/authoring/research-stash", [], {
+      "Content-Length": String(MAX_PROJECT_API_BODY_BYTES + 1024 * 1024) })).status).toBe(413);
+    expect((await rawRequest(port, "/authoring/research-clip-audio-insert", [], { "Content-Length": near })).status).toBe(413);
+  });
+
   it("redacts unexpected handler failures and refuses unsafe listeners", async () => {
     const secret = "secret-db-credential-159";
     const { base } = await listener(() => Promise.reject(new Error(secret)));

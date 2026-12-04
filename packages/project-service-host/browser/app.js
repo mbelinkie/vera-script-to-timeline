@@ -10,7 +10,7 @@ import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMus
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
-import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot } from "./stash-actions.js";
+import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot, audioCaptureKey } from "./stash-actions.js";
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
@@ -128,7 +128,7 @@ function queueResearchStash(body, expected, label) {
 
 /** Audio Stash actions prepare outside the shared edit queue, like direct clip
  * audio, with the host/worker budget; only the sealed-receipt commit is queued. */
-async function queueResearchStashAudio(build, expected, label, clip) {
+async function queueResearchStashAudio(build, expected, label, clip, unchanged = () => true) {
   if (!expected || sortingTrial || editorDocument() !== expected) {
     setSaveStatus("The script or Stash changed. Close the picker and choose again.");
     return false;
@@ -144,6 +144,11 @@ async function queueResearchStashAudio(build, expected, label, clip) {
   await commandQueue;
   if (!canEditAccount() || !current()) {
     setSaveStatus("The script or Stash changed. Choose again.");
+    return false;
+  }
+  // An edit queued before the click (a Detach, a move) may have changed what was clicked.
+  if (!unchanged(scriptDocument)) {
+    setSaveStatus("The saved Research item changed. Choose it again.");
     return false;
   }
   const basis = scriptDocument;
@@ -162,14 +167,50 @@ async function queueResearchStashAudio(build, expected, label, clip) {
     if (current()) setSaveStatus("Research audio is unavailable.");
     return false;
   }
+  // Catalog revalidation (several Research reads) has its own budget, also outside the
+  // edit queue, so the queued commit only applies the document and fits the 12 s limit.
+  let verified;
+  try {
+    const latest = scriptDocument;
+    verified = await authoringVisualPost("research-stash-audio-verify", {
+      timelineProjectId: projectId, document: latest, expectedDocumentRevision: latest.rowEditRevision ?? 0,
+      ...build(latest), preparedReceipt: prepared.preparedReceipt,
+    }, 250_000);
+  } catch (error) {
+    if (current()) setSaveStatus(error.message || "Research audio is unavailable.");
+    return false;
+  }
+  if (!current() || typeof verified.preparedReceipt !== "string" || !verified.preparedReceipt) {
+    if (current()) setSaveStatus("Research audio is unavailable.");
+    return false;
+  }
   return queueCommand((latest) => {
     if (!current()) throw new Error("The script or Stash changed. Choose again.");
     // The host revalidates the item, source, destination and Stash location.
-    return { ...(typeof build === "function" ? build(latest) : intent), preparedReceipt: prepared.preparedReceipt };
+    return { ...(typeof build === "function" ? build(latest) : intent), preparedReceipt: verified.preparedReceipt };
   }, label, { structural: true, researchStash: true, expectedProjectId: projectId, clipAudioCurrent: current });
 }
 
-export async function captureLibraryResearch(source, location, expected = editorDocument()) {
+// Identical audio captures share one in-flight run, so a double click cannot save twice.
+const audioCaptures = new Map();
+const lifetimeSessionIds = new WeakMap();
+const lifetimeSessionId = (lifetime) => {
+  if (!lifetime) return 0;
+  if (!lifetimeSessionIds.has(lifetime)) lifetimeSessionIds.set(lifetime, crypto.randomUUID());
+  return lifetimeSessionIds.get(lifetime);
+};
+export function captureLibraryResearch(source, location, expected = editorDocument()) {
+  if (source.kind !== "audio" && source.kind !== "clip_audio") return captureLibraryResearchOnce(source, location, expected);
+  const key = audioCaptureKey(scriptDocument, source, location,
+    [activeProjectId, accountGeneration, lifetimeSessionId(projectLifetime)]);
+  const running = audioCaptures.get(key);
+  if (running) return running;
+  const run = captureLibraryResearchOnce(source, location, expected).finally(() => audioCaptures.delete(key));
+  audioCaptures.set(key, run);
+  return run;
+}
+
+async function captureLibraryResearchOnce(source, location, expected) {
   if (source.kind === "audio") {
     const role = source.role ? libraryAudioRole(source.role) : await chooseAudioRole();
     if (!role) return false;
@@ -201,6 +242,7 @@ function captureQuoteBox(request) {
     .then((ok) => { if (ok && activeProjectId === expected.projectId) stashPanel.open(); return ok; });
 }
 
+const audioPlacements = new Set();
 export function placeSavedResearch(item, placement, expected) {
   if (item.kind === "audio") {
     if (placement.pointOnly && ["ambience", "dialogue"].includes(item.role)) {
@@ -211,15 +253,23 @@ export function placeSavedResearch(item, placement, expected) {
     if (item.role === "dialogue" && !window.confirm(clip
       ? "Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced."
       : "Dialogue will play over the existing narration. Confirm overlap without changing narration or picture.")) return Promise.resolve(false);
+    if (audioPlacements.has(item.id)) {
+      setSaveStatus("This Research audio is already being placed.");
+      return Promise.resolve(false);
+    }
     const cueId = crypto.randomUUID();
+    // The item and its Stash location as shown at the click.
+    const clicked = JSON.stringify(item);
+    const unchanged = (latest) => JSON.stringify(latest?.stashResearchItems?.find((saved) => saved.id === item.id)) === clicked;
     stashNarrationTarget = null;
     clearAudioTarget();
+    audioPlacements.add(item.id);
     return queueResearchStashAudio((latest) => {
       const target = placement(latest);
       if (target.kind !== "selected_words") throw new Error("Select current spoken words for audio.");
       return { action: "place", itemId: item.id, placement: target, cueId,
         acknowledgeNarrationOverlap: item.role === "dialogue", ...(clip ? { authorizationConfirmed: true } : {}) };
-    }, expected, "Place saved Research item", clip);
+    }, expected, "Place saved Research item", clip, unchanged).finally(() => audioPlacements.delete(item.id));
   }
   return queueResearchStash((latest) => {
     const target = placement(latest);
