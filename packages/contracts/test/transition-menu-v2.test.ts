@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import type { ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
+import {
+  CROSS_DISSOLVE_MENU_ID as cross,
+  EDGE_WIPE_MENU_ID as wipe,
+  isTransitionMenuReorderV2,
+  projectTransitionMenuV2,
+  sameTransitionMenuOrderV2,
+  transitionMenuAvailabilityV2,
+  transitionMenuDescriptorV2,
+  transitionMenuIdForEffectV2,
+  transitionMenuIdsV2,
+  transitionMenuRequestAvailabilityV2,
+  transitionMenuUsesV2,
+  type TransitionBuildTargetV2,
+  type TransitionMenuRequestV2,
+} from "../src/transition-menu-v2.js";
+
+const target: TransitionBuildTargetV2 = {
+  edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+  scripting: "Local", route: "qualified_external_cli", freshProject: true,
+  frameRate: { numerator: 24, denominator: 1 },
+  directCompositionQualified: true, edgeWipeCompositionQualified: true,
+};
+const oldTarget = { ...target, build: "21.1.1.10" };
+const adjacent: TransitionMenuRequestV2 = { placement: "adjacent", durationFrames: 24, alignment: "center" };
+const edge = { ...adjacent, angle: 180 };
+const unknown = "resolve/native/simple/future-effect";
+
+describe("saved transition menu and qualified capability projection", () => {
+  it("distinguishes absent from empty and preserves saved order without mutating settings", () => {
+    expect(transitionMenuIdsV2(undefined)).toEqual([cross]);
+    expect(transitionMenuIdsV2({})).toEqual([cross]);
+    expect(transitionMenuIdsV2({ transitionMenu: [] })).toEqual([]);
+    const settings = { transitionMenu: [wipe, unknown, cross] };
+    const projection = projectTransitionMenuV2(settings, target);
+    expect(projection.inMenu.map((entry) => entry.id)).toEqual([wipe, unknown, cross]);
+    expect(projection.inMenu.map((entry) => entry.availability.available)).toEqual([true, false, true]);
+    expect(projection.outsideMenu).toEqual([]);
+    transitionMenuIdsV2(settings).reverse();
+    expect(settings.transitionMenu).toEqual([wipe, unknown, cross]);
+    expect(projectTransitionMenuV2({ transitionMenu: [] }, target).outsideMenu.map((entry) => entry.id)).toEqual([cross, wipe]);
+    expect(projectTransitionMenuV2(undefined).inMenu[0]?.availability.available).toBe(false);
+  });
+
+  it("compares exact order and accepts only unique permutations for reorder", () => {
+    expect(sameTransitionMenuOrderV2([cross, wipe], [wipe, cross])).toBe(false);
+    expect(sameTransitionMenuOrderV2([cross], [cross, wipe])).toBe(false);
+    expect(sameTransitionMenuOrderV2([], [])).toBe(true);
+    expect(isTransitionMenuReorderV2([cross, unknown], [unknown, cross])).toBe(true);
+    expect(isTransitionMenuReorderV2([cross, wipe], [cross, cross])).toBe(false);
+    expect(isTransitionMenuReorderV2([cross, cross], [cross, cross])).toBe(false);
+    expect(isTransitionMenuReorderV2([cross, wipe], [cross, unknown])).toBe(false);
+    expect(isTransitionMenuReorderV2([cross, wipe], [cross])).toBe(false);
+  });
+
+  it("maps only exact native identities, never display labels, Fusion namesakes or Cut", () => {
+    expect(transitionMenuDescriptorV2(cross)).toMatchObject({
+      effect: "Cross Dissolve", category: "simple",
+      sourceIdentity: "resolve/native/simple/Cross Dissolve",
+      fingerprint: "issue-292/studio-21.1.1.10/native-simple-cross-dissolve",
+      route: "direct_add_transition",
+    });
+    expect(transitionMenuDescriptorV2(wipe)).toMatchObject({
+      effect: "Edge Wipe", sourceIdentity: "resolve/native/simple/13",
+      fingerprint: "issue-1034/studio-21.2.0.6/native-simple-edge-wipe",
+      route: "seeded_native_otio",
+    });
+    expect(transitionMenuIdForEffectV2("Cross Dissolve")).toBe(cross);
+    expect(transitionMenuIdForEffectV2("Edge Wipe")).toBe(wipe);
+    for (const id of ["Cross Dissolve", "resolve/fusion/Cross Dissolve", "cut", unknown]) {
+      expect(transitionMenuDescriptorV2(id)).toBeUndefined();
+      expect(transitionMenuAvailabilityV2(id, target).available).toBe(false);
+    }
+    expect(transitionMenuIdForEffectV2("cross dissolve")).toBeUndefined();
+  });
+
+  it("includes active and reviewed uses independently of current menu membership", () => {
+    const rows = [
+      { id: "opening", toRowId: "first", effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "right" }, state: "active" },
+      { id: "parked", fromRowId: "a", toRowId: "b", effect: "Cross Dissolve", settings: { opaque: "retain" }, state: "needs_review" },
+      { id: "unrelated", fromRowId: "c", toRowId: "d", effect: "Edge Wipe", settings: { angle: 180 }, state: "active" },
+    ] as const;
+    const document = { scriptSettings: { transitionMenu: [] }, rowTransitions: [...rows] } as unknown as ScriptDocumentV2;
+    expect(transitionMenuUsesV2(document, cross)).toEqual(rows.slice(0, 2));
+    expect(transitionMenuUsesV2(document, unknown)).toEqual([]);
+    expect(document.rowTransitions).toEqual(rows);
+  });
+
+  it("fails closed unless the exact trusted runtime and candidate composition are known", () => {
+    for (const bad of [
+      { ...target, edition: "free" },
+      { ...target, build: "21.2.0.7" },
+      { ...target, selectedIdentityVerified: false },
+      { ...target, scripting: "Network" },
+      { ...target, route: "other" },
+      { ...target, freshProject: false },
+      { ...target, frameRate: { numerator: 24000, denominator: 1001 } },
+    ] satisfies TransitionBuildTargetV2[]) {
+      expect(transitionMenuAvailabilityV2(cross, bad).available).toBe(false);
+      expect(transitionMenuAvailabilityV2(wipe, bad).available).toBe(false);
+    }
+    expect(transitionMenuAvailabilityV2(wipe, oldTarget).available).toBe(false);
+    expect(transitionMenuAvailabilityV2(cross, oldTarget).available).toBe(true);
+    expect(transitionMenuAvailabilityV2(cross, { ...target, directCompositionQualified: false }).available).toBe(false);
+    expect(transitionMenuAvailabilityV2(wipe, { ...target, edgeWipeCompositionQualified: false }).available).toBe(false);
+  });
+
+  it("keeps logical defaults distinct from exact 21.2 delivery and opening limits", () => {
+    const logical = { ...adjacent, durationFrames: 12 };
+    expect(transitionMenuRequestAvailabilityV2(cross, target, logical, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, oldTarget, logical, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, adjacent, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, { ...adjacent, alignment: "left" }, []).available).toBe(false);
+    const opening = { ...adjacent, placement: "opening", alignment: "right" } as const;
+    expect(transitionMenuRequestAvailabilityV2(cross, target, opening, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, { ...opening, durationFrames: 12 }, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, oldTarget, { ...adjacent, durationFrames: 11 }, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, edge, []).available).toBe(false);
+  });
+
+  it("only selects Edge Wipe with fixed settings and refuses mixed candidate effects", () => {
+    expect(transitionMenuRequestAvailabilityV2(wipe, target, edge, ["Edge Wipe"]).available).toBe(true);
+    for (const request of [
+      { ...edge, angle: 90 }, adjacent, { ...edge, durationFrames: 12 },
+      { ...edge, alignment: "right" }, { ...edge, placement: "opening" },
+    ] satisfies TransitionMenuRequestV2[]) {
+      expect(transitionMenuRequestAvailabilityV2(wipe, target, request, []).available).toBe(false);
+    }
+    expect(transitionMenuRequestAvailabilityV2(wipe, target, edge, ["Cross Dissolve"]).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, adjacent, ["Edge Wipe"]).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(wipe, target, edge, ["unknown"]).available).toBe(false);
+  });
+});

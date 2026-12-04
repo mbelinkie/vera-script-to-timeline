@@ -11,8 +11,10 @@ import {
   findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
+import { validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
+import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -461,7 +463,7 @@ const VISUAL_KINDS = new Set([
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
-  "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -541,25 +543,14 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
           (value.endpoint !== "timelineIn" && value.endpoint !== "timelineOut") ||
           !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
       break;
+    case "set_transition_menu":
+      if (!validTransitionMenuCommand(value)) return null;
+      break;
     case "add_row_transition":
     case "edit_row_transition":
-    case "remove_row_transition": {
-      const keys = ["kind", "transitionId", "toRowId", "expectedToVersion"];
-      const hasFrom = Object.hasOwn(value, "fromRowId");
-      if (hasFrom) keys.push("fromRowId", "expectedFromVersion");
-      if (value.kind === "edit_row_transition") {
-        keys.push("settings");
-        if (!record(value.settings) || !exact(value.settings, ["durationFrames", "alignment"]) ||
-            !Number.isSafeInteger(value.settings.durationFrames) ||
-            (value.settings.alignment !== "left" && value.settings.alignment !== "center" &&
-              value.settings.alignment !== "right")) return null;
-      }
-      if (!exact(value, keys) || !uuid(value.transitionId) || !uuid(value.toRowId) ||
-          !Number.isSafeInteger(value.expectedToVersion) || (value.expectedToVersion as number) <= 0 ||
-          hasFrom && (!uuid(value.fromRowId) ||
-            !Number.isSafeInteger(value.expectedFromVersion) || (value.expectedFromVersion as number) <= 0)) return null;
+    case "remove_row_transition":
+      if (!validTransitionCommand(value)) return null;
       break;
-    }
     case "add_visual_to_wordless_row":
       if (!exact(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || !uuid(value.slotId) ||
@@ -749,15 +740,12 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
   };
 }
 
-function transitionEvidenceBasis(document: ScriptDocumentV2) {
-  const basis = { ...document };
-  delete basis.rowTransitions;
-  delete basis.rowEditRevision;
-  return basis;
-}
-
 /** Read-only project scope; account sessions do not inherit Research media operations. */
-export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "preparedInputs">;
+export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "preparedInputs"> & {
+  /** Trusted host adapter, bound to the exact document being evaluated. Missing
+   * facts leave effects unavailable. Never start Resolve to obtain them here. */
+  resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
+};
 
 /** Same-origin access to only the single-writer project/document routes. */
 export function createAuthoringHandler(
@@ -773,6 +761,40 @@ export function createAuthoringHandler(
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
   transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia,
 ) {
+  const resolveTransitionTarget = (document: ScriptDocumentV2) => {
+    try {
+      return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // Timing evidence names one storage revision. A later saved head may reuse
+  // it only when that exact revision's saved basis is identical apart from
+  // transition intent (menu order, row transitions and the row revision).
+  const transitionBasis = (document: ScriptDocumentV2) => {
+    const basis: Partial<ScriptDocumentV2> = structuredClone(document);
+    delete basis.rowEditRevision;
+    delete basis.rowTransitions;
+    if (basis.scriptSettings) {
+      delete basis.scriptSettings.transitionMenu;
+      if (!Object.keys(basis.scriptSettings).length) delete basis.scriptSettings;
+    }
+    return basis;
+  };
+  const currentTransitionEvidence = async (frozen: unknown, head: { document: ScriptDocumentV2; revision: number }) => {
+    if (!record(frozen) || !record(frozen.document)) return undefined;
+    const evidenceRevision = frozen.document.revision;
+    if (evidenceRevision === head.revision) return frozen;
+    if (typeof evidenceRevision !== "number" || !Number.isSafeInteger(evidenceRevision) || evidenceRevision < 1 ||
+        evidenceRevision >= head.revision) return undefined;
+    const basis = await projects(new Request(`${origin}/v1/projects/${head.document.projectId}/history/${evidenceRevision}`,
+      { headers: { authorization } }));
+    if (!basis.ok) return undefined;
+    const view = await basis.json() as { document?: ScriptDocumentV2; revision?: number };
+    if (view.revision !== evidenceRevision || !record(view.document) ||
+        !isDeepStrictEqual(transitionBasis(view.document), transitionBasis(head.document))) return undefined;
+    return { ...frozen, document: { ...frozen.document, revision: head.revision } };
+  };
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
@@ -1828,12 +1850,146 @@ export function createAuthoringHandler(
     if (isProjection) {
       try {
         const body: unknown = await request.json();
-        if (!record(body) || !exact(body, ["document"]) ||
+        if (!record(body) || !exact(body, ["document",
+            ...(Object.hasOwn(body, "includeTransitionMenu") ? ["includeTransitionMenu"] : []),
+            ...(Object.hasOwn(body, "transitionDivider") ? ["transitionDivider"] : [])]) ||
+            Object.hasOwn(body, "includeTransitionMenu") && body.includeTransitionMenu !== true ||
             !validateScriptDocumentV2(body.document).valid) {
           return Response.json({ error: "invalid_projection" }, { status: 400 });
         }
+        let divider: { transitionId: string; fromRowId?: string; toRowId: string } | undefined;
+        if (Object.hasOwn(body, "transitionDivider")) {
+          const value = body.transitionDivider;
+          if (body.includeTransitionMenu !== true || !record(value) ||
+              !exact(value, ["transitionId", "toRowId", ...(Object.hasOwn(value, "fromRowId") ? ["fromRowId"] : [])]) ||
+              !uuid(value.transitionId) || !uuid(value.toRowId) ||
+              Object.hasOwn(value, "fromRowId") && !uuid(value.fromRowId)) {
+            return Response.json({ error: "invalid_projection" }, { status: 400 });
+          }
+          divider = { transitionId: value.transitionId, toRowId: value.toRowId,
+            ...(typeof value.fromRowId === "string" ? { fromRowId: value.fromRowId } : {}) };
+        }
         // Read-only: a projection cannot create, redeem or invalidate D124 split context.
-        return Response.json({ projection: projectPrimarySequenceV2(body.document) });
+        const projection = projectPrimarySequenceV2(body.document);
+        if (body.includeTransitionMenu !== true) return Response.json({ projection });
+        const document = body.document as ScriptDocumentV2;
+        // The ordinary projection is pure. An explicit capability request
+        // may use scoped host facts, only for the current authorized saved head.
+        let target: TransitionBuildTargetV2 | undefined;
+        let inputs: unknown;
+        let editable = false;
+        if (!trustedAccountBrowser) {
+          try {
+            const readHead = () => projects(new Request(
+              `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+            const saved = await readHead();
+            if (saved.ok) {
+              const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+              editable = isDeepStrictEqual(head.document, document);
+              if (editable) {
+                target = resolveTransitionTarget(head.document);
+                if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
+                  try {
+                    const frozen: unknown = JSON.parse(await readFile(join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
+                    const latest = await readHead();
+                    if (latest.ok) {
+                      const current = await latest.json() as typeof head;
+                      editable = current.revision === head.revision && current.digest === head.digest &&
+                        isDeepStrictEqual(current.document, head.document);
+                      if (editable) inputs = await currentTransitionEvidence(frozen, current);
+                    } else editable = false;
+                  } catch { /* Missing evidence does not hide the saved menu. */ }
+                  if (!editable) target = undefined;
+                }
+              }
+            }
+          } catch { /* Missing or stale head is unavailable. */ }
+        }
+        const menu = projectTransitionMenuV2(document.scriptSettings, target);
+        const selectedDivider = divider;
+        const logicalDefault = divider && inputs !== undefined
+          ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
+        const legacyDefault = target === undefined && document.scriptSettings?.transitionMenu === undefined &&
+          logicalDefault?.ok ? logicalDefault.settings : undefined;
+        // Editing names an existing active Cross Dissolve at exactly this divider.
+        const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
+        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+          saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
+        // Legacy settings may omit alignment or use rational seconds. Resolve
+        // frames only from current verified timing; never guess a rate.
+        let editSettings: { durationFrames: number; alignment: "left" | "center" | "right" } | undefined;
+        if (editing) {
+          const { durationFrames, durationSeconds, alignment } = editing.settings as { durationFrames?: unknown;
+            durationSeconds?: { numerator?: unknown; denominator?: unknown }; alignment?: unknown };
+          const rate = record(inputs) && record(inputs.timeline) && record(inputs.timeline.frameRate) ? inputs.timeline.frameRate : undefined;
+          const frames = typeof durationFrames === "number" ? durationFrames :
+            typeof durationSeconds?.numerator === "number" && typeof durationSeconds.denominator === "number" &&
+            typeof rate?.numerator === "number" && typeof rate.denominator === "number"
+              ? durationSeconds.numerator * rate.numerator / (durationSeconds.denominator * rate.denominator) : undefined;
+          const resolvedAlignment = alignment === undefined ? editing.fromRowId ? "center" : "right" : alignment;
+          if (frames !== undefined && Number.isSafeInteger(frames) && frames > 0 && frames % 2 === 0 &&
+              (resolvedAlignment === "left" || resolvedAlignment === "center" || resolvedAlignment === "right")) {
+            editSettings = { durationFrames: frames, alignment: resolvedAlignment };
+          }
+        }
+        // Edit recovery mirrors the edit command: current geometry, then the
+        // same final-candidate qualification when a menu or target applies.
+        const editQualified = document.scriptSettings?.transitionMenu !== undefined || transitionEvidence?.resolveTarget !== undefined;
+        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+          ? (["center", "left", "right"] as const).flatMap(alignment => {
+            const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
+            for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
+              const settings = { durationFrames, alignment };
+              if (isDeepStrictEqual(settings, editing.settings) ||
+                  !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) continue;
+              const candidate: ScriptDocumentV2 = { ...document, rowTransitions: document.rowTransitions!.map(item =>
+                item.id === editing.id ? { ...item, settings } : item) };
+              if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
+                [{ transitionId: editing.id, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings } }]).ok) continue;
+              legal.push(settings);
+            }
+            return legal;
+          }) : undefined;
+        // The short default comes from current geometry, never from a target
+        // preset or a browser-supplied handle count. Other options stay exact.
+        const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
+          ...entry,
+          choices: (["opening", "adjacent"] as const).flatMap(placement => {
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+              placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
+              ? logicalDefault.settings.durationFrames : 12;
+            return (placement === "opening" ? [24] : [...new Set([short, 12, 24])]).map(durationFrames => {
+              const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
+                ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
+              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
+                { placement, ...settings }, []) };
+            });
+          }),
+          // Recovery buttons are offered only for exact settings that pass
+          // the same final-candidate validator on the current saved basis.
+          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+            entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
+            selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
+              const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
+              for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
+                const settings = { durationFrames, alignment };
+                const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
+                  id: selectedDivider.transitionId, fromRowId: selectedDivider.fromRowId!, toRowId: selectedDivider.toRowId,
+                  effect: "Cross Dissolve", state: "active", settings,
+                }] };
+                if (validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
+                  [{ transitionId: selectedDivider.transitionId, choice: { menuId: entry.id, settings } }]).ok) legal.push(settings);
+              }
+              return legal;
+            }) : [],
+        });
+        return Response.json({ projection, transitionMenu: { inMenu: menu.inMenu.map(withChoices),
+          outsideMenu: menu.outsideMenu.map(withChoices) },
+          transitionMenuEditable: editable,
+          ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
+          ...(editSettings ? { transitionEditSettings: editSettings } : {}),
+          ...(editable ? {} : { transitionMenuUnavailableReason: trustedAccountBrowser ?
+            "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
       } catch {
         return Response.json({ error: "invalid_projection" }, { status: 400 });
       }
@@ -2013,9 +2169,21 @@ export function createAuthoringHandler(
           // project's current saved head may use its trusted frozen inputs.
           // No evidence is necessary to remove a saved or reviewed intent.
           let transitionInputs: unknown;
-          if ((rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition") &&
-              body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&
-              transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
+          const menuCommand = rowCommand.kind === "set_transition_menu" ||
+            rowCommand.kind === "add_row_transition" && rowCommand.choice !== undefined;
+          const legacyGeometry = rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition";
+          const refuseMenu = (message: string) => Response.json({ ok: false, document, diagnostics: [{
+            code: "ROW_TRANSITION_UNAVAILABLE", jsonPath: "/scriptSettings/transitionMenu", message,
+          }] });
+          // The live CRDT route merges independent fields without a saved-head
+          // CAS. Do not advertise atomic curation on that route.
+          if (menuCommand && trustedAccountBrowser) {
+            return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
+          }
+          let currentMenuHead = false;
+          let target: TransitionBuildTargetV2 | undefined;
+          if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
+              transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
             try {
               await authorizeTimelineProject?.(document.projectId, "edit_document");
               const readProject = (path: string) => projects(new Request(
@@ -2024,38 +2192,42 @@ export function createAuthoringHandler(
               if (saved.ok) {
                 const head = await saved.json() as DocumentView;
                 if (isDeepStrictEqual(head.document, document)) {
-                  const frozen: unknown = JSON.parse(await readFile(
-                    join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
-                  // Local saved revisions need not advance the collaboration
-                  // sequence. Read the stored basis when the revision advanced.
-                  if (record(frozen) && record(frozen.document) && revision(frozen.document.revision)) {
-                    const preparedRevision = frozen.document.revision;
-                    let matchesPrepared = preparedRevision === head.revision;
-                    if (preparedRevision < head.revision) {
-                      const historical = await readProject(`history/${preparedRevision}`);
-                      if (historical.ok) {
-                        const prepared = await historical.json() as DocumentView;
-                        matchesPrepared = prepared.revision === preparedRevision && isDeepStrictEqual(
-                          transitionEvidenceBasis(prepared.document), transitionEvidenceBasis(head.document));
-                      }
-                    }
-                    if (matchesPrepared) {
-                      const latest = await readProject("document");
-                      if (latest.ok) {
-                        const current = await latest.json() as DocumentView;
-                        if (current.revision === head.revision && current.digest === head.digest &&
-                            isDeepStrictEqual(current.document, head.document)) transitionInputs = frozen;
-                      }
+                  const scoped = transitionEvidence?.projectId === document.projectId ? transitionEvidence : undefined;
+                  let frozen: unknown;
+                  if (scoped?.preparedInputs) {
+                    try {
+                      frozen = JSON.parse(await readFile(join(scoped.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
+                    } catch { /* Menu-only actions do not need timing. */ }
+                  }
+                  if (menuCommand || legacyGeometry) target = resolveTransitionTarget(head.document);
+                  const latest = await readProject("document");
+                  if (latest.ok) {
+                    const current = await latest.json() as typeof head;
+                    if (current.revision === head.revision && current.digest === head.digest &&
+                        isDeepStrictEqual(current.document, head.document)) {
+                      currentMenuHead = true;
+                      // Storage revision is independent of the live sequence.
+                      transitionInputs = await currentTransitionEvidence(frozen, current);
                     }
                   }
                 }
               }
-            } catch { /* Fail closed; the model returns the ordinary unavailable diagnostic. */ }
+            } catch { /* Fail closed; no unverified geometry or head admission. */ }
+          }
+          if (menuCommand && body.expectedRowEditRevision === (document.rowEditRevision ?? 0) && !currentMenuHead) {
+            return refuseMenu("The saved script changed or could not be verified. Open the current script and review the transition menu again.");
           }
           const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs,
             undefined, undefined, verifiedSourceFrames,
             transitionInputs === undefined ? undefined : (current, divider, settings) =>
-              resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings));
+              resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
+            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
+              (document.scriptSettings?.transitionMenu !== undefined || transitionEvidence?.resolveTarget !== undefined)) && currentMenuHead ? {
+              ...(target === undefined ? {} : { target }),
+              validateCandidate: (original, candidate, choices) =>
+                validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
+                  resolveTransitionTarget(candidate), choices),
+            } : undefined);
           if (result.ok) lastSplit = null;
           return Response.json(result);
         }

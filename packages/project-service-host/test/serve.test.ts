@@ -6,7 +6,8 @@ import { join } from "node:path";
 
 import type { SqlClient } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -17,11 +18,11 @@ import { boundPrimaryFixture, researchCandidate, researchId, researchNote, resea
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
-import { createAuthoringHandler } from "../src/authoring.js";
+import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
-import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
+import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
 const dirs: string[] = [];
 const running: QaRunningServer[] = [];
@@ -61,9 +62,9 @@ function pictureMoveFixture() {
 }
 
 async function authoringRequests(projects: (request: Request) => Promise<Response> = vi.fn(() =>
-  Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 }))), researchMedia?: ResearchMediaConfig) {
+  Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 }))), researchMedia?: ResearchMediaConfig, transitionEvidence?: TransitionEvidenceConfig) {
   const origin = "http://127.0.0.1:38429";
-  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, false, undefined, researchMedia);
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, false, undefined, researchMedia, undefined, transitionEvidence ?? researchMedia);
   const request = async (path: string, body: unknown, opts: { session?: string; origin?: string; site?: string } = {}) =>
     await host.handle(new Request(`${origin}/authoring/${path}`, {
       method: "POST",
@@ -539,7 +540,7 @@ describe("saved prompter export HTTP boundary", () => {
   });
 });
 
-type CommandResult = { ok: boolean; document: ScriptDocumentV2; diagnostics: Array<{ code: string }>;
+type CommandResult = { ok: boolean; document: ScriptDocumentV2; diagnostics: Array<{ code: string; message?: string }>;
   evidence?: { kind: string; blockIds: string[]; payloadIds: string[] } };
 
 async function commandResult(response: Response): Promise<CommandResult> {
@@ -688,6 +689,227 @@ describe("browser transition commands (#677)", () => {
       expect(refused).toMatchObject({ ok: false, document: input, diagnostics: [{ code }] });
     }
     expect(projects).toHaveBeenCalled();
+  });
+});
+
+describe("browser transition menu commands (#1033)", () => {
+  it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    document.scriptSettings = { transitionMenu: [cross] };
+    const dir = await mkdtemp(join(tmpdir(), "transition-edit-target-"));
+    dirs.push(dir);
+    let head = document;
+    let revision = 7;
+    let build = "21.2.0.6";
+    const refresh = async (next: ScriptDocumentV2) => {
+      head = next;
+      await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(head, revision)));
+    };
+    const { authorized } = await authoringRequests(() => Promise.resolve(Response.json({
+      document: head, revision, digest: head.liveContentHash,
+    })), undefined, { projectId: document.projectId, preparedInputs: dir,
+      resolveTarget: () => ({ ...transitionTargetFixture(), build }) });
+    await refresh(document);
+    const pair = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id,
+      expectedFromVersion: source.version, expectedToVersion: narrated.version };
+    const add = await commandResult(await authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { ...pair, kind: "add_row_transition", choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } } }));
+    expect(add.ok, JSON.stringify(add.diagnostics)).toBe(true);
+    revision++;
+    await refresh(add.document);
+    const edit = { ...pair, kind: "edit_row_transition", settings: { durationFrames: 12, alignment: "center" } };
+    const envelope = { document: head, command: edit, expectedRowEditRevision: head.rowEditRevision };
+    const denied = await commandResult(await authorized("command", envelope));
+    expect(denied).toMatchObject({ ok: false, document: head, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    expect(denied.diagnostics[0]?.message).toContain("24-frame");
+    build = "21.1.1.10";
+    const allowed = await commandResult(await authorized("command", envelope));
+    expect(allowed.ok, JSON.stringify(allowed.diagnostics)).toBe(true);
+    expect(allowed.document.rowTransitions?.[0]?.settings).toEqual(edit.settings);
+    expect(allowed.document.activeDraft).toEqual(head.activeDraft);
+  });
+
+  it("carries timing evidence across transition-only saves when the saved basis is otherwise identical", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    document.scriptSettings = { transitionMenu: [cross, wipe] };
+    const dir = await mkdtemp(join(tmpdir(), "transition-menu-carry-"));
+    dirs.push(dir);
+    // Evidence was prepared once, for storage revision 7, and is not refreshed.
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, 7)));
+    const saved = new Map<number, ScriptDocumentV2>([[7, document]]);
+    let revision = 7;
+    const projects = vi.fn((request: Request) => {
+      const history = /\/history\/([0-9]+)$/u.exec(new URL(request.url).pathname);
+      const at = history ? Number(history[1]) : revision;
+      const body = saved.get(at);
+      return Promise.resolve(body ? Response.json({ document: body, revision: at, digest: body.liveContentHash })
+        : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const { authorized } = await authoringRequests(projects, undefined, {
+      projectId: document.projectId, preparedInputs: dir, resolveTarget: () => ({ ...transitionTargetFixture(), build: "21.1.1.10" }),
+    });
+    const save = (next: ScriptDocumentV2) => saved.set(++revision, next);
+    const reordered = await commandResult(await authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] } }));
+    expect(reordered.ok, JSON.stringify(reordered.diagnostics)).toBe(true);
+    save(reordered.document);
+    // After reload the chooser still resolves current geometry for the divider.
+    const divider = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id };
+    const projection = await (await authorized("projection", { document: reordered.document, includeTransitionMenu: true,
+      transitionDivider: divider })).json() as { transitionMenu: { inMenu: Array<{ id: string; recoveries?: unknown[] }> } };
+    expect(projection.transitionMenu.inMenu.find(entry => entry.id === cross)?.recoveries?.length).toBeGreaterThan(0);
+    const add = { kind: "add_row_transition", ...divider, expectedFromVersion: source.version, expectedToVersion: narrated.version,
+      choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } };
+    const added = await commandResult(await authorized("command", { document: reordered.document,
+      expectedRowEditRevision: reordered.document.rowEditRevision, command: add }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowTransitions).toEqual([{ id: divider.transitionId, fromRowId: source.id, toRowId: narrated.id,
+      effect: "Cross Dissolve", state: "active", settings: { durationFrames: 24, alignment: "center" } }]);
+    save(added.document);
+    // A later transition-only save still reuses the same evidence.
+    const edited = await commandResult(await authorized("command", { document: added.document,
+      expectedRowEditRevision: added.document.rowEditRevision, command: { ...add, kind: "edit_row_transition", choice: undefined,
+        settings: { durationFrames: 12, alignment: "center" } } }));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+
+    // Any other saved change since the evidence revision fails closed.
+    const renamed = { ...reordered.document, title: "Changed after preparation" };
+    saved.set(revision = 8, renamed);
+    saved.delete(9);
+    expect(await commandResult(await authorized("command", { document: renamed,
+      expectedRowEditRevision: renamed.rowEditRevision, command: add }))).toMatchObject({
+      ok: false, document: renamed, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    // Unreadable history also fails closed.
+    saved.set(8, reordered.document);
+    saved.delete(7);
+    expect(await commandResult(await authorized("command", { document: reordered.document,
+      expectedRowEditRevision: reordered.document.rowEditRevision, command: add }))).toMatchObject({
+      ok: false, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+  });
+
+  it("binds qualification and all selected replacements to the current saved revision", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    const visualPayload = root.payload;
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...visualPayload, payloadId: randomUUID() },
+    };
+    const extra = ["c0", "d0"].map(orderKey => {
+      const row = structuredClone(narrated);
+      row.id = randomUUID();
+      row.orderKey = orderKey;
+      row.tokens = row.tokens.map(token => ({ ...token, id: randomUUID() }));
+      row.primaryVisualSequence!.id = randomUUID();
+      row.primaryVisualSequence!.slots[0] = {
+        ...structuredClone(root), id: randomUUID(), payload: { ...visualPayload, payloadId: randomUUID() },
+      };
+      return row;
+    });
+    blank.orderKey = "e0";
+    blank.state = "excluded";
+    document.activeDraft.blocks.splice(2, 0, ...extra);
+    prepareTransitionFixture(document);
+    document.scriptSettings = { ...document.scriptSettings, transitionMenu: [cross, wipe] };
+    document.rowTransitions = [[source, narrated], extra].map(pair => ({
+      id: randomUUID(), fromRowId: pair[0]!.id, toRowId: pair[1]!.id, effect: "Cross Dissolve",
+      state: "active", settings: { durationFrames: 24, alignment: "center" },
+    }));
+    const original = structuredClone(document);
+    const dir = await mkdtemp(join(tmpdir(), "transition-menu-evidence-"));
+    dirs.push(dir);
+    const path = join(dir, "compiler-dependencies.json");
+    const revision = 7;
+    let head = document;
+    let racing = false;
+    let reads = 0;
+    const projects = vi.fn(() => Promise.resolve(Response.json({
+      document: head, revision: revision + (racing && ++reads === 2 ? 1 : 0), digest: head.liveContentHash,
+    })));
+    const { authorized } = await authoringRequests(projects, undefined, {
+      projectId: document.projectId, preparedInputs: dir, resolveTarget: transitionTargetFixture,
+    });
+    const absent = await authoringRequests(projects);
+    const command: TransitionMenuCommandV2 = {
+      kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe],
+      removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(document, cross),
+        actions: document.rowTransitions.map(intent => ({ transitionId: intent.id, kind: "replace", menuId: wipe,
+          settings: { durationFrames: 24, alignment: "center", angle: 180 } })) }],
+    };
+    const envelope = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const post = async () => commandResult(await authorized("command", envelope));
+    const refused = (result: CommandResult) => {
+      expect(result).toMatchObject({ ok: false, document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    };
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const projection = await authorized("projection", { document, includeTransitionMenu: true });
+    expect(projection.status).toBe(200);
+    expect(await projection.json()).toMatchObject({ transitionMenuEditable: true,
+      transitionMenu: { inMenu: [{ id: cross, availability: { available: true } }, { id: wipe, availability: { available: true } }] } });
+    refused(await commandResult(await absent.authorized("command", envelope)));
+    expect((await authorized("command", { ...envelope, command: { ...command, target: transitionTargetFixture() } })).status).toBe(400);
+    head = { ...document, title: "New saved head" };
+    refused(await post());
+    head = document;
+    racing = true;
+    reads = 0;
+    refused(await post());
+    racing = false;
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(document, revision + 1)));
+    refused(await post());
+
+    // First pair is qualified, but a second incoming clip has only two frames of lead-in.
+    const short = structuredClone(document);
+    const last = short.activeDraft.blocks.find(row => row.id === extra[1]!.id);
+    if (last?.type !== "narration") throw new Error("missing second incoming row");
+    const slot = last.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing incoming clip");
+    slot.payload.sourceUsage = { sourceInFrame: 2 };
+    head = short;
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(short, revision)));
+    const failed = await commandResult(await authorized("command", { ...envelope, document: short }));
+    expect(failed).toMatchObject({ ok: false, document: short, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    head = document;
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const replaced = await post();
+    expect(replaced.ok, JSON.stringify(replaced.diagnostics)).toBe(true);
+    expect(replaced.document).toEqual({ ...document, rowEditRevision: envelope.expectedRowEditRevision + 1,
+      scriptSettings: { ...document.scriptSettings, transitionMenu: [wipe] },
+      rowTransitions: document.rowTransitions.map(intent => ({ ...intent, effect: "Edge Wipe",
+        settings: { durationFrames: 24, alignment: "center", angle: 180 } })) });
+
+    const cut = { ...command, removals: [{ ...command.removals[0]!,
+      actions: [{ kind: "cut", transitionId: document.rowTransitions[0]!.id }] }] };
+    const cutResult = await commandResult(await absent.authorized("command", { ...envelope, command: cut }));
+    expect(cutResult.ok, JSON.stringify(cutResult.diagnostics)).toBe(true);
+    expect(cutResult.document.rowTransitions).toEqual(document.rowTransitions.slice(1));
+    expect(cutResult.document.scriptSettings?.transitionMenu).toEqual([wipe]);
+    expect(document).toEqual(original);
+
+    // An enrolled account editor cannot use the preview command as an atomic CRDT mutation.
+    const origin = "http://127.0.0.1:38429";
+    const live = createAuthoringHandler(origin, `Bearer ${privateToken}`,
+      () => Promise.resolve(Response.json({ role: "producer" })), undefined, true);
+    const liveResponse = await live.handle(new Request(`${origin}/authoring/command`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: origin }, body: JSON.stringify({ ...envelope, command: cut }),
+    }));
+    if (!liveResponse) throw new Error("missing account response");
+    refused(await commandResult(liveResponse));
   });
 });
 
