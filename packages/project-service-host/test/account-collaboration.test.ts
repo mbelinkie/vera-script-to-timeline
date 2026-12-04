@@ -354,7 +354,8 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
 
 it("#1095 reloads a retained offline draft in the browser while showing the restored live head", async () => {
   const h = await accountFixture();
-  const restoredHeadTicket = Promise.withResolvers<void>();
+  let releaseRestoredHead!: () => void;
+  const restoredHeadTicket = { promise: new Promise<void>((resolve) => { releaseRestoredHead = resolve; }) };
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
@@ -428,7 +429,7 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
     expect(await visibleNarration.innerText()).toBe(offlineText);
     expect(await visibleNarration.evaluate((element: HTMLElement) => element.isContentEditable)).toBe(false);
 
-    restoredHeadTicket.resolve();
+    releaseRestoredHead();
     await editor.clock.resume();
     await expect.poll(live, { timeout: 10_000 }).toMatchObject({
       acknowledged: true, status: { documentRevision: restored.revision, restoreRevision: restored.revision },
@@ -452,7 +453,7 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
       module.browserRestoreDraftStore({ actorId: ${JSON.stringify(h.actors.editor!.principalId)}, projectId: ${JSON.stringify(randomUUID())} }).load()
     ]))`)).toEqual([[], []]);
   } finally {
-    restoredHeadTicket.resolve();
+    releaseRestoredHead();
     await browser?.close();
     await h.stop();
   }
