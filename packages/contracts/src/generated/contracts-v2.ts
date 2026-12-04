@@ -1616,10 +1616,14 @@ export interface RowAudioSpanIntentV2 {
   source: RowAudioSourceV2;
   role?: "music" | "ambience" | "effects" | "dialogue";
   /**
-   * Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
+   * Per-cue Full gain, optional Low choice and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
    */
   settings: {
     gainDb?: number;
+    /**
+     * Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.
+     */
+    level?: "low";
     /**
      * Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.
      */

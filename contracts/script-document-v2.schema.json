@@ -3799,12 +3799,16 @@
         "role": { "$ref": "#/$defs/RowAudioRoleV2" },
         "settings": {
           "type": "object",
-          "description": "Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
+          "description": "Per-cue Full gain, optional Low choice and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
           "properties": {
             "gainDb": {
               "type": "number",
               "minimum": -60,
               "maximum": 0
+            },
+            "level": {
+              "description": "Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.",
+              "const": "low"
             },
             "fadeOutMs": {
               "description": "Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.",

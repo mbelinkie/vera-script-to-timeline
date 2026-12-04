@@ -80,11 +80,13 @@ export function rowAudioLevelOffsetV2(level: RowAudioLevelV2, lowAttenuationDb: 
 /**
  * Effective gain for a level, relative to a cue's own Full: a saved `gainDb`
  * if the record carries one (it loads unchanged), otherwise the role nominal.
+ * Without an explicit level, use the cue's saved choice, defaulting to Full.
  * An audio cue is never Off. A result outside the saved -60..0 dB range is
  * refused, not clamped. Pictured Footage Low is delivered by its own fixed
- * Quiet policy today, not by this function (see the doc, package 2).
+ * Quiet policy today, not by this function (see the doc, package 2b).
  */
-export function rowAudioLevelGainDbV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">, level: RowAudioLevelV2,
+export function rowAudioLevelGainDbV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">,
+  level: RowAudioLevelV2 = span.settings.level ?? "full",
   lowAttenuationDb: number = ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT): RowAudioLevelOffsetV2 {
   const offset = rowAudioLevelOffsetV2(level, lowAttenuationDb, "cue");
   if (!offset.ok || offset.offsetDb === null) return offset;
