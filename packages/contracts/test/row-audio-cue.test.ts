@@ -87,23 +87,49 @@ describe("#1035 single audio cue contract", () => {
   it("reports a record with both overlap fields as a conflict, not an acknowledgment", () => {
     const span = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip,
       settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: true } };
-    expect(rowAudioOverlapProvenanceV2(span)).toEqual({ kind: "conflict" });
+    expect(rowAudioOverlapProvenanceV2(span)).toEqual({ kind: "conflict",
+      problems: ["An overlap policy cannot carry a writer acknowledgment it did not receive."] });
     expect(validateRowAudioCueV2(span)).not.toEqual([]);
+  });
+
+  it("never reports provenance on a record the validator rejects, read directly", () => {
+    const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: {} };
+    const rejected: [string, Parameters<typeof rowAudioOverlapProvenanceV2>[0], string][] = [
+      ["both fields", { ...good, settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: true } },
+        "An overlap policy cannot carry a writer acknowledgment it did not receive."],
+      ["acknowledgment on Music", { ...good, role: "music", source: file, settings: { narrationOverlapAcknowledged: true } },
+        "Only Dialogue routing carries narration overlap."],
+      ["policy on Ambience", { ...good, role: "ambience", settings: { overlapPolicy: "allow_overlap" } }, "Only Dialogue routing carries narration overlap."],
+      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } },
+        "An overlap policy is only defined for logged clip audio."],
+      ["false acknowledgment beside a policy", { ...good, settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: false } },
+        "narrationOverlapAcknowledged is only ever saved as true."],
+      ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }, "overlapPolicy must be allow_overlap."],
+    ];
+    for (const [name, span, problem] of rejected) {
+      expect(rowAudioOverlapProvenanceV2(span), name).toEqual({ kind: "conflict", problems: [problem] });
+      expect(validateRowAudioCueV2(span as Parameters<typeof validateRowAudioCueV2>[0]), name).toEqual([problem]);
+    }
+    expect(rowAudioOverlapProvenanceV2({ ...good, settings: { narrationOverlapAcknowledged: true } })).toEqual({ kind: "writer_acknowledged" });
+    expect(rowAudioOverlapProvenanceV2({ ...good, settings: { overlapPolicy: "allow_overlap" } })).toEqual({ kind: "policy_allow_overlap" });
+    expect(rowAudioOverlapProvenanceV2(good)).toEqual({ kind: "none" });
   });
 
   it("rejects each otherwise-valid saved record with one bad field", () => {
     const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: { gainDb: -6 } };
     expect(validateRowAudioCueV2(good)).toEqual([]);
-    const bad: [string, Parameters<typeof validateRowAudioCueV2>[0]][] = [
-      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } }],
-      ["policy on Music", { ...good, role: "music", settings: { overlapPolicy: "allow_overlap" } }],
-      ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }],
-      ["false acknowledgment", { ...good, settings: { narrationOverlapAcknowledged: false } }],
-      ["gain above 0", { ...good, settings: { gainDb: 3 } }],
-      ["gain below -60", { ...good, settings: { gainDb: -61 } }],
-      ["non-finite gain", { ...good, settings: { gainDb: Number.NaN } }],
+    const gain = "gainDb must be between -60 and 0.";
+    const bad: [string, Parameters<typeof validateRowAudioCueV2>[0], string][] = [
+      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } }, "An overlap policy is only defined for logged clip audio."],
+      ["policy on Music", { ...good, role: "music", settings: { overlapPolicy: "allow_overlap" } }, "Only Dialogue routing carries narration overlap."],
+      ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }, "overlapPolicy must be allow_overlap."],
+      ["false acknowledgment", { ...good, settings: { narrationOverlapAcknowledged: false } }, "narrationOverlapAcknowledged is only ever saved as true."],
+      ["gain above 0", { ...good, settings: { gainDb: 3 } }, gain],
+      ["gain below -60", { ...good, settings: { gainDb: -61 } }, gain],
+      ["non-finite gain", { ...good, settings: { gainDb: Number.NaN } }, gain],
     ];
-    for (const [name, span] of bad) expect(validateRowAudioCueV2(span), name).not.toEqual([]);
+    // Exactly one problem each, so no other guard can hide a removed one.
+    for (const [name, span, problem] of bad) expect(validateRowAudioCueV2(span), name).toEqual([problem]);
   });
 
   it("refuses malformed endpoints and trims instead of throwing", () => {

@@ -112,12 +112,30 @@ export const ROW_AUDIO_FADE_SUPPORT: Readonly<Record<RowAudioRoleV2, { fixedFram
 export type RowAudioOverlapProvenanceV2 =
   | { kind: "writer_acknowledged" }
   | { kind: "policy_allow_overlap" }
-  /** Both fields are saved, so neither can be trusted. */
-  | { kind: "conflict" }
+  /**
+   * The saved overlap fields break the contract (both fields, an unknown
+   * policy, a non-true acknowledgment, a non-Dialogue role or a policy on a
+   * plain file), so none of them can be trusted. `problems` are the reasons.
+   */
+  | { kind: "conflict"; problems: string[] }
   | { kind: "none" };
 
-export function rowAudioOverlapProvenanceV2(span: Pick<RowAudioSpanIntentV2, "settings">): RowAudioOverlapProvenanceV2 {
-  if (span.settings.narrationOverlapAcknowledged === true && span.settings.overlapPolicy !== undefined) return { kind: "conflict" };
+/** The overlap checks shared by the provenance reader and `validateRowAudioCueV2`. */
+function rowAudioOverlapProblemsV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">): string[] {
+  const problems: string[] = [];
+  const { narrationOverlapAcknowledged: ack, overlapPolicy: policy } = span.settings;
+  if (ack !== undefined && ack !== true) problems.push("narrationOverlapAcknowledged is only ever saved as true.");
+  if (policy !== undefined && policy !== "allow_overlap") problems.push("overlapPolicy must be allow_overlap.");
+  if (ack === true && policy !== undefined) problems.push("An overlap policy cannot carry a writer acknowledgment it did not receive.");
+  if ((ack !== undefined || policy !== undefined) && rowAudioRoleV2(span) !== "dialogue") problems.push("Only Dialogue routing carries narration overlap.");
+  if (policy !== undefined && span.source.researchClipAudio === undefined) problems.push("An overlap policy is only defined for logged clip audio.");
+  return problems;
+}
+
+/** Reads provenance only from a record `validateRowAudioCueV2` accepts; anything it rejects is a `conflict`. */
+export function rowAudioOverlapProvenanceV2(span: Pick<RowAudioSpanIntentV2, "role" | "settings" | "source">): RowAudioOverlapProvenanceV2 {
+  const problems = rowAudioOverlapProblemsV2(span);
+  if (problems.length > 0) return { kind: "conflict", problems };
   if (span.settings.narrationOverlapAcknowledged === true) return { kind: "writer_acknowledged" };
   if (span.settings.overlapPolicy === "allow_overlap") return { kind: "policy_allow_overlap" };
   return { kind: "none" };
@@ -191,14 +209,8 @@ export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceD
 
 /** Problems with one saved cue's S17 shape. Legacy records stay valid; this never rewrites them. */
 export function validateRowAudioCueV2(span: RowAudioSpanIntentV2): string[] {
-  const problems: string[] = [];
+  const problems = rowAudioOverlapProblemsV2(span);
   const role = rowAudioRoleV2(span);
-  const { narrationOverlapAcknowledged: ack, overlapPolicy: policy } = span.settings;
-  if (ack !== undefined && ack !== true) problems.push("narrationOverlapAcknowledged is only ever saved as true.");
-  if (policy !== undefined && policy !== "allow_overlap") problems.push("overlapPolicy must be allow_overlap.");
-  if (ack === true && policy !== undefined) problems.push("An overlap policy cannot carry a writer acknowledgment it did not receive.");
-  if ((ack !== undefined || policy !== undefined) && role !== "dialogue") problems.push("Only Dialogue routing carries narration overlap.");
-  if (policy !== undefined && span.source.researchClipAudio === undefined) problems.push("An overlap policy is only defined for logged clip audio.");
   if (span.settings.gainDb !== undefined && !(Number.isFinite(span.settings.gainDb) && span.settings.gainDb >= -60 && span.settings.gainDb <= 0)) {
     problems.push("gainDb must be between -60 and 0.");
   }
