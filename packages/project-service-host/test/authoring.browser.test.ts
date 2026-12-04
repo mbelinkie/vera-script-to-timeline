@@ -9179,8 +9179,39 @@ describe("browser authoring over the local project service", () => {
       await add.click();
       expect(await duration.inputValue()).toBe("8");
       await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
-      expect((await waitRevision(before.revision + 5)).document.rowTransitions?.[0]?.settings)
-        .toEqual({ durationFrames: 8, alignment: "center" });
+      const attested = await waitRevision(before.revision + 5);
+      expect(attested.document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 8, alignment: "center" });
+
+      // The attestation names one composition. Transition-only saves keep it;
+      // any other same-project change voids it even with refreshed timing.
+      const opening = page.locator(`[data-row-gap][data-before-row-id="${rowIds[0]}"]`).getByRole("button", { name: /^Add transition /u });
+      const openingChoice = dialog.getByRole("button", { name: "Cross Dissolve", exact: true });
+      const openingCommand = (head: SavedDocument) => appRequest(page, "/authoring/command", "POST", {
+        document: head.document, expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+        command: { kind: "add_row_transition", transitionId: randomUUID(), toRowId: rowIds[0],
+          expectedToVersion: head.document.activeDraft.blocks[0]!.version,
+          choice: { menuId: "resolve/native/simple/cross-dissolve", settings: { durationFrames: 24, alignment: "right" } } },
+      });
+      await opening.click();
+      await openingChoice.waitFor({ state: "visible" });
+      expect(await openingChoice.isEnabled()).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      const changed = structuredClone(attested.document);
+      changed.title = "Changed composition after attestation";
+      await saveDocumentFixture(page, projectId, changed);
+      const recomposed = await read();
+      await writeFile(join(mediaRoot, "compiler-dependencies.json"),
+        JSON.stringify(transitionEvidenceFixture(recomposed.document, recomposed.revision)));
+      await page.reload();
+      await opening.click();
+      await openingChoice.waitFor({ state: "visible" });
+      expect(await openingChoice.isEnabled()).toBe(false);
+      expect(await dialog.textContent()).toContain("Qualified Resolve Build target is not known.");
+      await page.keyboard.press("Escape");
+      expect((await openingCommand(recomposed)).body).toMatchObject({ ok: false,
+        diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      expect(await read()).toEqual(recomposed);
     } finally {
       transitionLauncherEnv = undefined;
       await restartHostAndDatabase();
