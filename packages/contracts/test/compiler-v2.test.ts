@@ -2293,7 +2293,9 @@ describe("#590 transition dividers", () => {
     expect(unavailable.ok).toBe(false);
     expect(unavailable.document).toBe(doc);
     // Exercise historical opening intent separately from the now-qualified authoring route.
-    doc.rowTransitions!.push(fade);
+    const transitions = doc.rowTransitions;
+    if (!transitions) throw new Error("fixture requires the historical two-row transition");
+    transitions.push(fade);
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
       sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
     expect(resolveMediaRequirementsV2(doc, needs).ok).toBe(true);
@@ -2307,19 +2309,19 @@ describe("#590 transition dividers", () => {
       [{ durationFrames: 98 }, /cover the full opening fade/],
       [{ durationFrames: 12 }, /support 24 frames at 24 fps/],
     ] as const) {
-      doc.rowTransitions[1] = { ...fade, settings };
+      transitions[1] = { ...fade, settings };
       const result = compileTimelineV2(doc, deps);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(message);
     }
 
     for (const intent of [{ ...fade, state: "needs_review" as const }, { ...fade, effect: "cut" }]) {
-      doc.rowTransitions[1] = intent;
+      transitions[1] = intent;
       const result = compileTimelineV2(doc, deps);
       expect(result.ok && result.manifest.transitions).toEqual(ordinary.manifest.transitions);
     }
 
-    doc.rowTransitions[1] = fade;
+    transitions[1] = fade;
     const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
     slot.payload.sourceUsage = { sourceInFrame: 24 };
@@ -2340,7 +2342,7 @@ describe("#590 transition dividers", () => {
       deliveredHash: descriptor.sourceSnapshot.contentHash,
       probeHash: descriptor.sourceSnapshot.probeHash,
     });
-    doc.rowTransitions!.pop();
+    transitions.pop();
     const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, add, undefined, undefined, [], undefined, transitionSettingsFor(deps));
     expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
     expect(authored.document.rowTransitions?.at(-1)).toEqual(fade);
