@@ -233,6 +233,35 @@ describe("Table highlight word range through event edges and parked rows", () =>
       expect(diagnosticsOf(edgeDoc(outside)).map((item) => item.code), `word ${outside}`).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
     }
   });
+  // The other overlay derives one edge from its other anchor and its duration, so the Table's edge is not that anchor.
+  const derived = (index: number, tableEdge: "start" | "end", target: Record<string, unknown>) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    row.overlayEvents.push({ ...second({}), timing: { kind: "timed", ...target } } as never);
+    const timing = overlayOf(doc).timing as Record<string, unknown>;
+    timing[tableEdge] = { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: tableEdge === "start" ? "end" : "start" };
+    return diagnosticsOf(doc).some((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+  };
+  it("does not treat an event edge the target derives from its duration as an open bound", () => {
+    // The Table starts at beta and ends where the overlay starts; that overlay ends at delta and lasts 250 ms.
+    const ends = (index: number) => {
+      const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+      const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+      row.overlayEvents.push({ ...second({ kind: "word", anchor: wordAnchor(3) }), timing: { kind: "timed", end: { kind: "word", anchor: wordAnchor(3) }, durationMs: 250 } } as never);
+      Object.assign(overlayOf(doc).timing as object, { start: { kind: "word", anchor: wordAnchor(1) },
+        end: { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: "start" } });
+      return diagnosticsOf(doc).some((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+    };
+    expect(ends(4)).toBe(true);
+    expect(ends(2)).toBe(false);
+  });
+  it("bounds a Table start that follows a derived end edge from below, and leaves the unbounded side open", () => {
+    const wordAt = (i: number) => ({ kind: "word", anchor: wordAnchor(i) });
+    // The overlay starts at gamma and lasts 250 ms, so its derived end is at gamma or later: alpha and beta are refused.
+    expect(derived(0, "start", { start: wordAt(2), durationMs: 250 })).toBe(true);
+    expect(derived(2, "start", { start: wordAt(2), durationMs: 250 })).toBe(false);
+  });
+
   const uid = (n: number) => `00000000-0000-4000-8000-${(0xb00000000000 + n).toString(16).padStart(12, "0")}`;
   const neighbour = (doc: ScriptDocumentV2, n: number) => {
     const clone = structuredClone(doc.activeDraft.blocks[0]) as unknown as NarrationBlockV2;

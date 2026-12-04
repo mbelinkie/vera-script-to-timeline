@@ -1266,17 +1266,31 @@ function validateTable(
   const events = new Map(block.overlayEvents.map((event) => [event.id, event]));
   // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
   type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
-  const bound = (start: PointAnchor | undefined): Bound => {
+  const bound = (start: PointAnchor | undefined, role: "lower" | "upper"): Bound => {
     // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack.
     const visited = new Set<string>([eventId]);
     let point = start;
+    // An edge the target only derives from its other anchor and duration sits earlier (start) or later (end) than that
+    // anchor. It still bounds the range on one side only: a start shifted later cannot go below the anchor's word, an
+    // end shifted earlier cannot go above it. On the other side, or when both directions meet, the bound is open.
+    let earlier = false;
+    let later = false;
     while (point?.kind === "event_edge") {
       const target = events.get(point.eventId);
       if (!target || visited.has(target.id)) return "invalid";
       visited.add(target.id);
-      point = target.timing[point.edge];
+      const direct: PointAnchor | undefined = target.timing[point.edge];
+      if (direct) { point = direct; continue; }
+      const other: PointAnchor | undefined = target.timing[point.edge === "start" ? "end" : "start"];
+      const duration = target.timing.durationMs;
+      if (other && duration !== undefined && duration > 0) {
+        if (point.edge === "start") earlier = true; else later = true;
+      }
+      point = other && duration !== undefined && duration > 0 ? other : undefined;
     }
+    const drifted = role === "lower" ? earlier : later;
     if (!point) return "unresolved";
+    const open = (found: Bound): Bound => (drifted && found !== "invalid" ? "unresolved" : found);
     if (point.kind === "between_blocks") {
       // Only the current gaps right next to this row resolve: the one before it is the row start, the one after it
       // the row end. A gap elsewhere, a stale one, or any gap of a parked row cannot bound the range.
@@ -1287,17 +1301,17 @@ function validateTable(
       // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
       const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId : undefined) ?? undefined;
       const following = blocks[row + 1]?.id ?? (row === blocks.length - 1 ? parkedGap?.beforeRowId : undefined) ?? undefined;
-      if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return { at: 0, side: "before" };
-      if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return { at: tokens.length - 1, side: "after" };
+      if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return open({ at: 0, side: "before" });
+      if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return open({ at: tokens.length - 1, side: "after" });
       return "invalid";
     }
     if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
     if (point.anchor.blockId !== block.id || !isWordAnchorCurrentV2(point.anchor, block)) return "invalid";
     const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
-    return at < 0 ? "invalid" : { at, side: point.kind === "word" ? "before" : "after" };
+    return at < 0 ? "invalid" : open({ at, side: point.kind === "word" ? "before" : "after" });
   };
-  const first = bound(timing.start);
-  const last = bound(timing.end);
+  const first = bound(timing.start, "lower");
+  const last = bound(timing.end, "upper");
   const lowest = first === "unresolved" ? 0 : first === "invalid" ? Infinity : first.side === "before" ? first.at : first.at + 1;
   const highest = last === "unresolved" ? tokens.length - 1 : last === "invalid" ? -1 : last.side === "after" ? last.at : last.at - 1;
   const inRange = index >= lowest && index <= highest;
