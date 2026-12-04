@@ -8,6 +8,7 @@ import {
 } from "../src/row-audio-cue.js";
 import { researchCandidate, researchId as id, researchNote, researchStashFixture } from "./issue-367-fixture.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
+import { resolveMusicFadeOutFrames } from "../src/row-audio-music.js";
 
 const hash = "sha256:" + "b".repeat(64);
 const file: RowAudioSourceV2 = { mediaReferenceId: id(1), artifactId: id(2), artifactVersion: 1, contentHash: hash };
@@ -82,6 +83,19 @@ describe("#1035 single audio cue contract", () => {
     expect(plan.span).toEqual({ id: three.cueId, role: "dialogue", startRowId: three.point.anchor.blockId, endRowId: three.endPoint.anchor.blockId,
       source: clip, settings: { overlapPolicy: "allow_overlap" },
       timing: { sourceInFrame: 0, timelineIn: three.point, timelineOut: three.endPoint } });
+  });
+
+  it("has no save path for the default placement until package 3 adds the command", () => {
+    const { doc, request } = setup();
+    const { sourceOutFrame: _out, ...three } = request({ kind: "allow_overlap" });
+    void _out;
+    // Package 1 depends on package 3: the shipped row editor refuses the command and saves nothing.
+    const saved = applyRowEditV2(doc, 0, three as never, undefined, clip);
+    expect(saved.ok).toBe(false);
+    expect(saved.diagnostics.map((item) => item.code)).toEqual(["ROW_COMMAND_INVALID"]);
+    expect(doc.rowAudioSpans ?? []).toEqual([]);
+    const plan = planDirectClipAudioV2(clip, three);
+    expect(plan.ok && plan.command).toBeNull();
   });
 
   it("reports a record with both overlap fields as a conflict, not an acknowledgment", () => {
@@ -194,6 +208,10 @@ describe("#1035 single audio cue contract", () => {
     expect(planDirectClipAudioV2(clip, { ...request({ kind: "refuse" }), overlap: undefined as never })).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
     expect(planDirectClipAudioV2(file, request({ kind: "allow_overlap" }))).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
     expect(planDirectClipAudioV2(clip, { ...request({ kind: "allow_overlap" }), sourceOutFrame: 0 })).toMatchObject({ ok: false });
+  });
+
+  it("does not enforce r10's fade cap yet: a five-second Music fade on a six-second cue still resolves (package 4)", () => {
+    expect(resolveMusicFadeOutFrames(5000, 144, { numerator: 24, denominator: 1 })).toBe(120);
   });
 
   it("flags a fabricated acknowledgment or unsupported fade, never rewrites legacy records", () => {

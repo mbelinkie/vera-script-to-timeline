@@ -4714,6 +4714,40 @@ describe("#1035 saved audio compatibility", () => {
     expect(validateScriptDocumentV2(doc).valid).toBe(false);
   });
 
+  it("accepts exactly the shipped timing pins per role named in row-audio-single-cue.md, and refuses the rest", () => {
+    const base = legacyAudioFixture();
+    const ready = compileTimelineV2(base.doc, base.deps);
+    expect(ready.ok && ready.report.status).toBe("ready");
+    const outcome = (index: number, timing: (span: RowAudioSpanIntentV2) => MusicCueTimingV2) => {
+      const copy = structuredClone(base.doc);
+      const span = copy.rowAudioSpans![index]!;
+      span.timing = timing(span);
+      const result = compileTimelineV2(copy, base.deps);
+      return { status: result.ok ? result.report.status : "invalid", roles: result.ok ? audioEvents(result).map((event) => event.trackRole) : [],
+        codes: (result.ok ? result.report.diagnostics : result.diagnostics).map((item) => item.code) };
+    };
+    const { timing: musicPins } = wordMusicFixture();
+    const schema = { status: "invalid", roles: [], codes: ["SCHEMA_INVALID", "SCHEMA_INVALID"] };
+    const compiler = (role: string) => ({ status: "blocked", codes: ["MUSIC_SPAN_INVALID"],
+      roles: ["ambience", "effects", "music", "dialogue"].filter((item) => item !== role) });
+    // Music: three of four pins (here Source In + both Script pins) plays; four pins fail the saved schema.
+    const music = outcome(0, () => structuredClone(musicPins));
+    expect(music.status).toBe("ready");
+    expect(music.roles).toContain("music");
+    expect(outcome(0, () => ({ ...structuredClone(musicPins), sourceOutFrame: 60 }))).toEqual(schema);
+    // Effects: fixed length only. Four pins fail the saved schema; Source In + a Script range is blocked by the compiler.
+    const scriptOut = word(base.doc.activeDraft.blocks[0] as NarrationBlockV2, 3, "after");
+    expect(outcome(1, (span) => ({ ...span.timing!, timelineOut: scriptOut }))).toEqual(schema);
+    const effects = outcome(1, (span) => ({ sourceInFrame: 0, timelineIn: span.timing!.timelineIn!, timelineOut: scriptOut }));
+    expect({ ...effects, roles: [...effects.roles].sort() }).toEqual({ ...compiler("effects"), roles: compiler("effects").roles.sort() });
+    // Ambience: a Script range only. Four pins fail the saved schema; the fixed-length shape is blocked by the compiler.
+    expect(outcome(2, (span) => ({ ...span.timing!, sourceOutFrame: 138 }))).toEqual(schema);
+    const ambience = outcome(2, (span) => ({ sourceInFrame: 0, sourceOutFrame: 138, timelineIn: span.timing!.timelineIn! }));
+    expect({ ...ambience, roles: [...ambience.roles].sort() }).toEqual({ ...compiler("ambience"), roles: compiler("ambience").roles.sort() });
+    // Dialogue: all four pins; the three-pin record is refused at the saved schema (also the next test).
+    expect(outcome(3, (span) => { const { sourceOutFrame: _out, ...three } = span.timing!; void _out; return three; })).toEqual(schema);
+  });
+
   it("delivers a fade-out duration only for Music; other roles stay blocked until proved", () => {
     const { doc, deps } = legacyAudioFixture();
     for (const index of [1, 2, 3]) {
