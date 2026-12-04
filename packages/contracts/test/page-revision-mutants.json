@@ -1,0 +1,165 @@
+[
+  {
+    "id": "edit-head-revision",
+    "guard": "Edit expected revision must match",
+    "find": "if (expected.revision !== base.revision || expected.revisionHash !== base.revisionHash)",
+    "replace": "if (expected.revisionHash !== base.revisionHash)",
+    "killedBy": [
+      "refuses a stale head field-by-field"
+    ]
+  },
+  {
+    "id": "edit-head-hash",
+    "guard": "Edit expected hash must match",
+    "find": "if (expected.revision !== base.revision || expected.revisionHash !== base.revisionHash)",
+    "replace": "if (expected.revision !== base.revision)",
+    "killedBy": [
+      "refuses a stale head field-by-field"
+    ]
+  },
+  {
+    "id": "edit-reorder-duplicates",
+    "guard": "Reorder requires unique IDs",
+    "find": " || new Set(edit.order).size !== groups.length",
+    "replace": "",
+    "killedBy": [
+      "reorder refuses duplicates and unknown ids"
+    ]
+  },
+  {
+    "id": "edit-move-index",
+    "guard": "Move index must be a safe integer inside target",
+    "find": "if (!Number.isSafeInteger(at) || at < 0 || at > target.regions.length) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "move_region refuses an index outside"
+    ]
+  },
+  {
+    "id": "edit-undo-capture",
+    "guard": "Undo may only restore the same capture",
+    "find": "if (!sameCapture(source.capture, base.capture)) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "Undo never carries geometry across captures"
+    ]
+  },
+  {
+    "id": "refresh-cancel",
+    "guard": "Cancel does not save",
+    "find": "if (commit.action === \"cancel\") return refuse(history, \"cancelled\");",
+    "replace": "",
+    "killedBy": [
+      "cancel leaves the previous revision"
+    ]
+  },
+  {
+    "id": "refresh-review-head-hash",
+    "guard": "Review's own hash must match current head",
+    "find": " || review.baseHead.revisionHash !== base.revisionHash",
+    "replace": "",
+    "killedBy": [
+      "the review's own base hash is checked independently"
+    ]
+  },
+  {
+    "id": "refresh-digest",
+    "guard": "Author digest binds the reviewed outcomes and decisions",
+    "find": "if (commit.confirmationDigest !== refreshConfirmationDigest(review, commit.decisions)) return refuse(history, \"review_changed\");",
+    "replace": "",
+    "killedBy": [
+      "a second review on the same raster"
+    ]
+  },
+  {
+    "id": "refresh-outcome-membership",
+    "guard": "Every saved region must have a corresponding outcome",
+    "find": " ||\n      !savedRegions.every((r) => outcomes.has(r.id))",
+    "replace": "",
+    "killedBy": [
+      "F7: a review whose outcome set names a foreign region"
+    ]
+  },
+  {
+    "id": "adapter-width",
+    "guard": "Confirmed raster width must match",
+    "find": "raster.width !== capture.width || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry without a #41 confirmation"
+    ]
+  },
+  {
+    "id": "adapter-height",
+    "guard": "Confirmed raster height must match",
+    "find": " || raster.height !== capture.height",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry without a #41 confirmation",
+      "capture dimensions in the confirmation"
+    ]
+  },
+  {
+    "id": "adapter-digest",
+    "guard": "Confirmed geometry matches its digest",
+    "find": "if (value.geometryDigest !== spotlightDigest(geometry)) return undefined;",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry without a #41 confirmation"
+    ]
+  },
+  {
+    "id": "pin-capture",
+    "guard": "Pin capture must match resolved revision",
+    "find": " &&\n    rev.capture.captureId === pin.captureId",
+    "replace": "",
+    "killedBy": [
+      "a pin whose capture id disagrees"
+    ]
+  },
+  {
+    "id": "apply-authorized",
+    "guard": "Apply requires authorization",
+    "find": " || apply.authorized !== true",
+    "replace": "",
+    "killedBy": [
+      "an existing placement changes only through an authorized explicit apply"
+    ]
+  },
+  {
+    "id": "apply-placement",
+    "guard": "Apply must name the placement",
+    "find": "if (apply.placementId !== pin.placementId) return { ok: false, reason: \"placement_mismatch\" };",
+    "replace": "",
+    "killedBy": [
+      "an existing placement changes only through an authorized explicit apply"
+    ]
+  },
+  {
+    "id": "apply-version",
+    "guard": "Approval version must match current pin",
+    "find": " ||\n      apply.expectedPin.placementVersion !== pin.placementVersion",
+    "replace": "",
+    "killedBy": [
+      "F6: an approval cannot be replayed"
+    ]
+  },
+  {
+    "id": "apply-cues",
+    "guard": "Target must contain every cued group",
+    "find": "if (missingGroupIds.length > 0) return { ok: false, reason: \"cued_group_missing\", missingGroupIds };",
+    "replace": "",
+    "killedBy": [
+      "a missing cued group blocks the apply"
+    ]
+  },
+  {
+    "id": "stored-pin-owner",
+    "guard": "A stored pin belongs to its containing placement",
+    "find": "if (pin.placementId !== placementId) return fail(\"A stored Page pin belongs to placement \" + pin.placementId + \", not this one.\");",
+    "replace": "",
+    "killedBy": [
+      "F5: a stored pin must belong"
+    ]
+  }
+]
