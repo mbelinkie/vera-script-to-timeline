@@ -854,6 +854,43 @@ describe("browser authoring over the local project service", () => {
     }
   });
 
+  it("#790 mounts History with the existing local authoring session and persists an exact checkpoint", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      await page.setViewportSize({ width: 1024, height: 768 });
+      const projectId = await createProject(page, origin, "Local History fixture");
+      await page.locator("#open-stash").click();
+      await expect.poll(() => page.locator("#stash-panel").evaluate(el =>
+        el.getBoundingClientRect().top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom)).toBe(true);
+      await page.locator("#open-sorting").click({ trial: true });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await page.locator("#open-stash").click();
+      const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
+      expect(saved.status).toBe(200);
+      const head = saved.body as SavedDocument;
+      const panel = page.locator("#history-panel");
+      await page.locator("#open-history").click();
+      await expect.poll(() => panel.locator(`[data-revision="${head.revision}"]`).count()).toBe(1);
+      await panel.getByRole("textbox").fill("Local saved cut");
+      const created = page.waitForResponse(r => r.url().endsWith(`/authoring/projects/${projectId}/checkpoints`) && r.request().method() === "POST");
+      await panel.getByRole("button", { name: "Save checkpoint" }).click();
+      const response = await created;
+      expect(response.status()).toBe(201);
+      expect(response.request().postDataJSON()).toMatchObject({ sourceRevision: head.revision });
+      const receipt = await response.json() as { checkpointId: string; sourceDigest: string };
+      expect(receipt.sourceDigest).toBe(head.digest);
+      await page.reload();
+      await page.locator("#open-history").click();
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(() => page.locator("#history-sidebar").evaluate(el =>
+        el.getBoundingClientRect().top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom)).toBe(true);
+      const checkpoint = panel.locator(`[data-checkpoint-id="${receipt.checkpointId}"]`);
+      await expect.poll(() => checkpoint.innerText()).toContain("Local saved cut");
+      expect((await appRequest(page, `/authoring/projects/${projectId}/document`)).body).toEqual(head);
+    } finally { await page.close(); }
+  });
+
   it("downloads the exact saved #37 text and sidecar bytes with matching hashes, without Stash or directions", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
