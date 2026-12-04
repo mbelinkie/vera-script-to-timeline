@@ -534,7 +534,9 @@ it("C-2-ok independently loaded geometry saves under its genuine confirmation ID
   const actual = saved.revision.groups.flatMap((g) => g.regions).find((r) => r.id === revenue.regionId);
   assert.equal(actual?.remap?.evidenceId, revenue.confirmation.recordId);
   const geometry = revenue.confirmation.geometry;
-  assert.ok(Array.isArray(geometry));
+  // Narrow the readonly OCR array without Array.isArray widening its elements to any.
+  assert.ok(!("x" in geometry));
+  assert.equal(Array.isArray(geometry), true);
   assert.deepEqual(actual?.lineBoxes, geometry.map(({ x, y, width, height }) => ({ x, y, width, height })));
 });
 
