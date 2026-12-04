@@ -205,6 +205,7 @@ describe("history controls using stored, attributed HTTP fixtures", () => {
       await page.getByRole("textbox").fill("Second cut");
       await page.getByRole("button", { name: "Save checkpoint" }).click();
       await expect.poll(() => page.locator("[data-checkpoint-id]").first().innerText()).toContain("Second cut");
+      await expect.poll(() => page.getByRole("textbox").inputValue()).toBe("");
       expect(await page.getByRole("button", { name: "Approve", exact: true }).count()).toBe(0);
       await set("producer", 2);
       const newest = page.locator("[data-checkpoint-id]").first();

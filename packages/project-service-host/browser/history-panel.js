@@ -235,7 +235,15 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     }
     if (mutation.error) {
       const error = node("p", mutation.error); error.setAttribute("role", "alert"); body.append(error);
-      if (mutation.pending) body.append(mark(button("Try again", async () => { if (!sameProject()) return; await controls.retry(); const next = controls.snapshot(); if (!next.mutation.error && !next.mutation.pending && next.context.projectId === context.projectId) { name = ""; render(next); } }), "retry"));
+      if (mutation.pending) body.append(mark(button("Try again", async () => {
+        if (!sameProject()) return;
+        const kind = controls.snapshot().mutation.pending?.kind;
+        await controls.retry();
+        const next = controls.snapshot();
+        if (kind === "create" && !next.mutation.error && !next.mutation.pending && next.context.projectId === context.projectId) {
+          name = ""; render(next);
+        }
+      }), "retry"));
     }
     function list(title, page, load, renderItem) {
       const section = node("section"); section.append(node("h3", title));
