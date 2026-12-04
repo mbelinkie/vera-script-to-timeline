@@ -1,4 +1,4 @@
-import { transitionMenuDescriptorV2, transitionMenuIdForEffectV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+import { EDGE_WIPE_MENU_ID, transitionMenuAvailabilityV2, transitionMenuDescriptorV2, transitionMenuIdForEffectV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { TransitionChoiceV2 } from "./authoring-v2-rows.js";
 import { countdownPlacementV2, type CountdownPlacement } from "./wall-countdown-v2.js";
 import { defaultWordlessHoldV2 } from "./authoring-v2-wordless.js";
@@ -3188,6 +3188,12 @@ export function validateTransitionMenuCandidateV2(
       }, applied.filter(other => other !== item).map(other => other.pair.effect),
       !choices.some(choice => choice.transitionId === item.pair.id));
       if (!availability.available) return unavailable(availability.reason);
+    }
+    // Native Build checks runtime for every emitted Edge Wipe plan, including
+    // one that falls back to Cut; mixing considers only applied plans above.
+    if (frozen.pairs.some(item => item.disposition !== "apply" && item.pair.effect === "Edge Wipe")) {
+      const support = transitionMenuAvailabilityV2(EDGE_WIPE_MENU_ID, target);
+      if (!support.available) return unavailable(support.reason);
     }
     for (const { transitionId, choice } of choices) {
       const descriptor = transitionMenuDescriptorV2(choice.menuId);
