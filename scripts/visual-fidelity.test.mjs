@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   REPOSITORY_ROOT,
   blockingFailures,
+  captureAppSide,
   compareRgba,
   compareStructure,
   exceptionsFor,
@@ -205,4 +206,19 @@ test("only locked regions and an unrepeatable design block a merge", () => {
   assert.equal(blockingFailures([result({ status: "locked" })]).length, 1);
   assert.equal(blockingFailures([result({ status: "locked", app: { pass: true } })]).length, 0);
   assert.equal(blockingFailures([result({ selfCheck: { pass: false, summary: "3 px changed" } })]).length, 1);
+});
+
+test("an app side that cannot be captured is reported: a pending region only reports, a locked one fails", async () => {
+  const appResult = await captureAppSide(async () => {
+    throw new Error("locator.waitFor: Timeout 30000ms exceeded.\nwaiting for locator('#script-rows')");
+  });
+  assert.deepEqual(appResult, {
+    measured: false, pass: false, captureFailed: true,
+    reason: "app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.",
+  });
+  const result = (status) => ({ region: "s03.row", viewport: "1280x800", status, selfCheck: { pass: true }, app: appResult });
+  assert.deepEqual(blockingFailures([result("pending")]), []);
+  assert.deepEqual(blockingFailures([result("locked")]),
+    ["s03.row at 1280x800: locked region: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded."]);
+  assert.deepEqual(await captureAppSide(async () => ({ measured: true, pass: true })), { measured: true, pass: true });
 });

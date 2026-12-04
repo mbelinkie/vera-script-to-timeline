@@ -55,6 +55,14 @@ The sources are kept in three ways:
   `~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip`.
   Research r14 is cited this way; it belongs in the Research repository.
 
+Some locked files are Markdown under `docs/`: the two export `README.md` files,
+and `S03 spec.md` and `S03 design decisions.md` in `docs/prototypes/issue-125/r29/`.
+A change to any locked path always takes the full CI route, so `fidelity:verify`
+catches it (`scripts/ci-docs-only.mjs`). `S03 spec.md` still says to update it
+after every notes round. That instruction no longer applies: it is the r29
+snapshot. If a living S03 spec is needed, start it at `docs/s03-spec.md`, and
+note there which locked version it grew from.
+
 Two entries have no file to lock: `footage-jump-695` is covered by the S03
 designs, and `research-producer-controls` has not been found.
 

@@ -470,12 +470,29 @@ export function exceptionsFor(list, regionId, viewport) {
  * locked region must match at every level; design-versus-itself must be exact
  * everywhere, or the measurement itself cannot be trusted.
  */
+/**
+ * Runs the app side of one region. A failure to reach or capture it (a renamed
+ * selector, a crashed page) is reported in the result rather than thrown, so
+ * a pending region stays report-only; blockingFailures still fails a locked one.
+ */
+export async function captureAppSide(measure) {
+  try {
+    return await measure();
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+    return { measured: false, pass: false, captureFailed: true, reason: `app side could not be captured: ${message}` };
+  }
+}
+
 export function blockingFailures(results) {
   const failures = [];
   for (const result of results) {
     const where = `${result.region} at ${result.viewport}`;
     if (!result.selfCheck.pass) failures.push(`${where}: the design does not render the same twice (${result.selfCheck.summary})`);
-    if (result.status === "locked" && !result.app?.pass) failures.push(`${where}: locked region no longer matches its design`);
+    if (result.status === "locked" && !result.app?.pass) {
+      failures.push(result.app?.captureFailed ? `${where}: locked region: ${result.app.reason}` :
+        `${where}: locked region no longer matches its design`);
+    }
   }
   return failures;
 }

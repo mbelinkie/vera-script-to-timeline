@@ -21,6 +21,7 @@ import {
   REPOSITORY_ROOT,
   VIEWPORTS,
   blockingFailures,
+  captureAppSide,
   compareRgba,
   compareStructure,
   exceptionsFor,
@@ -328,8 +329,17 @@ async function installClock(page) {
 }
 
 async function pauseClock(page) {
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(now + 1_000);
+  // The page clock keeps running between reading it and pausing it; on a busy
+  // machine more than a second can pass, and pauseAt refuses a time in the past.
+  for (let attempt = 1; ; attempt += 1) {
+    const now = await page.evaluate(() => Date.now());
+    try {
+      await page.clock.pauseAt(now + 1_000);
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !/to the past/.test(String(error?.message))) throw error;
+    }
+  }
 }
 
 async function openDesign(browser, server, references, staged, region, viewportName) {
@@ -354,6 +364,16 @@ async function openApp(appContext, app, region, viewportName) {
   const page = await appContext.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
+  try {
+    await openAppState(page, app, region, viewport, viewportName);
+  } catch (error) {
+    await page.close().catch(() => undefined);
+    throw error;
+  }
+  return { page, log };
+}
+
+async function openAppState(page, app, region, viewport, viewportName) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await installClock(page);
   if (region.app.state === "new-project") {
@@ -368,7 +388,6 @@ async function openApp(appContext, app, region, viewportName) {
     throw new Error(`region ${region.id}: unknown app state ${region.app.state}`);
   }
   for (const step of region.app.setup ?? []) await runStep(page, step, "app", viewportName);
-  return { page, log };
 }
 
 async function newAppContext(browser, app) {
@@ -489,7 +508,7 @@ function contactSheet(viewportName, results) {
         `<figure><figcaption>App</figcaption><img src="${folder}/app.png"></figure><figure><figcaption>50/50 overlay</figcaption><img src="${folder}/app-overlay.png"></figure><figure><figcaption>Difference</figcaption><img src="${folder}/app-diff.png"></figure>` :
         `<figure class="empty"><figcaption>App</figcaption><p>${appCaption}</p></figure>`,
     ].join("");
-    return `<section><h2>${htmlEscape(result.region)} <small>${htmlEscape(result.kind)} · ${htmlEscape(result.status)} · authority ${htmlEscape(result.authority)}</small></h2><p>Design vs itself: <b class="${result.selfCheck.pass ? "ok" : "bad"}">${htmlEscape(result.selfCheck.summary)}</b>${app?.measured ? ` · Design vs app: <b>${appCaption}</b>` : ""}</p><div class="grid">${figures}</div></section>`;
+    return `<section><h2>${htmlEscape(result.region)} <small>${htmlEscape(result.kind)} · ${htmlEscape(result.status)} · authority ${htmlEscape(result.authority)}</small></h2><p>Design vs itself: <b class="${result.selfCheck.pass ? "ok" : "bad"}">${htmlEscape(result.selfCheck.summary)}</b>${app?.measured ? ` · Design vs app: <b>${appCaption}</b>` : app?.captureFailed ? ` · Design vs app: <b class="bad">${appCaption}</b>` : ""}</p><div class="grid">${figures}</div></section>`;
   }).join("\n");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${viewportName} fidelity contact sheet</title><style>body{margin:24px;background:#11151b;color:#eef1f5;font:14px/1.45 Inter,system-ui,sans-serif}h1{font-size:22px}h2{margin:28px 0 2px;font-size:16px}small{font-weight:400;color:#9aa3b0}p{margin:0 0 8px;color:#b7bec9}.ok{color:#7fd69a}.bad{color:#ff8a8a}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}figure{margin:0;padding:10px;background:#202631;border:1px solid #394252;border-radius:6px}figure.empty{grid-column:span 3}figcaption{margin-bottom:7px;font-weight:700}img{display:block;width:100%;height:auto;background:#fff}</style></head><body><h1>Design fidelity · ${viewportName}</h1><p>Each row: the locked design, the app in the same state, a 50/50 overlay and the difference (magenta marks any changed pixel; red or blue marks a size mismatch). Pending regions report only; locked regions block a merge.</p>${sections}</body></html>`;
 }
@@ -512,7 +531,7 @@ function summaryMarkdown(report) {
     "",
     "| Region | Viewport | Status | Design vs itself | Design vs app |",
     "| --- | --- | --- | --- | --- |",
-    ...report.results.map((result) => `| ${result.region} | ${result.viewport} | ${result.status} | ${result.selfCheck.pass ? "0 px, identical" : `**${result.selfCheck.summary}**`} | ${result.app?.measured ? result.app.summary : result.app?.reason ?? "n/a"} |`),
+    ...report.results.map((result) => `| ${result.region} | ${result.viewport} | ${result.status} | ${result.selfCheck.pass ? "0 px, identical" : `**${result.selfCheck.summary}**`} | ${result.app?.measured ? result.app.summary : result.app?.captureFailed ? `**${result.app.reason}**` : result.app?.reason ?? "n/a"} |`),
     "",
   ];
   if (report.failures.length) lines.push("### Blocking failures", "", ...report.failures.map((failure) => `- ${failure}`), "");
@@ -633,15 +652,20 @@ export async function runGate({ evidencePath, onlyRegions, onlyViewports, skipAp
         let appResult;
         if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
         else if (!appContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
-        else {
-          const opened = await openApp(appContext, app, region, viewportName);
-          const appCapture = await captureSide(opened.page, region, "app", viewportName);
-          await opened.page.close();
+        else appResult = await captureAppSide(async () => {
+          let opened;
+          let appCapture;
+          try {
+            opened = await openApp(appContext, app, region, viewportName);
+            appCapture = await captureSide(opened.page, region, "app", viewportName);
+          } finally {
+            await opened?.page.close().catch(() => undefined);
+          }
           const comparison = compareCaptures(firstCapture, appCapture, allowed);
           await writeFile(path.join(regionPath, "app.png"), appCapture.base.bytes);
           await writePng(path.join(regionPath, "app-overlay.png"), comparison.images.overlay);
           await writePng(path.join(regionPath, "app-diff.png"), comparison.images.diff);
-          appResult = {
+          return {
             measured: true,
             pass: comparison.pass,
             summary: comparison.pass ? "identical" : summarize(comparison),
@@ -653,7 +677,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyViewports, skipAp
             exceptionsApplied: allowed.ids,
             log: { errors: opened.log.errors },
           };
-        }
+        });
         const result = {
           region: region.id,
           kind: region.kind,
