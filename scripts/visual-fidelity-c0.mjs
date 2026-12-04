@@ -90,6 +90,7 @@ export async function writeC0Sheet({ reportDirectories, comparisonDirectory, out
   const failures = reports.flatMap(({ report }) => report.failures ?? []);
   const renders = states.flatMap((state) => Object.values(state.renders));
   const reproduced = renders.filter((render) => render.selfCheck.pass).length;
+  const badRenders = renders.filter((render) => !render.selfCheck.pass);
   const screens = [...new Set(states.map((state) => state.screen))];
   const designTitle = (id) => designs.get(id)?.title ?? id;
   const designLink = (id) => designs.get(id)?.accepted?.link;
@@ -149,12 +150,13 @@ figcaption{font-size:12px;color:#55606e;margin-bottom:6px}figure.none p{color:#5
 table{border-collapse:collapse;width:100%;background:#fff;font-size:13px}td,th{border-bottom:1px solid #e1e4e9;padding:6px 8px;text-align:left;vertical-align:top}
 td.ok{color:#1e7b3a}td.bad{color:#b3261e}td.muted{color:#7a8491}
 .summary{display:flex;gap:14px;flex-wrap:wrap;margin:18px 0}.summary div{background:#fff;border:1px solid #d5d9e0;border-radius:6px;padding:10px 14px}
-.summary b{display:block;font-size:22px}nav a{margin-right:12px}
+.summary b{display:block;font-size:22px}.problems{background:#fff4f2;border:1px solid #f0c4bd;border-radius:6px;padding:10px 14px;margin:0 0 16px}.problems ul{margin:6px 0}nav a{margin-right:12px}
 </style></head><body><main>
 <h1>C0 · The reference book</h1>
 <p class="lead">Every approved design, put into each of its named states with its own controls, and the design that governs each one. Please check that these are the screens and states you mean. Nothing here is the new app yet: the last section is how far the current app is from each region today.</p>
-<div class="summary"><div><b>${states.length}</b>states</div><div><b>${renders.length}</b>renders (two sizes)</div><div><b>${reproduced} of ${renders.length}</b>rendered twice with 0 px difference</div><div><b>${matching.length} of ${measured.length}</b>measured app regions match</div></div>
-${failures.length ? `<p class="bad"><b>Blocking failures:</b> ${failures.map(escape).join("; ")}</p>` : ""}
+<div class="summary"><div><b>${states.length}</b>states</div><div><b>${renders.length}</b>renders at the two sizes</div><div><b>${reproduced} of ${renders.length}</b>rendered twice with 0 px difference</div><div><b>${matching.length} of ${measured.length}</b>measured app regions match</div></div>
+${badRenders.length ? `<div class="problems"><b>${badRenders.length} state ${badRenders.length === 1 ? "render does" : "renders do"} not reproduce yet</b>, so ${badRenders.length === 1 ? "it is" : "they are"} not a reference:<ul>${badRenders.map((render) =>
+  `<li><a href="#${escape(render.state)}">${escape(render.name)}</a> (${escape(render.screen)}, ${VIEWPORTS[render.viewport].label}): ${escape(render.selfCheck.summary)}</li>`).join("")}</ul>${failures.length ? `<details><summary>Every gate failure, as the gate wrote it</summary><ul>${failures.map((failure) => `<li><code>${escape(failure)}</code></li>`).join("")}</ul></details>` : ""}</div>` : ""}
 <nav>${screens.map((screen) => `<a href="#${escape(screen.replaceAll(" ", "-"))}">${escape(screen)}</a>`).join("")}<a href="#drift">Drift scoreboard</a><a href="#r30-r36">r30 versus r36</a></nav>
 <h2>How to read this</h2>
 <ul><li>Each state shows the design at 1280 × 800 and 1024 × 768. Click a picture to open it full size.</li>
