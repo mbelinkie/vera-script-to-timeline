@@ -23,10 +23,19 @@
   .authoring-view:has(#history-sidebar:not([hidden])) .script-stage { margin-right: 24rem; }
 }
 
-.app-bar:has(#open-history:not([hidden])) .toolbar-controls { gap: .4rem; }
-@media (max-width: 1100px) {
-  .app-bar:has(#open-history:not([hidden])) { flex-wrap: wrap; }
-  .app-bar:has(#open-history:not([hidden])) .toolbar-controls {
-    flex: 1 1 auto; min-width: 0; flex-wrap: wrap;
-  }
+/* Undo labels and collaboration recovery controls vary in width. Let the
+   toolbar wrap at its actual available width, not a fixed breakpoint. */
+.app-bar:has(#open-history:not([hidden])) { flex-wrap: wrap; }
+.app-bar:has(#open-history:not([hidden])) .toolbar-controls {
+  gap: .4rem; flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;
+}
+.app-bar:has(#open-history:not([hidden])) #undo {
+  max-width: 100%; overflow-wrap: anywhere;
+}
+
+/* A wrapped sticky header must not sit underneath any fixed companion panel.
+   The occurrence inspector has its own positioning and is intentionally excluded. */
+#authoring-view :is(#footage-panel, #research-still-panel, #stash-panel, #comments-sidebar, #history-sidebar) {
+  top: var(--authoring-panel-top, 5.2rem);
+  max-height: calc(100dvh - var(--authoring-panel-top, 5.2rem) - 1rem);
 }

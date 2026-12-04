@@ -4998,17 +4998,25 @@ element("open-history").addEventListener("click", () => {
   const alreadyLoaded = historyContext?.projectId === activeProjectId;
   historyDenied = false;
   element("history-sidebar").hidden = false;
-  positionHistory();
+  positionAuthoringPanels();
   element("open-history").setAttribute("aria-expanded", "true");
   syncHistory();
   if (alreadyLoaded) void historyControls.refresh();
   element("close-history").focus();
 });
-function positionHistory() {
-  const sidebar = element("history-sidebar");
-  if (!sidebar.hidden) sidebar.style.top = Math.max(8, document.querySelector(".app-bar").getBoundingClientRect().bottom + 8) + "px";
+const authoringBar = document.querySelector(".app-bar");
+function positionAuthoringPanels() {
+  if (authoring.hidden) return;
+  // Fixed sidebars must clear the actual sticky header, including account
+  // controls, wrapped action labels, and changes while a panel is open.
+  authoring.style.setProperty("--authoring-panel-top",
+    Math.max(8, authoringBar.getBoundingClientRect().bottom + 8) + "px");
 }
-window.addEventListener("resize", positionHistory);
+const authoringBarObserver = new ResizeObserver(positionAuthoringPanels);
+authoringBarObserver.observe(authoringBar);
+authoringBarObserver.observe(element("account-panel"));
+window.addEventListener("resize", positionAuthoringPanels);
+window.addEventListener("scroll", positionAuthoringPanels, { passive: true });
 element("close-history").addEventListener("click", () => closeHistory());
 element("history-sidebar").addEventListener("keydown", event => {
   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeHistory(); }

@@ -858,7 +858,14 @@ describe("browser authoring over the local project service", () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     try {
+      await page.setViewportSize({ width: 1024, height: 768 });
       const projectId = await createProject(page, origin, "Local History fixture");
+      await page.locator("#open-stash").click();
+      await expect.poll(() => page.locator("#stash-panel").evaluate(el =>
+        el.getBoundingClientRect().top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom)).toBe(true);
+      await page.locator("#open-sorting").click({ trial: true });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await page.locator("#open-stash").click();
       const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
       expect(saved.status).toBe(200);
       const head = saved.body as SavedDocument;
@@ -875,6 +882,9 @@ describe("browser authoring over the local project service", () => {
       expect(receipt.sourceDigest).toBe(head.digest);
       await page.reload();
       await page.locator("#open-history").click();
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(() => page.locator("#history-sidebar").evaluate(el =>
+        el.getBoundingClientRect().top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom)).toBe(true);
       const checkpoint = panel.locator(`[data-checkpoint-id="${receipt.checkpointId}"]`);
       await expect.poll(() => checkpoint.innerText()).toContain("Local saved cut");
       expect((await appRequest(page, `/authoring/projects/${projectId}/document`)).body).toEqual(head);
