@@ -18,6 +18,7 @@ import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlaceme
 import { sortingConflict } from "./sorting-rebase.js";
 import { mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
+import { mountHistoryCompare } from "./history-compare.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -4990,6 +4991,7 @@ function closeHistory(returnFocus = true) {
   const sidebar = element("history-sidebar"), toggle = element("open-history");
   if (sidebar.hidden) return;
   sidebar.hidden = true;
+  historyControls?.clearComparison();
   toggle.setAttribute("aria-expanded", "false");
   if (returnFocus && !toggle.hidden) toggle.focus();
 }
@@ -5041,7 +5043,17 @@ historyControls = mountHistoryPanel({
     createCheckpoint: (id, input) => historyRequest(id, "checkpoints", "POST", input),
     approveCheckpoint: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/approve", "POST", input),
   },
-  // #777 supplies comparison and #792 supplies the guarded Restore callback.
+  onCompare: ({ mount, checkpoint, checkpoints, toRevision }) => {
+    const child = mountHistoryCompare({
+      root: mount, projectId: checkpoint.projectId, checkpoint, checkpoints, savedHead: toRevision,
+      getRevision: (id, revision) => historyRequest(id, "history/" + revision),
+      compareRevisions: (id, fromRevision, toRevision) => historyRequest(id, "history/compare?" +
+        new URLSearchParams({ fromRevision, toRevision })),
+    });
+    mount.querySelector("select")?.focus();
+    return child;
+  },
+  // #792 supplies the guarded Restore callback.
 });
 element("open-history").addEventListener("click", () => {
   if (!element("history-sidebar").hidden) { closeHistory(); return; }
