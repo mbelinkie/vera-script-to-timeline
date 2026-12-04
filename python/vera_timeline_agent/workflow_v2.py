@@ -2093,6 +2093,28 @@ def _read_track_items(timeline: Any, kind: str, index: int) -> Sequence[Any]:
     return items
 
 
+def _verify_exported_edge_wipes(
+    resolve: Any,
+    timeline: Any,
+    plans: Sequence[Mapping[str, Any]],
+    track_index: int,
+    *,
+    directory: Path | None = None,
+) -> None:
+    try:
+        with TemporaryDirectory(dir=directory, prefix="edge-wipe-readback-") as tmp:
+            path = Path(tmp).resolve(strict=True) / "observed.otio"
+            if not timeline.Export(str(path), resolve.EXPORT_OTIO):
+                raise WorkflowV2Error("Resolve could not export Edge Wipe for readback")
+            document = _strict_object(
+                _read_regular(path, "Edge Wipe export", max_bytes=128 * 1024 * 1024),
+                "Edge Wipe export",
+            )
+            verify_edge_wipe_otio(document, plans, track_index)
+    except (AttributeError, KeyError, OSError, TypeError) as error:
+        raise WorkflowV2Error("Edge Wipe export could not be verified") from error
+
+
 def observe_current_timeline_v2(
     resolve: Any,
     view: Mapping[str, Any],
@@ -2149,11 +2171,6 @@ def observe_current_timeline_v2(
     observed: list[dict[str, Any]] = []
     seen_events: set[str] = set()
     seen_uids: set[str] = set()
-    if any(
-        is_edge_wipe(plan) and plan["disposition"] == "apply"
-        for plan in transition_plans
-    ):
-        raise WorkflowV2Error("Edge Wipe readback requires the qualified fresh Build")
     applicable_transitions = [
         plan for plan in transition_plans if plan["disposition"] == "apply"
     ]
@@ -2223,7 +2240,7 @@ def observe_current_timeline_v2(
         raise WorkflowV2Error(f"missing TimelineItem events: {', '.join(missing)}")
 
     # A native transition is its own unstamped TimelineItem, not a VERA row
-    # clip. Verify each signed dissolve without permitting extra/missing effects
+    # clip. Verify each signed transition without permitting extra/missing effects
     # or downgrading a changed transition to a mapless structural match.
     if len(live_transitions) != len(applicable_transitions):
         raise WorkflowV2Error("native transition inventory differs from signed plan")
@@ -2293,6 +2310,11 @@ def observe_current_timeline_v2(
             raise WorkflowV2Error(f"timeline marker differs at frame {frame}")
 
     _assert_readback_target(manager, actual_project_uid, actual_timeline_uid)
+    wipes = [plan for plan in applicable_transitions if is_edge_wipe(plan)]
+    if wipes:
+        track_index = next(t["index"] for t in tracks if t["id"] == wipes[0]["trackId"])
+        _verify_exported_edge_wipes(resolve, timeline, wipes, track_index)
+        _assert_readback_target(manager, actual_project_uid, actual_timeline_uid)
     return {
         "projectName": project_name,
         "resolveProjectId": actual_project_uid,
@@ -2511,17 +2533,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
     def _read_edge_wipe_angles(self, plans: Sequence[Mapping[str, Any]]) -> None:
         self.assert_current_target()
         track = next(t for t in self._v2_tracks if t["id"] == plans[0]["trackId"])
-        with TemporaryDirectory(
-            dir=self._v2_root.parent, prefix="edge-wipe-readback-"
-        ) as directory:
-            path = Path(directory) / "observed.otio"
-            if not self.timeline.Export(str(path), self.resolve.EXPORT_OTIO):
-                raise WorkflowV2Error("Edge Wipe export was refused")
-            document = _strict_object(
-                _read_regular(path, "Edge Wipe export", max_bytes=128 * 1024 * 1024),
-                "Edge Wipe export",
-            )
-            verify_edge_wipe_otio(document, plans, track["index"])
+        _verify_exported_edge_wipes(
+            self.resolve,
+            self.timeline,
+            plans,
+            track["index"],
+            directory=self._v2_root.parent,
+        )
         self.assert_current_target()
 
     def import_verified_otio(
@@ -4412,6 +4430,7 @@ def run_workflow_delivery_v2(
         ]
         wipe_incompatible = bool(applied_wipes) and (
             native_otio
+            or has_bar_removal_candidate
             or bool(direct_transitions)
             or timeline["startFrame"] != 0
             or any(
@@ -4485,6 +4504,11 @@ def run_workflow_delivery_v2(
                 "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
                 "timeline through the supported CLI route. Change to Cut to build."
             )
+            if applied_wipes and has_bar_removal_candidate:
+                result["refusal"] = (
+                    "Edge Wipe is unavailable with black-bar removal in the same "
+                    "Build. Change Edge Wipe to Cut to build."
+                )
             raise WorkflowV2Error(result["refusal"])
         if (
             getattr(connected, "edition", None) != "studio"

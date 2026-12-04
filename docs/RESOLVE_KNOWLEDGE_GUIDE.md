@@ -1019,7 +1019,10 @@ Studio 21.1.1 build 10 keeps its previous behavior; other builds, other effects,
 refuse Angle. The qualified fresh Build uses the host-local OTIO import with
 absolute package source bindings. Resolve identifies the effect as
 `Resolve_OTIO.Effects.Type = 13`, with integer parameter `angle`.
-A fresh export reads the exact Angle back after save, close and reopen.
+A fresh export reads Angle back after save, close and reopen. Verification
+allows zero drift in the integer Angle, cut frame or the two 12-frame offsets.
+Readback of the already open timeline checks the same signed effect and Angle
+through a temporary OTIO export without changing the project or timeline.
 The measured route uses 24 fps, centered 24-frame wipes, and 12 source frames
 on each side of an exact adjacent cut. The fixture uses 90° at an unmarked
 cut and 180° at the section divider. S18 specifies 180° for the chooser.
@@ -1027,8 +1030,15 @@ cut and 180° at the section divider. S18 specifies 180° for the chooser.
 The import restamps VERA events and timeline markers. Its narration transport
 carries stereo track metadata and the one-channel source mapping explicitly.
 Resolve supplied a second, empty input channel and mono empty tracks when
-these fields were omitted. Short handles yield a named Cut. Other Build
-routes, mixed effects and in-place Update require separate qualification.
+these fields were omitted. Short handles yield a named Cut. Edge Wipe with
+applied black-bar removal, other Build routes, mixed effects and in-place Update
+are outside the qualified route.
+
+The remaining S18 integration is to wire the project chooser to qualified
+Build availability and expose the exact Edge Wipe entry with the 180° setting
+only on that route. The Build still checks the adjacent cut and handles at
+delivery. The [structural replay](verification/issue-1034-edge-wipe.md) generates
+the controlled input and checks the reopened disposable project.
 
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
