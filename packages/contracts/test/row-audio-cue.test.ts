@@ -97,8 +97,13 @@ describe("#1035 single audio cue contract", () => {
     const cue = placed.document.rowAudioSpans![0]!;
     expect(cue.settings).toEqual({ overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 });
     expect(cue.timing).not.toHaveProperty("sourceOutFrame");
+    const pinSourceOut = { kind: "edit_saved_row_audio", cueId: cue.id, expectedRevision: session.revision,
+      edit: { kind: "timing", timing: { sourceOutFrame: 12, timelineIn: command.point, timelineOut: command.endPoint } } } as const;
+    expect(session.apply(pinSourceOut).diagnostics[0]?.code).toBe("ROW_AUDIO_TRIM_UNVERIFIED");
+    expect(applyRowEditV2(placed.document, session.revision, pinSourceOut, undefined, undefined, [], 48).ok).toBe(true);
     const edits = [
-      { kind: "timing", timing: { sourceOutFrame: 12, timelineIn: command.point, timelineOut: command.endPoint } },
+      { kind: "timing", timing: { sourceInFrame: 0, timelineIn: { kind: "word", anchor: { ...command.endPoint.anchor, affinity: "before" } },
+        timelineOut: command.endPoint } },
       { kind: "level", level: "low" },
       { kind: "fades", fadeInMs: 250, fadeOutMs: 0 },
     ] as const;
@@ -117,6 +122,24 @@ describe("#1035 single audio cue contract", () => {
     }
     expect(session.undo().ok).toBe(true);
     expect(session.document.rowAudioSpans).toEqual(doc.rowAudioSpans);
+  });
+
+  it("refuses dragging an unpinned endpoint and a direct trim past verified audio", () => {
+    const { doc, request } = setup();
+    const clipCommand = request({ kind: "writer_acknowledged" });
+    const outOfBounds = applyRowEditV2(doc, 0, clipCommand, undefined, clip, [], 12);
+    expect(outOfBounds.diagnostics[0]?.code).toBe("ROW_AUDIO_TRIM_INVALID");
+    expect(outOfBounds.document).toBe(doc);
+
+    const three = request({ kind: "allow_overlap" });
+    const placed = applyRowEditV2(doc, 0, three, undefined, clip);
+    if (!placed.ok) throw new Error(JSON.stringify(placed.diagnostics));
+    const now = placed.document;
+    now.rowAudioSpans![0]!.timing = { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: three.point };
+    const refused = applyRowEditV2(now, 1, { kind: "edit_saved_row_audio", cueId: three.cueId, expectedRevision: 1,
+      edit: { kind: "move_endpoint", endpoint: "timelineOut", point: three.endPoint } });
+    expect(refused.diagnostics[0]?.code).toBe("ROW_AUDIO_ANCHOR_INVALID");
+    expect(refused.document).toBe(now);
   });
 
   it("reports a record with both overlap fields as a conflict, not an acknowledgment", () => {

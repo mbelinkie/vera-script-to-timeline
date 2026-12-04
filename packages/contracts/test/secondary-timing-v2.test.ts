@@ -694,8 +694,7 @@ describe("#797 trusted Effects point occurrences", () => {
       recordRange: { startFrame: 36, endFrame: overlong.manifest.timeline.durationFrames },
       sourceRange: { startFrame: 0, endFrame: overlong.manifest.timeline.durationFrames - 36 },
     });
-    expect(overlong.report.diagnostics).toContainEqual(expect.objectContaining({
-      code: "MUSIC_SOURCE_SHORTER", message: expect.stringContaining("at the end of the program range"),
-    }));
+    expect(overlong.report.diagnostics.find(item => item.code === "MUSIC_SOURCE_SHORTER")?.message)
+      .toContain("at the end of the program range");
   });
 });

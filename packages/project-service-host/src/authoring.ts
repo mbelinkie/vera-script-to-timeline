@@ -374,7 +374,7 @@ function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevisi
   if (overlapPolicy === "allow_overlap") {
     return applyRowEditV2(document, expectedRevision, {
       ...base, kind: "place_direct_clip_audio", endPoint: anchor(last, "after"), overlap: { kind: overlapPolicy },
-    }, undefined, prepared.source);
+    }, undefined, prepared.source, undefined, sourceOutFrame);
   }
   return role === "music"
     ? applyRowEditV2(document, expectedRevision, {

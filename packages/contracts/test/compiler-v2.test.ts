@@ -4977,7 +4977,7 @@ describe("#1035 saved audio compatibility", () => {
       recordRange: { startFrame: 12, endFrame: 42 }, sourceRange: { startFrame: 0, endFrame: 30 },
       music: { gainDb: -6, fadeInFrames: 0, fadeOutFrames: 0 },
     });
-    expect(doc.rowAudioSpans![3]!.settings).not.toHaveProperty("narrationOverlapAcknowledged");
+    expect(doc.rowAudioSpans![3].settings).not.toHaveProperty("narrationOverlapAcknowledged");
   });
 
   it("blocks a four-pin Dialogue cue that carries both overlapPolicy and a true acknowledgment, on the settings allowlist alone", () => {

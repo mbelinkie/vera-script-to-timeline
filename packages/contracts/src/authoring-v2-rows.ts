@@ -1785,6 +1785,14 @@ function orderedRowAudioWords(document: ScriptDocumentV2, start: ReturnType<type
     !document.activeDraft.blocks.slice(start.rowIndex, end.rowIndex + 1).some(row => row.type === "section");
 }
 
+function rowAudioWordRows(document: ScriptDocumentV2, timing: MusicCueTimingV2, fresh = false) {
+  const start = currentRowAudioWord(document, timing.timelineIn, "before", fresh);
+  const end = currentRowAudioWord(document, timing.timelineOut, "after", fresh);
+  if ((Object.hasOwn(timing, "timelineIn") && !start) || (Object.hasOwn(timing, "timelineOut") && !end) ||
+      (!start && !end) || (start && end && !orderedRowAudioWords(document, start, end))) return null;
+  return { startRowId: (start ?? end)!.rowId, endRowId: (end ?? start)!.rowId };
+}
+
 /** Reuse the exact saved occurrence and existing word pins, not a source lookup or a new placement. */
 function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: number, command: EditSavedRowAudioV2, verifiedSourceFrames?: number): RowEditResultV2 {
   const fail = (code: string, message: string) => refused(document, code, message);
@@ -1836,7 +1844,8 @@ function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: numbe
     Object.assign(target.settings, { fadeInMs, fadeOutMs });
   } else if (edit.kind === "timing") {
     const timing = edit.timing;
-    if (!exactKeys(edit, ["kind", "timing"]) || !plainObject(timing as unknown) || Object.keys(timing).length !== 3 ||
+    if (!exactKeys(edit, ["kind", "timing"]) || timing === null || typeof timing !== "object" ||
+        Array.isArray(timing) || Object.keys(timing).length !== 3 ||
         Object.keys(timing).some(key => !["sourceInFrame", "sourceOutFrame", "timelineIn", "timelineOut"].includes(key))) {
       return fail("ROW_COMMAND_INVALID", "Set exactly three source or script timing points.");
     }
@@ -1847,28 +1856,31 @@ function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: numbe
           (sourceInFrame !== undefined && sourceInFrame >= verifiedSourceFrames || sourceOutFrame !== undefined && sourceOutFrame > verifiedSourceFrames))) {
       return fail("ROW_AUDIO_TRIM_INVALID", "Choose an ordered trim inside the verified source in whole frames.");
     }
-    const start = currentRowAudioWord(document, timing.timelineIn, "before", true);
-    const end = currentRowAudioWord(document, timing.timelineOut, "after", true);
-    if ((Object.hasOwn(timing, "timelineIn") && !start) || (Object.hasOwn(timing, "timelineOut") && !end) ||
-        (!start && !end) || (start && end && !orderedRowAudioWords(document, start, end))) {
+    if (verifiedSourceFrames === undefined) {
+      const priorIn = target.timing?.sourceInFrame ?? 0;
+      const priorOut = target.timing?.sourceOutFrame;
+      if ((sourceInFrame !== undefined && (priorOut === undefined
+        ? sourceInFrame > priorIn : sourceInFrame < priorIn || sourceInFrame >= priorOut)) ||
+        (sourceOutFrame !== undefined && (priorOut === undefined || sourceOutFrame > priorOut))) {
+        return fail("ROW_AUDIO_TRIM_UNVERIFIED", "Choose a trim within the verified source window. Prepare the source to edit a wider window.");
+      }
+    }
+    const rows = rowAudioWordRows(document, timing, true);
+    if (!rows) {
       return fail("ROW_AUDIO_ANCHOR_INVALID", "Choose ordered current spoken words within one section.");
     }
-    const startRowId = (start ?? end)!.rowId;
-    const endRowId = (end ?? start)!.rowId;
-    if (sameAuthoringJsonV2(target.timing, timing) && target.startRowId === startRowId && target.endRowId === endRowId && !target.review) {
+    if (sameAuthoringJsonV2(target.timing, timing) && target.startRowId === rows.startRowId && target.endRowId === rows.endRowId && !target.review) {
       return fail("ROW_EDIT_NO_CHANGE", "The audio timing is unchanged.");
     }
-    Object.assign(target, { timing: structuredClone(timing), startRowId, endRowId });
+    Object.assign(target, { timing: structuredClone(timing), ...rows });
     delete target.review;
   } else {
     if (!target.timing || target.review) return fail("ROW_AUDIO_REVIEW_REQUIRED", "Review the saved audio timing before editing it.");
-    const word = (point: MusicCueTimingV2["timelineIn"], affinity: "before" | "after", fresh = false) =>
-      currentRowAudioWord(document, point, affinity, fresh);
     if (edit.kind === "move_endpoint") {
       if (!exactKeys(edit, ["kind", "endpoint", "point"]) ||
           (edit.endpoint !== "timelineIn" && edit.endpoint !== "timelineOut") ||
-          !plainObject(edit.point) || (span.role === "effects" && edit.endpoint !== "timelineIn") ||
-          !word(edit.point, edit.endpoint === "timelineIn" ? "before" : "after", true)) {
+          !plainObject(edit.point) || !target.timing[edit.endpoint] ||
+          !currentRowAudioWord(document, edit.point, edit.endpoint === "timelineIn" ? "before" : "after", true)) {
         return fail("ROW_AUDIO_ANCHOR_INVALID", "Choose a current spoken word at the appropriate audio boundary.");
       }
       const prior = target.timing[edit.endpoint];
@@ -1884,7 +1896,7 @@ function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: numbe
       if (edit.gainDb === (span.settings.gainDb ?? defaultGain)) return fail("ROW_EDIT_NO_CHANGE", "The audio gain is unchanged.");
       target.settings.gainDb = edit.gainDb;
     } else if (edit.kind === "trim") {
-      const fixedWindow = span.role === "effects" || span.role === "dialogue";
+      const fixedWindow = target.timing.sourceOutFrame !== undefined;
       if (!exactKeys(edit, ["kind", "sourceInFrame", ...(fixedWindow ? ["sourceOutFrame"] : [])]) ||
           !Number.isSafeInteger(edit.sourceInFrame) || edit.sourceInFrame < 0 ||
           (fixedWindow && (!Number.isSafeInteger(edit.sourceOutFrame) || edit.sourceOutFrame! <= edit.sourceInFrame))) {
@@ -1907,16 +1919,14 @@ function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: numbe
       target.timing.sourceInFrame = edit.sourceInFrame;
       if (fixedWindow) target.timing.sourceOutFrame = edit.sourceOutFrame!;
     } else return fail("ROW_COMMAND_INVALID", "Choose a supported audio edit.");
-    const start = word(target.timing.timelineIn, "before");
-    const end = span.role === "effects" ? start : word(target.timing.timelineOut, "after");
-    if (!start || !end || (span.role !== "effects" && !orderedRowAudioWords(document, start, end))) {
+    const rows = rowAudioWordRows(document, target.timing);
+    if (!rows) {
       return fail("ROW_AUDIO_ANCHOR_INVALID", "Choose ordered current spoken words within one section.");
     }
-    if (edit.kind !== "move_endpoint" && (target.startRowId !== start.rowId || target.endRowId !== end.rowId)) {
+    if (edit.kind !== "move_endpoint" && (target.startRowId !== rows.startRowId || target.endRowId !== rows.endRowId)) {
       return fail("ROW_AUDIO_ANCHOR_INVALID", "Review the saved audio row anchors before changing its settings.");
     }
-    target.startRowId = start.rowId;
-    target.endRowId = end.rowId;
+    Object.assign(target, rows);
   }
   working.rowEditRevision = expectedRevision + 1;
   const saved = serializedDocument(working);
@@ -1999,6 +2009,15 @@ export function applyRowEditV2(
     }
     const plan = planDirectClipAudioV2(trustedRowAudioSource, command);
     if (!plan.ok) return refused(document, plan.code, plan.message);
+    if (verifiedRowAudioSourceFrames !== undefined &&
+        (command.sourceInFrame >= verifiedRowAudioSourceFrames ||
+          (command.sourceOutFrame !== undefined && command.sourceOutFrame > verifiedRowAudioSourceFrames))) {
+      return refused(document, "ROW_AUDIO_TRIM_INVALID", "Choose a trim within the verified logged clip audio.");
+    }
+    if (plan.command.kind === "place_row_audio") {
+      return applyRowEditV2(document, expectedRevision, plan.command, projectHoldMs, trustedRowAudioSource,
+        eligibleMusicSources, verifiedRowAudioSourceFrames, trustedTransitionSettings);
+    }
     if (!orderedRowAudioWords(document, currentRowAudioWord(document, command.point, "before", true),
         currentRowAudioWord(document, command.endPoint, "after", true))) {
       return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose ordered current spoken words within one Draft section.");
