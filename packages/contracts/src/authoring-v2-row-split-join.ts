@@ -527,6 +527,15 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     const reason = retargetAnchors(item.placement, move) ?? retargetAnchors(item.displayAttachment, move);
     if (reason) return refuse(`A supporting item cannot follow its words. ${reason}`, item.id);
   }
+  // A parked overlay can time itself at the gap to a former neighbour; that gap moves with the neighbour's edge.
+  for (const bundle of working.stash ?? []) {
+    for (const row of bundle.rows) {
+      if (row.type !== "narration") continue;
+      for (const event of row.overlayEvents) {
+        if (!gaps(event.timing)) return refuse("A saved Stash row times an overlay at the gap between these two rows. Restore or delete it before joining them.", event.id);
+      }
+    }
+  }
 
   for (const reference of working.rowReferences ?? []) {
     if (reference.anchor.kind === "card" && (reference.anchor.blockId === move.source.id || reference.anchor.blockId === move.destinationId)) {

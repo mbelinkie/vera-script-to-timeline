@@ -409,6 +409,7 @@ type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
 
 class Settings(TypedDict):
     gainDb: NotRequired[float]
+    level: NotRequired[Literal["low"]]
     fadeOutMs: NotRequired[NonNegativeSafeInteger]
 
 

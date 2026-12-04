@@ -116,10 +116,50 @@ jobs:
           PYTEST_ADDOPTS: -n 2 --dist load --durations=0 --durations-min=1
         run: uv run --frozen pytest
 
+  fidelity:
+    # DF-01 (#1109): compares the app with the locked designs at 1280x800 and
+    # 1024x768 (design/fidelity/README.md). Pending regions only report; it
+    # fails on a drifted design file, a design that does not render the same
+    # twice, missing Inter, or a locked region that no longer matches.
+    name: Design fidelity
+    needs: classify
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Locked designs match their hashes
+        run: npm run fidelity:verify
+      - name: Compare the app with the designs
+        run: npm run fidelity:gate
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity/summary.md ]; then cat out/fidelity/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload the contact sheets and evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: design-fidelity
+          path: out/fidelity
+          if-no-files-found: warn
+          retention-days: 30
+
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, python]
+    needs: [classify, docs-only, checks, python, fidelity]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -130,11 +170,12 @@ jobs:
           DOCS: ${{ needs.docs-only.result }}
           CHECKS: ${{ needs.checks.result }}
           PYTHON: ${{ needs.python.result }}
+          FIDELITY: ${{ needs.fidelity.result }}
         run: |
-          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS python=$PYTHON"
+          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS python=$PYTHON fidelity=$FIDELITY"
           [ "$CLASSIFY" = success ] || exit 1
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
-            full) [ "$CHECKS" = success ] && [ "$PYTHON" = success ] ;;
+            full) [ "$CHECKS" = success ] && [ "$PYTHON" = success ] && [ "$FIDELITY" = success ] ;;
             *) exit 1 ;;
           esac
