@@ -508,6 +508,27 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(table?.humanOrdinal).toBe(1);
   });
 
+  it("times a Table whose duration-derived start follows 12,000 overlay ends, to the first ordinal only with narration timing", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const links = 12000;
+    const chain = Array.from({ length: links }, (_, i) => ({ ...second({}), id: uid(0x20000 + i), payload: { ...second({}).payload, payloadId: uid(0x50000 + i) } }));
+    chain.forEach((link, i) => {
+      link.timing = { kind: "timed", start: { kind: "word", anchor: wordAnchor(2) }, end: i === links - 1
+        ? { kind: "word", anchor: wordAnchor(3) }
+        : { kind: "event_edge", eventId: chain[i + 1]!.id, edge: "end" } } as never;
+    });
+    row.overlayEvents.push(...chain as never[]);
+    // The Table ends where the chain ends (delta, 1.2 s) and lasts 900 ms, so it starts at 0.3 s: before every link (gamma, 0.8 s).
+    // Word order cannot place that start, so only timing puts the Table first.
+    row.overlayEvents[0]!.timing = { kind: "timed", end: { kind: "event_edge", eventId: chain[0]!.id, edge: "end" }, durationMs: 900 } as never;
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const ordinalOf = (options: Parameters<typeof projectPrimarySequenceV2>[1]) =>
+      projectPrimarySequenceV2(doc, options).rows[0]!.overlays.find((item) => item.overlayEventId === tableIds.overlay)?.humanOrdinal;
+    expect(ordinalOf({})).toBeNull();
+    expect(ordinalOf({ narrationTimingMaps: [timingMap(row)] })).toBe(1);
+  });
+
   it("times a Table that has only an end and a duration to its exact ordinal", () => {
     const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
