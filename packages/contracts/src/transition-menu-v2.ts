@@ -143,6 +143,7 @@ export interface TransitionMenuRequestV2 {
 export function transitionMenuRequestAvailabilityV2(
   id: string, target: TransitionBuildTargetV2 | undefined, request: TransitionMenuRequestV2,
   otherAppliedEffects: readonly string[],
+  retainedNativeAngle = false,
 ): TransitionAvailabilityV2 {
   const support = transitionMenuAvailabilityV2(id, target);
   if (!support.available) return support;
@@ -156,7 +157,7 @@ export function transitionMenuRequestAvailabilityV2(
     return unavailable("Use positive even frame duration and a supported alignment and divider.");
   }
   if (id === EDGE_WIPE_MENU_ID) {
-    return placement === "adjacent" && durationFrames === 24 && alignment === "center" && angle === 180
+    return placement === "adjacent" && durationFrames === 24 && alignment === "center" && (angle === 180 || retainedNativeAngle && angle === 90)
       ? available() : unavailable("Edge Wipe requires an adjacent centered 24-frame cut with fixed Angle 180°.");
   }
   if (angle !== undefined) return unavailable("Cross Dissolve does not support Angle.");

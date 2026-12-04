@@ -306,6 +306,21 @@ describe("#677 ordinary row transitions", () => {
       expect(session.undo().document).toEqual({ ...original, rowEditRevision: 2 });
     });
 
+    it("Cuts an exact intact parked pair without changing its Stash bundle and undoes atomically", () => {
+      const original = fixture();
+      delete original.rowAudioSpans;
+      const pair = original.rowTransitions![0]!;
+      const session = createRowEditSessionV2(original);
+      const parked = session.apply({ kind: "stash_rows", rowIds: [pair.fromRowId!, pair.toRowId], bundleId: id(99010) });
+      expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+      expect(parked.document.rowTransitions![0]!.state).toBe("active");
+      const result = session.apply(removal(parked.document, [{ kind: "cut", transitionId: pair.id }]));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...parked.document, rowEditRevision: 2,
+        scriptSettings: { transitionMenu: [wipe] }, rowTransitions: [original.rowTransitions![1]] });
+      expect(session.undo().document).toEqual({ ...parked.document, rowEditRevision: 3 });
+    });
+
     it("replaces exact IDs and validates both targets against one final candidate, atomically", () => {
       const original = fixture();
       const actions = original.rowTransitions!.map(item => replace(item.id));

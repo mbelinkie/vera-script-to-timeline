@@ -1,4 +1,4 @@
-import { transitionMenuDescriptorV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+import { transitionMenuDescriptorV2, transitionMenuIdForEffectV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { TransitionChoiceV2 } from "./authoring-v2-rows.js";
 import { countdownPlacementV2, type CountdownPlacement } from "./wall-countdown-v2.js";
 import { defaultWordlessHoldV2 } from "./authoring-v2-wordless.js";
@@ -3139,12 +3139,32 @@ export function validateTransitionMenuCandidateV2(
   }
   try {
     const frozen = freezeRowTransitions(candidate, input);
+    const applied = frozen.pairs.filter(item => item.disposition === "apply");
+    // Qualification is a property of the entire proposed Build, not just
+    // the changed effect. Use the compiler's exact normalized frame settings
+    // for historical occurrences (including durationSeconds).
+    for (const item of applied) {
+      const id = transitionMenuIdForEffectV2(item.pair.effect);
+      if (!id) return unavailable("Unknown or ambiguous verified transition identity.");
+      const availability = transitionMenuRequestAvailabilityV2(id, target, {
+        placement: item.fromPayloadId === undefined ? "opening" : "adjacent",
+        durationFrames: item.durationFrames, alignment: item.alignment,
+        // Native Angle 90 is qualified for retained Edge Wipe intent;
+        // newly selected Angle remains restricted to 180 by the chooser.
+        ...(item.angle === undefined ? {} : { angle: item.angle }),
+      }, applied.filter(other => other !== item).map(other => other.pair.effect),
+      !choices.some(choice => choice.transitionId === item.pair.id));
+      if (!availability.available) return unavailable(availability.reason);
+    }
     for (const { transitionId, choice } of choices) {
       const descriptor = transitionMenuDescriptorV2(choice.menuId);
       const selected = candidate.rowTransitions?.find(item => item.id === transitionId);
-      if (!descriptor || !selected || selected.state !== "active" || selected.effect !== descriptor.effect || !sameAuthoringJsonV2(selected.settings, choice.settings) ||
-          frozen.pairs.find(item => item.pair.id === transitionId)?.disposition !== "apply") {
-        return unavailable("The requested transition does not fit the current verified source range.");
+      if (!descriptor || !selected || selected.state !== "active" || selected.effect !== descriptor.effect || !sameAuthoringJsonV2(selected.settings, choice.settings)) {
+        return unavailable("The requested transition does not match the current saved occurrence.");
+      }
+      const pair = frozen.pairs.find(item => item.pair.id === transitionId);
+      if (pair?.disposition !== "apply") {
+        return unavailable(pair?.reason ?? "The requested transition does not fit the current verified source range.");
       }
       const availability = transitionMenuRequestAvailabilityV2(choice.menuId, target, {
         placement: selected.fromRowId === undefined ? "opening" : "adjacent", ...choice.settings,

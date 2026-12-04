@@ -2093,6 +2093,28 @@ describe("#1033 qualified menu candidate geometry", () => {
     expect(validateTransitionMenuCandidateV2(doc, candidate, stale, target, choices).ok).toBe(false);
   });
 
+  it("qualifies every applied occurrence, including a disjoint saved dissolve", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    doc.rowTransitions![0]!.settings = { durationFrames: 12, alignment: "center" };
+    const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
+    slot.payload.sourceUsage = { sourceInFrame: 24 };
+    const descriptor = deps.occurrenceResolutions[0]!;
+    descriptor.occurrenceSourceInFrame = 24;
+    descriptor.logicalSourceBounds.frameRate = deps.timeline.frameRate;
+    descriptor.sourceFrameMap.decodedPackageFrameRate = deps.timeline.frameRate;
+    const candidate = structuredClone(doc);
+    const opening = { id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
+      effect: "Cross Dissolve", state: "active" as const, settings: { durationFrames: 24, alignment: "right" as const } };
+    candidate.rowTransitions!.push(opening);
+    const choices = [{ transitionId: opening.id, choice: { menuId: cross, settings: opening.settings } }];
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, { ...target, build: "21.1.1.10" }, choices)).toEqual({ ok: true });
+    const denied = validateTransitionMenuCandidateV2(doc, candidate, deps, target, choices);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.reason).toMatch(/24-frame/);
+    expect(doc.rowTransitions![0]!.settings.durationFrames).toBe(12);
+  });
+
   it("refuses short handles, mixed applied effects, and unqualified 12-frame 21.2 selection", () => {
     const short = transitionRowsFixture("short");
     const selected = [{ transitionId: short.doc.rowTransitions![0]!.id, choice }];
