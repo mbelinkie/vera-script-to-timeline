@@ -139,6 +139,24 @@ export const CAPTURE_PROFILE_V2 = deepFreeze({
   profileDigest: CAPTURE_PROFILE_V2_DIGEST,
 }) as unknown as Readonly<CaptureProfileV1>;
 
+// Qualification only. Production admission and provenance still recognize
+// profiles 1 and 2 with their original geometry.
+const tallProfile = {
+  ...profileWithoutDigest,
+  profileVersion: 3,
+  render: {
+    ...profileWithoutDigest.render,
+    viewportHeight: 4320,
+    deviceScaleFactor: 1,
+  },
+  limits: { ...profileWithoutDigest.limits, retries: 0, workerConcurrency: 1 },
+} as const;
+
+export const TALL_CAPTURE_PROFILE = deepFreeze({
+  ...tallProfile,
+  profileDigest: sha256(tallProfile),
+}) as unknown as Readonly<CaptureProfileV1>;
+
 export const OUTPUT_WIDTH =
   profileWithoutDigest.render.viewportWidth *
   profileWithoutDigest.render.deviceScaleFactor;

@@ -15,6 +15,7 @@ import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
+import { mountAuthoringComments } from "./comments-authoring.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -66,6 +67,8 @@ let projectionGeneration = 0;
 let projectionTimer;
 let editRefused = false;
 let refusedMessage = "";
+let pendingNavigation = null;
+let sortingActionAwaitingFocus = null;
 let renderRequested = false;
 let forceRender = false;
 let renderTimer;
@@ -99,6 +102,7 @@ let occurrenceFootage;
 let researchStillPanel;
 let sortingTrial = null;
 let stashPanel;
+let comments;
 let stashScriptDrag = null;
 let researchStashDrag = null;
 let stashPickerLocation = null;
@@ -230,6 +234,7 @@ function openResearchStashPicker(kind, location, from) {
   if (kind === "still") {
     researchPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
+    comments?.close();
     void researchStillPanel.open({ from, placement: null });
   } else {
     researchStillPanel.close();
@@ -392,6 +397,7 @@ function observeLiveAuthoring(binding) {
     updateSortingControls();
     scheduleSortingRebase();
   }
+  comments?.sync();
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
@@ -435,6 +441,7 @@ function updateAccountAccess(access) {
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
+  comments?.sync();
 }
 element("account-discard").addEventListener("click", async () => {
   const button = element("account-discard");
@@ -448,9 +455,16 @@ element("account-discard").addEventListener("click", async () => {
     documentDirty = false; editRefused = false; refusedMessage = "";
     composingRows.clear(); undoStack.length = 0;
     element("discard-edit").hidden = true;
+    // A socket refusal can precede the account panel's membership update.
+    // Consume that update while the old edit is still held, then reopen
+    // through the normal fresh-read and write-session path. A further
+    // membership change during reopening must still reinstate the hold.
+    const access = await accountPanel.refreshForDiscard();
+    if (!access || accountEnded) throw new ApiError(403, { error: "access_changed" });
     accountHold = false;
     await showScript(activeProjectId);
     element("account-notice").hidden = true;
+    flushNavigation();
   } catch { accountHold = true; element("account-notice-title").textContent = "Couldn’t load the saved script. Try again."; }
   finally { button.disabled = false; }
 });
@@ -703,6 +717,7 @@ async function showScript(projectId) {
     element("account-access-ended").hidden = true;
   }
   activeProjectId = projectId;
+  comments?.sync();
   await accountPanel.setProject(projectId);
   lifetime.signal.throwIfAborted();
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
@@ -861,6 +876,7 @@ function renderEditor() {
     renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet,
       lowerThird: { pinned: pinnedLowerThird } });
     selectedDropDrag?.afterRedraw();
+    comments?.paint();
     collaborationPanel?.resamplePresence();
     return;
   }
@@ -973,6 +989,7 @@ function renderEditor() {
       chooseFootage: sortingTrial ? undefined : openFootageForWords,
       chooseStill: sortingTrial ? undefined : openStillForWords,
       chooseGraphic: sortingTrial ? undefined : openLowerThird,
+      commentWords: accountPanel.accountMode() && !accountHold ? (...args) => comments?.words(...args) : undefined,
       stashWords(rowId, selection, displayedText) {
         const row = editorDocument()?.activeDraft.blocks.find((item) => item.id === rowId);
         if (row?.text !== displayedText) {
@@ -989,6 +1006,7 @@ function renderEditor() {
   if (sortingTrial) decorateSortingRows(root, model);
   else narrationCleanup.push(mountMusicBrackets(root, model,
     (command, label) => queueCommand(command, label, { structural: true })));
+  comments?.paint();
   if (requestedCardFocus) {
     const row = [...root.querySelectorAll("[data-row-id]")]
       .find((item) => item.dataset.rowId === requestedCardFocus.rowId);
@@ -1453,6 +1471,7 @@ function scheduleRender(force = false) {
     renderRequested = false;
     forceRender = false;
     renderEditor();
+    flushNavigation();
   }, 0);
 }
 
@@ -2531,6 +2550,7 @@ function openStillForWords({ rowId, text, selection, from }) {
   stashPickerLocation = null;
   occurrenceFootage?.close(false);
   stashPanel.close(false);
+  comments?.close();
   void researchStillPanel.open({ from, placement: (latest) => {
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
     if (row?.type !== "narration" || row.text !== text) {
@@ -3107,7 +3127,7 @@ export function beginSortingTrial() {
     projectId: activeProjectId, revision: documentRevision, digest: documentDigest,
     baseline: scriptDocument, document: scriptDocument, projection: visualProjection,
     operations: [], history: [], movedRowIds: [], expanded: new Set(), busy: false, pending: 0, queue: Promise.resolve(),
-    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null,
+    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null, narrationPending: 0,
   };
   typingGroup = null;
   clearPreparedPrompter();
@@ -3216,7 +3236,12 @@ async function rebaseSortingTrial(trial) {
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
   // A redraw would unmount a narration editor that is mid-composition and lose
   // its input. The composition's end requests the forced redraw instead.
-  if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
+  // Refused text is the only copy; discarding it redraws from the merged trial.
+  // Typed narration queued behind this merge exists only in the editor until
+  // it settles: defer the redraw (the scheduler waits for pending commands and
+  // never redraws refused text), so a refusal still finds the person's words.
+  if (editRefused) updateSortingControls();
+  else if (composingRows.size || trial.narrationPending) { updateSortingControls(); scheduleRender(true); }
   else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }
@@ -3236,6 +3261,8 @@ function scheduleSortingRebase() {
     trial.rebasing = false;
     trial.pending--;
     if (sortingTrial !== trial) return;
+    // A refusal that settled while this merge was queued left Discard disabled.
+    if (editRefused) element("discard-edit").disabled = trial.pending > 0;
     updateSortingControls();
     stashPanel?.update();
     // The head may have moved again while this one was being merged.
@@ -3271,6 +3298,8 @@ function queueSortingCommand(command, label, options) {
   const trial = sortingTrial;
   if (editRefused || trial.preview || trial.busy || trial.acceptance || options.structural && composingRows.size) return Promise.resolve(false);
   trial.pending++;
+  const typed = Boolean(options.expectedRow);
+  if (typed) trial.narrationPending++;
   updateSortingControls();
   trial.queue = trial.queue.then(async () => {
     // Follow a merged collaborator change before this edit, so it applies to the live head.
@@ -3332,7 +3361,12 @@ function queueSortingCommand(command, label, options) {
     }
     if (latest) {
       const originalLength = trial.operations.length;
-      if (!await updateSortingDocument(trial, operations, latest)) return false;
+      if (!await updateSortingDocument(trial, operations, latest)) {
+        // The head moved while this preview was in flight. Typed text exists
+        // only in the editor: refuse it visibly rather than drop it.
+        if (options.expectedRow && sortingTrial === trial) throw new Error("The script changed while you were typing.");
+        return false;
+      }
       trial.history.push(originalLength);
     }
     if (options.focusAfter) structuralFocus = options.focusAfter;
@@ -3355,6 +3389,7 @@ function queueSortingCommand(command, label, options) {
     return false;
   }).finally(() => {
     trial.pending--;
+    if (typed) trial.narrationPending--;
     if (sortingTrial === trial) {
       if (editRefused) element("discard-edit").disabled = trial.pending > 0;
       updateSortingControls();
@@ -3492,6 +3527,7 @@ function finishSorting(accepted) {
     setSaveStatus();
   }
   setSortingMode(false);
+  pendingNavigation = null;
   renderEditor();
   stashPanel?.update();
   updatePrompterControls();
@@ -3513,6 +3549,8 @@ function sortingButton(label, text) {
 
 function updateSortingControls() {
   if (!sortingTrial) return;
+  // Settled rebases, commands and refusals release a deferred discussion target.
+  if (pendingNavigation) queueMicrotask(flushNavigation);
   const { busy, pending, preview, operations, conflict } = sortingTrial;
   const waiting = busy || pending > 0 || composingRows.size > 0;
   // Until a collaborator's change is merged (or reported as a conflict), nothing may be saved.
@@ -3617,25 +3655,32 @@ function renderSorting(focusRowId, direction) {
 async function runSortingAction(action, rowId, direction) {
   const trial = sortingTrial;
   if (!trial || trial.busy || trial.pending || editRefused || composingRows.size) return;
-  const pending = action();
-  updateSortingControls();
-  sortingStatus("Checking trial…");
+  // The command queue settles before this action restores focus.
+  sortingActionAwaitingFocus = trial;
   try {
-    if (!await pending) {
-      sortingStatus(sortingStaleMessage(trial));
-      // Let a click retry a merge that is waiting on the host.
-      if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+    const pending = action();
+    updateSortingControls();
+    sortingStatus("Checking trial…");
+    try {
+      if (!await pending) {
+        sortingStatus(sortingStaleMessage(trial));
+        // Let a click retry a merge that is waiting on the host.
+        if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+      }
+      else if (!sortingTrial) { finishSorting(true); return; }
+      else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
+    } catch (error) {
+      sortingStatus(error.message);
+      // A refused request may have blocked a merge of a head that moved meanwhile.
+      scheduleSortingRebase();
     }
-    else if (!sortingTrial) { finishSorting(true); return; }
-    else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
-  } catch (error) {
-    sortingStatus(error.message);
-    // A refused request may have blocked a merge of a head that moved meanwhile.
-    scheduleSortingRebase();
-  }
-  if (sortingTrial === trial) {
-    renderSorting(rowId, direction);
-    if (!rowId) element("sorting-accept").focus();
+    if (sortingTrial === trial) {
+      renderSorting(rowId, direction);
+      if (!rowId) element("sorting-accept").focus();
+    }
+  } finally {
+    if (sortingActionAwaitingFocus === trial) sortingActionAwaitingFocus = null;
+    flushNavigation();
   }
 }
 
@@ -4358,6 +4403,9 @@ element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
   if (document.querySelector("dialog[open]") || pendingExtras) return;
+  // The comments sidebar is not the script: its composer keeps native text
+  // undo and never reaches script or Sorting history.
+  if (event.target?.closest?.("#comments-sidebar")) return;
   if (sortingTrial) {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
         event.key.toLowerCase() === "z" && !event.defaultPrevented) {
@@ -4555,6 +4603,7 @@ element("discard-edit").addEventListener("click", () => {
   renderRequested = false;
   renderEditor();
   setSaveStatus();
+  flushNavigation();
 });
 
 async function saveName() {
@@ -4627,7 +4676,7 @@ function hasPendingDraft() {
   return Boolean(sortingTrial?.operations.length || sortingTrial?.pending || sortingTrial?.busy ||
     sortingTrial?.acceptance || pendingExtras || pendingCreate || pendingName || pendingDocument || documentDirty ||
     documentSaving || commandsPending || editRefused || accountHold || composingRows.size ||
-    liveAuthoring?.read().hasUnsyncedChanges ||
+    liveAuthoring?.read().hasUnsyncedChanges || comments?.hasUnposted() ||
     project && projectTitle.value.trim() !== project.title);
 }
 function protectDraft(event) {
@@ -4675,7 +4724,7 @@ stashPanel = mountStashPanel({
   },
   selectedDropTarget: (event) => selectedDropDrag?.target(event),
   getScriptDrag: () => stashScriptDrag, clearScriptDrag: () => { stashScriptDrag = null; },
-  onOpen: () => occurrenceFootage?.close(false),
+  onOpen: () => { comments?.close(); occurrenceFootage?.close(false); },
   pickResearch: openResearchStashPicker,
   startResearchDrag: (event, source, model) => {
     researchStashDrag = { source, model };
@@ -4715,11 +4764,12 @@ element("script-rows").addEventListener("click", event => {
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);
+  comments?.close();
   occurrenceFootage.show(card.closest("[data-row-id]").dataset.rowId, card.dataset.footagePlacement);
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => occurrenceFootage.close(false),
+  onOpen: () => { comments?.close(); occurrenceFootage.close(false); },
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
@@ -4782,6 +4832,84 @@ researchStillPanel = mountResearchStillPanel({
   onClose: () => { stashPickerLocation = null; },
 });
 selectedDropDrag = mountSelectedDropDragging(element("script-rows"));
+// A discussion's target is shown only when nothing else owns the rows: refused
+// Sorting text, a rebase in flight or a pending command keep their redraw guard.
+function navigationBlocked() {
+  // Only a Sorting redraw can destroy refused text or race a rebase.
+  return Boolean(sortingTrial && !sortingTrial.preview) && Boolean(pendingExtras || editRefused || conflicted ||
+    accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size ||
+    sortingActionAwaitingFocus === sortingTrial);
+}
+function scrollToDiscussionTarget(anchor) {
+  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
+  const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
+    .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
+  const target = card || row;
+  if (!target) return;
+  // The app bar is sticky: start-aligned scrolling would leave the target behind it.
+  const bar = document.querySelector(".app-bar");
+  target.style.scrollMarginTop = `${(bar ? bar.getBoundingClientRect().height : 0) + 12}px`;
+  target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+function flushNavigation() {
+  if (!pendingNavigation || navigationBlocked()) return;
+  const anchor = pendingNavigation;
+  pendingNavigation = null;
+  if (sortingTrial && !sortingTrial.preview) renderEditor();
+  scrollToDiscussionTarget(anchor);
+}
+comments = mountAuthoringComments({
+  sidebar: element("comments-sidebar"), root: element("comments-panel"), toggle: element("open-comments"),
+  closeButton: element("close-comments"), feedback: element("comments-feedback"), rows: element("script-rows"),
+  request: async (path, options) => {
+    await connecting;
+    return accountFetch(path.replace(/^\/v1\/projects\//u, "/authoring/projects/"), {
+      ...options, headers: { ...options.headers, "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
+      signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(options.signal ? [options.signal] : [])]),
+    });
+  },
+  getContext: () => {
+    const member = accountPanel.accountMode() && !accountHold && !accountEnded &&
+      ["producer", "editor", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
+    return {
+      projectId: activeProjectId, actorId: accountAccess?.actorId,
+      canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
+      liveSequence: liveAuthoring?.read().status?.liveSequence,
+    };
+  },
+  getModel: editorDocument,
+  capture: async (basis, anchor) => {
+    const binding = liveAuthoring;
+    if (!binding || accountHold || accountEnded || !liveHeadReady() || composingRows.size ||
+        basis !== editorDocument() || basis?.projectId !== activeProjectId) return null;
+    // Sorting can move rows provisionally. Its order is not an anchor basis:
+    // only targets still identical to the synchronized document are eligible.
+    const row = basis.activeDraft.blocks.find(item => item.id === anchor.blockId);
+    const saved = scriptDocument.activeDraft.blocks.find(item => item.id === anchor.blockId);
+    if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
+    return binding.captureCommentAnchor(scriptDocument, anchor);
+  },
+  focusTarget(anchor) {
+    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+    // D103: navigation never touches the trial's commands, undo, or order. It
+    // only chooses which row is expanded, and redraws once nothing else owns the rows.
+    if (sortingTrial && !sortingTrial.preview) { sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId); }
+    pendingNavigation = anchor;
+    if (navigationBlocked()) {
+      if (editRefused) sortingStatus("Your unsaved text is kept. The discussion opens after you copy or discard it.");
+      scheduleRender(true);
+      return;
+    }
+    flushNavigation();
+  },
+  onOpen() {
+    if (!element("footage-panel").hidden) researchPanel?.close();
+    if (!element("research-still-panel").hidden) researchStillPanel?.close();
+    if (!element("stash-panel").hidden) stashPanel?.close(false);
+    if (!element("occurrence-footage").hidden) occurrenceFootage?.close(false);
+  },
+});
 const initialProject = new URLSearchParams(location.search).get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;

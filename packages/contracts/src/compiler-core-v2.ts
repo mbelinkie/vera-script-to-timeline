@@ -714,6 +714,23 @@ function lowerThirdTemplateDiagnostics(document: ScriptDocumentV2, dependencies:
   return diagnostics;
 }
 
+/** The Resolve build for the EV24 Table is a later ticket (#1055-#1057); a saved Table blocks the build visibly until then. */
+function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+  const diagnostics: BuildDiagnosticV2[] = [];
+  for (const block of document.activeDraft.blocks) {
+    if (block.type !== "narration" || block.state !== "active") continue;
+    for (const { id, table } of block.overlayEvents) {
+      if (!table) continue;
+      diagnostics.push(diagnostic("TABLE_BUILD_UNAVAILABLE", "The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.", entity("overlay_event", id, "table"), undefined, ["repair_document"]));
+    }
+  }
+  return diagnostics;
+}
+
+function tableCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
+  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+}
+
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
   const wellFormed = (text: string): boolean => Buffer.from(text, "utf8").toString("utf8") === text;
   for (const block of document.activeDraft.blocks) {
@@ -1030,14 +1047,21 @@ interface FrozenTransitionPair {
   durationFrames: number;
   alignment: "left" | "center" | "right";
   disposition: "apply" | "cut_insufficient_handles";
+  angle?: 90 | 180;
   reason?: string;
 }
 
-/** Only the #292-proved native/simple route is admitted; Fusion has the same display name. */
+/** Bind the native Cross Dissolve explicitly because Fusion has the same display name. */
 const qualifiedCrossDissolve: TransitionPlanV2["effectIdentity"] = {
   category: "simple", name: "Cross Dissolve", sourceIdentity: "resolve/native/simple/Cross Dissolve",
   fingerprint: "issue-292/studio-21.1.1.10/native-simple-cross-dissolve",
   resolveBuild: "21.1.1.10", route: "direct_add_transition",
+};
+
+const qualifiedEdgeWipe: TransitionPlanV2["effectIdentity"] = {
+  category: "simple", name: "Edge Wipe", sourceIdentity: "resolve/native/simple/13",
+  fingerprint: "issue-1034/studio-21.2.0.6/native-simple-edge-wipe",
+  resolveBuild: "21.2.0.6", route: "seeded_native_otio",
 };
 
 function transitionRootClip(row: ProgramRow, dependencies: CompilerDependenciesV2): { payloadId: string; sourceIn: number; requiredEnd: number; startFrame: number; endFrame: number; descriptor: OccurrenceMediaResolutionV2 } {
@@ -1096,7 +1120,14 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
 
   for (const pair of activePairs) {
     const { fromRowId } = pair;
-    if (pair.effect !== "Cross Dissolve") throw new RangeError(`Unsupported or ambiguous transition effect ${pair.effect} on ${pair.id}; only verified native/simple Cross Dissolve is qualified`);
+    const edgeWipe = pair.effect === "Edge Wipe";
+    if (!edgeWipe && pair.effect !== "Cross Dissolve") throw new RangeError(`Unsupported or ambiguous transition effect ${pair.effect} on ${pair.id}`);
+    const angle = edgeWipe && (pair.settings.angle === 90 || pair.settings.angle === 180) ? pair.settings.angle : undefined;
+    const wipeUnavailable = `Edge Wipe on ${pair.id} is unavailable for this request. Use a centered 24-frame wipe at 24 fps with Angle 90° or 180° at an adjacent picture cut, or change to Cut.`;
+    if (edgeWipe && (angle === undefined || fromRowId === undefined ||
+      Object.keys(pair.settings).some((key) => !["durationFrames", "durationSeconds", "alignment", "angle"].includes(key)))) {
+      throw new RangeError(wipeUnavailable);
+    }
     if (usedIds.has(pair.id)) throw new RangeError(`Duplicate transition identity ${pair.id}`);
     usedIds.add(pair.id);
     if (fromRowId === undefined) {
@@ -1124,13 +1155,19 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     const boundaryFrame = outgoing.endFrame;
     if (boundaryFrame !== incoming.startFrame || claimedBoundaries.has(boundaryFrame)) throw new RangeError(`Transition ${pair.id} has an ambiguous or non-adjacent video cut`);
     claimedBoundaries.add(boundaryFrame);
-    const durationFrames = requestedTransitionFrames(pair.settings, rate);
+    const durationSettings = { ...pair.settings };
+    if (edgeWipe) delete durationSettings.angle;
+    const durationFrames = requestedTransitionFrames(durationSettings, rate);
     const alignment = pair.settings.alignment === undefined ? "center" : pair.settings.alignment as FrozenTransitionPair["alignment"];
+    if (edgeWipe && (rate.numerator !== 24 || rate.denominator !== 1 || alignment !== "center" || durationFrames !== 24)) {
+      throw new RangeError(wipeUnavailable);
+    }
     const left = alignment === "left" ? durationFrames : alignment === "center" ? durationFrames / 2 : 0;
     const right = durationFrames - left;
     const decision = decideTransitionBoundary(transitionPairGeometry(pair.id, outgoing, incoming, rate), durationFrames, alignment);
     const frozen: FrozenTransitionPair = { pair: { ...pair, fromRowId }, fromPayloadId: outgoing.payloadId, toPayloadId: incoming.payloadId, boundaryFrame, durationFrames, alignment, disposition: decision.kind,
-      ...(decision.kind === "cut_insufficient_handles" ? { reason: `Transition ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
+      ...(angle === undefined ? {} : { angle }),
+      ...(decision.kind === "cut_insufficient_handles" ? { reason: `${edgeWipe ? "Edge Wipe" : "Transition"} ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
     pairs.push(frozen);
     if (decision.kind === "apply") {
       if (handles.has(outgoing.payloadId) || handles.has(incoming.payloadId) || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
@@ -1183,7 +1220,9 @@ function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: Resolve
       }
     }
     return { id: pair.id, fromRowId: pair.fromRowId!, toRowId: pair.toRowId, trackId: dependencies.roles.primaryRootTrackId, boundaryFrame,
-      outgoingEventId: outgoing.eventId, incomingEventId: incoming.eventId, effectIdentity: qualifiedCrossDissolve, requestedDurationFrames: durationFrames, alignment,
+      outgoingEventId: outgoing.eventId, incomingEventId: incoming.eventId,
+      ...(frozen.angle === undefined ? { effectIdentity: qualifiedCrossDissolve } : { effectIdentity: qualifiedEdgeWipe, angle: frozen.angle }),
+      requestedDurationFrames: durationFrames, alignment,
       // Only a named cut may describe a requested span clipped at frame zero.
       startFrame: frozen.disposition === "cut_insufficient_handles" ? Math.max(0, boundaryFrame - left) : boundaryFrame - left,
       endFrame: safe(BigInt(boundaryFrame) + BigInt(right), "transition endpoint"),
@@ -1746,7 +1785,8 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       return result;
     };
     // Resolve picture overlays first for background checks and V4 collisions.
-    const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird);
+    // A saved Table is reported by tableBuildDiagnostics until the Resolve build lands; it is never a picture.
+    const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird && !overlay.table);
     const titleOverlays = block.overlayEvents.filter((overlay) => overlay.quoteBox || overlay.lowerThird);
     const overlays = [...pictureOverlays, ...titleOverlays];
     for (const overlay of overlays) {
@@ -1914,7 +1954,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
     }
     if (block.type === "narration" && block.state === "active") {
       for (const slot of block.primaryVisualSequence?.slots ?? []) if (slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.pictureKind !== "intentional_placeholder" && slot.payload.pictureKind !== "unresolved_visual") expectedPayloadIds.add(slot.payload.payloadId);
-      for (const overlay of block.overlayEvents) if (!overlay.quoteBox && !overlay.lowerThird && overlay.payload.source.kind !== "intentional_placeholder" && overlay.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(overlay.payload.payloadId);
+      for (const overlay of block.overlayEvents) if (!overlay.quoteBox && !overlay.lowerThird && !overlay.table && overlay.payload.source.kind !== "intentional_placeholder" && overlay.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(overlay.payload.payloadId);
     }
   }
   const actual = new Set(dependencies.occurrenceResolutions.map((item) => item.payloadId));
@@ -2765,12 +2805,13 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
 
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
-  if (!validated.ok) return validated;
+  // A saved Table stays visible beside any input or planning precondition that stops the build first.
+  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return fail({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
@@ -2895,7 +2936,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const manifestJson = canonicalJson(manifest); const reportJson = canonicalJson(report);
     return { ok: true, manifest, report, manifestJson, reportJson };
   } catch (error) {
-    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
+    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) }, ...tableCompileDiagnostics(document));
   }
 }
 

@@ -6,6 +6,16 @@ import { CaptureDenied } from "./policy.js";
 
 export type CaptureErrorCode = ApiError["code"] | WorkerError["code"];
 
+/** Only an admitted top-level origin response can establish refusal. Policy
+ * denials, resource limits and unknown errors must not offer this fallback. */
+export function captureFailureRecovery(code: string): "supplied_picture" | "retry" | "none" {
+  if (code === "origin_capture_refused") return "supplied_picture";
+  if (["browser_failure", "connection_failed", "connection_timeout", "attempt_deadline"].includes(code)) {
+    return "retry";
+  }
+  return "none";
+}
+
 const statusByCode: Readonly<Record<string, number>> = {
   request_invalid: 400,
   authentication_required: 401,

@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vitest";
+import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
+import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
+import {
+  nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
+  ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioSourceKindV2, validateRowAudioCueV2,
+  type PlaceDirectClipAudioV2,
+} from "../src/row-audio-cue.js";
+import { researchCandidate, researchId as id, researchNote, researchStashFixture } from "./issue-367-fixture.js";
+import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
+import { resolveMusicFadeOutFrames } from "../src/row-audio-music.js";
+
+const hash = "sha256:" + "b".repeat(64);
+const file: RowAudioSourceV2 = { mediaReferenceId: id(1), artifactId: id(2), artifactVersion: 1, contentHash: hash };
+const clip: RowAudioSourceV2 = { ...file, researchClipAudio: { snapshot: snapshotResearchCandidateV2(researchCandidate()),
+  cutHash: hash, probeHash: hash, sourceAudioHash: hash, streamIndex: 1, firstSample: 6000, endSample: 198000 } };
+
+function setup() {
+  const { doc } = researchStashFixture(false);
+  const row = researchNote(920500);
+  delete row.plainDirection;
+  row.tokens.forEach((token) => { token.spoken = true; });
+  doc.activeDraft.blocks = [row];
+  const word = (index: number, affinity: "before" | "after") => ({ kind: "word" as const,
+    anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value, anchorVersion: row.version, affinity } });
+  const request = (overlap: PlaceDirectClipAudioV2["overlap"]): PlaceDirectClipAudioV2 => ({ kind: "place_direct_clip_audio",
+    cueId: id(920900), expectedRevision: doc.rowEditRevision ?? 0, point: word(0, "before"), endPoint: word(1, "after"),
+    sourceInFrame: 0, sourceOutFrame: 24, overlap });
+  return { doc, request };
+}
+
+describe("#1035 single audio cue contract", () => {
+  it("classifies the source and keeps nominal levels", () => {
+    expect(rowAudioSourceKindV2(file)).toBe("audio_file");
+    expect(rowAudioSourceKindV2(clip)).toBe("footage_audio");
+    expect([nominalRowAudioGainDb("music", "audio_file"), nominalRowAudioGainDb("ambience", "audio_file"),
+      nominalRowAudioGainDb("effects", "audio_file"), nominalRowAudioGainDb("dialogue", "audio_file")]).toEqual([-12, -18, -12, -6]);
+    // Footage has no target of its own: it reads its routed role's normal level.
+    expect(nominalRowAudioGainDb("dialogue", "footage_audio")).toBe(nominalRowAudioGainDb("dialogue", "audio_file"));
+  });
+
+  it("Low defaults to -15 dB below Full for audio cues and footage audio alike", () => {
+    expect(ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT).toBe(-15);
+    expect(rowAudioLevelOffsetV2("full")).toEqual({ ok: true, offsetDb: 0 });
+    expect(rowAudioLevelOffsetV2("low")).toEqual({ ok: true, offsetDb: -15 });
+    expect(rowAudioLevelOffsetV2("off", undefined, "footage")).toEqual({ ok: true, offsetDb: null });
+    expect(rowAudioLevelOffsetV2("off")).toMatchObject({ ok: false });
+    expect(rowAudioLevelOffsetV2("low", -20)).toEqual({ ok: true, offsetDb: -20 });
+    const base = { id: id(5), startRowId: id(6), endRowId: id(6) };
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: {} }, "low")).toEqual({ ok: true, offsetDb: -27 });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source: clip, settings: {} }, "low")).toEqual({ ok: true, offsetDb: -21 });
+    // A ♪ cue is never Off, whatever its source.
+    for (const source of [file, clip]) expect(rowAudioLevelGainDbV2({ ...base, role: "dialogue", source, settings: {} }, "off")).toMatchObject({ ok: false });
+    // Low may not push a cue below the saved -60 dB floor.
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: {} }, "low", -60)).toMatchObject({ ok: false });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -45 } }, "low", -15)).toEqual({ ok: true, offsetDb: -60 });
+    // A saved gain is Full for that record and loads unchanged.
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -9 } }, "full")).toEqual({ ok: true, offsetDb: -9 });
+    expect(rowAudioLevelGainDbV2({ ...base, role: "music", source: file, settings: { gainDb: -9 } }, "low", -10)).toEqual({ ok: true, offsetDb: -19 });
+  });
+
+  it("plans the r10 three-pin default without a Source Out, and keeps the four-pin path", () => {
+    const { request } = setup();
+    const { sourceOutFrame: _out, ...three } = request({ kind: "writer_acknowledged" });
+    void _out;
+    const plan = planDirectClipAudioV2(clip, three);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.span.timing).not.toHaveProperty("sourceOutFrame");
+    expect(plan.command).toBeNull();
+    const four = planDirectClipAudioV2(clip, request({ kind: "writer_acknowledged" }));
+    expect(four.ok && four.command).not.toBeNull();
+  });
+
+  it("plans the default three-pin allow_overlap use with exact timing, source and policy-only settings", () => {
+    const { request } = setup();
+    const { sourceOutFrame: _out, ...three } = request({ kind: "allow_overlap" });
+    void _out;
+    const plan = planDirectClipAudioV2(clip, three);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.command).toBeNull();
+    expect(plan.span).toEqual({ id: three.cueId, role: "dialogue", startRowId: three.point.anchor.blockId, endRowId: three.endPoint.anchor.blockId,
+      source: clip, settings: { overlapPolicy: "allow_overlap" },
+      timing: { sourceInFrame: 0, timelineIn: three.point, timelineOut: three.endPoint } });
+  });
+
+  it("has no save path for the default placement until package 3 adds the command", () => {
+    const { doc, request } = setup();
+    const { sourceOutFrame: _out, ...three } = request({ kind: "allow_overlap" });
+    void _out;
+    // Package 1 depends on package 3: the shipped row editor refuses the command and saves nothing.
+    const saved = applyRowEditV2(doc, 0, three as never, undefined, clip);
+    expect(saved.ok).toBe(false);
+    expect(saved.diagnostics.map((item) => item.code)).toEqual(["ROW_COMMAND_INVALID"]);
+    expect(doc.rowAudioSpans ?? []).toEqual([]);
+    const plan = planDirectClipAudioV2(clip, three);
+    expect(plan.ok && plan.command).toBeNull();
+  });
+
+  it("reports a record with both overlap fields as a conflict, not an acknowledgment", () => {
+    const span = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip,
+      settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: true } };
+    expect(rowAudioOverlapProvenanceV2(span)).toEqual({ kind: "conflict",
+      problems: ["An overlap policy cannot carry a writer acknowledgment it did not receive."] });
+    expect(validateRowAudioCueV2(span)).not.toEqual([]);
+  });
+
+  it("never reports provenance on a record the validator rejects, read directly", () => {
+    const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: {} };
+    const rejected: [string, Parameters<typeof rowAudioOverlapProvenanceV2>[0], string][] = [
+      ["both fields", { ...good, settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: true } },
+        "An overlap policy cannot carry a writer acknowledgment it did not receive."],
+      ["acknowledgment on Music", { ...good, role: "music", source: file, settings: { narrationOverlapAcknowledged: true } },
+        "Only Dialogue routing carries narration overlap."],
+      ["policy on Ambience", { ...good, role: "ambience", settings: { overlapPolicy: "allow_overlap" } }, "Only Dialogue routing carries narration overlap."],
+      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } },
+        "An overlap policy is only defined for logged clip audio."],
+      ["false acknowledgment beside a policy", { ...good, settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: false } },
+        "narrationOverlapAcknowledged is only ever saved as true."],
+      ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }, "overlapPolicy must be allow_overlap."],
+    ];
+    for (const [name, span, problem] of rejected) {
+      expect(rowAudioOverlapProvenanceV2(span), name).toEqual({ kind: "conflict", problems: [problem] });
+      expect(validateRowAudioCueV2(span as Parameters<typeof validateRowAudioCueV2>[0]), name).toEqual([problem]);
+    }
+    expect(rowAudioOverlapProvenanceV2({ ...good, settings: { narrationOverlapAcknowledged: true } })).toEqual({ kind: "writer_acknowledged" });
+    expect(rowAudioOverlapProvenanceV2({ ...good, settings: { overlapPolicy: "allow_overlap" } })).toEqual({ kind: "policy_allow_overlap" });
+    expect(rowAudioOverlapProvenanceV2(good)).toEqual({ kind: "none" });
+  });
+
+  it("rejects each otherwise-valid saved record with one bad field", () => {
+    const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: { gainDb: -6 } };
+    expect(validateRowAudioCueV2(good)).toEqual([]);
+    const gain = "gainDb must be between -60 and 0.";
+    const bad: [string, Parameters<typeof validateRowAudioCueV2>[0], string][] = [
+      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } }, "An overlap policy is only defined for logged clip audio."],
+      ["policy on Music", { ...good, role: "music", settings: { overlapPolicy: "allow_overlap" } }, "Only Dialogue routing carries narration overlap."],
+      ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }, "overlapPolicy must be allow_overlap."],
+      ["false acknowledgment", { ...good, settings: { narrationOverlapAcknowledged: false } }, "narrationOverlapAcknowledged is only ever saved as true."],
+      ["gain above 0", { ...good, settings: { gainDb: 3 } }, gain],
+      ["gain below -60", { ...good, settings: { gainDb: -61 } }, gain],
+      ["non-finite gain", { ...good, settings: { gainDb: Number.NaN } }, gain],
+    ];
+    // Exactly one problem each, so no other guard can hide a removed one.
+    for (const [name, span, problem] of bad) expect(validateRowAudioCueV2(span), name).toEqual([problem]);
+  });
+
+  it("refuses malformed endpoints and trims instead of throwing", () => {
+    const { request } = setup();
+    const base = request({ kind: "allow_overlap" });
+    const bad: Partial<PlaceDirectClipAudioV2>[] = [
+      { endPoint: { kind: "frame", frame: 0 } as never }, { point: { kind: "frame", frame: 0 } as never },
+      { point: { ...base.point, anchor: { ...base.point.anchor, affinity: "after" } } },
+      { endPoint: { ...base.endPoint, anchor: { ...base.endPoint.anchor, affinity: "before" } } },
+      { sourceInFrame: -1 }, { sourceInFrame: 1.5 }, { sourceOutFrame: 0 }, { sourceOutFrame: 24.5 },
+    ];
+    for (const change of bad) expect(planDirectClipAudioV2(clip, { ...base, ...change }), JSON.stringify(change)).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
+  });
+
+  it("validates the Low setting to -60..0 dB and refuses rather than clamps", () => {
+    for (const ok of [-60, -15, -0.5, 0]) expect(validateRowAudioLowAttenuationDb(ok)).toBeNull();
+    for (const bad of [-60.1, 0.1, 6, Number.NaN, Number.POSITIVE_INFINITY, "-15", null, undefined]) expect(validateRowAudioLowAttenuationDb(bad)).not.toBeNull();
+    expect(rowAudioLevelOffsetV2("low", -61)).toMatchObject({ ok: false });
+    expect(rowAudioLevelOffsetV2("low", 3)).toMatchObject({ ok: false });
+    expect(rowAudioLevelOffsetV2("full", 3)).toEqual({ ok: true, offsetDb: 0 });
+  });
+
+  it("plans a direct logged-clip use with the trusted source, placement and nominal level", () => {
+    const { request } = setup();
+    const plan = planDirectClipAudioV2(clip, request({ kind: "writer_acknowledged" }));
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.span).toMatchObject({ role: "dialogue", source: clip, settings: { gainDb: -6, narrationOverlapAcknowledged: true },
+      timing: { sourceInFrame: 0, sourceOutFrame: 24 } });
+    expect(plan.span.source).not.toBe(clip);
+    expect(validateRowAudioCueV2(plan.span)).toEqual([]);
+  });
+
+  it("saves the planned writer-acknowledged use through the unchanged command, identically", () => {
+    const { doc, request } = setup();
+    const plan = planDirectClipAudioV2(clip, request({ kind: "writer_acknowledged" }));
+    if (!plan.ok || !plan.command) throw new Error("expected a command");
+    const saved = applyRowEditV2(doc, 0, plan.command, undefined, clip);
+    expect(saved.ok, JSON.stringify(saved.diagnostics)).toBe(true);
+    expect(saved.document.rowAudioSpans).toEqual([plan.span]);
+    expect(rowAudioOverlapProvenanceV2(saved.document.rowAudioSpans![0]!)).toEqual({ kind: "writer_acknowledged" });
+  });
+
+  it("an allow_overlap policy is explicit and never writes an acknowledgment", () => {
+    const { request } = setup();
+    const plan = planDirectClipAudioV2(clip, request({ kind: "allow_overlap" }));
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.command).toBeNull();
+    // Footage alone plays at Full: no saved gain, so the normal level applies.
+    expect(plan.span.settings).toEqual({ overlapPolicy: "allow_overlap" });
+    expect(rowAudioLevelGainDbV2(plan.span, "full")).toEqual({ ok: true, offsetDb: nominalRowAudioGainDb("dialogue", "footage_audio") });
+    expect(Object.hasOwn(plan.span.settings, "narrationOverlapAcknowledged")).toBe(false);
+    expect(rowAudioOverlapProvenanceV2(plan.span)).toEqual({ kind: "policy_allow_overlap" });
+    expect(validateRowAudioCueV2(plan.span)).toEqual([]);
+    expect(validateRowAudioCueV2({ ...plan.span, settings: { ...plan.span.settings, narrationOverlapAcknowledged: true } })).not.toEqual([]);
+  });
+
+  it("refuses an unchosen overlap, a non-clip source and a bad window", () => {
+    const { request } = setup();
+    expect(planDirectClipAudioV2(clip, request({ kind: "refuse" }))).toMatchObject({ ok: false, code: "SPEECH_NARRATION_OVERLAP" });
+    expect(planDirectClipAudioV2(clip, { ...request({ kind: "refuse" }), overlap: undefined as never })).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
+    expect(planDirectClipAudioV2(file, request({ kind: "allow_overlap" }))).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
+    expect(planDirectClipAudioV2(clip, { ...request({ kind: "allow_overlap" }), sourceOutFrame: 0 })).toMatchObject({ ok: false });
+  });
+
+  it("does not enforce r10's fade cap yet: a five-second Music fade on a six-second cue still resolves (package 4)", () => {
+    expect(resolveMusicFadeOutFrames(5000, 144, { numerator: 24, denominator: 1 })).toBe(120);
+  });
+
+  it("flags a fabricated acknowledgment or unsupported fade, never rewrites legacy records", () => {
+    const base = { id: id(5), startRowId: id(6), endRowId: id(6), source: file };
+    expect(validateRowAudioCueV2({ ...base, settings: { gainDb: -12 } })).toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "music", settings: { fadeOutMs: 500 } })).toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "effects", settings: { fadeOutMs: 500 } })).not.toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "music", settings: { fadeInMs: 100 } })).not.toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "dialogue", settings: { narrationOverlapAcknowledged: true } })).toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "music", settings: { narrationOverlapAcknowledged: true } })).not.toEqual([]);
+  });
+});
