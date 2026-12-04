@@ -404,6 +404,66 @@ async function commentOnCard(page: Page, id: string) {
 }
 const sortOrder = (page: Page) => page.locator("[data-sorting-row-id]").evaluateAll(rows => rows.map(row => row.getAttribute("data-sorting-row-id")));
 
+it("#1118 Stash Undo reattaches row and card discussions for a reloaded collaborator", async () => {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    const projectId = randomUUID(), rowId = randomUUID(), payloadId = randomUUID();
+    const document = structuredClone(h.document);
+    document.id = randomUUID(); document.projectId = projectId; document.title = "Synthetic Stash Undo comments";
+    document.activeDraft.blocks[0]!.orderKey = "a";
+    document.activeDraft.blocks.push({ type: "visual_only", id: rowId, version: 1, orderKey: "b",
+      payload: { kind: "visual", payloadId, pictureKind: "wall_of_text",
+        source: { kind: "wall_of_text", text: "Synthetic wall copy" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } });
+    await h.documents.createProject(h.actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
+    browsers.push(await chromium.launch(), await chromium.launch());
+    const editor = await actor(browsers[0]!, h, "editor", projectId);
+    const viewer = await actor(browsers[1]!, h, "viewer", projectId);
+    const { page } = editor;
+    const row = rowOf(page, rowId);
+    await commentOnRow(page, rowId, "Wall row discussion");
+    await openList(page);
+    await row.locator(`[data-payload-id="${payloadId}"] [data-comment-context]`).click();
+    await post(page, "Wall card discussion");
+    const before = (await view(h, projectId)).threads;
+    expect(before.map(t => t.attachment.anchor)).toEqual([
+      { kind: "block", blockId: rowId }, { kind: "card", blockId: rowId, cardId: payloadId },
+    ]);
+    const statuses = async () => (await view(h, projectId)).threads.map(t => t.attachment.status);
+    expect(await statuses()).toEqual(["attached", "attached"]);
+    await page.locator("#close-comments").click();
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Stash row" }).click();
+    await expect.poll(() => row.count(), wait).toBe(0);
+    await saved(page);
+    await expect.poll(statuses, wait).toEqual(["stale", "stale"]);
+    await expect.poll(() => page.locator("#undo").getAttribute("aria-label"), wait).toBe("Undo Stash row");
+    await page.locator("#undo").click();
+    await expect.poll(() => row.locator(`[data-payload-id="${payloadId}"]`).count(), wait).toBe(1);
+    await saved(page);
+    await expect.poll(statuses, wait).toEqual(["attached", "attached"]);
+    expect((await view(h, projectId)).threads).toEqual(before);
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (2)", exact: true }).isVisible(), wait).toBe(true);
+    expect(await panel(viewer.page).locator('[data-comment-group="orphaned"]').count()).toBe(0);
+    for (const thread of before) {
+      await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+      await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait).toContain(thread.messages[0]!.body);
+      await openList(viewer.page);
+    }
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}, 120_000);
+
 it("#786 review: a second Comment on the same card reopens the active discussion; navigation clears the sticky app bar", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
