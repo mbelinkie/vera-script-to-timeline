@@ -140,5 +140,15 @@ export async function seedResearch(api, seed, mediaDirectory) {
     const item = await api.call("alex", `${base}/stills/from-file`, { form });
     stills[capitalized(still.name)] = { id: item.id, version: item.version, tile: still.tile };
   }
-  return { projectId: project.id, clips, quotes, stills };
+  // The Stash clips are not in the 10-clip Library: the media list keeps them in "the sample
+  // Stash library". They are logged in a project of their own, so the Library still shows 10.
+  const stash = await api.call("alex", "/api/projects", { body: { name: `${seed.script.title} stash footage`, description: "DF-03 design seed (#1111)" } });
+  const stashClips = {};
+  for (const clip of seed.stash.clips) {
+    const entry = { key: `stash-${clip.key}`, title: clip.title, tr: clip.ex, sourceFile: clip.src,
+      total: clip.total, start: clip.a, end: clip.b, videoId: fixtureVideoId(clip.src) };
+    const created = await api.call("alex", `/api/projects/${stash.id}/clips`, { body: clipRequest(seed, entry) });
+    stashClips[clip.key] = { id: created.id, version: created.version ?? 1, videoId: entry.videoId, sourceFile: clip.src };
+  }
+  return { projectId: project.id, clips, quotes, stills, stashProjectId: stash.id, stashClips };
 }

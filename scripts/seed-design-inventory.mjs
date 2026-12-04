@@ -47,7 +47,7 @@ export async function inventory({ seed, document, research, page }) {
   check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length);
   check("s07 deleted (Dana)", "absent", designRows.some((row) => row.id === "s07") ? "present" : "absent");
   check("Lower third on c3", 1, rows.flatMap((row) => row.overlayEvents ?? []).filter((event) => event.lowerThird).length,
-    "Graphic layer not seeded yet");
+    "The app's one lower third is the EV24 template");
   check("Music beds", Object.keys(seed.script.music.beds).length, (document.rowAudioSpans ?? []).length || null,
     "Needs a music track in Research; none in the fixtures (media list 8.3: to supply)");
   if (research) {
@@ -56,7 +56,16 @@ export async function inventory({ seed, document, research, page }) {
     check("Library quotes", seed.library.quotes.length, research.quotes);
     check("Library stills", seed.stills.length, research.stills);
   }
-  check("Stash items", seed.stash.items.length, (document.activeDraft.supportingItems ?? []).length || null, "Stash layer not seeded yet");
+  const outline = document.stashOutline ?? [];
+  const stashRows = (document.stash ?? []).flatMap((bundle) => bundle.rows);
+  const attached = stashRows.filter((row) => row.attachedFootage).length;
+  check("Stash sections", seed.stash.sections.map((section) => section.title), (document.stashSections ?? []).map((section) => section.title));
+  // "8 items: 5 notes and 3 clips": two clip cards and the clip attached to note sn2.
+  check("Stash items (notes + clips)", [5, 3], [outline.filter((entry) => entry.kind === "note").length,
+    outline.filter((entry) => entry.kind === "clip").length + attached]);
+  check("Stash notes done", 1, stashRows.filter((row) => row.stashChecklist?.completed).length);
+  check("Stash nesting (child notes and clips)", seed.stash.items.filter((item) => item.par).length,
+    outline.filter((entry) => entry.parentRowId).length);
   check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded yet");
   check("People", Object.values(seed.people.members).sort(), null, "Accounts and memberships not seeded yet");
   check("Contributions (timed path F11)", 6, null, "Test-only timed path not built yet");

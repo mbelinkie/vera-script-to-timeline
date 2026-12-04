@@ -333,6 +333,86 @@ async function writePlacementLayer(writer, seed, script, research) {
   return { placed, rows: Object.fromEntries(rowsByKey) };
 }
 
+/** The graphic layer: the design's Lower third on c3, placed as the Place graphic dialog places it. */
+async function writeGraphicLayer(writer, seed, rowsByKey) {
+  const schema = await writer.session.page.evaluate(async () => (await import("/ev24-lower-third-schema.js")).default);
+  let placed = 0;
+  for (const entry of seed.script.rows) {
+    for (const visual of entry.visuals.filter((item) => item.overlay && item.kind === "graphic")) {
+      const row = writer.row(rowsByKey[entry.id]);
+      invariant(row?.tokens.length, `graphic row ${entry.id} needs narration`);
+      const last = row.tokens[Math.min(visual.outAt ?? row.tokens.length, row.tokens.length) - 1];
+      const anchor = (token, affinity) => ({ blockId: row.id, tokenId: token.id, affinity, anchorVersion: row.version, quotedWord: token.value });
+      // The design's card is a generic "Lower third"; the app's one template is EV24. Country
+      // "otis" needs no year, and no line is overridden, so the template writes its own text.
+      const values = { country: schema.values.if.properties.country.const, badgeOverrideAssetId: null };
+      for (const key of Object.keys(schema.values.properties)) if (!(key in values) && key !== "year") values[key] = null;
+      const event = { id: seedId("lower-third", entry.id, visual.id), version: 1,
+        timing: { kind: "timed", start: { kind: "word", anchor: anchor(row.tokens[visual.cue ?? 0], "before") },
+          end: { kind: "audible_word_end", anchor: anchor(last, "after") } },
+        lowerThird: { templateRevision: schema.revision, values },
+        payload: { kind: "visual", payloadId: seedId("payload", entry.id, visual.id), pictureKind: "graphic", sourceUsage: null,
+          audioPolicy: "mute", framingPolicy: "contain",
+          source: { kind: "graphic_revision", graphicId: "5580321e-660b-4e31-aabc-a922a940055d",
+            revisionId: "7abb4e07-a3c6-472f-993e-6b752a862385" } } };
+      await writer.command({ kind: "edit_row", rowId: row.id, row: { ...row, overlayEvents: [...row.overlayEvents, event] } });
+      placed += 1;
+    }
+  }
+  return placed;
+}
+
+/** The Stash: two sections, five notes, the clip attached to sn2 and the two clip cards (plan 8.1). */
+async function writeStashLayer(writer, seed, research) {
+  const ids = {};
+  for (const section of seed.stash.sections) {
+    ids[section.id] = seedId("stash-section", section.id);
+    await writer.command({ kind: "create_stash_section", sectionId: ids[section.id], title: section.title });
+  }
+  const outline = () => writer.document.stashOutline ?? [];
+  const lastChild = (sectionId, parentRowId) => outline().filter((item) => item.sectionId === sectionId && item.parentRowId === parentRowId).at(-1)?.rowId ?? null;
+  const clipIn = (key) => {
+    const clip = research.stashClips[key];
+    invariant(clip, `no logged clip ${key} for the Stash`);
+    return { researchProjectId: research.stashProjectId, clipId: clip.id, clipVersion: clip.version };
+  };
+  for (const item of seed.stash.items) {
+    const sectionId = item.sec ? ids[item.sec] : null;
+    const parentRowId = item.par ? ids[item.par] : null;
+    if (item.clip) {
+      const before = new Set(outline().map((entry) => entry.rowId));
+      await writer.research("research-insert", { ...clipIn(item.clip.key), placement: { kind: "stash", sectionId, noteRowId: null, replace: false } });
+      ids[item.id] = outline().find((entry) => !before.has(entry.rowId))?.rowId;
+      invariant(ids[item.id], `Stash clip ${item.id} was not added`);
+      continue;
+    }
+    const row = blankNarrationRow(`stash:${item.id}`);
+    row.text = item.note;
+    const words = [...item.note.matchAll(/[^\s[\]]+/gu)];
+    row.tokens = words.map((match, index) => ({ id: seedId("token", item.id, String(index)), value: match[0],
+      startOffset: match.index, endOffset: match.index + match[0].length }));
+    await writer.command({ kind: "create_stash_note", bundleId: seedId("stash-bundle", item.id), row,
+      sectionId, parentRowId, afterRowId: lastChild(sectionId, parentRowId) });
+    ids[item.id] = row.id;
+    if (item.foot) {
+      await writer.research("research-insert", { ...clipIn(item.foot.key), placement: { kind: "stash", sectionId, noteRowId: row.id, replace: false } });
+    }
+    if (item.done) await writer.command({ kind: "set_stash_completion", rowId: row.id, completed: true });
+  }
+  // Library clips land at the top of their section; the outline puts each where the design shows it.
+  const wanted = seed.stash.items.map((item) => outline().find((entry) => entry.rowId === ids[item.id]))
+    .filter(Boolean).map((entry) => {
+      const item = seed.stash.items.find((candidate) => ids[candidate.id] === entry.rowId);
+      return { ...entry, sectionId: item.sec ? ids[item.sec] : null, parentRowId: item.par ? ids[item.par] : null };
+    });
+  const rest = outline().filter((entry) => !wanted.some((item) => item.rowId === entry.rowId));
+  const entries = [...wanted, ...rest].map(({ rowId, kind, parentRowId, sectionId }) => ({ rowId, kind, parentRowId, sectionId }));
+  if (JSON.stringify(entries) !== JSON.stringify(outline().map(({ rowId, kind, parentRowId, sectionId }) => ({ rowId, kind, parentRowId, sectionId })))) {
+    await writer.command({ kind: "set_stash_outline", entries });
+  }
+  return ids;
+}
+
 async function startHost(env = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
@@ -385,6 +465,8 @@ async function main(argv) {
     if (researchUrl) {
       library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory);
       placements = await writePlacementLayer(writer, seed, script, library);
+      placements.graphics = await writeGraphicLayer(writer, seed, placements.rows);
+      placements.stash = await writeStashLayer(writer, seed, library);
     }
     const report = {
       origin, projectId, revision: writer.revision, commands: writer.commands,
