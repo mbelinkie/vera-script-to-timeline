@@ -478,8 +478,16 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
     case "move_region": {
       const index = group?.regions.findIndex((r) => r.id === edit.regionId) ?? -1;
       if ((edit.toGroupId === undefined) === (edit.newGroup === undefined)) return refuse(history, "invalid_edit");
-      if (edit.newGroup) groups.push({ id: edit.newGroup.groupId, name: edit.newGroup.name, regions: [] });
-      const target = groups.find((g) => g.id === (edit.toGroupId ?? edit.newGroup!.groupId));
+      let targetId: string;
+      if (edit.newGroup !== undefined) {
+        if (!record(edit.newGroup) || !isId(edit.newGroup.groupId) || typeof edit.newGroup.name !== "string") return refuse(history, "invalid_edit");
+        targetId = edit.newGroup.groupId;
+        groups.push({ id: targetId, name: edit.newGroup.name, regions: [] });
+      } else {
+        if (!isId(edit.toGroupId)) return refuse(history, "invalid_edit");
+        targetId = edit.toGroupId;
+      }
+      const target = groups.find((g) => g.id === targetId);
       if (!group || index < 0 || !target) return refuse(history, "unknown_target");
       const [region] = group.regions.splice(index, 1);
       const at = edit.index ?? target.regions.length;
@@ -516,12 +524,14 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
       break;
     }
     case "restore_group": {
+      if (!record(edit.group) || !isId(edit.group.id) || !Array.isArray(edit.group.regions) ||
+          edit.group.regions.some((r: unknown) => !record(r) || !isId(r.id) || r.remap !== undefined)) {
+        return refuse(history, "invalid_edit");
+      }
       const current = idMap(base);
       const tombstoned = !current.has(edit.group.id) && history.revisions.some((r) => idMap(r).has(edit.group.id));
       // Cue repair draws new geometry: carried-over provenance only ever comes from a reviewed refresh.
-      if (!tombstoned || !Array.isArray(edit.group.regions) || edit.group.regions.some((r) => r?.remap !== undefined)) {
-        return refuse(history, "invalid_edit");
-      }
+      if (!tombstoned) return refuse(history, "invalid_edit");
       const after = idMap({ ...base, groups: [...groups, clone(edit.group)] });
       restores = restoredIds(history, base, after);
       groups.push(clone(edit.group));
@@ -807,10 +817,17 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
 
 /** The pinned revision (a frozen snapshot), or undefined if its identity or cue membership does not match. */
 export function resolvePinnedRevision(history: PageHistory, pin: PagePlacementPin): PageRevision | undefined {
-  const rev = history.revisions[pin.revision - 1];
-  return rev && rev.pageId === pin.pageId && rev.revisionHash === pin.revisionHash &&
-    rev.capture.captureId === pin.captureId && Array.isArray(pin.cuedGroupIds) &&
-    new Set(pin.cuedGroupIds).size === pin.cuedGroupIds.length && pin.cuedGroupIds.every((id) => rev.groups.some((g) => g.id === id)) ? rev : undefined;
+  let validated: PagePlacementPin;
+  try {
+    validated = readPagePlacementPin(pin);
+  } catch (error) {
+    if (error instanceof PageRevisionError) return undefined;
+    throw error;
+  }
+  const rev = history.revisions[validated.revision - 1];
+  return rev && rev.pageId === validated.pageId && rev.revisionHash === validated.revisionHash &&
+    rev.capture.captureId === validated.captureId &&
+    validated.cuedGroupIds.every((id) => rev.groups.some((g) => g.id === id)) ? rev : undefined;
 }
 
 /** A new placement pins the latest revision. Cued groups must exist in it. */
@@ -848,6 +865,7 @@ export type ApplyResult = { ok: true; pin: PagePlacementPin } | { ok: false; rea
  */
 export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacementPin, apply: ExplicitApply): ApplyResult {
   if (!record(apply) || apply.kind !== "explicit_apply" || apply.authorized !== true) return { ok: false, reason: "not_authorized" };
+  if (!record(pin)) return { ok: false, reason: "pinned_revision_missing" };
   if (apply.placementId !== pin.placementId) return { ok: false, reason: "placement_mismatch" };
   const current = resolvePinnedRevision(history, pin);
   if (!current) return { ok: false, reason: "pinned_revision_missing" };

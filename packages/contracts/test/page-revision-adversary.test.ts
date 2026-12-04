@@ -240,7 +240,7 @@ it("A3-4 refuses an explicit apply with a string instead of a revision number", 
 });
 
 // PAGE-REVISIONS.md, Autosave: cue repair restores a removed group under its original id with valid geometry.
-it.fails("A5-1 refuses a serialized restore_group with a null group", () => {
+it("A5-1 refuses a serialized restore_group with a null group", () => {
   const history = buildBaseHistory();
   const edit = JSON.parse('{"kind":"restore_group","group":null}') as Parameters<typeof applyPageEdit>[2];
   const result = applyPageEdit(history, pageHead(history), edit, T);
@@ -249,7 +249,7 @@ it.fails("A5-1 refuses a serialized restore_group with a null group", () => {
 });
 
 // PAGE-REVISIONS.md, Autosave: move into a new group is one committed edit, not a null destination.
-it.fails("A5-2 refuses a serialized move_region with a null newGroup", () => {
+it("A5-2 refuses a serialized move_region with a null newGroup", () => {
   const history = buildBaseHistory();
   const edit = JSON.parse(JSON.stringify({ kind: "move_region", groupId: ids.revenue,
     regionId: ids.rRevenueBox, newGroup: null })) as Parameters<typeof applyPageEdit>[2];
@@ -259,7 +259,7 @@ it.fails("A5-2 refuses a serialized move_region with a null newGroup", () => {
 });
 
 // PAGE-REVISIONS.md, Autosave and One box: restored geometry must be valid on the current capture.
-it.fails("A5-3 refuses a removed group's restore with a null region entry", () => {
+it("A5-3 refuses a removed group's restore with a null region entry", () => {
   const base = buildBaseHistory();
   const removed = applyPageEdit(base, pageHead(base), { kind: "remove_group", groupId: ids.topComment }, T);
   if (!removed.ok) throw new Error(removed.reason);
@@ -271,7 +271,7 @@ it.fails("A5-3 refuses a removed group's restore with a null region entry", () =
 });
 
 // PAGE-REVISIONS.md, Versioning: a pin names a numbered revision, not a coercible string identity.
-it.fails("A5-4 does not resolve a serialized pin with a string revision", () => {
+it("A5-4 does not resolve a serialized pin with a string revision", () => {
   const history = buildBaseHistory();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
   const malformed = JSON.parse(JSON.stringify({ ...pin, revision: String(pin.revision) })) as typeof pin;
@@ -279,7 +279,7 @@ it.fails("A5-4 does not resolve a serialized pin with a string revision", () => 
 });
 
 // PAGE-REVISIONS.md, Versioning: an unknown schema is refused, never read as v1.
-it.fails("A5-5 does not apply a revision to a pin with an unknown schema", () => {
+it("A5-5 does not apply a revision to a pin with an unknown schema", () => {
   const history = buildBaseHistory();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
   const malformed = JSON.parse(JSON.stringify({ ...pin, schema: "vera.page-placement-pin.v2" })) as typeof pin;
