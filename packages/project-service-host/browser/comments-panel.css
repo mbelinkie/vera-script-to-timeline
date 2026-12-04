@@ -14,6 +14,35 @@
 .comments-panel__messages { padding:0; list-style:none; }
 .comments-panel__messages li { border-bottom:1px solid #d8dce1; padding:8px 0; }
 .comments-panel__messages p { white-space:pre-wrap; margin:4px 0; }
+.comments-panel__history { margin:8px 0; }
+.comments-panel__history summary { cursor:pointer; }
+.comments-panel__history ol { margin:6px 0; padding-inline-start:1.5em; }
 .comments-panel__composer { display:grid; gap:6px; margin:10px 0; }
 .comments-panel__composer label { display:grid; gap:4px; }
 .comments-panel__composer textarea { width:100%; box-sizing:border-box; resize:vertical; }
+
+#comments-sidebar {
+  position: fixed; z-index: 20; top: 5.2rem; right: .9rem; bottom: 1rem;
+  width: min(21rem, calc(100vw - 2rem)); box-sizing: border-box;
+  overflow-y: auto; padding: .75rem; border: 1px solid #c8d6d9;
+  border-radius: .75rem; background: #fbfbfa; color: #252932;
+  box-shadow: 0 .5rem 1.75rem rgb(24 30 38 / 16%);
+}
+#comments-sidebar[hidden] { display: none; }
+#comments-sidebar #close-comments { float: right; }
+#comments-feedback:empty { display: none; }
+#open-comments[aria-expanded="true"] { outline: 2px solid #c49b50; }
+.comment-marker, .comment-selection, .comment-context {
+  font: inherit; font-size: .75rem; color: #63470d; background: #fff0ae;
+  border: 1px solid #c49b50; border-radius: .3rem; padding: .2rem .4rem; cursor: pointer;
+}
+.comment-context { background: transparent; }
+::highlight(vera-comments) { background: #ffe17c; color: #242424; }
+@media (min-width: 1000px) {
+  .authoring-view:has(#comments-sidebar:not([hidden])) .script-stage { margin-right: 22rem; }
+}
+
+/* The Comments button joins an already full toolbar. Tighten the gaps so Sort
+   rows (and Retry) stay inside the viewport without wrapping a second row under
+   the fixed comments sidebar. */
+.app-bar:has(#open-comments:not([hidden])) .toolbar-controls { gap: .4rem; }
