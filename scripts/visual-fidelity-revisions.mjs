@@ -203,6 +203,7 @@ export async function runRevisionComparison({ evidencePath, onlyViewports, worke
             row.verdict = verdict({ sides });
             row.missing = { r30: left?.error ?? (left ? null : "not found"), r36: right?.error ?? (right ? null : "not found") };
           }
+          row.summary = differenceText(row);
           stateRows.push(row);
         }
         process.stdout.write(`${viewportName} ${state.id}: ${stateRows.filter((row) => row.verdict === "identical").length} of ${stateRows.length} identical\n`);
