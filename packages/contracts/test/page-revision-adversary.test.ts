@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { it } from "vitest";
 import {
-  applyPageEdit, applyRevisionToPlacement, commitRefresh, createPage, pageHead, pinNewPlacement,
+  applyPageEdit, applyRevisionToPlacement, commitRefresh, createPage, pageHead, pageLinesFromSpotlightConfirmation, pinNewPlacement,
   readPagePlacementPin, refreshConfirmationDigest, resolvePinnedRevision,
   type PageHistory, type PagePlacementPin, type RefreshCommit, type RefreshReview, type RegionOutcome,
 } from "../src/page-revision.js";
@@ -268,6 +269,9 @@ it("S-8-ok same confirmation with unchanged raster height is accepted", () => {
 it("A4-1 [in] a remapped refresh without trusted correspondence refuses unchanged", () => {
   const { history, review, commit } = fixture();
   refusesSave(history, commitRefresh(history, review, commit, T));
+  // The confirmation lookup now independently refuses absent evidence; isolate the correspondence guard.
+  const trusted = trustedEvidence(history, commit.capture);
+  refusesSave(history, commitWithEvidence(history, review, commit, T, { ...trusted, oldConfirmationByRegion: {} }));
 });
 it("A4-1-ok the same reviewed refresh with trusted correspondence saves", () => {
   const { history, review, commit } = fixture();
@@ -660,4 +664,47 @@ it("C-6-ok exact winning number and hash permit the next edit and preserve its p
   const saved = applyPageEdit(a, pageHead(a), { kind: "rename_group", groupId: ids.qualification, name: "Retry B" }, T);
   assert.ok(saved.ok);
   assert.ok(resolvePinnedRevision(saved.history, pin));
+});
+
+// PAGE-REVISIONS.md: rectangles must have one granularity; isolate the adapter from trusted lookup.
+it("A10-1 [in] mixed granularity is refused by the adapter with a matching digest", () => {
+  const { review } = fixture();
+  const original = found(review, ids.rRevenueText).confirmation;
+  const rects = original.geometry;
+  assert.ok(Array.isArray(rects) && rects.length > 1);
+  const geometry = (rects as readonly { granularity: "word" | "line"; id: string; x: number; y: number; width: number; height: number }[]).map((g, i) => i === 0 ? { ...g, granularity: "word" } : g);
+  const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon).join(",")}]`
+    : v !== null && typeof v === "object" ? `{${Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) => `${JSON.stringify(k)}:${canon(c)}`).join(",")}}`
+      : JSON.stringify(v);
+  const geometryDigest = `sha256:${createHash("sha256").update(`${canon(geometry)}\n`, "utf8").digest("hex")}`;
+  assert.notEqual(geometry[0]!.granularity, geometry[1]!.granularity);
+  assert.equal(pageLinesFromSpotlightConfirmation({ ...original, geometry, geometryDigest }, review.capture), undefined);
+  assert.ok(pageLinesFromSpotlightConfirmation(original, review.capture)); // A10-1-ok
+});
+
+// PAGE-REVISIONS.md: only a linked remap can be reviewed as remapped, and drawn boxes are not found text.
+// Observe the already-existing early review validation, before the independent records are read.
+function checkEarlyReviewRefusal(replacement: RegionOutcome) {
+  const { history, review, commit } = fixture();
+  const trusted = trustedEvidence(history, commit.capture);
+  let reads = 0;
+  const observed = { ...trusted, get confirmations() { reads++; return trusted.confirmations; } };
+  const invalid = replaceOutcome(review, replacement);
+  refusesSave(history, commitWithEvidence(history, invalid,
+    { ...commit, confirmationDigest: refreshConfirmationDigest(invalid, commit.decisions) }, T, observed));
+  assert.equal(reads, 0);
+  assert.ok(commitWithEvidence(history, review, commit, T, observed).ok); // accept control
+  assert.ok(reads > 0);
+}
+
+it("A10-2 [in] remapped outcome lacking decision is refused before trusted record lookup", () => {
+  const { review } = fixture();
+  const revenue = found(review, ids.rRevenueText);
+  checkEarlyReviewRefusal({ ...revenue, confirmation: { ...revenue.confirmation, remapDecisionId: null } });
+});
+
+it("A10-3 [in] drawn box labeled as found is refused before trusted record lookup", () => {
+  const { review } = fixture();
+  const revenue = found(review, ids.rRevenueText);
+  checkEarlyReviewRefusal({ ...revenue, regionId: ids.rRevenueBox });
 });

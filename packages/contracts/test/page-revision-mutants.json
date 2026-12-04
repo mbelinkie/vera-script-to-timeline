@@ -98,7 +98,6 @@
     "replace": "",
     "killedBy": [
       "F2: accepted geometry without a #41 confirmation",
-      "capture dimensions in the confirmation",
       "S-8 [in]"
     ]
   },
@@ -561,6 +560,141 @@
     "killedBy": [
       "A4-3 [in]",
       "C-3a [in]"
+    ]
+  },
+  {
+    "id": "adapter-record-type",
+    "guard": "Adapter requires author confirmation",
+    "find": "value.recordType !== \"author_confirmation\" || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-source",
+    "guard": "Adapter requires OCR confirmation",
+    "find": "value.source !== \"ocr_proposal\" || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-raster-id",
+    "guard": "Adapter requires exact capture ID",
+    "find": "raster.captureRevisionId !== capture.captureId || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-raster-digest",
+    "guard": "Adapter requires exact raster digest",
+    "find": "raster.rasterDigest !== capture.rasterDigest ||",
+    "replace": "false ||",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-granularity",
+    "guard": "Adapter requires consistent rectangle granularity",
+    "find": " || g.granularity !== granularity",
+    "replace": "",
+    "killedBy": [
+      "A10-1 [in]"
+    ]
+  },
+  {
+    "id": "review-remap-id",
+    "guard": "Remapped review needs a decision identity before independent lookup",
+    "find": " || (o.outcome === \"remapped\" && typeof o.confirmation.remapDecisionId !== \"string\")",
+    "replace": "",
+    "killedBy": [
+      "A10-2 [in]"
+    ]
+  },
+  {
+    "id": "edit-drop-marker",
+    "guard": "Changed geometry must discard outdated remap provenance",
+    "find": "if (markerKey(region) !== before) delete region.remap;",
+    "replace": "",
+    "killedBy": [
+      "a geometry edit drops"
+    ]
+  },
+  {
+    "id": "apply-expected-revision",
+    "guard": "Approval must name the pinned revision number",
+    "find": "apply.expectedPin.revision !== pin.revision || ",
+    "replace": "",
+    "killedBy": [
+      "a different capture needs"
+    ]
+  },
+  {
+    "id": "apply-expected-hash",
+    "guard": "Approval must name the pinned revision hash",
+    "find": "apply.expectedPin.revisionHash !== pin.revisionHash ||",
+    "replace": "false ||",
+    "killedBy": [
+      "a different capture needs"
+    ]
+  },
+  {
+    "id": "resolve-page",
+    "guard": "Resolve requires the correct Page identity",
+    "find": "rev.pageId === pin.pageId && ",
+    "replace": "",
+    "killedBy": [
+      "a tampered, foreign-page"
+    ]
+  },
+  {
+    "id": "resolve-hash",
+    "guard": "Resolve requires the exact saved hash",
+    "find": "rev.revisionHash === pin.revisionHash &&",
+    "replace": "true &&",
+    "killedBy": [
+      "a tampered, foreign-page"
+    ]
+  },
+  {
+    "id": "apply-comparison",
+    "guard": "Cross-capture apply requires the exact comparison",
+    "find": "if (target.capture.captureId !== current.capture.captureId &&",
+    "replace": "if (false &&",
+    "killedBy": [
+      "a different capture needs"
+    ]
+  },
+  {
+    "id": "refresh-outcome-box",
+    "guard": "Drawn boxes cannot be found text on refresh",
+    "find": "if (savedRegions.some((r) => {",
+    "replace": "if (false && savedRegions.some((r) => {",
+    "killedBy": [
+      "A10-3 [in]"
+    ]
+  },
+  {
+    "id": "refresh-commit-action",
+    "guard": "Only save action commits a refresh",
+    "find": "if (commit.action !== \"save\") return refuse(history, \"invalid_decision\");",
+    "replace": "",
+    "killedBy": [
+      "a refresh commit saves only"
+    ]
+  },
+  {
+    "id": "capture-ref-dimensions",
+    "guard": "Same capture includes exact width and height",
+    "find": " && a.width === b.width && a.height === b.height",
+    "replace": "",
+    "killedBy": [
+      "capture dimensions in the confirmation"
     ]
   }
 ]
