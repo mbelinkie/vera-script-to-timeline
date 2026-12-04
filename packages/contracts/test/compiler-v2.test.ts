@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -2057,6 +2058,56 @@ describe("#1029 trusted transition authoring geometry", () => {
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, { ...divider, transitionId: id(211) }, { durationFrames: 12, alignment: "center" }).ok).toBe(false);
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 24, alignment: "center" }))
       .toMatchObject({ ok: true, mediaQualification: "verified_delivered" });
+  });
+});
+
+describe("#1033 qualified menu candidate geometry", () => {
+  const target: TransitionBuildTargetV2 = {
+    edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+    scripting: "Local", route: "qualified_external_cli", freshProject: true,
+    frameRate: { numerator: 24, denominator: 1 }, directCompositionQualified: true, edgeWipeCompositionQualified: true,
+  };
+  const choice = { menuId: wipe, settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } };
+  const candidateFor = (original: ScriptDocumentV2) => {
+    const candidate = structuredClone(original);
+    candidate.rowTransitions![0]!.effect = "Edge Wipe";
+    candidate.rowTransitions![0]!.settings = { ...choice.settings };
+    return candidate;
+  };
+  it("validates exact Edge Wipe against current frozen geometry and leaves picture and narration unchanged", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const candidate = candidateFor(doc);
+    const choices = [{ transitionId: doc.rowTransitions![0]!.id, choice }];
+    const snapshot = structuredClone([doc, candidate, deps]);
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target, choices)).toEqual({ ok: true });
+    expect([doc, candidate, deps]).toEqual(snapshot);
+    expect(candidate.activeDraft).toEqual(doc.activeDraft);
+    for (const invalid of [undefined, { ...target, build: "21.1.1.10" }, { ...target, selectedIdentityVerified: false },
+      { ...target, edgeWipeCompositionQualified: false }]) {
+      expect(validateTransitionMenuCandidateV2(doc, candidate, deps, invalid, choices).ok).toBe(false);
+    }
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target,
+      [{ transitionId: choices[0]!.transitionId, choice: { ...choice, menuId: "resolve/native/simple/unknown" } }]).ok).toBe(false);
+    const stale = structuredClone(deps);
+    stale.document.liveHeadSequence++;
+    expect(validateTransitionMenuCandidateV2(doc, candidate, stale, target, choices).ok).toBe(false);
+  });
+
+  it("refuses short handles, mixed applied effects, and unqualified 12-frame 21.2 selection", () => {
+    const short = transitionRowsFixture("short");
+    const selected = [{ transitionId: short.doc.rowTransitions![0]!.id, choice }];
+    expect(validateTransitionMenuCandidateV2(short.doc, candidateFor(short.doc), short.deps, target, selected).ok).toBe(false);
+    const { doc, deps } = transitionRowsFixture("apply");
+    const candidate = candidateFor(doc);
+    candidate.rowTransitions!.push({ id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
+      effect: "Cross Dissolve", state: "active", settings: { durationFrames: 24, alignment: "right" } });
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target, selected)).toMatchObject({ ok: false, reason: expect.stringMatching(/Mixed/) });
+    const crossCandidate = structuredClone(doc);
+    const settings = { durationFrames: 12, alignment: "center" as const };
+    crossCandidate.rowTransitions![0]!.settings = settings;
+    const crossChoices = [{ transitionId: selected[0]!.transitionId, choice: { menuId: cross, settings } }];
+    expect(validateTransitionMenuCandidateV2(doc, crossCandidate, deps, target, crossChoices).ok).toBe(false);
+    expect(validateTransitionMenuCandidateV2(doc, crossCandidate, deps, { ...target, build: "21.1.1.10" }, crossChoices)).toEqual({ ok: true });
   });
 });
 

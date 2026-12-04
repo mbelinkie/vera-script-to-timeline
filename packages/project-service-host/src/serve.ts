@@ -23,7 +23,7 @@ import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
-  type AuthoringResearchCatalog } from "./authoring.js";
+  type AuthoringResearchCatalog, type TransitionEvidenceConfig } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -61,6 +61,7 @@ export interface QaHostInfrastructure {
   /** Optional, host-owned Research interface; never exposed as a proxy. */
   researchCatalog?: AuthoringResearchCatalog;
   researchMedia?: ResearchMediaConfig;
+  transitionEvidence?: TransitionEvidenceConfig;
 }
 
 /** Fail before binding if credentials, migrations or database checks fail. */
@@ -195,9 +196,9 @@ export async function startQaServer(
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement);
+        infrastructure.researchMedia, saveFootageReplacement, infrastructure.transitionEvidence ?? infrastructure.researchMedia);
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
+      origin, infrastructure.accountMode, auth, handleApi, infrastructure.transitionEvidence ?? infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),

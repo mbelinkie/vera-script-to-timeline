@@ -11,7 +11,11 @@ import {
   validateScriptDocumentV2,
   type RowEditCommandV2,
   type TrustedTransitionSettingsV2,
+  transitionUseSnapshotsV2,
+  type TransitionMenuCommandV2,
+  type TrustedTransitionMenuV2,
 } from "@vera/contracts/authoring-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import type {
   ContentSlot,
   DirectionBlock,
@@ -255,6 +259,122 @@ describe("#677 ordinary row transitions", () => {
     expect(result.document).toBe(document);
     expect(document).toEqual(original);
   };
+
+  describe("#1033 atomic saved transition menu", () => {
+    const fixture = () => {
+      const [a, b, c, d] = [10000, 20000, 30000, 40000].map(clipRow) as [NarrationBlockV2, NarrationBlockV2, NarrationBlockV2, NarrationBlockV2];
+      const document = documentWith([a, b, c, d], {
+        rowTransitions: [intentFor(commandFor(a, b)), intentFor(commandFor(c, d, 99002))],
+        rowAudioSpans: [audioSpan(99004, a.id, d.id)], supportingItems: [citation(a, 99005)],
+      });
+      document.scriptSettings = { transitionMenu: [cross, wipe] };
+      return document;
+    };
+    const trustedMenu: TrustedTransitionMenuV2 = {
+      target: { edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+        scripting: "Local", route: "qualified_external_cli", freshProject: true,
+        frameRate: { numerator: 24, denominator: 1 }, directCompositionQualified: true, edgeWipeCompositionQualified: true },
+      validateCandidate: () => ({ ok: true }),
+    };
+    const removal = (document: ScriptDocumentV2, actions: TransitionMenuCommandV2["removals"][number]["actions"] = []): TransitionMenuCommandV2 =>
+      ({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(document, cross), actions }] });
+    const replace = (transitionId: string) => ({ transitionId, kind: "replace" as const, menuId: wipe,
+      settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } });
+
+    it("reorders without geometry, keeps historical occurrences and records one Undo for each action", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const reorder = session.apply({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] });
+      expect(reorder.document).toEqual({ ...original, rowEditRevision: 1, scriptSettings: { transitionMenu: [wipe, cross] } });
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document.scriptSettings).toEqual(original.scriptSettings);
+      const keep = session.apply(removal(original));
+      expect(keep.ok, JSON.stringify(keep.diagnostics)).toBe(true);
+      expect(keep.document).toEqual({ ...original, rowEditRevision: 3, scriptSettings: { transitionMenu: [wipe] } });
+      expect(session.undo().document.rowTransitions).toEqual(original.rowTransitions);
+    });
+
+    it("Cuts only a selected subset, preserves other intent, and restores the whole change with one Undo", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const result = session.apply(removal(original, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...original, rowEditRevision: 1, scriptSettings: { transitionMenu: [wipe] },
+        rowTransitions: [original.rowTransitions![1]] });
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document).toEqual({ ...original, rowEditRevision: 2 });
+    });
+
+    it("replaces exact IDs and validates both targets against one final candidate, atomically", () => {
+      const original = fixture();
+      const actions = original.rowTransitions!.map(item => replace(item.id));
+      let attempted = 0;
+      const refusing: TrustedTransitionMenuV2 = { ...trustedMenu,
+        validateCandidate: (basis, candidate, choices) => {
+          expect(basis).toEqual(original);
+          expect(candidate.rowEditRevision).toBeUndefined();
+          expect(candidate.rowTransitions?.map(item => item.effect)).toEqual(["Edge Wipe", "Edge Wipe"]);
+          expect(choices.map(item => item.transitionId)).toEqual(actions.map(item => item.transitionId));
+          attempted++;
+          return { ok: false, reason: "Second target lacks handles" };
+        } };
+      const refusedSession = createRowEditSessionV2(original, undefined, [], undefined, refusing);
+      const denied = refusedSession.apply(removal(original, actions));
+      expect(denied).toMatchObject({ ok: false, document: original, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      expect(attempted).toBe(1);
+      expect(refusedSession.undoDepth).toBe(0);
+      const session = createRowEditSessionV2(original, undefined, [], undefined, trustedMenu);
+      const result = session.apply(removal(original, actions));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...original, rowEditRevision: 1, scriptSettings: { transitionMenu: [wipe] },
+        rowTransitions: original.rowTransitions!.map(item => ({ ...item, effect: "Edge Wipe", settings: actions[0]!.settings })) });
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document).toEqual({ ...original, rowEditRevision: 2 });
+      expect(original.rowTransitions?.map(item => item.effect)).toEqual(["Cross Dissolve", "Cross Dissolve"]);
+    });
+
+    it("refuses stale membership, settings, neighboring versions, revision and extra selections", () => {
+      const original = fixture();
+      const command = removal(original, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]);
+      const changedSettings = structuredClone(original);
+      changedSettings.rowTransitions![1]!.settings = { durationFrames: 24, alignment: "center" };
+      const changedRow = structuredClone(original);
+      changedRow.activeDraft.blocks[3]!.version++;
+      const changedMenu = structuredClone(original);
+      changedMenu.scriptSettings = { transitionMenu: [wipe, cross] };
+      const shortened = structuredClone(command);
+      shortened.removals[0]!.expectedUses.pop();
+      const duplicate = structuredClone(command);
+      duplicate.removals[0]!.actions.push(duplicate.removals[0]!.actions[0]!);
+      const extra = structuredClone(command);
+      extra.removals[0]!.actions.push({ kind: "cut", transitionId: id(99999) });
+      for (const [basis, edit, revision] of [
+        [changedSettings, command, 0], [changedRow, command, 0], [changedMenu, command, 0],
+        [original, shortened, 0], [original, duplicate, 0], [original, extra, 0], [original, command, 1],
+      ] as const) {
+        const snapshot = structuredClone(basis);
+        const result = applyRowEditV2(basis, revision, edit);
+        expect(result.ok).toBe(false);
+        expect(result.document).toBe(basis);
+        expect(basis).toEqual(snapshot);
+      }
+    });
+
+    it("refuses unavailable catalog additions and unrelated changes during removal", () => {
+      const original = fixture();
+      const legacy = structuredClone(original);
+      delete legacy.scriptSettings;
+      const add: TransitionMenuCommandV2 = { kind: "set_transition_menu", expectedMenu: [cross], menu: [cross, wipe], removals: [] };
+      expect(applyRowEditV2(legacy, 0, add).ok).toBe(false);
+      expect(applyRowEditV2(legacy, 0, add, undefined, undefined, [], undefined, undefined, trustedMenu).ok).toBe(true);
+      expect(applyRowEditV2(legacy, 0, { ...add, menu: [cross, "resolve/native/simple/unknown"] },
+        undefined, undefined, [], undefined, undefined, trustedMenu).ok).toBe(false);
+      expect(applyRowEditV2(original, 0, { ...removal(original), menu: [wipe, "resolve/native/simple/unknown"] }).ok).toBe(false);
+      expect(applyRowEditV2(original, 0, { ...removal(original), removals: [] }).ok).toBe(false);
+      expect(applyRowEditV2(original, 0, { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [cross, wipe], removals: [] }).ok).toBe(false);
+    });
+  });
 
   it("adds one exact preset, persists it, removes it and records one Undo per action", () => {
     const [a, b, c, d] = [10000, 20000, 30000, 40000].map(clipRow) as [NarrationBlockV2, NarrationBlockV2, NarrationBlockV2, NarrationBlockV2];

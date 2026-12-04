@@ -1,3 +1,5 @@
+import { transitionMenuDescriptorV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+import type { TransitionChoiceV2 } from "./authoring-v2-rows.js";
 import { countdownPlacementV2, type CountdownPlacement } from "./wall-countdown-v2.js";
 import { defaultWordlessHoldV2 } from "./authoring-v2-wordless.js";
 import { createHash } from "node:crypto";
@@ -3005,6 +3007,15 @@ export function resolveAuthoringTransitionSettingsV2(
   document: ScriptDocumentV2, input: unknown,
   divider: { transitionId: string; fromRowId?: string; toRowId: string },
   settings?: V2ExplicitTransitionSettings,
+) {
+  return resolveEffectTransitionSettingsV2(document, input, divider, settings);
+}
+
+function resolveEffectTransitionSettingsV2(
+  document: ScriptDocumentV2, input: unknown,
+  divider: { transitionId: string; fromRowId?: string; toRowId: string },
+  settings?: V2ExplicitTransitionSettings,
+  effect: "Cross Dissolve" | "Edge Wipe" = "Cross Dissolve",
 ): { ok: true; settings: V2ExplicitTransitionSettings; mediaQualification: "verified_delivered" | "requires_preparation" } |
    { ok: false; reason: string } {
   const unavailable = (reason: string) => ({ ok: false as const, reason });
@@ -3023,7 +3034,7 @@ export function resolveAuthoringTransitionSettingsV2(
     }
     const existing = document.rowTransitions ?? [];
     const selected = existing.find((item) => item.id === transitionId);
-    if (settings ? !selected || selected.state !== "active" || selected.effect !== "Cross Dissolve" ||
+    if (settings ? !selected || selected.state !== "active" || selected.effect !== effect ||
       selected.fromRowId !== fromRowId || selected.toRowId !== toRowId : !!selected) {
       return unavailable("The selected transition occurrence is not current.");
     }
@@ -3087,7 +3098,7 @@ export function resolveAuthoringTransitionSettingsV2(
     }
     const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...neighbors, {
       id: transitionId, ...(fromRowId === undefined ? {} : { fromRowId }), toRowId,
-      effect: "Cross Dissolve", state: "active", settings: effective,
+      effect, state: "active", settings: { ...effective, ...(effect === "Edge Wipe" ? { angle: 180 } : {}) },
     }] };
     const frozen = freezeRowTransitions(candidate, input);
     if (frozen.pairs.find((item) => item.pair.id === transitionId)?.disposition !== "apply") {
@@ -3105,6 +3116,47 @@ export function resolveAuthoringTransitionSettingsV2(
       if (plans.some((item) => item.id === transitionId && item.disposition === "apply")) mediaQualification = "verified_delivered";
     } catch { /* A new preparation is needed; no native qualification implied. */ }
     return { ok: true, settings: effective, mediaQualification };
+  } catch (error) {
+    return unavailable(error instanceof Error ? error.message : "Current transition geometry is unavailable.");
+  }
+}
+
+/** Verify exact selected intents against one frozen head and the final candidate,
+ * not a sequence of intermediate document revisions. Native delivery remains
+ * independently qualified by the native build path. */
+export function validateTransitionMenuCandidateV2(
+  original: ScriptDocumentV2, candidate: ScriptDocumentV2, input: unknown,
+  target: TransitionBuildTargetV2 | undefined,
+  choices: readonly { transitionId: string; choice: TransitionChoiceV2 }[],
+): { ok: true } | { ok: false; reason: string } {
+  const unavailable = (reason: string) => ({ ok: false as const, reason });
+  if (!validateDependencies(input) || !target ||
+      input.document.projectId !== original.projectId || input.document.documentId !== original.id ||
+      input.document.liveHeadSequence !== original.liveHeadSequence || input.document.contentHash !== original.liveContentHash ||
+      input.timeline.frameRate.numerator !== target.frameRate.numerator ||
+      input.timeline.frameRate.denominator !== target.frameRate.denominator) {
+    return unavailable("Prepare current project timing and qualified Resolve Build evidence.");
+  }
+  try {
+    const frozen = freezeRowTransitions(candidate, input);
+    for (const { transitionId, choice } of choices) {
+      const descriptor = transitionMenuDescriptorV2(choice.menuId);
+      const selected = candidate.rowTransitions?.find(item => item.id === transitionId);
+      if (!descriptor || !selected || selected.state !== "active" || selected.effect !== descriptor.effect || !sameAuthoringJsonV2(selected.settings, choice.settings) ||
+          frozen.pairs.find(item => item.pair.id === transitionId)?.disposition !== "apply") {
+        return unavailable("The requested transition does not fit the current verified source range.");
+      }
+      const availability = transitionMenuRequestAvailabilityV2(choice.menuId, target, {
+        placement: selected.fromRowId === undefined ? "opening" : "adjacent", ...choice.settings,
+      }, frozen.pairs.filter(item => item.pair.id !== transitionId && item.disposition === "apply").map(item => item.pair.effect));
+      if (!availability.available) return availability;
+      const { durationFrames, alignment } = choice.settings;
+      const geometry = resolveEffectTransitionSettingsV2(candidate, input, {
+        transitionId, ...(selected.fromRowId === undefined ? {} : { fromRowId: selected.fromRowId }), toRowId: selected.toRowId,
+      }, { durationFrames, alignment }, descriptor.effect);
+      if (!geometry.ok) return geometry;
+    }
+    return { ok: true };
   } catch (error) {
     return unavailable(error instanceof Error ? error.message : "Current transition geometry is unavailable.");
   }

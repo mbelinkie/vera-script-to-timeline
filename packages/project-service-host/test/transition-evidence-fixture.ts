@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 
 const digest = (text: string) => "sha256:" + createHash("sha256").update(text).digest("hex");
@@ -60,7 +61,7 @@ export function transitionEvidenceFixture(document: ScriptDocumentV2, revision =
     occurrence.payloadId = slot.payload.payloadId;
     occurrence.owner = { kind: "primary_slot", sequenceId: sequence.id, slotId: slot.id };
     occurrence.mediaReferenceId = slot.payload.source.mediaReferenceId;
-    occurrence.occurrenceSourceInFrame = 30;
+    occurrence.occurrenceSourceInFrame = slot.payload.sourceUsage?.sourceInFrame ?? 30;
     occurrence.logicalSourceBounds = { startFrame: 0, endFrame: 240, frameRate: { numerator: 24, denominator: 1 } };
     occurrence.sourceFrameMap.decodedPackageFrameRate = { numerator: 24, denominator: 1 };
     occurrence.selectedSourceRange = null;
@@ -85,4 +86,14 @@ export function transitionEvidenceFixture(document: ScriptDocumentV2, revision =
     }
   }
   return dependencies;
+}
+
+/** Synthetic attestation for the exact proven fresh Build route, never native discovery. */
+export function transitionTargetFixture(): TransitionBuildTargetV2 {
+  return {
+    edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+    scripting: "Local", route: "qualified_external_cli", freshProject: true,
+    frameRate: { numerator: 24, denominator: 1 },
+    directCompositionQualified: true, edgeWipeCompositionQualified: true,
+  };
 }
