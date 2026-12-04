@@ -671,6 +671,30 @@ it("#786 final: narration typed in Sorting survives a collaborator save that lan
   });
 }, 180_000);
 
+it("#786 final: signing out with an unposted comment draft asks first, like other unsaved work", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const { page, errors } = await open("editor");
+    const row = rowOf(page, ids[2]!);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    await panel(page).getByRole("textbox").fill("Unposted note");
+    await page.locator("#close-comments").click();
+    await expect.poll(() => page.locator("#comments-sidebar").isHidden(), wait).toBe(true);
+    await saved(page);
+    const prompts: string[] = [];
+    page.on("dialog", dialog => { prompts.push(dialog.message()); void dialog.dismiss(); });
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect.poll(() => prompts, wait).toEqual(["Sign out and leave unsaved changes? They will not be sent under another account."]);
+    // Declining keeps the session and the draft.
+    await page.locator("#open-comments").click();
+    await openList(page);
+    await panel(page).locator("[data-comment-draft]").click();
+    await expect.poll(() => panel(page).getByRole("textbox").inputValue(), wait).toBe("Unposted note");
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
 it("#786 round 4: a confirmed receipt for comment A does not pull the panel off draft B when the follow-up read lands", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");

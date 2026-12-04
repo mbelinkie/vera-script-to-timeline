@@ -4672,7 +4672,7 @@ function hasPendingDraft() {
   return Boolean(sortingTrial?.operations.length || sortingTrial?.pending || sortingTrial?.busy ||
     sortingTrial?.acceptance || pendingExtras || pendingCreate || pendingName || pendingDocument || documentDirty ||
     documentSaving || commandsPending || editRefused || accountHold || composingRows.size ||
-    liveAuthoring?.read().hasUnsyncedChanges ||
+    liveAuthoring?.read().hasUnsyncedChanges || comments?.hasUnposted() ||
     project && projectTitle.value.trim() !== project.title);
 }
 function protectDraft(event) {

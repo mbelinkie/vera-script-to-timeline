@@ -411,5 +411,10 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
   // Comments have an independent revision. Refresh only while the tab is
   // visible, with one in-flight request and project/access epoch isolation.
   setInterval(() => { if (!doc.hidden) void refresh(); }, 2500);
-  return { sync, paint, words, close };
+  // Typed but unposted text, and submissions whose outcome is not yet known.
+  const hasUnposted = () => [...drafts.values()].some(entry => {
+    const { draft, status } = entry.controller.snapshot();
+    return !!draft?.body?.trim() || status === "sending" || status === "retry";
+  });
+  return { sync, paint, words, close, hasUnposted };
 }
