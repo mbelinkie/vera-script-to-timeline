@@ -134,8 +134,15 @@ it("#790/#777 mount paginated History, checkpoints and exact saved comparisons f
     await editor.page.locator("#close-history").click();
     await openHistory(editor.page);
     expect(await form.inputValue()).toBe("Exact saved cut");
-    const created = editor.page.waitForResponse(r => r.url().endsWith(endpoint(h, "checkpoints")) && r.request().method() === "POST");
+    // A failed create retains the draft until its successful retry.
+    await editor.page.route("**" + endpoint(h, "checkpoints"), async route => {
+      await route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }, { times: 1 });
     await history(editor.page).getByRole("button", { name: "Save checkpoint" }).click();
+    await expect.poll(() => history(editor.page).innerText(), wait).toContain("Couldn’t save checkpoint");
+    expect(await form.inputValue()).toBe("Exact saved cut");
+    const created = editor.page.waitForResponse(r => r.url().endsWith(endpoint(h, "checkpoints")) && r.request().method() === "POST");
+    await history(editor.page).getByRole("button", { name: "Try again", exact: true }).click();
     const createResponse = await created;
     expect(createResponse.status()).toBe(201);
     const receipt = await createResponse.json() as CheckpointCreateReceipt;
@@ -144,15 +151,26 @@ it("#790/#777 mount paginated History, checkpoints and exact saved comparisons f
       name: "Exact saved cut", sourceRevision: head.revision,
     });
     expect(receipt.sourceDigest).toBe(head.digest);
+    await expect.poll(() => form.inputValue(), wait).toBe("");
     await history(producer.page).getByRole("button", { name: "Refresh history" }).click();
     const newCut = history(producer.page).locator('[data-checkpoint-id="' + receipt.checkpointId + '"]');
     await expect.poll(() => newCut.isVisible(), wait).toBe(true);
-    const approved = producer.page.waitForResponse(r => r.url().endsWith(endpoint(h, "checkpoints/" + receipt.checkpointId + "/approve")));
+    const producerForm = history(producer.page).getByRole("textbox");
+    await producerForm.fill("Unsubmitted checkpoint name");
+    await producer.page.route("**" + endpoint(h, "checkpoints/" + receipt.checkpointId + "/approve"), async route => {
+      await route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }, { times: 1 });
     await newCut.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect.poll(() => history(producer.page).innerText(), wait).toContain("Couldn’t approve checkpoint");
+    expect(await producerForm.inputValue()).toBe("Unsubmitted checkpoint name");
+    const approved = producer.page.waitForResponse(r => r.url().endsWith(endpoint(h, "checkpoints/" + receipt.checkpointId + "/approve")));
+    await history(producer.page).getByRole("button", { name: "Try again", exact: true }).click();
     const approveResponse = await approved;
     expect(approveResponse.status()).toBe(201);
     expect(Object.keys(approveResponse.request().postDataJSON() as object)).toEqual(["clientMutationId"]);
     await expect.poll(() => newCut.innerText(), wait).toContain("Approved · " + h.actors.owner!.principalId);
+    await expect.poll(() => producerForm.isEnabled(), wait).toBe(true);
+    expect(await producerForm.inputValue()).toBe("Unsubmitted checkpoint name");
     await viewer.page.reload();
     await expect.poll(() => viewer.page.locator("#open-history").isVisible(), wait).toBe(true);
     await openHistory(viewer.page);
