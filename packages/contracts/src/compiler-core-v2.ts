@@ -1,4 +1,4 @@
-import { transitionMenuDescriptorV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+import { transitionMenuDescriptorV2, transitionMenuIdForEffectV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { TransitionChoiceV2 } from "./authoring-v2-rows.js";
 import { countdownPlacementV2, type CountdownPlacement } from "./wall-countdown-v2.js";
 import { defaultWordlessHoldV2 } from "./authoring-v2-wordless.js";
@@ -3139,6 +3139,20 @@ export function validateTransitionMenuCandidateV2(
   }
   try {
     const frozen = freezeRowTransitions(candidate, input);
+    // Native Build receives the whole plan. Every applied occurrence, including
+    // same-effect neighbors with historical settings, must qualify on this target.
+    const applied = frozen.pairs.filter(item => item.disposition === "apply");
+    for (const item of applied) {
+      const menuId = transitionMenuIdForEffectV2(item.pair.effect);
+      if (menuId === undefined) return unavailable("Mixed or unknown applied effects are not qualified on this Build route.");
+      const settings = item.pair.settings;
+      const availability = transitionMenuRequestAvailabilityV2(menuId, target, {
+        placement: item.pair.fromRowId === undefined ? "opening" : "adjacent",
+        durationFrames: settings.durationFrames, alignment: settings.alignment ?? "center",
+        ...(settings.angle === undefined ? {} : { angle: settings.angle }),
+      }, applied.filter(other => other !== item).map(other => other.pair.effect));
+      if (!availability.available) return unavailable(availability.reason);
+    }
     for (const { transitionId, choice } of choices) {
       const descriptor = transitionMenuDescriptorV2(choice.menuId);
       const selected = candidate.rowTransitions?.find(item => item.id === transitionId);

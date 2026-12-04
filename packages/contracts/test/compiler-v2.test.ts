@@ -2113,6 +2113,67 @@ describe("#1033 qualified menu candidate geometry", () => {
   });
 });
 
+describe("#1033 review fixes: candidate validation", () => {
+  const target: TransitionBuildTargetV2 = {
+    edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+    scripting: "Local", route: "qualified_external_cli", freshProject: true,
+    frameRate: { numerator: 24, denominator: 1 }, directCompositionQualified: true, edgeWipeCompositionQualified: true,
+  };
+  /** Four rows: A -> B (id 200) and a disjoint C -> D (id 201), all with ample handles. */
+  function fourRows() {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const [first, second] = doc.activeDraft.blocks as NarrationBlockV2[];
+    const addRow = (template: NarrationBlockV2, bindingIndex: number, base: number, key: string) => {
+      const row = structuredClone(template);
+      row.id = id(base); row.orderKey = `a${base}`; row.tokens[0]!.id = id(base + 1);
+      row.primaryVisualSequence!.id = id(base + 2);
+      const slot = row.primaryVisualSequence!.slots[0]!;
+      if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture expects one video root");
+      slot.id = id(base + 3); slot.payload.payloadId = id(base + 4);
+      doc.activeDraft.blocks.push(row);
+      const map = structuredClone(deps.narrationTimingMaps[bindingIndex]!);
+      map.blockId = row.id; map.tokens[0].tokenId = row.tokens[0]!.id; map.narrationAssetId = id(base + 5);
+      map.audio!.narrationAssetId = id(base + 5);
+      deps.narrationTimingMaps.push(map);
+      const occurrence = structuredClone(deps.occurrenceResolutions[bindingIndex]!);
+      occurrence.payloadId = slot.payload.payloadId;
+      occurrence.owner = { kind: "primary_slot", sequenceId: row.primaryVisualSequence!.id, slotId: slot.id };
+      occurrence.preparedMediaRequirementKey = key;
+      deps.occurrenceResolutions.push(occurrence);
+      const binding = structuredClone(deps.preparedMedia[bindingIndex]!);
+      binding.requirementKey = key;
+      binding.artifactLocator = `prepared/${key}.mov`;
+      binding.derivation!.commandHash = digest(`${key} derivation`);
+      deps.preparedMedia.push(binding);
+      return row;
+    };
+    const third = addRow(first!, 0, 70, "prep:third-row");
+    const fourth = addRow(second!, 1, 80, "prep:fourth-row");
+    deps.document.textHash = digest("hello\nhello\nhello\nhello");
+    return { doc, deps, ids: [id(200), id(201)] as const, rows: [first!.id, second!.id, third.id, fourth.id] as const };
+  }
+
+  it("rejects a valid 24-frame dissolve beside a disjoint saved 12-frame dissolve on 21.2.0.6", () => {
+    const { doc, deps, ids, rows } = fourRows();
+    const saved = { id: ids[1], fromRowId: rows[2], toRowId: rows[3], effect: "Cross Dissolve" as const,
+      state: "active" as const, settings: { durationFrames: 12, alignment: "center" as const } };
+    const original = structuredClone(doc);
+    original.rowTransitions = [saved];
+    const candidate = structuredClone(original);
+    const settings = { durationFrames: 24, alignment: "center" as const };
+    candidate.rowTransitions!.unshift({ id: ids[0], fromRowId: rows[0], toRowId: rows[1], effect: "Cross Dissolve", state: "active", settings });
+    const choices = [{ transitionId: ids[0], choice: { menuId: cross, settings } }];
+    const refused = validateTransitionMenuCandidateV2(original, candidate, deps, target, choices);
+    expect(refused.ok).toBe(false);
+    // The same combined plan is qualified on the earlier Build, which accepts 12 and 24.
+    expect(validateTransitionMenuCandidateV2(original, candidate, deps, { ...target, build: "21.1.1.10" }, choices)).toEqual({ ok: true });
+    // Control: a disjoint saved 24-frame occurrence is qualified.
+    const fine = structuredClone(candidate);
+    fine.rowTransitions![1]!.settings = { ...settings };
+    expect(validateTransitionMenuCandidateV2(original, fine, deps, target, choices)).toEqual({ ok: true });
+  });
+});
+
 describe("#1034 native Edge Wipe compilation", () => {
   it.each([90, 180])("signs the exact requested Angle %i for a centered 24-frame wipe", (angle) => {
     const { doc, deps } = transitionRowsFixture("apply");
