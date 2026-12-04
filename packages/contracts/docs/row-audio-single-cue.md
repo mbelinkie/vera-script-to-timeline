@@ -35,11 +35,12 @@ field, `-60..0` dB (`ROW_AUDIO_LOW_ATTENUATION_DB_*`,
 clamped. `rowAudioLevelOffsetV2` gives Full = 0, Low = the setting, Off = none
 (footage only); `rowAudioLevelGainDbV2` applies it to a cue's own Full. Audio
 cues offer Full / Low only (`rowAudioLevelOffsetV2` refuses Off for a ♪ cue,
-whatever its source); pictured Footage offers Full / Low / Off and defaults to
-Off under narration. A cue's Low is refused when it would fall below the saved
--60 dB floor (for example nominal Music at Low -60 dB). Pictured-Footage Low is
-not delivered by this setting: today it is the fixed Quiet source-audio policy
-(-18 dB), so an adjustable Low needs package 2b below. Where the setting is stored (a user preference, not a saved
+whatever its source); in r10 pictured Footage offers Full / Low / Off and
+defaults to Off under narration. A cue's Low is refused when it would fall
+below the saved -60 dB floor (for example nominal Music at Low -60 dB). Today
+the saved narrated-Footage `audioPolicy` has only `mute` (Off) and `quiet`
+(the fixed -18 dB Quiet), so Full under narration and an adjustable Low both
+need package 2b below; this setting does not reach pictured Footage. Where the setting is stored (a user preference, not a saved
 cue field) is for package 2.
 
 ## Timing and fades
@@ -153,7 +154,9 @@ default placement until package 3 adds the command").
    native guard stays until #646's mixed-role save/reopen proof.
 
 #646 keeps the real-application qualification. #961 queue protection and
-accepted mixer proofs are untouched (no command, host or compiler change).
+accepted mixer proofs are untouched: no command or compiler change, and the
+only host change is the browser Place path for an unassigned audio file (it
+sends Music through the existing route instead of opening a role chooser).
 
 ## Downstream work packages (Zodex-sized)
 
@@ -183,9 +186,9 @@ accepted mixer proofs are untouched (no command, host or compiler change).
    Undo per use, cancel places nothing.
 2. **Browser: level and fades fields.** Full/Low (Off for footage) and fade
    fields, each edit one Undo. Unblocked by the Low decision (-15 dB, gear-menu setting); fade fields still wait on package 4.
-2b. **Footage Low delivery.** Replace the fixed -18 dB Quiet policy with the
-   adjustable Low for pictured Footage and test the -60..0 limits through
-   build.
+2b. **Footage Full and Low delivery.** Add Full for pictured Footage under
+   narration, replace the fixed -18 dB Quiet policy with the adjustable Low,
+   and test Full, Low, Off and the -60..0 limits through build.
 3. **Compiler: `allow_overlap` and three-pin Dialogue.** Accept `overlapPolicy`,
    and in the saved schema and compiler accept all four three-pin Dialogue
    shapes the table refuses today: Source In + Source Out + Script In,

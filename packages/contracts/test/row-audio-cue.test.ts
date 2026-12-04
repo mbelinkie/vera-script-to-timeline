@@ -189,6 +189,21 @@ describe("#1035 single audio cue contract", () => {
     expect(pkg3).not.toMatch(/a missing Source Out for Dialogue/);
   });
 
+  it("the doc names only levels and changes that exist: Footage audioPolicy is mute or quiet, and this PR touches the browser Place path", () => {
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    // The saved pictured-Footage policy has no Full: only mute (Off) and quiet (fixed -18 dB).
+    const schema = readFileSync(new URL("../src/generated/contracts-v2.ts", import.meta.url), "utf8");
+    const narrated = schema.slice(schema.indexOf("export type NarratedVisualPayloadV2"), schema.indexOf("export type", schema.indexOf("export type NarratedVisualPayloadV2") + 1));
+    expect(narrated).toMatch(/audioPolicy: "mute" \| "quiet";/);
+    expect(text).toMatch(/saved narrated-Footage `audioPolicy` has only `mute` \(Off\) and `quiet` \(the fixed -18 dB Quiet\)/);
+    expect(text).toMatch(/Full under narration[^.]*package 2b/);
+    const pkg2b = text.slice(text.indexOf("2b. **Footage"), text.indexOf("3. **Compiler"));
+    expect(pkg2b).toMatch(/Full/);
+    // The host is not untouched: browser Place for an unassigned file changed.
+    expect(text).not.toMatch(/no command, host or compiler change/);
+    expect(text).toMatch(/only host change is the browser Place path for an unassigned audio file/);
+  });
+
   it("refuses an unsafe-integer source bound, each bound on its own", () => {
     const { request } = setup();
     const { sourceOutFrame: _out, ...base } = request({ kind: "allow_overlap" });
