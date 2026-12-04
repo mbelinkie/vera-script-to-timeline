@@ -325,7 +325,7 @@ function createRace() {
   return { a, b, input };
 }
 const persistenceProse = () => readFileSync(new URL("../PAGE-REVISIONS.md", import.meta.url), "utf8");
-it.fails("P-1 [in] initial Research creation must conditionally insert a previously absent Page", () => {
+it("P-1 [in] initial Research creation must conditionally insert a previously absent Page", () => {
   const { a, b } = createRace();
   const pin = pinNewPlacement(a, { placementId: ids.placementA });
   assert.equal(resolvePinnedRevision(b, pin), undefined);
@@ -353,7 +353,7 @@ it("P-1-ok creating a distinct Page does not compete with an existing Page id", 
 });
 
 // Finding 3/4: creation of a Timeline pin must not replace a competing placement.
-it.fails("P-2 [in] new pin writes must conditionally create the placement rather than overwrite it", () => {
+it("P-2 [in] new pin writes must conditionally create the placement rather than overwrite it", () => {
   const { history } = fixture();
   const a = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
   const edit = applyPageEdit(history, pageHead(history), { kind: "rename_group", groupId: ids.revenue, name: "New head" }, T);
@@ -408,7 +408,7 @@ function conditionalPinStore(initial: PagePlacementPin) {
 }
 
 // Finding 4: checking expectedPin in memory is not enough to serialize two committed applies.
-it.fails("P-3 [in] explicit apply requires atomic conditional write against the stored pin", () => {
+it("P-3 [in] explicit apply requires atomic conditional write against the stored pin", () => {
   const { history, pin, a, b } = pinRace();
   assert.equal(a.placementVersion, b.placementVersion);
   assert.notEqual(a.revisionHash, b.revisionHash);
@@ -432,7 +432,7 @@ it("P-3-ok reapproval against the winning pin can apply the second target", () =
 });
 
 // Finding 4: cue-only writes share the same conditional boundary with explicit apply and other cues.
-it.fails("P-4 [in] cue changes and applies must compete on the same stored pin including ordered cues", () => {
+it("P-4 [in] cue changes and applies must compete on the same stored pin including ordered cues", () => {
   const { history, pin, a } = pinRace();
   // Caller-owned cue edits have no exported write operation; the contract must specify their storage boundary.
   const cueA = { ...pin, cuedGroupIds: [ids.revenue] };
@@ -464,7 +464,7 @@ it("P-4-ok a fresh cue edit on the winning pin can be stored without losing the 
 });
 
 // Finding 3: a pin must not expose a speculative revision that lost the conditional append.
-it.fails("P-5 [in] new and updated pins reference only committed Research revisions", () => {
+it("P-5 [in] new and updated pins reference only committed Research revisions", () => {
   const { history, a, b } = twoWriters();
   const old = pinNewPlacement(history, { placementId: ids.placementB });
   const speculative = pinNewPlacement(b, { placementId: ids.placementA });
@@ -504,7 +504,7 @@ function saveWithConfirmations(history: PageHistory, review: RefreshReview, comm
   return commitWithEvidence(history, review, { ...commit, confirmationDigest: refreshConfirmationDigest(review, commit.decisions) },
     T, evidenceWithConfirmations(history, commit.capture));
 }
-it.fails("C-1 [in] clearing review remap metadata cannot disguise a trusted remap as carry-over", () => {
+it("C-1 [in] clearing review remap metadata cannot disguise a trusted remap as carry-over", () => {
   const { history, review, commit } = fixture();
   const revenue = found(review, ids.rRevenueText);
   const qualification = found(review, ids.rQual);
@@ -516,7 +516,7 @@ it("C-1-ok original independently loaded carry-over and remap records save", () 
   const { history, review, commit } = fixture();
   assert.ok(saveWithConfirmations(history, review, commit).ok);
 });
-it.fails("C-2 [in] genuine confirmation IDs do not authorize substituted geometry and digest", () => {
+it("C-2 [in] genuine confirmation IDs do not authorize substituted geometry and digest", () => {
   const { history, review, commit } = fixture();
   const revenue = found(review, ids.rRevenueText);
   const qualification = found(review, ids.rQual);

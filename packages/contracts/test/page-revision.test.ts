@@ -966,3 +966,52 @@ describe("malformed digest input is refused at the public boundary", () => {
     expect(result.history).toBe(history);
   });
 });
+
+describe("independently loaded refresh confirmations (#1098 review)", () => {
+  it("phase7 trusted confirmation must exist exactly once, with a genuine carry-over control", () => {
+    const history = buildBaseHistory();
+    const review = reviewFor(history);
+    const evidence = trustedEvidence(history, review.capture);
+    // A genuine non-remap confirmation is allowed; it is not exempt from trusted lookup.
+    const carry = { ...conf41.qualification, recordId: ids.evidence, remapDecisionId: null, remapProposalId: null };
+    const updated: RefreshReview = { ...review, regions: review.regions.map((o) =>
+      o.regionId === ids.rQual ? { regionId: ids.rQual, outcome: "carried_over", confirmation: carry } : o) };
+    evidence.confirmations = [conf41.revenue, carry];
+    const request = commitFor(updated);
+    const save = (confirmations: SpotlightConfirmation[]) => rawCommitRefresh(history, updated, request, T, { ...evidence, confirmations });
+    for (const confirmations of [
+      [conf41.revenue], [conf41.revenue, carry, carry],
+      [null] as unknown as SpotlightConfirmation[], {} as unknown as SpotlightConfirmation[],
+    ]) {
+      const refused = save(confirmations);
+      expect(refused.ok).toBe(false);
+      expect(refused.history).toBe(history);
+    }
+    expect(save(evidence.confirmations).ok).toBe(true);
+  });
+
+  it("phase7 independently loaded remap provenance cannot be erased even for the same region", () => {
+    const history = buildBaseHistory();
+    const review = reviewFor(history);
+    const disguised = { ...conf41.revenue, remapDecisionId: null, remapProposalId: null };
+    const changed: RefreshReview = { ...review, regions: review.regions.map((o) =>
+      o.regionId === ids.rRevenueText ? { regionId: o.regionId, outcome: "carried_over", confirmation: disguised } : o) };
+    const refused = commitRefresh(history, changed, commitFor(changed), T);
+    expect(refused.ok).toBe(false);
+    expect(refused.history).toBe(history);
+    expect(commitRefresh(history, review, commitFor(review), T).ok).toBe(true);
+  });
+
+  it("phase7 trusted confirmation geometry itself must be valid, not merely the review copy", () => {
+    const history = buildBaseHistory();
+    const review = reviewFor(history);
+    const evidence = trustedEvidence(history, review.capture);
+    // Keep the ID, digest and remap decision unchanged; only the independently loaded geometry differs.
+    const corrupt = { ...conf41.revenue, geometry: conf41.revenue.geometry.map((g) => ({ ...g, y: g.y + 1 })) };
+    const request = commitFor(review);
+    const refused = rawCommitRefresh(history, review, request, T, { ...evidence, confirmations: [corrupt, conf41.qualification] });
+    expect(refused.ok).toBe(false);
+    expect(refused.history).toBe(history);
+    expect(rawCommitRefresh(history, review, request, T, evidence).ok).toBe(true);
+  });
+});

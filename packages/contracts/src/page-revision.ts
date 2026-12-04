@@ -650,6 +650,7 @@ export interface TrustedRefreshEvidence {
   pageId: string;
   baseHead: PageHead;
   oldConfirmationByRegion: Readonly<Record<string, string>>;
+  confirmations: readonly SpotlightConfirmation[];
   proposals: readonly { recordType: "remap_proposal"; recordId: string; oldConfirmationId: string;
     newRaster: SpotlightConfirmation["raster"] }[];
   decisions: readonly { recordType: "remap_decision"; recordId: string; remapProposalId: string;
@@ -658,12 +659,12 @@ export interface TrustedRefreshEvidence {
 
 function matchesTrustedRemap(evidence: TrustedRefreshEvidence | undefined, base: PageRevision,
   outcome: FoundOutcome, capture: PageCaptureRef): boolean {
-  // A non-remap carry-over remains legal; a remap cannot be disguised by its outcome label.
-  if (outcome.outcome === "carried_over" && outcome.confirmation.remapDecisionId === null) return true;
   const typedEvidence = evidence;
   if (!record(evidence) || evidence.pageId !== base.pageId || !record(evidence.baseHead) ||
       evidence.baseHead.revision !== base.revision || evidence.baseHead.revisionHash !== base.revisionHash ||
       !record(evidence.oldConfirmationByRegion) || !Array.isArray(evidence.proposals) || !Array.isArray(evidence.decisions)) return false;
+  // Only the independently loaded confirmation can establish non-remap carry-over.
+  if (outcome.outcome === "carried_over" && outcome.confirmation.remapDecisionId === null) return true;
   const oldId = evidence.oldConfirmationByRegion[outcome.regionId];
   const decisionId = outcome.confirmation.remapDecisionId;
   if (!isId(oldId) || !isId(decisionId)) return false;
@@ -677,6 +678,14 @@ function matchesTrustedRemap(evidence: TrustedRefreshEvidence | undefined, base:
     proposal.oldConfirmationId === oldId && record(proposal.newRaster) &&
     proposal.newRaster.captureRevisionId === capture.captureId && proposal.newRaster.rasterDigest === capture.rasterDigest &&
     proposal.newRaster.width === capture.width && proposal.newRaster.height === capture.height;
+}
+
+function checkTrustedRemaps(history: PageHistory, base: PageRevision, review: RefreshReview,
+  evidence: TrustedRefreshEvidence | undefined): PageSaveResult | undefined {
+  for (const o of review.regions) {
+    if (isFound(o) && !matchesTrustedRemap(evidence, base, o, review.capture)) return refuse(history, "invalid_review");
+  }
+  return undefined;
 }
 
 /** Digest binding the whole reviewed outcome set (with its capture and base head) to the decisions. */
@@ -742,7 +751,6 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
     if (!lines || badWords || "lineBoxes" in o || (o.outcome === "remapped" && typeof o.confirmation.remapDecisionId !== "string")) {
       return refuse(history, "invalid_review");
     }
-    confirmed.set(o.regionId, lines);
   }
   if (savedRegions.some((r) => {
     const o = outcomes.get(r.id)!;
@@ -761,9 +769,25 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
     return refuse(history, "invalid_decision");
   }
 
+  // Resolve the independently stored records only after validating the reviewed envelope.
+  // The review digest proves what the author saw, not that the evidence is authentic.
+  const trustedRegions: RegionOutcome[] = [];
   for (const o of review.regions) {
-    if (isFound(o) && !matchesTrustedRemap(evidence, base, o, review.capture)) return refuse(history, "invalid_review");
+    if (!isFound(o)) continue;
+    const confirmations = evidence?.confirmations;
+    const matches = Array.isArray(confirmations)
+      ? (evidence?.confirmations ?? []).filter((c) => record(c) && c.recordId === o.confirmation.recordId) : [];
+    if (matches.length !== 1) return refuse(history, "invalid_review");
+    const trusted = matches[0]!;
+    if (trusted.remapDecisionId !== o.confirmation.remapDecisionId) return refuse(history, "invalid_review");
+    if (trusted.geometryDigest !== o.confirmation.geometryDigest) return refuse(history, "invalid_review");
+    const trustedLines = pageLinesFromSpotlightConfirmation(trusted, review.capture);
+    if (!trustedLines) return refuse(history, "invalid_review");
+    confirmed.set(o.regionId, trustedLines);
+    trustedRegions.push({ ...o, confirmation: trusted });
   }
+  const remapRefusal = checkTrustedRemaps(history, base, { ...review, regions: trustedRegions }, evidence);
+  if (remapRefusal) return remapRefusal;
 
   const removals: PageRemoval[] = [];
   try {

@@ -10,7 +10,7 @@ Design authority: the accepted #61 final handoff (S15 r3, S16 Research r5, Autho
 | --- | --- | --- | --- |
 | Capture | capture service (#38/#39) | `captureId` + `rasterDigest` (`sha256:…`) | never |
 | Page revision | Research | `pageId` + `revision` (1..n) + `revisionHash` | never; each save appends |
-| Placement pin | Timeline | `placementId` → `{pageId, revision, revisionHash, captureId, cuedGroupIds, placementVersion}` | only by explicit apply |
+| Placement pin | Timeline | `placementId` → `{pageId, revision, revisionHash, captureId, cuedGroupIds, placementVersion}` | revision by explicit apply; cues by conditional cue edit |
 
 A revision is complete: capture reference, ordered groups, every region's geometry and the explicit
 removals made by that save. Comments and Quote items are **not** in a revision. They stay separate and
@@ -65,7 +65,11 @@ pins is opt-in, per placement.
   `geometryDigest`; a `remapped` outcome (or a `carried_over` confirmation produced by remap) also needs
   a trusted `accept_remap` decision linking the old region’s confirmation to the new confirmation. Research
   supplies `TrustedRefreshEvidence` separately from the untrusted review: the exact Page and head,
-  the old confirmation identity for each region, and the immutable #41 proposal and decision records.
+  the old confirmation identity for each region, and the immutable #41 confirmation, proposal and decision records.
+  Each found outcome must name exactly one independently loaded confirmation; its remap decision id
+  and geometry digest must match the reviewed record. Both records must pass the raster/geometry
+  adapter. Derive provenance and saved rectangles from the independently loaded confirmation, not
+  the review copy; a review cannot erase remap provenance or substitute geometry under a genuine id.
   The proposal must name the old confirmation and exact destination raster; the decision must name
   that proposal and the new confirmation. Missing or inconsistent linkage refuses the refresh. The
   caller must obtain these records independently from the evidence service, never synthesize them from
@@ -85,7 +89,7 @@ pins is opt-in, per placement.
   decision set, an undecided or disallowed decision, or invalid geometry all return the previous
   history. OCR/remap never auto-confirms.
 - **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.
-- **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
+- **Existing placement revisions** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
   that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion` and exact ordered `cuedGroupIds` snapshot;
   otherwise `stale_pin`). `placementVersion` starts at 1 and increases on every applied change, so an
   approval cannot be replayed after the placement moves away and back to the same revision. A cue
@@ -94,7 +98,7 @@ pins is opt-in, per placement.
   refuses an update at the safe-integer version limit rather than writing an unreadable pin. A different
   capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
   target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
-  Research, which saves a newer revision). No other function changes a pin, so a refresh cannot alter
+  Research, which saves a newer revision). No other function changes a pin's revision, so a refresh cannot alter
   other placements or earlier Builds.
 
 ## Ownership
@@ -104,6 +108,25 @@ persistence). Each save must use an atomic compare-and-swap (conditional append)
 head revision number and hash. The storage transaction must append only if that head still matches the
 expected head; otherwise refuse as stale, preserve the winning revision and its pins, and recompute
 against the current head. Never blindly replace a history calculated by another writer.
-Timeline stores placements and pins and runs explicit apply. Per-placement capture
+`createPage` is an atomic insert-if-absent for the Page id; on conflict refuse and preserve the
+existing Page and its revisions. `applyPageEdit` (including Undo and cue repair) and `commitRefresh`
+both use the conditional append above; cancellation or refusal writes nothing.
+
+Timeline stores placements and pins and runs explicit apply.
+`pinNewPlacement` is an atomic insert-if-absent for the placement id; on conflict refuse and preserve
+the winning placement and pin. New pins may reference only a committed Research revision, identified
+by Page id, revision number, hash and capture id, never a speculative append.
+`applyRevisionToPlacement` requires an atomic compare-and-swap against the stored pin: compare
+placement id, Page id, revision, revision hash, capture id, placementVersion and exact ordered
+cuedGroupIds, then write the new pin only if all still match. A stale or conflicting stored pin must
+be refused; preserve the winner, reload the stored pin and obtain fresh approval before recomputing.
+An explicit apply target must also be a committed Research revision, not a losing local append.
+Cue-only changes are Timeline-owned and use the same atomic conditional write against the stored pin
+(including placementVersion and ordered cuedGroupIds), and validate distinct cue membership in the
+pinned revision. Cue changes compete with other cue changes and explicit apply; on conflict refuse,
+preserve the winner, reload and recompute against that pin. Cue-only changes may retain the version
+but must compare the full cue snapshot, and invalidate approval when the ordered cues differ.
+A pin and its placement must be persisted together; never expose a pin to a revision that did not
+commit. Per-placement capture
 switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.
 Callers supply ids and timestamps. Authorization of who may apply stays with the caller.

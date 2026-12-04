@@ -487,5 +487,78 @@
       "C-5a [in]",
       "C-5b [in]"
     ]
+  },
+  {
+    "id": "refresh-confirmation-lookup-unique",
+    "guard": "Exactly one immutable confirmation matches the reviewed ID",
+    "find": "if (matches.length !== 1) return refuse(history, \"invalid_review\");",
+    "replace": "if (matches.length < 1) return refuse(history, \"invalid_review\");",
+    "killedBy": [
+      "phase7 trusted confirmation must exist exactly once"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-lookup-envelope",
+    "guard": "Trusted confirmation input must be an array",
+    "find": "Array.isArray(confirmations)\n      ? (evidence?.confirmations ?? []).filter((c) => record(c) && c.recordId === o.confirmation.recordId) : []",
+    "replace": "(evidence?.confirmations ?? []).filter((c) => record(c) && c.recordId === o.confirmation.recordId)",
+    "killedBy": [
+      "phase7 trusted confirmation must exist exactly once"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-lookup-record",
+    "guard": "Trusted confirmation entries must be records",
+    "find": "record(c) && c.recordId === o.confirmation.recordId",
+    "replace": "c.recordId === o.confirmation.recordId",
+    "killedBy": [
+      "phase7 trusted confirmation must exist exactly once"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-provenance",
+    "guard": "Review cannot erase independently loaded remap provenance",
+    "find": "if (trusted.remapDecisionId !== o.confirmation.remapDecisionId) return refuse(history, \"invalid_review\");",
+    "replace": "",
+    "killedBy": [
+      "phase7 independently loaded remap provenance"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-geometry",
+    "guard": "Review geometry digest must equal the immutable confirmation digest",
+    "find": "if (trusted.geometryDigest !== o.confirmation.geometryDigest) return refuse(history, \"invalid_review\");",
+    "replace": "",
+    "killedBy": [
+      "C-2 [in]"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-adapter",
+    "guard": "Saved geometry is validated and obtained from the independent confirmation",
+    "find": "const trustedLines = pageLinesFromSpotlightConfirmation(trusted, review.capture);",
+    "replace": "const trustedLines = pageLinesFromSpotlightConfirmation(o.confirmation, review.capture);",
+    "killedBy": [
+      "phase7 trusted confirmation geometry itself"
+    ]
+  },
+  {
+    "id": "refresh-trusted-carryover",
+    "guard": "Only genuinely non-remap carry-over can omit remap linkage",
+    "find": "if (outcome.outcome === \"carried_over\" && outcome.confirmation.remapDecisionId === null) return true;",
+    "replace": "if (outcome.outcome === \"carried_over\") return true;",
+    "killedBy": [
+      "A4-2 [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-remap-refusal",
+    "guard": "Propagate refusal from independent remap validation",
+    "find": "if (remapRefusal) return remapRefusal;",
+    "replace": "",
+    "killedBy": [
+      "A4-3 [in]",
+      "C-3a [in]"
+    ]
   }
 ]
