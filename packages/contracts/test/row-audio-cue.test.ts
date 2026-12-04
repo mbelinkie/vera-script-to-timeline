@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
 import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
-  ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioSourceKindV2, validateRowAudioCueV2,
+  ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
   type PlaceDirectClipAudioV2,
 } from "../src/row-audio-cue.js";
 import { researchCandidate, researchId as id, researchNote, researchStashFixture } from "./issue-367-fixture.js";
@@ -144,6 +145,57 @@ describe("#1035 single audio cue contract", () => {
     ];
     // Exactly one problem each, so no other guard can hide a removed one.
     for (const [name, span, problem] of bad) expect(validateRowAudioCueV2(span), name).toEqual([problem]);
+  });
+
+  it("the provenance reader reports a conflict for every cue the validator rejects, not only bad overlap fields", () => {
+    const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: { gainDb: -6 } };
+    const cases: [string, Parameters<typeof validateRowAudioCueV2>[0]][] = [
+      ["acknowledgment with gain above 0", { ...good, settings: { gainDb: 3, narrationOverlapAcknowledged: true } }],
+      ["policy with gain below -60", { ...good, settings: { gainDb: -61, overlapPolicy: "allow_overlap" } }],
+      ["acknowledgment with non-finite gain", { ...good, settings: { gainDb: Number.NaN, narrationOverlapAcknowledged: true } }],
+      ["acknowledgment with a fade-in", { ...good, settings: { narrationOverlapAcknowledged: true, fadeInMs: 100 } }],
+      ["acknowledgment with a Dialogue fade-out", { ...good, settings: { narrationOverlapAcknowledged: true, fadeOutMs: 100 } }],
+    ];
+    for (const [name, span] of cases) {
+      const problems = validateRowAudioCueV2(span);
+      expect(problems.length, name).toBeGreaterThan(0);
+      expect(rowAudioOverlapProvenanceV2(span), name).toEqual({ kind: "conflict", problems });
+    }
+    expect(rowAudioOverlapProvenanceV2({ ...good, settings: { gainDb: -6, narrationOverlapAcknowledged: true } })).toEqual({ kind: "writer_acknowledged" });
+  });
+
+  it("refuses an unsafe-integer source bound, each bound on its own", () => {
+    const { request } = setup();
+    const { sourceOutFrame: _out, ...base } = request({ kind: "allow_overlap" });
+    void _out;
+    const unsafe = Number.MAX_SAFE_INTEGER + 1;
+    expect(Number.isInteger(unsafe)).toBe(true);
+    for (const change of [{ sourceInFrame: unsafe } as Partial<PlaceDirectClipAudioV2>, { sourceInFrame: 0, sourceOutFrame: unsafe }, { sourceInFrame: Number.MAX_SAFE_INTEGER, sourceOutFrame: unsafe }]) {
+      expect(planDirectClipAudioV2(clip, { ...base, ...change }), JSON.stringify(change)).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
+    }
+    expect(planDirectClipAudioV2(clip, { ...base, sourceInFrame: 0, sourceOutFrame: Number.MAX_SAFE_INTEGER }).ok).toBe(true);
+  });
+
+  it("places an unassigned Library audio file at once as a Music cue, with no role to choose", () => {
+    const { doc } = setup();
+    const row = doc.activeDraft.blocks[0]!;
+    const placed = applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920901), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const [cue] = placed.document.rowAudioSpans!;
+    expect(Object.hasOwn(cue!, "role")).toBe(false);
+    expect(rowAudioRoleV2(cue!)).toBe("music");
+    expect(validateRowAudioCueV2(cue!)).toEqual([]);
+  });
+
+  it("the contract doc matches the accepted S17 workflow and the shipped timing table", () => {
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    expect(text).not.toMatch(/role chooser only/i);
+    expect(text).toMatch(/no role chooser/i);
+    expect(text).toMatch(/source-only/i);
+    const rows = Object.fromEntries(["Music", "Effects", "Ambience", "Dialogue"].map((role) => [role, text.split("\n").filter((line) => line.startsWith(`| ${role} |`))]));
+    // One table row per three-pin combination and one for all four pins, per role.
+    for (const [role, lines] of Object.entries(rows)) expect(lines.length, role).toBe(5);
+    for (const line of Object.values(rows).flat()) expect(line).toMatch(/\| (builds|schema|compiler)/);
   });
 
   it("refuses malformed endpoints and trims instead of throwing", () => {

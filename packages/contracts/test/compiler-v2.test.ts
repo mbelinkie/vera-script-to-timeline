@@ -4781,6 +4781,17 @@ describe("#1035 saved audio compatibility", () => {
     expect(audioEvents(policy).map((event) => event.trackRole)).not.toContain("dialogue");
   });
 
+  it("blocks a four-pin Dialogue cue that carries both overlapPolicy and a true acknowledgment, on the settings allowlist alone", () => {
+    const { doc, deps } = legacyAudioFixture();
+    const speech = doc.rowAudioSpans![3]!;
+    expect(speech.settings.narrationOverlapAcknowledged).toBe(true);
+    (speech.settings as Record<string, unknown>).overlapPolicy = "allow_overlap";
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok && result.report.status).toBe("blocked");
+    expect(result.ok && result.report.diagnostics.some((item) => item.message.includes("narration overlap acknowledgement"))).toBe(true);
+    expect(audioEvents(result).map((event) => event.trackRole)).not.toContain("dialogue");
+  });
+
   it("refuses a three-pin Dialogue cue with no Source Out at the saved schema, even with a writer acknowledgment", () => {
     const { doc, deps } = legacyAudioFixture();
     const speech = doc.rowAudioSpans![3]!;
@@ -4795,34 +4806,49 @@ describe("#1035 saved audio compatibility", () => {
     const base = legacyAudioFixture();
     const ready = compileTimelineV2(base.doc, base.deps);
     expect(ready.ok && ready.report.status).toBe("ready");
-    const outcome = (index: number, timing: (span: RowAudioSpanIntentV2) => MusicCueTimingV2) => {
+    const first = base.doc.activeDraft.blocks[0] as NarrationBlockV2, second = base.doc.activeDraft.blocks[1] as NarrationBlockV2;
+    type Pin = "sourceIn" | "sourceOut" | "scriptIn" | "scriptOut";
+    const pins = (sourceOut: number, scriptIn: ReturnType<typeof word>, scriptOut: ReturnType<typeof word>): Record<Pin, MusicCueTimingV2> => ({
+      sourceIn: { sourceInFrame: 0 }, sourceOut: { sourceOutFrame: sourceOut }, scriptIn: { timelineIn: scriptIn }, scriptOut: { timelineOut: scriptOut } });
+    const roles = [
+      { role: "music", index: 0, pins: pins(42, word(first, 0, "before"), word(first, 3, "after")) },
+      { role: "effects", index: 1, pins: pins(24, word(first, 0, "before"), word(first, 3, "after")) },
+      { role: "ambience", index: 2, pins: pins(60, word(first, 0, "before"), word(second, 3, "after")) },
+      { role: "dialogue", index: 3, pins: pins(30, word(first, 1, "before"), word(first, 3, "after")) },
+    ] as const;
+    const order: Pin[] = ["sourceIn", "sourceOut", "scriptIn", "scriptOut"];
+    const outcome = (index: number, role: string, chosen: Pin[], pinSet: Record<Pin, MusicCueTimingV2>) => {
       const copy = structuredClone(base.doc);
-      const span = copy.rowAudioSpans![index]!;
-      span.timing = timing(span);
+      copy.rowAudioSpans![index]!.timing = Object.assign({}, ...chosen.map((pin) => pinSet[pin])) as MusicCueTimingV2;
       const result = compileTimelineV2(copy, base.deps);
-      return { status: result.ok ? result.report.status : "invalid", roles: result.ok ? audioEvents(result).map((event) => event.trackRole) : [],
-        codes: (result.ok ? result.report.diagnostics : result.diagnostics).map((item) => item.code) };
+      if (!result.ok) return "schema";
+      return audioEvents(result).some((event) => event.trackRole === role) ? "builds" : result.report.diagnostics.some((item) => item.code === "MUSIC_SPAN_INVALID") ? "compiler" : "other";
     };
-    const { timing: musicPins } = wordMusicFixture();
-    const schema = { status: "invalid", roles: [], codes: ["SCHEMA_INVALID", "SCHEMA_INVALID"] };
-    const compiler = (role: string) => ({ status: "blocked", codes: ["MUSIC_SPAN_INVALID"],
-      roles: ["ambience", "effects", "music", "dialogue"].filter((item) => item !== role) });
-    // Music: three of four pins (here Source In + both Script pins) plays; four pins fail the saved schema.
-    const music = outcome(0, () => structuredClone(musicPins));
-    expect(music.status).toBe("ready");
-    expect(music.roles).toContain("music");
-    expect(outcome(0, () => ({ ...structuredClone(musicPins), sourceOutFrame: 60 }))).toEqual(schema);
-    // Effects: fixed length only. Four pins fail the saved schema; Source In + a Script range is blocked by the compiler.
-    const scriptOut = word(base.doc.activeDraft.blocks[0] as NarrationBlockV2, 3, "after");
-    expect(outcome(1, (span) => ({ ...span.timing!, timelineOut: scriptOut }))).toEqual(schema);
-    const effects = outcome(1, (span) => ({ sourceInFrame: 0, timelineIn: span.timing!.timelineIn!, timelineOut: scriptOut }));
-    expect({ ...effects, roles: [...effects.roles].sort() }).toEqual({ ...compiler("effects"), roles: compiler("effects").roles.sort() });
-    // Ambience: a Script range only. Four pins fail the saved schema; the fixed-length shape is blocked by the compiler.
-    expect(outcome(2, (span) => ({ ...span.timing!, sourceOutFrame: 138 }))).toEqual(schema);
-    const ambience = outcome(2, (span) => ({ sourceInFrame: 0, sourceOutFrame: 138, timelineIn: span.timing!.timelineIn! }));
-    expect({ ...ambience, roles: [...ambience.roles].sort() }).toEqual({ ...compiler("ambience"), roles: compiler("ambience").roles.sort() });
-    // Dialogue: all four pins; the three-pin record is refused at the saved schema (also the next test).
-    expect(outcome(3, (span) => { const { sourceOutFrame: _out, ...three } = span.timing!; void _out; return three; })).toEqual(schema);
+    // Every role, every three-pin combination, and all four pins. The doc table lists exactly this.
+    const expected: Record<string, Record<string, string>> = {
+      music: { "": "schema", sourceIn: "builds", sourceOut: "builds", scriptIn: "builds", scriptOut: "builds" },
+      effects: { "": "schema", sourceIn: "compiler", sourceOut: "compiler", scriptIn: "compiler", scriptOut: "builds" },
+      ambience: { "": "schema", sourceIn: "compiler", sourceOut: "builds", scriptIn: "compiler", scriptOut: "compiler" },
+      dialogue: { "": "builds", sourceIn: "schema", sourceOut: "schema", scriptIn: "schema", scriptOut: "schema" },
+    };
+    // Key = the pin left out ("" = all four are saved). Effects builds without Script Out; Ambience without Source Out.
+    const left = (pin: Pin) => order.filter((item) => item !== pin);
+    // The doc table says the same thing: its row for each role and pin set starts with the layer that decides it.
+    const doc = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const label: Record<Pin, string> = { sourceIn: "Source In", sourceOut: "Source Out", scriptIn: "Script In", scriptOut: "Script Out" };
+    const docResult = (role: string, chosen: Pin[]) => {
+      const pinText = chosen.length === 4 ? "all four" : chosen.map((pin) => label[pin]).join(" + ");
+      const line = doc.split("\n").find((item) => item.startsWith(`| ${role[0]!.toUpperCase()}${role.slice(1)} | ${pinText} |`));
+      return line?.split("|")[3]?.trim().match(/^(builds|schema|compiler)/)?.[1];
+    };
+    for (const { role, index, pins: pinSet } of roles) {
+      expect(outcome(index, role, order, pinSet), `${role}, all four pins`).toBe(expected[role]![""]);
+      expect(docResult(role, order), `doc: ${role}, all four pins`).toBe(expected[role]![""]);
+      for (const omitted of order) {
+        expect(outcome(index, role, left(omitted), pinSet), `${role} without ${omitted}`).toBe(expected[role]![omitted]);
+        expect(docResult(role, left(omitted)), `doc: ${role} without ${omitted}`).toBe(expected[role]![omitted]);
+      }
+    }
   });
 
   it("delivers a fade-out duration only for Music; other roles stay blocked until proved", () => {

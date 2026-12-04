@@ -44,19 +44,48 @@ cue field) is for package 2.
 
 ## Timing and fades
 
-S17 r10's target model for every cue is three-of-four: pin exactly three of
-Source In, Source Out, Script In, Script Out; VERA calculates the fourth.
-Script points are saved as word anchors. **Only Music ships that model.**
-Footage uses it as intended behaviour, not built. Shipped today, per role
-(every row is pinned by the compiler test "accepts exactly the shipped timing
-pins per role named in row-audio-single-cue.md, and refuses the rest"):
+S17 r10's shared timing rule (D191) for every cue with a script lane: pin
+exactly three of Source In, Source Out, Script In, Script Out; VERA calculates
+the fourth. Script points are saved as word anchors. **Only Music ships that
+model.** Footage has two modes, both intended behaviour and not built here:
 
-| Role | Saved pins that build | Refused today (where) |
+- **With a script lane** (a clip over narration): the three-of-four rule above.
+- **Source-only** (a Footage-only row, no narration): no script lane and no
+  Script pins. The writer sets only Source In and Source Out, and the row lasts
+  as long as the clip (S03 decisions, Footage-only rows, 2026-11-30). It never
+  needs a Script pin.
+
+Shipped today, per role. Each three-pin combination and the all-four case is
+listed with the layer that decides it: **builds**, **schema** (saved schema,
+`SCHEMA_INVALID`) or **compiler** (`MUSIC_SPAN_INVALID`, the cue is blocked).
+Every row is pinned by the compiler test "accepts exactly the shipped timing
+pins per role named in row-audio-single-cue.md, and refuses the rest"; a row
+count and layer check is in `test/row-audio-cue.test.ts`. A cue with no timing
+at all spans whole rows and builds for Music only. Music also needs a window
+that fits the source and the timeline.
+
+| Role | Saved pins | Result |
 | --- | --- | --- |
-| Music | any three of four (`planAnchoredMusicFrames`), or no timing (whole rows) | all four pins (saved schema) |
-| Effects | Source In, Source Out, Script In (fixed length) | all four pins (saved schema); Source In + Script In + Script Out (compiler) |
-| Ambience | Source In, Script In, Script Out (play across a range) | all four pins (saved schema); Source In + Source Out + Script In (compiler) |
-| Dialogue | all four: both source bounds and both word bounds | any three, including the r10 default (saved schema) |
+| Music | Source In + Source Out + Script In | builds (`planAnchoredMusicFrames`) |
+| Music | Source In + Source Out + Script Out | builds |
+| Music | Source In + Script In + Script Out | builds |
+| Music | Source Out + Script In + Script Out | builds |
+| Music | all four | schema |
+| Effects | Source In + Source Out + Script In | builds (fixed length) |
+| Effects | Source In + Source Out + Script Out | compiler (Script In required, Script Out refused) |
+| Effects | Source In + Script In + Script Out | compiler (Source Out required, Script Out refused) |
+| Effects | Source Out + Script In + Script Out | compiler (Source In required, Script Out refused) |
+| Effects | all four | schema |
+| Ambience | Source In + Script In + Script Out | builds (play across a range) |
+| Ambience | Source In + Source Out + Script In | compiler (Script Out required, Source Out refused) |
+| Ambience | Source In + Source Out + Script Out | compiler (Script In required, Source Out refused) |
+| Ambience | Source Out + Script In + Script Out | compiler (Source In required, Source Out refused) |
+| Ambience | all four | schema |
+| Dialogue | Source In + Source Out + Script In | schema (all four required) |
+| Dialogue | Source In + Source Out + Script Out | schema |
+| Dialogue | Source In + Script In + Script Out | schema (the r10 default) |
+| Dialogue | Source Out + Script In + Script Out | schema |
+| Dialogue | all four | builds (both source bounds and both word bounds) |
 
 Every refused combination is unsupported until package 3c (Effects and
 Ambience) or package 3 (Dialogue) lands.
@@ -109,7 +138,7 @@ default placement until package 3 adds the command").
    proof that the saved duration, quantised to frames, is delivered.
 3. **Footage-audio extraction** of logged clips in a real build (#646).
 4. **Three-of-four timing for Effects, Ambience and Dialogue.** The shapes
-   in the "Refused today" column above. Needs the saved-schema and compiler
+   marked schema or compiler in the table above. Needs the saved-schema and compiler
    change (packages 3 and 3c) with a fixture per shape, then the Resolve
    save/reopen proof of the built range (package 5).
 
@@ -130,8 +159,13 @@ accepted mixer proofs are untouched (no command, host or compiler change).
    saves today is the writer-acknowledged four-pin `place_row_audio`. Audio
    file placement saves through the existing `place_row_audio` with only its
    role's shipped pins (table above). Show every role as one cue; place and
-   open Trim and timing. Role
-   chooser only for an unassigned item. Calls `planDirectClipAudioV2` through
+   open Trim and timing. There is no role chooser, for an unassigned item or any other (S17 r10, 3e).
+   An audio file with no saved role is routed by the host as Music and placed
+   at once: `rowAudioRoleV2` reads an absent role as Music, and the existing
+   `create_row_audio_span` saves it with no `role` (tested: "places an
+   unassigned Library audio file at once as a Music cue"). Writers change
+   the cue's behaviour through its trim and timing fields, never by picking a backend
+   role. Calls `planDirectClipAudioV2` through
    the host, keeping #961's acquire-outside-queue. Test: both viewports, one
    Undo per use, cancel places nothing.
 2. **Browser: level and fades fields.** Full/Low (Off for footage) and fade
@@ -146,10 +180,12 @@ accepted mixer proofs are untouched (no command, host or compiler change).
 3b. **Signed verification and lanes.** Teach signed-package verification the
    policy, define A8 collision handling, keep the native guard.
 3c. **Compiler: three-of-four for Effects and Ambience.** Accept the
-   refused combinations in the table, keep old records' output byte-identical.
-   Test: one fixture per shape, the per-role table test updated.
+   three refused three-pin combinations per role in the table (each role
+   lists all four three-pin combinations, with its layer), keep old
+   records' output byte-identical. Test: one fixture per shape, the per-role
+   table test updated.
 4. **Compiler: per-role fade-in/out.** Save and deliver `fadeInMs`/`fadeOutMs`
    for all roles, quantised to whole frames, with r10's 0 = Off and half-cue /
    eight-second cap. Test: boundary cases (5 s fade on a 6 s cue refused).
 5. **Resolve proof (#646 session).** Overlap and mix, custom fades, footage-audio
-   extraction, three-of-four built ranges, Full/Low/Off at build, via #520's short save/reopen loop.
+   extraction, three-of-four built ranges, source-only Footage (Source In and Source Out, no Script pin), Full/Low/Off at build, via #520's short save/reopen loop.
