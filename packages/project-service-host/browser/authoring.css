@@ -541,6 +541,27 @@ input {
 
 .visual-card__hold-input:focus-visible { outline: 2px solid #c8942e; outline-offset: 2px; }
 
+.visual-card[data-kind="wall-of-text"],
+html[data-thumbnail-scale="0"] .visual-card[data-kind="wall-of-text"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.visual-card[data-kind="wall-of-text"] .visual-card__meta { padding-right: 0; }
+.visual-card__wall-editor { width: 100%; min-width: 0; font-size: 0.82rem; }
+.visual-card__wall-editor summary { cursor: pointer; }
+.visual-card__wall-editor label { display: block; margin-top: 0.35rem; }
+.visual-card__wall-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0.25rem 0;
+  padding: 0.35rem;
+  resize: vertical;
+  font: inherit;
+}
+
+
 .visuals-wordless-actions {
   position: relative;
   margin-top: 0.65rem;
