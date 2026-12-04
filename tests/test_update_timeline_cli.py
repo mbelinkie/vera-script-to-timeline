@@ -21,6 +21,7 @@ from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
+from vera_timeline_agent.transition_delivery_v2 import QUALIFIED_EDGE_WIPE
 from vera_timeline_agent.workflow_v2 import _marker_stamp, _stamp
 
 DOCUMENT = "doc-1"
@@ -787,6 +788,32 @@ def _attach_music_warning_marker(
 
 
 SWAP = {"row-2": ("new-picture", 10)}
+
+
+@pytest.mark.parametrize("side", ["baseline", "current"])
+def test_issue1034_update_refuses_applied_edge_wipe_before_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    wipe: dict[str, Any] = {
+        "effectIdentity": QUALIFIED_EDGE_WIPE,
+        "disposition": "apply",
+    }
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        SWAP,
+        old_transitions=[wipe] if side == "baseline" else [],
+        transitions=[wipe] if side == "current" else [],
+    )
+    with pytest.raises(
+        NeedsAction, match="Edge Wipe is unavailable for in-place Update"
+    ):
+        cli.update_once(
+            cli.UpdateOptions(case.baseline, case.script, case.output),
+            lambda _: pytest.fail("Update must refuse before asking about edits"),
+            resolve_factory=lambda: pytest.fail("Update must refuse before connecting"),
+            prepare=case.prepare,
+        )
 
 
 def test_nothing_agreed_changes_nothing(

@@ -39,6 +39,7 @@ import {
   CAPTURE_PROFILE_V1,
   OUTPUT_HEIGHT,
   OUTPUT_WIDTH,
+  TALL_CAPTURE_PROFILE,
 } from "../src/profile.js";
 import { verifyPng } from "../src/raster.js";
 import {
@@ -401,6 +402,15 @@ function worker(
 }
 
 describe("LocalPublicPageCaptureWorker browser boundary", () => {
+  it("refuses the qualification profile on the production lease path", async () => {
+    const protocol = new FixtureProtocol({ ...assignment(), profile: TALL_CAPTURE_PROFILE });
+    const transport = new FixtureTransport();
+    await expect(worker(protocol, new FixtureResolver(), transport).runOnce())
+      .rejects.toThrow("The claimed capture profile is not supported.");
+    expect(protocol.events).toEqual(["claim"]);
+    expect(transport.requests).toHaveLength(0);
+  });
+
   it("renders a guarded isolated synthetic page as a 3840x2160 PNG", async () => {
     const protocol = new FixtureProtocol(assignment());
     const transport = new FixtureTransport();

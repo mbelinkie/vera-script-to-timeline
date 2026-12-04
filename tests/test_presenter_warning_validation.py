@@ -285,3 +285,19 @@ def test_music_recovery_action_must_match_canonical_no_op() -> None:
         match="recovery actions are not canonical for music diagnostics",
     ):
         validate_temporary_presenter_report(document, manifest, report)
+
+
+def test_named_transition_cut_passes_report_admission() -> None:
+    document, manifest, report = _empty_case()
+    golden = json.loads(
+        (FIXTURES / "issue_88" / "two-row-short-handles.golden.json").read_text()
+    )
+    manifest["transitions"] = golden["transitions"]
+    report["diagnostics"] = golden["shortHandleWarnings"]
+    report["recoveryActions"] = [
+        {"kind": "none", "instruction": "No repair action is required."}
+    ]
+    assert validate_temporary_presenter_report(document, manifest, report) == set()
+    report["diagnostics"][0]["evidence"] = {}
+    with pytest.raises(OutputConsistencyError, match="non-canonical transition"):
+        validate_temporary_presenter_report(document, manifest, report)
