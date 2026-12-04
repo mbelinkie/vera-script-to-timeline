@@ -675,7 +675,7 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-async function main(argv) {
+export async function main(argv) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const researchUrl = option(argv, "--research-url");
   const mediaDirectory = option(argv, "--media");
