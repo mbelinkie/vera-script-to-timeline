@@ -671,8 +671,9 @@ describe("browser transition menu commands (#1033)", () => {
     const { document, source, narrated, blank } = pictureMoveFixture();
     const root = source.primaryVisualSequence!.slots[0]!;
     if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    const visualPayload = root.payload;
     narrated.primaryVisualSequence!.slots[0] = {
-      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+      ...structuredClone(root), id: randomUUID(), payload: { ...visualPayload, payloadId: randomUUID() },
     };
     const extra = ["c0", "d0"].map(orderKey => {
       const row = structuredClone(narrated);
@@ -681,7 +682,7 @@ describe("browser transition menu commands (#1033)", () => {
       row.tokens = row.tokens.map(token => ({ ...token, id: randomUUID() }));
       row.primaryVisualSequence!.id = randomUUID();
       row.primaryVisualSequence!.slots[0] = {
-        ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+        ...structuredClone(root), id: randomUUID(), payload: { ...visualPayload, payloadId: randomUUID() },
       };
       return row;
     });
