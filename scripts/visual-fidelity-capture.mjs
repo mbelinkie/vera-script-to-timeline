@@ -45,8 +45,9 @@ const CONTEXT_OPTIONS = {
 };
 // Software rendering (--disable-gpu): with GPU raster, the corners of rounded boxes
 // came out a colour level or two different between two renders of the same state
-// (DF-02, #1110), on the Mac and on Linux CI alike. Raster on the CPU is exact.
-export const LAUNCH_ARGS = ["--disable-gpu", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"];
+// (DF-02, #1110). --disable-partial-raster: redraw a changed tile whole, so
+// the edge of a redrawn patch never cuts across a rounded box.
+export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"];
 export const STAGING_ROOT = path.join(REPOSITORY_ROOT, "out", "fidelity-staged");
 const APP_HOST = "packages/project-service-host/test/fidelity-app-host.ts";
 
