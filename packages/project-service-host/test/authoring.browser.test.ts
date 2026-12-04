@@ -674,8 +674,11 @@ describe("browser authoring over the local project service", () => {
         audioSelections: (projectId, offset) => {
           if (!audioEnabled || projectId !== loggedClip.projectId) return Promise.resolve({ audio: [], nextOffset: null });
           audioOffsets.push(offset);
-          return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
-            { audio: structuredClone(audioFixtures), nextOffset: null });
+          // As the real list does, carry a playback-verified hash for unassigned audio.
+          const listed = structuredClone(audioFixtures).map((choice) => choice.status === "unassigned" && audioPlacementWav ?
+            { ...choice, selection: { ...choice.selection,
+              playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } } : choice);
+          return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } : { audio: listed, nextOffset: null });
         },
         audioSelection: (projectId, itemId, expectedVersion, options) => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
@@ -3311,6 +3314,27 @@ describe("browser authoring over the local project service", () => {
         expect(restored).toMatchObject({
           role: removed.role, source: removed.source, timing: removed.timing,
         });
+        // #1022: after a reload the placed unassigned item reads as used, hides with used items
+        // hidden, and its jump lands on the start row of the span placed above.
+        await page.reload();
+        await editor.waitFor();
+        await page.locator("#open-footage").click();
+        await page.getByRole("button", { name: "Audio", exact: true }).click();
+        await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+        const usedCard = page.locator(".footage-item", { hasText: "Unsorted audio" });
+        // With used items hidden the unplaced Relink item stays; the placed Unsorted item is gone.
+        await page.locator(".footage-item", { hasText: "Local original" }).waitFor();
+        expect(await usedCard.count()).toBe(0);
+        await page.locator("[data-footage-used]").check();
+        await usedCard.waitFor();
+        expect(await usedCard.locator(".footage-item__usage").textContent()).toBe("Used 1×");
+        await usedCard.getByRole("button", { name: "Jump to use 1" }).click();
+        await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-row-id")))
+          .toBe(restored.startRowId);
+        await page.locator("[data-footage-used]").uncheck();
+        await expect.poll(() => usedCard.count()).toBe(0);
+        expect(await page.locator(".footage-item", { hasText: "Local original" }).count()).toBe(1);
+        await page.locator("[data-footage-close]").click();
         await page.locator(`[data-audio-cue="${restored.id}"][data-audio-endpoint="timelineIn"]`).focus();
         const gain = page.locator(`[data-audio-occurrence="${restored.id}"]`).getByRole("form", { name: "Sound effect gain" });
         await gain.getByRole("spinbutton").fill("-24");
