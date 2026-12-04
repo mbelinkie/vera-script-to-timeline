@@ -4801,7 +4801,8 @@ describe("#1035 saved audio compatibility", () => {
     const { doc, span } = wordMusicFixture();
     const off = { ...span, settings: { ...span.settings, level: "off" } };
     const loaded = deserializeAuthoringDocumentV2(JSON.stringify({ ...doc, rowAudioSpans: [off] }));
-    expect(loaded).toMatchObject({ ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: "SCHEMA_INVALID" })]) });
+    if (loaded.ok) throw new Error("Off unexpectedly loaded as a cue level");
+    expect(loaded.diagnostics.map(({ code }) => code)).toContain("SCHEMA_INVALID");
   });
 
   const MUSIC_RANGE = { startFrame: 0, endFrame: 192 }, MUSIC_SOURCE = { startFrame: 0, endFrame: 192 };
