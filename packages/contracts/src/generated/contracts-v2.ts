@@ -101,6 +101,7 @@ export type OverlayEventV2 = {
   timing: TimedPlacement;
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
+  table?: TableV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -1242,6 +1243,52 @@ export interface LowerThirdValuesV2 {
   topLineOverride: string | null;
   bottomLineOverride: string | null;
   badgeOverrideAssetId: string | null;
+}
+/**
+ * An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.
+ */
+export interface TableV2 {
+  /**
+   * The accepted EV24 Table .setting hash (#1040).
+   */
+  templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274";
+  values: TableValuesV2;
+}
+/**
+ * Template column and row limits depend on the layout and are checked by semantic validation, which reports what does not fit.
+ */
+export interface TableValuesV2 {
+  title: string;
+  /**
+   * The pasted rectangle: header row first, every cell plain text, blank cells kept as empty strings.
+   *
+   * @minItems 1
+   */
+  tableData: [[string, ...string[]], ...[string, ...string[]][]];
+  layout: "auto" | "single" | "two_groups";
+  /**
+   * One-based data row numbers; the header row cannot be highlighted.
+   */
+  highlightRows: number[];
+  tableTextSize: number;
+  shrinkToFit: boolean;
+  /**
+   * Optional, one positive width per column.
+   *
+   * @minItems 1
+   */
+  columnWidths?: [number, ...number[]];
+  highlightWord?: WordInpointAnchor1;
+}
+/**
+ * A word token inside the overlay's own range, anchored by token id like a visual cue.
+ */
+export interface WordInpointAnchor1 {
+  blockId: string;
+  tokenId: string;
+  affinity: "before";
+  quotedWord: string;
+  anchorVersion: number;
 }
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
@@ -2529,7 +2576,8 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TEMPLATE_MISSING"
     | "LOWER_THIRD_TEMPLATE_MISMATCH"
     | "LOWER_THIRD_TOO_SHORT"
-    | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE";
+    | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
+    | "TABLE_BUILD_UNAVAILABLE";
   message: string;
   entity: EntityReferenceV2;
   evidence:

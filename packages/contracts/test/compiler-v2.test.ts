@@ -14,7 +14,9 @@ import { planDirectClipAudioV2, ROW_AUDIO_FADE_SUPPORT, rowAudioOverlapProvenanc
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
+import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
 import type { CompilerDependenciesV2, LowerThirdValuesV2, MusicCueTimingV2, NarrationBlockV2, RowAudioSpanIntentV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
+import { validateGraphicContentsV2 } from "../src/graphic-provenance-compiler.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = (name: string): string => `${repo}tests/data/authoring_v2/${name}`;
@@ -184,6 +186,81 @@ describe("EV24 Lower Third", () => {
       if (code.includes("BADGE")) expect(compiled.manifest.events.some((event) => String(event.kind) === "lower_third")).toBe(false);
     },
   );
+});
+
+describe("EV24 Table build guard", () => {
+  function tableFixture() {
+    const { doc, deps } = quoteBoxFixture();
+    const overlay = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+    delete overlay.quoteBox;
+    overlay.table = { templateRevision: TABLE_REVISION, values: singleTable() };
+    delete deps.quoteBoxTemplateRevision;
+    return { doc, deps, overlay };
+  }
+
+  it("reports TABLE_BUILD_UNAVAILABLE naming the Resolve work and places nothing on the graphics track", () => {
+    const { doc, deps, overlay } = tableFixture();
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    const blocker = compiled.report.diagnostics.find((item) => item.code === "TABLE_BUILD_UNAVAILABLE");
+    expect(blocker).toMatchObject({ severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table" } });
+    expect(blocker!.message).toBe("The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.");
+    // The Table is the only blocker: it is not mistaken for a picture needing an occurrence binding.
+    expect(compiled.report.diagnostics.map((item) => item.code)).toEqual(["TABLE_BUILD_UNAVAILABLE"]);
+    expect(compiled.manifest.events.some((event) => String(event.kind) === "table")).toBe(false);
+    expect(compiled.manifest.events.some((event) => event.provenance?.payloadId === overlay.payload.payloadId)).toBe(false);
+  });
+
+  it("still reports the Table when transition planning would stop the build first", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const token = first.tokens[0]!;
+    const anchor = { blockId: first.id, tokenId: token.id, affinity: "before" as const, quotedWord: token.value, anchorVersion: first.version };
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    doc.rowTransitions = authored.document.rowTransitions!;
+    first.overlayEvents.push({
+      id: id(330),
+      payload: { kind: "visual", payloadId: id(331), pictureKind: "graphic",
+        source: { kind: "graphic_revision", graphicId: id(332), revisionId: id(333) }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+      timing: { kind: "timed", start: { kind: "word", anchor }, end: { kind: "audible_word_end", anchor: { ...anchor, affinity: "after" as const } } },
+      table: { templateRevision: TABLE_REVISION, values: singleTable() },
+      version: 1,
+    });
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (!compiled.ok) expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: id(330) }));
+  });
+
+  it("still reports the Table beside a missing narration audio binding", () => {
+    const { doc, deps, overlay } = tableFixture();
+    deps.narrationTimingMaps[0]!.audio = undefined as never;
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) return;
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN", "TABLE_BUILD_UNAVAILABLE"]));
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+  });
+
+  it("does not treat a Table payload as a graphic revision for provenance", () => {
+    const { doc, deps, overlay } = tableFixture();
+    deps.occurrenceResolutions.push({ ...structuredClone(deps.occurrenceResolutions[0]!), payloadId: overlay.payload.payloadId, graphicContentClass: "manual" } as never);
+    const found = validateGraphicContentsV2(doc, deps);
+    expect(found.map((item) => item.code)).toContain("GRAPHIC_PROVENANCE_UNEXPECTED");
+    expect(found.map((item) => item.code)).not.toContain("GRAPHIC_PROVENANCE_INCOMPLETE");
+  });
+
+  it("leaves a document without a Table unchanged", () => {
+    const { doc, deps } = quoteBoxFixture();
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
+  });
 });
 
 function sequentialSpeechCutFixture(previousEnd?: { numerator: number; denominator: number }): {
