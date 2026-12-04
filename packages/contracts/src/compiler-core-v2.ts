@@ -54,7 +54,7 @@ import { graphicProvenanceJsonProblem, graphicProvenanceSchemaCode, validateGrap
 import { isWordAnchorCurrentV2, validateScriptDocumentV2 } from "./authoring-v2-validation.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
+import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings, type V2TransitionAlignment } from "./transition-boundary-v2.js";
 import { qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planPointAudioFrames, planAmbienceFrames, planSpeechSpanFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { EV24_SETTING_HASH, EV24_MINIMUM_FRAMES } from "./ev24-identity.ts";
@@ -3148,8 +3148,9 @@ export function validateTransitionMenuCandidateV2(
       const settings = item.pair.settings;
       const availability = transitionMenuRequestAvailabilityV2(menuId, target, {
         placement: item.pair.fromRowId === undefined ? "opening" : "adjacent",
-        durationFrames: settings.durationFrames, alignment: settings.alignment ?? "center",
-        ...(settings.angle === undefined ? {} : { angle: settings.angle }),
+        durationFrames: settings.durationFrames as number,
+        alignment: (settings.alignment ?? "center") as V2TransitionAlignment,
+        ...(settings.angle === undefined ? {} : { angle: settings.angle as number }),
       }, applied.filter(other => other !== item).map(other => other.pair.effect));
       if (!availability.available) return unavailable(availability.reason);
     }

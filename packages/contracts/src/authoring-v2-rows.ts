@@ -572,14 +572,18 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
       const { intent } = snapshot;
       const divider = currentTransitionDivider(document, intent.fromRowId, intent.toRowId,
         action.kind === "cut" && intent.state === "needs_review");
-      if (!divider || action.kind === "replace" && intent.state !== "active") return fail("ROW_TRANSITION_PAIR_INVALID", "Keep parked or reviewed occurrences unless they can be safely changed at the exact saved divider.");
+      // An intact active pair parked in one Stash bundle can be Cut (never replaced):
+      // Cut only removes the saved intent and leaves both stashed rows untouched.
+      const parkedPair = action.kind === "cut" && intent.state === "active" && intent.fromRowId !== undefined &&
+        document.stash?.some(bundle => bundle.rows.some((row, i) => row.id === intent.fromRowId && bundle.rows[i + 1]?.id === intent.toRowId));
+      if (!parkedPair && (!divider || action.kind === "replace" && intent.state !== "active")) return fail("ROW_TRANSITION_PAIR_INVALID", "Keep parked or reviewed occurrences unless they can be safely changed at the exact saved divider.");
       const index = exactTransitionIndex(working.rowTransitions ?? [], intent.id, intent.fromRowId, intent.toRowId);
       if (index < 0) return fail("ROW_TRANSITION_STALE", "The selected occurrence is no longer saved.");
       if (action.kind === "cut") working.rowTransitions!.splice(index, 1);
       else {
         const descriptor = transitionMenuDescriptorV2(action.menuId);
         if (!command.menu.includes(action.menuId) || !descriptor) return fail("ROW_TRANSITION_UNAVAILABLE", "Choose a verified replacement in the proposed menu.");
-        if (!qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
+        if (!divider || !qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
           return fail("ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip.");
         }
         const availability = transitionMenuRequestAvailabilityV2(action.menuId, trusted?.target, {

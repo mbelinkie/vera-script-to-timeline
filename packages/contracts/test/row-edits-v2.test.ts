@@ -306,6 +306,32 @@ describe("#677 ordinary row transitions", () => {
       expect(session.undo().document).toEqual({ ...original, rowEditRevision: 2 });
     });
 
+    it("allows Cut for an intact pair parked in one Stash bundle, in one Undo, but not for a split pair", () => {
+      const original = fixture();
+      delete original.rowAudioSpans;
+      const [a, b, c] = original.activeDraft.blocks as NarrationBlockV2[];
+      const stashed = applyRowEditV2(original, 0, { kind: "stash_rows", rowIds: [a!.id, b!.id], bundleId: id(99020) });
+      expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+      const parked = stashed.document;
+      expect(parked.rowTransitions![0]).toMatchObject({ state: "active", fromRowId: a!.id, toRowId: b!.id });
+      const session = createRowEditSessionV2(parked);
+      const cut = session.apply(removal(parked, [{ kind: "cut", transitionId: parked.rowTransitions![0]!.id }]));
+      expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+      expect(cut.document.rowTransitions).toEqual([parked.rowTransitions![1]]);
+      expect(cut.document.stash).toEqual(parked.stash);
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document.rowTransitions).toEqual(parked.rowTransitions);
+      // Rows stashed as two separate bundles are not an exact snapshotted pair.
+      const split = applyRowEditV2(applyRowEditV2(original, 0, { kind: "stash_rows", rowIds: [a!.id], bundleId: id(99021) }).document,
+        1, { kind: "stash_rows", rowIds: [b!.id], bundleId: id(99022) });
+      expect(c).toBeDefined();
+      if (split.ok) {
+        const refused = applyRowEditV2(split.document, split.document.rowEditRevision ?? 0,
+          removal(split.document, [{ kind: "cut", transitionId: split.document.rowTransitions![0]!.id }]));
+        expect(refused.ok).toBe(false);
+      }
+    });
+
     it("replaces exact IDs and validates both targets against one final candidate, atomically", () => {
       const original = fixture();
       const actions = original.rowTransitions!.map(item => replace(item.id));
