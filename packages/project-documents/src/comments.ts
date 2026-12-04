@@ -5,6 +5,7 @@ import {
   deserializeCommentStateV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
+  type CommentOperationV2,
   type CommentStateV2,
   type CommentThreadV2,
 } from "@vera/contracts/authoring-v2";
@@ -71,8 +72,11 @@ export interface CommentView {
   projectId: string;
   documentRevision: number;
   commentRevision: number;
-  threads: CommentThreadV2[];
+  threads: CommentThreadView[];
 }
+
+type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
+type CommentThreadView = CommentThreadV2 & { history: CommentHistoryEntry[] };
 export interface CommentMutationInput {
   expectedCommentRevision: number;
   clientMutationId: string;
@@ -284,7 +288,15 @@ export class ProjectCommentService {
           const live = await this.resolveAnchors?.(db, projectId) ?? null;
           const head = await checkedDocumentHead(db, projectId, "FOR SHARE");
           const { state } = await readCommentState(db, projectId, head.document, head.revision, "FOR SHARE");
-          const threads = structuredClone(state.threads);
+          const threads: CommentThreadView[] = structuredClone(state.threads)
+            .map(thread => ({ ...thread, history: [] }));
+          const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
+          // Project the replayed log without exposing document edits or selection evidence.
+          for (const operation of state.history) {
+            if ("threadId" in operation) {
+              historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
+            }
+          }
           for (const { attachment } of threads) {
             const capture = attachment.anchorCapture;
             if (!capture) continue;

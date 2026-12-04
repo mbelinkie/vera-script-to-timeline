@@ -108,6 +108,15 @@ describe("durable anchored comments", () => {
     expect(current.threads[0]?.messages.map((msg) => [msg.actorId, msg.mentionActorIds])).toEqual([
       [h.editor.principalId, [h.owner.principalId]], [h.owner.principalId, [h.editor.principalId]],
     ]);
+    expect(current.threads).toMatchObject([
+      { history: [
+        { kind: "create", actorId: h.editor.principalId },
+        { kind: "reply", actorId: h.owner.principalId },
+        { kind: "resolve", actorId: h.editor.principalId },
+        { kind: "reopen", actorId: h.owner.principalId },
+      ] },
+      ...threads.slice(1).map(() => ({ history: [{ kind: "create", actorId: h.editor.principalId }] })),
+    ]);
     const count = await h.db.query<{ n: number }>(
       "SELECT count(*)::integer AS n FROM stt_comment_events WHERE project_id=$1", [h.projectId]);
     expect(count.rows[0]?.n).toBe(7);
@@ -304,6 +313,13 @@ describe("durable anchored comments", () => {
     expect((await h.comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("attached");
     expect(await operation(h, h.editor, 0, first, initial.clientMutationId))
       .toEqual({ ...initial, duplicateDelivery: true });
+    const reopened = new ProjectCommentService(h.pool, h.auth);
+    expect((await reopened.getComments(h.projectId, h.viewer)).threads[0]).toMatchObject({
+      history: [
+        { kind: "create", actorId: h.editor.principalId },
+        { kind: "reattach", actorId: h.editor.principalId },
+      ],
+    });
     const events = await h.db.query<{ revision: string }>(
       "SELECT comment_revision::text AS revision FROM stt_comment_events ORDER BY comment_revision",
     );

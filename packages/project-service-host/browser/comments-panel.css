@@ -14,6 +14,9 @@
 .comments-panel__messages { padding:0; list-style:none; }
 .comments-panel__messages li { border-bottom:1px solid #d8dce1; padding:8px 0; }
 .comments-panel__messages p { white-space:pre-wrap; margin:4px 0; }
+.comments-panel__history { margin:8px 0; }
+.comments-panel__history summary { cursor:pointer; }
+.comments-panel__history ol { margin:6px 0; padding-inline-start:1.5em; }
 .comments-panel__composer { display:grid; gap:6px; margin:10px 0; }
 .comments-panel__composer label { display:grid; gap:4px; }
 .comments-panel__composer textarea { width:100%; box-sizing:border-box; resize:vertical; }
