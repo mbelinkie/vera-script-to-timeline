@@ -43,8 +43,41 @@ export async function captureViewport(
 ) {
   const started = performance.now();
   const deadline = profile.stability.hardDeadlineMilliseconds;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = attemptDeadlineExceeded();
+      reject(error);
+      controller.abort(error);
+    }, deadline);
+  });
+  try {
+    // DNS can remain pending after abort. Refuse the attempt at the deadline,
+    // and let the guard discard any late DNS answer before opening a socket.
+    return await Promise.race([
+      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started),
+      timedOut,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function attemptDeadlineExceeded(): CaptureDenied {
+  return new CaptureDenied("attempt_deadline", "The capture exceeded its hard deadline.", "response");
+}
+
+async function captureWithinDeadline(
+  url: string,
+  profile: CaptureProfileV1,
+  resolver: DnsResolver,
+  transport: PinnedTransport,
+  signal: AbortSignal,
+  started: number,
+) {
+  const deadline = profile.stability.hardDeadlineMilliseconds;
   const elapsed = () => Math.round(performance.now() - started);
-  const signal = AbortSignal.timeout(deadline);
   const guard = new PublicEgressGuard(resolver, transport, {
     maxDnsAnswers: profile.limits.dnsAnswers,
     maxRedirects: profile.limits.redirects,
@@ -76,7 +109,7 @@ export async function captureViewport(
     ).capture(context, guard, topLevel, undefined, () => Promise.resolve());
     const output = Object.freeze(verifyViewportRaster(observation.raster, profile));
     if (performance.now() - started >= deadline) {
-      throw new CaptureDenied("attempt_deadline", "The capture exceeded its hard deadline.", "response");
+      throw attemptDeadlineExceeded();
     }
     return {
       raster: observation.raster,
@@ -106,7 +139,7 @@ export async function captureViewport(
     };
   } catch (error) {
     if (signal.aborted || elapsed() >= deadline) {
-      throw new CaptureDenied("attempt_deadline", "The capture exceeded its hard deadline.", "response");
+      throw attemptDeadlineExceeded();
     }
     throw error;
   } finally {

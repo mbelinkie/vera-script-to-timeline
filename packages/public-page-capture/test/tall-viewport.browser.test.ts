@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { PNG } from "pngjs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { sha256 } from "../src/crypto.js";
 import type { DnsResolver, PinnedTransport } from "../src/policy.js";
@@ -86,4 +86,30 @@ it("refuses oversize, wrong-shape, and over-budget PNGs before evidence publicat
   const overBudget = Buffer.alloc(TALL_CAPTURE_PROFILE.limits.rasterBytes + 1);
   expect(() => verifyViewportRaster(overBudget, TALL_CAPTURE_PROFILE))
     .toThrow(expect.objectContaining({ code: "raster_too_large" }));
+});
+
+it("refuses at the attempt deadline while DNS is still pending", async () => {
+  vi.useFakeTimers();
+  try {
+    const delayedDns: DnsResolver = {
+      resolve: () => new Promise((resolve) => {
+        setTimeout(() => resolve([{ address: "8.8.8.8", family: 4 }]), 60);
+      }),
+    };
+    const transport = { request: vi.fn<PinnedTransport["request"]>() };
+    const profile = {
+      ...TALL_CAPTURE_PROFILE,
+      stability: { ...TALL_CAPTURE_PROFILE.stability, hardDeadlineMilliseconds: 30 },
+    };
+    const settled = vi.fn();
+    void captureViewport(articleUrl, profile, delayedDns, transport).then(settled, settled);
+
+    await vi.advanceTimersByTimeAsync(30);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: "attempt_deadline" }));
+
+    await vi.advanceTimersByTimeAsync(30);
+    expect(transport.request).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
