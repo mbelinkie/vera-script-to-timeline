@@ -1267,8 +1267,9 @@ function validateTable(
   // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
   type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
   const bound = (start: PointAnchor | undefined, role: "lower" | "upper"): Bound => {
-    // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack.
-    const visited = new Set<string>([eventId]);
+    // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack. A visit
+    // is one edge of an overlay, not the overlay: a chain may legitimately reach both edges of the same overlay.
+    const visited = new Set<string>();
     let point = start;
     // An edge the target only derives from its other anchor and duration sits earlier (start) or later (end) than that
     // anchor. It still bounds the range on one side only: a start shifted later cannot go below the anchor's word, an
@@ -1277,8 +1278,10 @@ function validateTable(
     let later = false;
     while (point?.kind === "event_edge") {
       const target = events.get(point.eventId);
-      if (!target || visited.has(target.id)) return "invalid";
-      visited.add(target.id);
+      if (!target || target.id === eventId) return "invalid";
+      const key = `${target.id}:${point.edge}`;
+      if (visited.has(key)) return "invalid";
+      visited.add(key);
       const direct: PointAnchor | undefined = target.timing[point.edge];
       if (direct) { point = direct; continue; }
       const other: PointAnchor | undefined = target.timing[point.edge === "start" ? "end" : "start"];
@@ -1299,7 +1302,8 @@ function validateTable(
       if (row < 0) return "invalid";
       // A parked bundle is validated alone, so its first and last rows take their former neighbours from the
       // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
-      const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId : undefined) ?? undefined;
+      // At the start of a section the gap's row before is null: the section heading is the block before the gap.
+      const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId ?? parkedGap?.sectionId : undefined) ?? undefined;
       const following = blocks[row + 1]?.id ?? (row === blocks.length - 1 ? parkedGap?.beforeRowId : undefined) ?? undefined;
       if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return open({ at: 0, side: "before" });
       if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return open({ at: tokens.length - 1, side: "after" });

@@ -372,6 +372,99 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(outside).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
   });
 
+  // Parks a Table alone with stash_rows, then reopens the saved document; the Table keeps its gaps to the former neighbours.
+  const parkRoundTrip = (doc: ScriptDocumentV2, row: NarrationBlockV2, highlight: number) => {
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const result = applyRowEditV2(doc, 0, { kind: "stash_rows", rowIds: [row.id], bundleId: uid(0x600) });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document));
+    expect(loaded.ok, JSON.stringify(loaded)).toBe(true);
+    const outside = structuredClone(result.document);
+    const parked = outside.stash![0]!.rows[0] as NarrationBlockV2;
+    parked.overlayEvents[0]!.table!.values.highlightWord = wordAnchor(highlight);
+    return { result, refused: diagnosticsOf(outside).map((item) => item.code).includes("TABLE_HIGHLIGHT_WORD_INVALID") };
+  };
+
+  it("parks and reopens a Table that starts at the gap right after a section heading", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const b = neighbour(doc, 0x200);
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const heading = { type: "section" as const, id: uid(0x700), orderKey: "a", title: "Act one", version: 1 };
+    Object.assign(overlayOf(doc).timing as object, {
+      start: { kind: "between_blocks", beforeBlockId: heading.id, afterBlockId: row.id }, end: { kind: "word", anchor: wordAnchor(3) },
+    });
+    doc.activeDraft.blocks = [heading, row, b] as never;
+    const { result, refused } = parkRoundTrip(doc, row, 4);
+    expect(result.document.stash?.[0]?.originalGap).toMatchObject({ sectionId: heading.id, afterRowId: null, beforeRowId: b.id });
+    expect(refused).toBe(true);
+  });
+
+  it("parks and reopens a Table that ends at its former following gap, with a word-anchored start", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const [a, b] = [neighbour(doc, 0x100), neighbour(doc, 0x200)];
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    Object.assign(overlayOf(doc).timing as object, {
+      start: { kind: "word", anchor: wordAnchor(1) }, end: { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: b.id },
+    });
+    doc.activeDraft.blocks = [a, row, b];
+    const { result, refused } = parkRoundTrip(doc, row, 0);
+    expect(result.document.stash?.[0]?.originalGap).toMatchObject({ afterRowId: a.id, beforeRowId: b.id });
+    expect(refused).toBe(true);
+  });
+
+  it("keeps a parked Table's gap anchors on the former neighbour when that neighbour is split below", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const [a, b] = [neighbour(doc, 0x100), neighbour(doc, 0x200)];
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    Object.assign(overlayOf(doc).timing as object, {
+      start: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: row.id }, end: { kind: "word", anchor: wordAnchor(3) },
+    });
+    doc.activeDraft.blocks = [a, row, b];
+    const parked = applyRowEditV2(doc, 0, { kind: "stash_rows", rowIds: [row.id], bundleId: uid(0x600) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    const split = applyRowEditV2(parked.document, 1, { kind: "split_row", rowId: a.id, newRowId: uid(0x650), at: { beforeTokenId: a.tokens[2]!.id } });
+    expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+    expect(split.document.stash?.[0]?.originalGap).toMatchObject({ afterRowId: uid(0x650) });
+    expect(diagnosticsOf(split.document)).toEqual([]);
+    const timing = (split.document.stash![0]!.rows[0] as NarrationBlockV2).overlayEvents[0]!.timing as unknown as { start: { beforeBlockId: string } };
+    expect(timing.start.beforeBlockId).toBe(uid(0x650));
+  });
+
+  // The target overlay ends at delta and lasts 250 ms, so its start is derived and sits at or before delta.
+  const openBound = (index: number, edge: "start" | "end", target: Record<string, unknown>, table: Record<string, unknown>) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    row.overlayEvents.push({ ...second({}), timing: { kind: "timed", ...target } } as never);
+    Object.assign(overlayOf(doc).timing as object, table, {
+      [edge === "start" ? "start" : "end"]: { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge },
+    });
+    return diagnosticsOf(doc).some((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+  };
+  it("leaves the lower bound open when the Table starts at a start the target derives from its duration", () => {
+    const target = { end: { kind: "word", anchor: wordAnchor(3) }, durationMs: 250 };
+    // The derived start can be earlier than delta, so gamma stays accepted; the open start does not make epsilon valid.
+    expect(openBound(2, "start", target, { end: { kind: "audible_word_end", anchor: { ...wordAnchor(4), affinity: "after" } } })).toBe(false);
+  });
+  it("leaves the upper bound open when the Table ends at an end the target derives from its duration", () => {
+    const target = { start: { kind: "word", anchor: wordAnchor(1) }, durationMs: 250 };
+    // The derived end can be later than beta, so gamma stays accepted.
+    expect(openBound(2, "end", target, { start: { kind: "word", anchor: wordAnchor(0) } })).toBe(false);
+  });
+
+  it("does not take a second visit to the other edge of an overlay for a cycle", () => {
+    const id = (n: number) => uid(0x900 + n);
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const overlay = (n: number, timing: unknown) => ({ ...second({}), id: id(n), payload: { ...second({}).payload, payloadId: id(n + 10) }, timing: { kind: "timed", ...(timing as object) } });
+    // Table end -> A.start -> B.start (B derives it from B.end) -> A.end = delta; A is visited at both of its edges.
+    row.overlayEvents.push(
+      overlay(1, { start: { kind: "event_edge", eventId: id(2), edge: "start" }, end: { kind: "word", anchor: wordAnchor(3) } }) as never,
+      overlay(2, { end: { kind: "event_edge", eventId: id(1), edge: "end" }, durationMs: 250 }) as never,
+    );
+    Object.assign(overlayOf(doc).timing as object, { start: { kind: "word", anchor: wordAnchor(1) }, end: { kind: "event_edge", eventId: id(1), edge: "start" } });
+    expect(diagnosticsOf(doc)).toEqual([]);
+  });
+
   it("walks a long acyclic event-edge chain without overflowing the stack", () => {
     const doc = edgeDoc(2);
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
