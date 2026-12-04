@@ -16,22 +16,7 @@
         "1024x768"
       ],
       "design": {
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "selector": "[data-frame]",
-        "setup": [
-          {
-            "action": "click",
-            "viewport": "1024x768",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            }
-          }
-        ]
+        "selector": "[data-frame]"
       },
       "app": {
         "state": "new-project",
@@ -54,7 +39,2086 @@
             }
           ]
         }
-      ]
+      ],
+      "state": "s03.default"
+    },
+    {
+      "id": "s03.header-row1.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "new-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "header.app-bar"
+      }
+    },
+    {
+      "id": "s03.header-row2.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline2]"
+      },
+      "app": {
+        "state": "new-project",
+        "title": "Harbor Lights Explainer",
+        "selector": ".toolbar-controls"
+      }
+    },
+    {
+      "id": "s03.script-page.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": {
+        "state": "new-project",
+        "title": "Harbor Lights Explainer",
+        "selector": ".script-stage"
+      }
+    },
+    {
+      "id": "s03.library.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.footer.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-product-footer]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.role-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row2.role-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline2]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row2.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline2]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "note": "Viewer decisions (S07): the script page without + Visual and editing controls.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.sync-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sync-offline",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.sync-hold",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sync-hold",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.presence-jonah",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.presence-jonah",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.long-title",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.long-title",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.header-row1.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.made-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.app-menu.app-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.app-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-r35suite-menu]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.project-menu.project-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.project-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-r35proj-menu]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.project-settings.project-settings",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.project-settings",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r34-ps"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.view-settings.view-settings",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.view-settings",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r33-view"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.history.history",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.history",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-history"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build-studio",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build-studio",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build-studio-busy",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build-studio-busy",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build-resolve-closed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build-resolve-closed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build-scripting-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build-scripting-off",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build-free-edition",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build-free-edition",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.build.build-agent-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.build-agent-offline",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#r32-build"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.undo-menu.undo-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.undo-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-undolist]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.stash.stash",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.stash",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.stash.stash-empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.stash-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.comments.comments",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.comments",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.sorting",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sorting",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.sorting-pending",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sorting-pending",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.contributions",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.contributions",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.contributions-a",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.contributions-a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.contributions-later",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.contributions-later",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.music-open",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.music-open",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.add-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.add-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.card-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.card-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.file-needed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.file-needed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.image-needed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.image-needed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.thumbs-off",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.text-small",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.library-quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-quotes",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.library-footage",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-footage",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.library-empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.library-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-unavailable",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.library-denied",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-denied",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.research-none",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.research-none",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-caret",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-caret",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-select",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.library.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-select",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": null
+    },
+    {
+      "id": "s03.script-page.quote-gazette",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-gazette",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.1a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.1a",
+      "note": "1a Paste the link. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.1b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.1b",
+      "note": "1b Capturing page…. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.1c",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.1c",
+      "note": "1c Page picture. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.2",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.2",
+      "note": "2 Placed capture. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.3a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.3a",
+      "note": "3a Refreshing. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.3b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.3b",
+      "note": "3b Capture 2 ready. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.3c",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.3c",
+      "note": "3c Choose for this placement. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.3d",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.3d",
+      "note": "3d Cued placement. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.4a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.4a",
+      "note": "4a First capture refused. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.4b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.4b",
+      "note": "4b Refresh failed. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.5a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.5a",
+      "note": "5a Image link kept. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s15.5b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s15-r3",
+      "reference": {
+        "design": "s15-r3",
+        "entry": "default"
+      },
+      "state": "s15.5b",
+      "note": "5b Missing local image. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s16.authoring",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-r6",
+      "reference": {
+        "design": "s16-r6",
+        "entry": "default"
+      },
+      "state": "s16.authoring",
+      "note": "Authoring, Page placement card. Whole screen for the reference book; S16 Spotlight cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s16.panel",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-r6",
+      "reference": {
+        "design": "s16-r6",
+        "entry": "default"
+      },
+      "state": "s16.panel",
+      "note": "Cues and framing panel open. Whole screen for the reference book; S16 Spotlight cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s16.cues-set",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-r6",
+      "reference": {
+        "design": "s16-r6",
+        "entry": "default"
+      },
+      "state": "s16.cues-set",
+      "note": "Cues set, panel open. Whole screen for the reference book; S16 Spotlight cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s16-youtube.default",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-youtube-r2",
+      "reference": {
+        "design": "s16-youtube-r2",
+        "entry": "default"
+      },
+      "state": "s16-youtube.default",
+      "note": "Capture extent and End framing. Whole screen for the reference book; S16 YouTube composite is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "s17.1a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1a",
+      "note": "1a Add visual or Library. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.1b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "1b Fields, lookup, Otis. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.1c",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1c",
+      "note": "1c Template missing. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.2a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "note": "2a Range to end of file. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.2b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2b",
+      "note": "2b Estimated shortfall. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.2c",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2c",
+      "note": "2c File missing. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.2d",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "2d Measured shortfall. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.3a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.3a",
+      "note": "3a Place audio only. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.3b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.3b",
+      "note": "3b Fixed length, end on a word. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.3c",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.3c",
+      "note": "3c Range from Source In. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.3d",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.3d",
+      "note": "3d Clip audio unavailable. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.3e",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.3e",
+      "note": "3e Audio file from Library. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.4a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.4a",
+      "note": "4a Five cues, names on hover. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.5a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.5a",
+      "note": "5a Footage trim and timing. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s17.1b-unavailable",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b-unavailable",
+      "note": "1b with the EV24 lookup unavailable. Whole screen for the reference book; S17 graphics and audio cues is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.1a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1a",
+      "note": "1a Starts as a cut. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.1b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1b",
+      "note": "1b Add Cross Dissolve. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.2a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "2a Edit or remove the dissolve. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.2b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "2b Edge Wipe · 180°. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.3a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.3a",
+      "note": "3a Doesn’t fit the footage. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.3b",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.3b",
+      "note": "3b Opening and section (planned). Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.4a",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.4a",
+      "note": "4a Remove an effect in use. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "s18.builds-today",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.builds-today",
+      "note": "1b as it builds today (#88). Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
+    },
+    {
+      "id": "f19.flag",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.flag",
+      "note": "Update available flag on the clip card. Whole screen for the reference book; F19 Compare is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-frame]"
+      },
+      "app": null
+    },
+    {
+      "id": "f19.compare",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "Compare dialog open. Whole screen for the reference book; F19 Compare is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-frame]"
+      },
+      "app": null
+    },
+    {
+      "id": "f19.revoked",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.revoked",
+      "note": "Compare: access revoked. Whole screen for the reference book; F19 Compare is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-frame]"
+      },
+      "app": null
+    },
+    {
+      "id": "f19.not-confirmed",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.not-confirmed",
+      "note": "Compare: access not confirmed. Whole screen for the reference book; F19 Compare is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-frame]"
+      },
+      "app": null
+    },
+    {
+      "id": "f19.fails",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.fails",
+      "note": "Compare: update fails. Whole screen for the reference book; F19 Compare is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-frame]"
+      },
+      "app": null
+    },
+    {
+      "id": "research-r5.sources",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "default"
+      },
+      "state": "research-r5.sources",
+      "note": "Research: Sources. Whole screen for the reference book; Research Pages and Spotlight is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "research-r5.library",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "default"
+      },
+      "state": "research-r5.library",
+      "note": "Research: Library. Whole screen for the reference book; Research Pages and Spotlight is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "research-r5-workspace.default",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "state": "research-r5-workspace.default",
+      "note": "Page workspace. Whole screen for the reference book; Research Pages and Spotlight is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null
+    },
+    {
+      "id": "s04.base",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "Prompter: base output. Whole screen for the reference book; S04 prompter is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"]"
+      },
+      "app": null
+    },
+    {
+      "id": "s04.missing-camera",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.missing-camera",
+      "note": "Prompter: missing camera state. Whole screen for the reference book; S04 prompter is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"]"
+      },
+      "app": null
+    },
+    {
+      "id": "s05.default",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s05.default",
+      "note": "Resolve timeline review. Whole screen for the reference book; S05 outbound review (after Q200) is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"]"
+      },
+      "app": null
+    },
+    {
+      "id": "inbound-123.default",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "inbound-123-r2",
+      "reference": {
+        "design": "inbound-123-r2",
+        "entry": "default"
+      },
+      "state": "inbound-123.default",
+      "note": "Mixed review. Whole screen for the reference book; Inbound reconciliation (after Q200) is measured only on its own feature.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-screen-label]"
+      },
+      "app": null
     },
     {
       "id": "table-card.main",
@@ -72,7 +2136,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.main"
     },
     {
       "id": "table-card.paste",
@@ -90,7 +2155,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.paste"
     },
     {
       "id": "table-card.saved",
@@ -108,7 +2174,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.saved"
     },
     {
       "id": "table-card.edit",
@@ -126,7 +2193,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.edit"
     },
     {
       "id": "table-card.groups",
@@ -144,7 +2212,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.groups"
     },
     {
       "id": "table-card.refuse",
@@ -162,7 +2231,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.refuse"
     },
     {
       "id": "table-card.expanded",
@@ -180,7 +2250,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.expanded"
     },
     {
       "id": "table-card.pick",
@@ -198,7 +2269,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.pick"
     },
     {
       "id": "table-card.unticked",
@@ -216,7 +2288,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "table-card.unticked"
     },
     {
       "id": "clip-breaker.main",
@@ -234,7 +2307,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "clip-breaker.main"
     },
     {
       "id": "clip-breaker.play-long-script",
@@ -252,7 +2326,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "clip-breaker.play-long-script"
     },
     {
       "id": "clip-breaker.play-short-script",
@@ -270,7 +2345,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "clip-breaker.play-short-script"
     },
     {
       "id": "clip-breaker.play-empty-script",
@@ -288,7 +2364,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "clip-breaker.play-empty-script"
     },
     {
       "id": "clip-breaker.timeline-ready",
@@ -306,7 +2383,8 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": null,
+      "state": "clip-breaker.timeline-ready"
     }
   ]
 }

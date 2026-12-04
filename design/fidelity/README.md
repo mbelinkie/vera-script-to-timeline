@@ -68,6 +68,33 @@ designs, and `research-producer-controls` has not been found.
 
 ## Formats
 
+A state (`states.json`, DF-02): one named state of one locked design, and how to
+reach it with the design's own controls. The design file is never edited.
+
+```json
+{
+  "id": "s03.history",
+  "design": "s03-r36",
+  "entry": "default",
+  "query": "?music=open",
+  "window": { "width": 1600, "height": 1000 },
+  "frame": "[data-frame]",
+  "viewports": ["1280x800", "1024x768"],
+  "viewportSetup": { "1024x768": [{ "action": "click", "target": { "role": "button", "name": "1024 × 768", "nth": 0 } }] },
+  "screen": "S03 authoring",
+  "name": "History open",
+  "governing": "s03-r36",
+  "setup": [{ "action": "click", "target": { "role": "button", "name": "History" } }]
+}
+```
+
+`query` is the design's own URL options. `frame` is the selector of the
+design's screen inside its review page, or `null` for the whole window.
+`viewportSetup` holds the design's own size controls for each viewport, run
+before `setup`. `governing` is the design that decides how the state looks; it
+must be the design itself or one it carries. `screen` and `name` are the plain
+words on the C0 sheet.
+
 A region (`regions.json`):
 
 ```json
@@ -83,6 +110,11 @@ A region (`regions.json`):
   "routes": [{ "name": "focus History", "steps": [{ "action": "focus", "design": { "role": "button", "name": "History" }, "app": { "selector": "#open-history" } }] }]
 }
 ```
+
+A region may name a `state` instead of its own `design.window` and
+`design.setup`; it is then cropped from that state's render, and the state must
+render the region's reference design and entry at each of its viewports. S03
+region ids are `s03.<part>.<state>`.
 
 `app: null` means the screen is not in the app yet; the gate still checks the
 design against itself. Step actions are `click`, `hover`, `press` (with `key`)
@@ -120,11 +152,20 @@ sRGB, no LCD text or hinting, reduced motion, a fixed clock paused at
 2026-12-04 3:00 pm UTC, React from the locked copies, and no network beyond
 127.0.0.1. A request to anything else fails the run.
 
+The step clock: a design's clock is paused before the page loads, so none of
+its start-up timers run on the real clock. Before the first setup step the
+clock advances 20 s so start-up fixtures finish, and after every step it
+advances a fixed 2 s. A step therefore always lands at the same moment of the
+design's own timeline. Each state is rendered twice per viewport; the two
+renders must be identical to the pixel, and every region is cropped from the
+same render.
+
 ## What blocks a merge
 
 - A locked design file's hash drifted.
 - Inter is not installed.
 - The design does not render the same twice, or asked for an unlocked resource.
+- A state in the state book cannot be reached, or does not render the same twice.
 - A `locked` region does not match its design.
 
 A `pending` region only reports. Today every region is pending, so the gate
@@ -133,9 +174,12 @@ tickets lock regions one by one.
 
 ## Running it
 
-CI runs the `Design fidelity` job on every full validation, at 1280×800 and
-1024×768. Its summary is in the run, and the `design-fidelity` artifact holds
-the contact sheets, every image and `report.json`.
+CI runs the `Design fidelity` jobs on every full validation: six shards (each
+viewport split three ways by render group), each with its summary in the run
+and a `design-fidelity-<viewport>-<shard>` artifact holding the contact sheets,
+every image and `report.json`. The `r30 versus r36` job uploads
+`design-fidelity-r30-r36`. The `C0 sheet` job combines the shards into the
+`c0-sheet` artifact: open its `index.html`.
 
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 `~/.local/share/fonts` and run `fc-cache -f`). Then:
@@ -145,6 +189,20 @@ npm run fidelity:gate -- --region s03.app-window --viewport 1280x800
 ```
 
 `--no-app` checks only the designs. The evidence goes to `out/fidelity`.
+`--state ids` renders only those states, `--workers n` renders n states at a
+time (default 2), and `--shard k/n` takes every n-th render group from the k-th.
+
+```bash
+npm run fidelity:compare-r30-r36 -- --viewport 1280x800
+node scripts/visual-fidelity.mjs c0 --reports out/fidelity --comparison out/fidelity-r30-r36 --output out/c0
+```
+
+`compare-revisions` renders r30 and r36 in the same states (every r36 state
+that r29 or r30 governs, plus the default) and compares each r29 and r30 region,
+and in the default state each section heading, row, visual card and Library
+item, by pixels and structure. Elements on one side only are listed. It reports
+and blocks nothing. `c0` builds the C0 check-in sheet from one or more gate
+reports.
 
 ## Known gaps
 
