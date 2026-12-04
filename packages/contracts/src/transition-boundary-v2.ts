@@ -209,7 +209,7 @@ const SHORTFALL_PLACE: Record<V2HandleShortfall["side"], string> = {
 /** Needed and available frames, with only the recoveries the spec names: shorten, alignment or Cut. */
 export function transitionShortfallMessageV2(decision: { shortfall?: V2HandleShortfall }): string {
   const item = decision.shortfall;
-  const detail = item ? `Needs ${item.neededFrames} frames ${SHORTFALL_PLACE[item.side]}; ${item.availableFrames} available. ` :
-    "The adjacent clips or available handles are too short. ";
+  const detail = item ? `The requested transition is too long for the adjacent clips or available handles. Needs ${item.neededFrames} frames ${SHORTFALL_PLACE[item.side]}; ${item.availableFrames} available. ` :
+    "The requested transition is too long for the adjacent clips or available handles. ";
   return `${detail}Shorten the transition, change its alignment, or choose Cut.`;
 }
