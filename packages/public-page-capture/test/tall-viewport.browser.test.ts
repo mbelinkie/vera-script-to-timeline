@@ -15,6 +15,7 @@ const articleUrl = "https://capture.example.org/tall-article";
 const article = new URL("./fixtures/tall-article.html", import.meta.url);
 const target = { x: 160, y: 3740, width: 640, height: 96 };
 const blue = [24, 100, 171, 255];
+const orange = [217, 72, 15, 255];
 const white = [255, 255, 255, 255];
 
 const resolver: DnsResolver = {
@@ -56,6 +57,7 @@ it("retains the below-fold target at output coordinates within a bounded immutab
     output: { width: 3840, height: 2160 },
   });
   expect(2 * target.y).toBeGreaterThan(fixed.receipt.output.height);
+  expect(PNG.sync.read(fixed.raster).data.includes(Buffer.from(blue))).toBe(false);
   expect(tall.receipt).toMatchObject({
     profileVersion: 3,
     profileDigest: TALL_CAPTURE_PROFILE.profileDigest,
@@ -72,7 +74,9 @@ it("retains the below-fold target at output coordinates within a bounded immutab
   expect(pixel(image, target.x + target.width, target.y)).toEqual(white);
   expect(pixel(image, target.x, target.y - 1)).toEqual(white);
   expect(pixel(image, target.x, target.y + target.height)).toEqual(white);
-  expect(pixel(image, target.x, image.height - 1)).toEqual(white);
+  const lastRow = image.data.subarray((image.height - 1) * image.width * 4);
+  expect(lastRow.every((channel) => channel === 255)).toBe(true);
+  expect(image.data.includes(Buffer.from(orange))).toBe(false);
   expect(image.height).toBeLessThan(4450);
 }, 65_000);
 
