@@ -39,6 +39,7 @@ export type SpotlightFailureCode =
   | "SPOTLIGHT_FADE_INVALID"
   | "SPOTLIGHT_GROUPS_INVALID"
   | "SPOTLIGHT_DUPLICATE_CUE"
+  | "SPOTLIGHT_CUE_NOT_FOUND"
   | "SPOTLIGHT_ANCHOR_STALE"
   | "SPOTLIGHT_ANCHOR_OUTSIDE"
   | "SPOTLIGHT_DUPLICATE_WORD"
@@ -51,6 +52,18 @@ export type SpotlightPlan = SpotlightFailure | {
   ok: true;
   initial: SpotlightState;
   transitions: SpotlightTransition[];
+};
+
+export type SpotlightCueEdit =
+  | { kind: "attach"; cueId: string; anchor: Readonly<WordInpointAnchor>; groupIds: readonly string[] }
+  | { kind: "add_groups"; cueId: string; groupIds: readonly string[] }
+  | { kind: "move"; cueId: string; anchor: Readonly<WordInpointAnchor> }
+  | { kind: "delete"; cueId: string };
+
+export type SpotlightEditResult = SpotlightFailure | {
+  ok: true;
+  cues: SpotlightCue[];
+  plan: Extract<SpotlightPlan, { ok: true }>;
 };
 
 function fail(code: SpotlightFailureCode, cueId?: string, groupId?: string): SpotlightFailure {
@@ -143,4 +156,83 @@ export function planSpotlightCues(input: SpotlightInput): SpotlightPlan {
     });
   }
   return { ok: true, initial: { kind: "normal_page" }, transitions };
+}
+
+/**
+ * Atomic saved-cue edits following S16 r6. First attachment (including a new
+ * group on an assigned cue) derives direction from the state strictly before
+ * its word. Moving an assigned cue keeps its saved directions: the destination's
+ * preceding state determines which take effect, and inactive directions can
+ * become effective again. Deleting a cue also removes changes that were effective
+ * before deletion but have become inactive, and drops any resulting empty cues.
+ * Existing inactive changes are retained. Unassigned UI drafts are not saved cues.
+ *
+ * Fail closed on invalid original or proposed cues, including unresolved groups
+ * in the pinned Page revision; no partial edits or silent reassignment. Successful
+ * results are detached copies ordered by script word, with changes sorted by ID.
+ * #169 can consume the plan's anchor, effective on/off sets and caller-provided
+ * fadeMs; inactive changes are not fades. The caller owns real frame mapping,
+ * persistence, revision checks, framing and matte/Resolve materialization.
+ */
+export function editSpotlightCues(input: SpotlightInput, edit: SpotlightCueEdit): SpotlightEditResult {
+  const original = planSpotlightCues(input);
+  if (!original.ok) return original;
+  const existing = input.cues.find((cue) => cue.id === edit.cueId);
+  if (edit.kind === "attach" && existing) return fail("SPOTLIGHT_DUPLICATE_CUE", edit.cueId);
+  if (edit.kind !== "attach" && !existing) return fail("SPOTLIGHT_CUE_NOT_FOUND", edit.cueId);
+
+  let cues = [...input.cues];
+  if (edit.kind === "attach" || edit.kind === "add_groups") {
+    // Validate the entire proposal before deriving directions. Placeholder on
+    // directions are valid for validation, but never escape into the saved edit.
+    if (!edit.groupIds.length) return fail("SPOTLIGHT_EMPTY_CUE", edit.cueId);
+    const anchor = edit.kind === "attach" ? edit.anchor : existing!.anchor;
+    const changes: SpotlightChange[] = edit.groupIds.map((groupId) => ({ groupId, direction: "on" }));
+    const candidate: SpotlightCue = {
+      id: edit.cueId, anchor, changes: [...(existing?.changes ?? []), ...changes],
+    };
+    cues = [...cues.filter((cue) => cue.id !== edit.cueId), candidate];
+    const proposed = planSpotlightCues({ ...input, cues });
+    if (!proposed.ok) return proposed;
+    const index = proposed.transitions.find((transition) => transition.cueId === edit.cueId)!.wordIndex;
+    const preceding = original.transitions.filter((transition) => transition.wordIndex < index).at(-1)?.state;
+    const active = new Set(preceding?.kind === "bright_groups" ? preceding.groupIds : []);
+    cues = cues.map((cue) => cue.id === edit.cueId ? {
+      ...cue,
+      changes: [...(existing?.changes ?? []), ...changes.map(({ groupId }): SpotlightChange => ({
+        groupId, direction: active.has(groupId) ? "off" : "on",
+      }))],
+    } : cue);
+  } else if (edit.kind === "move") {
+    cues = cues.map((cue) => cue.id === edit.cueId ? { ...cue, anchor: edit.anchor } : cue);
+  } else {
+    cues = cues.filter((cue) => cue.id !== edit.cueId);
+    const afterDeletion = planSpotlightCues({ ...input, cues });
+    if (!afterDeletion.ok) return afterDeletion;
+    const previouslyInactive = new Map(original.transitions.map((transition) =>
+      [transition.cueId, new Set(transition.inactiveGroupIds)]));
+    const nowInactive = new Map(afterDeletion.transitions.map((transition) =>
+      [transition.cueId, new Set(transition.inactiveGroupIds)]));
+    // Removing a no-op cannot change any later state; one pass is sufficient.
+    cues = cues.map((cue) => ({ ...cue, changes: cue.changes.filter(({ groupId }) =>
+      !nowInactive.get(cue.id)?.has(groupId) || previouslyInactive.get(cue.id)?.has(groupId)),
+    })).filter((cue) => cue.changes.length > 0);
+  }
+
+  const plan = planSpotlightCues({ ...input, cues });
+  if (!plan.ok) return plan;
+  const byId = new Map(cues.map((cue) => [cue.id, cue]));
+  return {
+    ok: true,
+    cues: plan.transitions.map(({ cueId }) => {
+      const cue = byId.get(cueId)!;
+      return {
+        id: cue.id,
+        anchor: { ...cue.anchor },
+        changes: cue.changes.map((change) => ({ ...change })).sort((a, b) =>
+          a.groupId < b.groupId ? -1 : a.groupId > b.groupId ? 1 : 0),
+      };
+    }),
+    plan,
+  };
 }
