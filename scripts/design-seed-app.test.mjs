@@ -25,6 +25,8 @@ const KNOWN_DIFFERENCES = {
   // That, and the picture-less Still Image is a Need to Find until DF-32.
   "Cards per row, by kind": null,
   "Picture-less Still Image (Blank slate sign)": "need to find",
+  // The design trims fpr1-fpr3 past the clip's logged interval; the app keeps the whole logged clip.
+  "Footage row source ranges (fpr1-fpr3)": [[0, 4.8], [0, 4.8], [0, 4.8]],
 };
 
 function run(args) {

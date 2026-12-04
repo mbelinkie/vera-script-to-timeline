@@ -50,6 +50,16 @@ export async function inventory({ seed, document, research, page, comments, memb
   check("Row 1 On Camera framing", "tight", rows[0]?.primaryVisualSequence?.slots?.[0]?.payload?.framing ?? "wide");
   check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length,
     "Stand-in footage (DF-82 brings the Producer's files), bound through the research-media worker");
+  // fpr1-fpr3 use the same clip at different in and out points. The app keeps each use inside
+  // the clip's logged interval, which these go past, so each row keeps the whole logged clip.
+  const keyOf = Object.fromEntries((rowKeys ?? []).map(([key, id]) => [id, key]));
+  const seconds = (frames) => Math.round(frames * 1001 / 24_000 * 10) / 10;
+  const ranged = designRows.filter((row) => row.visuals[0]?.media && row.id.startsWith("fpr"));
+  check("Footage row source ranges (fpr1-fpr3)", ranged.map((row) => [row.visuals[0].media.in, row.visuals[0].media.out]),
+    rowKeys ? ranged.map((row) => {
+      const range = rows.find((block) => keyOf[block.id] === row.id)?.visualOnlyTiming?.selectedSourceRange;
+      return range ? [seconds(range.startFrame), seconds(range.startFrame + range.durationFrames)] : null;
+    }) : null, "The design's in and out points go past the clip's logged 2-6.8 s; the app keeps a use inside it");
   // The design draws "Blank slate sign" as a Still Image with no picture chosen.
   const blank = rows.flatMap(rowCards).find((payload) => payload.source?.description === "Blank slate sign");
   lines.push({ item: "Picture-less Still Image (Blank slate sign)", design: "still, no picture",
@@ -62,7 +72,6 @@ export async function inventory({ seed, document, research, page, comments, memb
     "The app's one lower third is the EV24 template");
   // Plan 8.1: one music bed, across rows s16-s18 (the design's bedRows), on Harbor Tide Bed.
   const beds = (document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music");
-  const keyOf = Object.fromEntries((rowKeys ?? []).map(([key, id]) => [id, key]));
   const bedRows = seed.script.music.bedRows;
   check("Music beds", 1, beds.length || null, "Stand-in tone tracks (DF-82 brings the Producer's music)");
   check("Music bed rows and track", [bedRows[0], bedRows.at(-1), seed.script.music.cues.M1.title],

@@ -26,7 +26,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { ResearchStandin } from "./design-research-standin.mjs";
-import { makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
+import { footageStandins, makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
 import { inventory, inventoryMarkdown } from "./seed-design-inventory.mjs";
 import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
 
@@ -793,33 +793,42 @@ export async function main(argv) {
   const standinDirectory = standinOption ? path.resolve(standinOption) : null;
   if (standinDirectory) {
     invariant(mediaDirectory, "--standins needs --media <dir> (the design thumbnails)");
-    await access(path.join(standinDirectory, "footage")).catch(() => makeStandins(seed, mediaDirectory, standinDirectory));
+    // Generate them unless every one is already there (a stopped run can leave some out).
+    const expected = [...footageStandins(seed).map((item) => path.join("footage", item.file)),
+      ...musicStandins(seed).map((item) => path.join("music", item.file))];
+    const present = await Promise.all(expected.map((file) => access(path.join(standinDirectory, file)).then(() => true, () => false)));
+    if (!present.every(Boolean)) await makeStandins(seed, mediaDirectory, standinDirectory);
   }
-  const research = useStandin
-    ? await new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }).listen() : null;
-  if (research) researchUrl = research.url;
-  // The research-media worker's project media root and Research export root (test host only).
-  // The worker refuses cache paths through symlinks (macOS /var and /tmp are links).
-  const work = standinDirectory && argv.includes("--start-host") ?
-    await realpath(await mkdtemp(path.join(os.tmpdir(), "vera-df03-media-"))) : null;
-  const mediaEnv = work ? { VERA_RESEARCH_MEDIA_PROJECT: projectId, VERA_RESEARCH_MEDIA_ROOT: path.join(work, "media"),
-    VERA_RESEARCH_EXPORT_ROOT: path.join(work, "exports"),
-    VERA_RESEARCH_MEDIA_PYTHON: path.resolve(option(argv, "--python") ?? path.join(ROOT, ".venv/bin/python")) } : {};
-  if (work) {
-    await mkdir(mediaEnv.VERA_RESEARCH_MEDIA_ROOT);
-    await mkdir(mediaEnv.VERA_RESEARCH_EXPORT_ROOT);
-  }
-  const host = argv.includes("--start-host")
-    ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
-      ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...mediaEnv,
-      ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
-    : null;
-  const origin = host?.origin ?? option(argv, "--origin");
-  const launchCode = host?.launchCode ?? option(argv, "--launch-code");
-  invariant(origin && launchCode, "Give --origin and --launch-code, or --start-host.");
-  const { chromium } = await import("playwright");
-  const browser = await chromium.launch();
+  // Everything started from here on is stopped and removed in the finally, even when setup fails.
+  let research = null;
+  let work = null;
+  let host = null;
+  let browser = null;
   try {
+    research = useStandin
+      ? await new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }).listen() : null;
+    if (research) researchUrl = research.url;
+    // The research-media worker's project media root and Research export root (test host only).
+    // The worker refuses cache paths through symlinks (macOS /var and /tmp are links).
+    work = standinDirectory && argv.includes("--start-host") ?
+      await realpath(await mkdtemp(path.join(os.tmpdir(), "vera-df03-media-"))) : null;
+    const mediaEnv = work ? { VERA_RESEARCH_MEDIA_PROJECT: projectId, VERA_RESEARCH_MEDIA_ROOT: path.join(work, "media"),
+      VERA_RESEARCH_EXPORT_ROOT: path.join(work, "exports"),
+      VERA_RESEARCH_MEDIA_PYTHON: path.resolve(option(argv, "--python") ?? path.join(ROOT, ".venv/bin/python")) } : {};
+    if (work) {
+      await mkdir(mediaEnv.VERA_RESEARCH_MEDIA_ROOT);
+      await mkdir(mediaEnv.VERA_RESEARCH_EXPORT_ROOT);
+    }
+    host = argv.includes("--start-host")
+      ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
+        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...mediaEnv,
+        ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
+      : null;
+    const origin = host?.origin ?? option(argv, "--origin");
+    const launchCode = host?.launchCode ?? option(argv, "--launch-code");
+    invariant(origin && launchCode, "Give --origin and --launch-code, or --start-host.");
+    const { chromium } = await import("playwright");
+    browser = await chromium.launch();
     const page = await browser.newPage();
     await page.goto(`${origin}/#launch=${launchCode}`);
     await page.waitForFunction(() => Boolean(localStorage.getItem("vera.authoring.sessionProof")), null, { timeout: 30_000 });
@@ -928,7 +937,7 @@ export async function main(argv) {
     }
     return report;
   } finally {
-    await browser.close();
+    await browser?.close();
     host?.stop();
     await research?.close();
     if (work && !process.env.VERA_DF03_KEEP_WORK) await rm(work, { recursive: true, force: true });
