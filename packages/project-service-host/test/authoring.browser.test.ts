@@ -894,6 +894,9 @@ describe("browser authoring over the local project service", () => {
         el.getBoundingClientRect().top >= document.querySelector(".app-bar")!.getBoundingClientRect().bottom)).toBe(true);
       const checkpoint = panel.locator(`[data-checkpoint-id="${receipt.checkpointId}"]`);
       await expect.poll(() => checkpoint.innerText()).toContain("Local saved cut");
+      await checkpoint.getByRole("button", { name: "Compare with now" }).click();
+      await expect.poll(() => panel.locator(".history-compare").innerText()).toContain("No changes between these saved revisions.");
+      expect(await panel.locator(".history-compare").innerText()).toContain("Local saved cut");
       expect((await appRequest(page, `/authoring/projects/${projectId}/document`)).body).toEqual(head);
     } finally { await page.close(); }
   });
@@ -3326,41 +3329,45 @@ describe("browser authoring over the local project service", () => {
           }
           expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
         }
+        // #1071: Place on a role-less Library file opens no role chooser; it
+        // places one Music cue at once (row-audio-single-cue.md, package 1).
+        await page.evaluate(() => {
+          const counter = window as unknown as { roleChooserCalls: number };
+          counter.roleChooserCalls = 0;
+          const showModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal")!.value as (this: HTMLDialogElement) => void;
+          HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+            if (/audio role/i.test(this.getAttribute("aria-label") ?? "")) counter.roleChooserCalls += 1;
+            return showModal.call(this);
+          };
+        });
+        const chooserCalls = () => page.evaluate(() => (window as unknown as { roleChooserCalls: number }).roleChooserCalls);
         const prior = await read();
-        await (await open("Unsorted audio")).click();
-        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Cancel" }).click();
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        expect(await read()).toEqual(prior);
         const stale = await open("Unsorted audio");
         await stale.waitFor();
         audioStale = true;
         await stale.click();
-        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
         await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
         expect(await read()).toEqual(prior);
         audioStale = false;
         await (await open("Unsorted audio")).click();
-        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
         const removed = (await read()).document.rowAudioSpans!.at(-1)!;
-        expect(removed.role).toBe("effects");
+        // No saved role: rowAudioRoleV2 reads it as Music (create_row_audio_span).
+        expect(Object.hasOwn(removed, "role")).toBe(false);
+        expect(removed.source).toMatchObject({ researchSelection: { title: "Unsorted audio" } });
+        expect(await chooserCalls()).toBe(0);
+        expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
         await page.getByRole("button", { name: "Undo Place Research audio" }).click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(3);
         await page.reload();
         await editor.waitFor();
         expect((await read()).document.rowAudioSpans).toEqual(prior.document.rowAudioSpans);
         await (await open("Unsorted audio", true)).press("Enter");
-        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Sound effect" }).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
         const restored = (await read()).document.rowAudioSpans!.at(-1)!;
-        expect(restored).toMatchObject({
-          role: removed.role, source: removed.source, timing: removed.timing,
-        });
-        await page.locator(`[data-audio-cue="${restored.id}"][data-audio-endpoint="timelineIn"]`).focus();
-        const gain = page.locator(`[data-audio-occurrence="${restored.id}"]`).getByRole("form", { name: "Sound effect gain" });
-        await gain.getByRole("spinbutton").fill("-24");
-        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.gainDb).toBe(-24);
+        expect(restored).toMatchObject({ source: removed.source });
+        expect(Object.hasOwn(restored, "role")).toBe(false);
+        expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };

@@ -10,6 +10,7 @@ export const RUNTIME_MARKDOWN_PATHS = Object.freeze([
   "docs/investigations/issue-300-normalization.md",
   "docs/plans/issue-37-prompter-export.md",
   "docs/presenter-takes.md",
+  "docs/row-audio-single-cue.md",
   "docs/slice-0.3-resolve-free-trial.md",
 ]);
 const runtimeMarkdownPaths = new Set(RUNTIME_MARKDOWN_PATHS);
