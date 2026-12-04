@@ -21,14 +21,14 @@ async function restoreDraftTransaction<T>(
       const store = open.result.createObjectStore("drafts", { keyPath: ["actorId", "projectId", "draft.id"] });
       store.createIndex("scope", ["actorId", "projectId"]);
     };
-    open.onerror = () => reject(open.error);
+    open.onerror = () => reject(new Error("Could not open Restore draft storage", { cause: open.error }));
     open.onsuccess = () => resolve(open.result);
   });
   try {
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction("drafts", mode, { durability: "strict" });
       const request = operation(transaction.objectStore("drafts"));
-      transaction.onabort = () => reject(transaction.error);
+      transaction.onabort = () => reject(new Error("Restore draft transaction aborted", { cause: transaction.error }));
       transaction.oncomplete = () => resolve(request.result);
     });
   } finally { db.close(); }
