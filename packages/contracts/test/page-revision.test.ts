@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PAGE_REVISION_SCHEMA, PageRevisionError, activeRegionBoxes, applyPageEdit, applyRevisionToPlacement, classifyStoredPlacement,
   commitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
@@ -623,8 +623,23 @@ describe("guards proven by mutation (round 4)", () => {
   });
 
   it("reorder refuses duplicates and unknown ids even at the right length", () => {
-    expect(edit({ kind: "reorder_groups", order: [ids.revenue, ids.revenue, ids.qualification] })).toMatchObject({ reason: "invalid_edit" });
+    const duplicateOrder = [ids.revenue, ids.revenue, ids.qualification];
+    // The history reader independently rejects duplicate groups, masking removal of
+    // the edit guard. Observe the real array's mapping step to prove early refusal.
+    const map = vi.spyOn(duplicateOrder, "map");
+    try {
+      const rejected = edit({ kind: "reorder_groups", order: duplicateOrder });
+      expect(rejected).toMatchObject({ ok: false, reason: "invalid_edit" });
+      expect(rejected.history).toBe(history);
+      expect(map).not.toHaveBeenCalled();
+    } finally {
+      map.mockRestore();
+    }
     expect(edit({ kind: "reorder_groups", order: [ids.revenue, ids.qualification, ids.cap3] })).toMatchObject({ reason: "invalid_edit" });
+    const order = [ids.topComment, ids.revenue, ids.qualification];
+    const accepted = edit({ kind: "reorder_groups", order });
+    if (!accepted.ok) throw new Error(accepted.reason);
+    expect(accepted.revision.groups.map((g) => g.id)).toEqual(order);
   });
 
   it("history refuses a restore of a brand-new id and a removal of an id the parent never held", () => {
@@ -788,6 +803,7 @@ describe("round 5: #41 confirmation binding (F2) and malformed geometry (F3)", (
       ["confirmation plus caller lines that contradict it", { ...rev, lineBoxes: qualLines }],
       ["confirmation of another raster digest", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, rasterDigest: digest("a") } } }],
       ["confirmation of another size", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, width: 3000 } } }],
+      ["confirmation of another height only", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, height: capB.height + 1 } } }],
       ["confirmation of another capture id", { ...rev, confirmation: { ...conf41.revenue, raster: { ...conf41.revenue.raster, captureRevisionId: ids.cap3 } } }],
       ["moved rectangles under the old digest", { ...rev, confirmation: { ...conf41.revenue, geometry: conf41.revenue.geometry.map((g) => ({ ...g, y: g.y + 1 })) } }],
       ["manual geometry", { ...rev, confirmation: { ...conf41.revenue, source: "manual_geometry" } }],
