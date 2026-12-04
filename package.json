@@ -15,6 +15,9 @@
     "roadmap": "node scripts/roadmap.mjs",
     "test:roadmap": "node --test scripts/issue-policy.test.mjs scripts/roadmap.test.mjs scripts/roadmap-rate-limit.test.mjs scripts/roadmap-lock.test.mjs scripts/roadmap-transport-154.test.mjs scripts/session-docs.test.mjs scripts/cleanup-worktrees.test.mjs",
     "test:agent-safety": "node --test scripts/agent-safety.test.mjs",
+    "test:visual-fidelity": "node --test scripts/visual-fidelity.test.mjs",
+    "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
+    "fidelity:gate": "node scripts/visual-fidelity.mjs gate --evidence out/fidelity",
     "prep": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/prep-board.mjs",
     "review": "bash scripts/review.sh",
     "cleanup": "node scripts/cleanup-worktrees.mjs",
@@ -24,8 +27,10 @@
     "check:contracts-generated": "node packages/contracts/scripts/generate-contracts.mjs --check",
     "lint:typescript": "eslint scripts/*.mjs --max-warnings=0 && npm run lint --workspaces --if-present",
     "typecheck:typescript": "npm run typecheck --workspaces --if-present",
-    "test:typescript": "npm run test --workspaces --if-present && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
-    "test:typescript:fast": "node scripts/verify-fast-workspaces.mjs && node scripts/fast-workspace-tests.mjs && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
+    "test:typescript:root": "npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
+    "test:typescript:others": "node scripts/ci-workspace-tests.mjs --except @vera/project-service-host",
+    "test:typescript": "npm run test --workspaces --if-present && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
+    "test:typescript:fast": "node scripts/verify-fast-workspaces.mjs && node scripts/fast-workspace-tests.mjs && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
     "check:typescript": "npm run lint:typescript && npm run typecheck:typescript && npm run test:typescript",
     "lint:python": "uv run --frozen ruff check . && uv run --frozen ruff format --check .",
     "typecheck:python": "uv run --frozen mypy python tests",
@@ -47,7 +52,7 @@
     "validate": "npm run check:contracts-generated && npm run check:typescript && npm run check:python",
     "test:python:fast": "uv run --frozen pytest -m \"(not slow) or fast\" -n 8 --dist=worksteal",
     "validate:fast": "npm exec --yes --package=\"node@$(cat .nvmrc)\" -- node scripts/validate-fast.mjs",
-    "test:ci": "node --test scripts/ci-docs-only.test.mjs"
+    "test:ci": "node --test scripts/ci-docs-only.test.mjs scripts/ci-workspace-coverage.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -56,6 +61,8 @@
     "ajv-formats": "3.0.1",
     "eslint": "10.9.1",
     "json-schema-to-typescript": "15.0.4",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.68.0",
     "vitest": "4.1.11"

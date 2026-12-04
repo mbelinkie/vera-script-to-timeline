@@ -8977,7 +8977,7 @@ describe("browser authoring over the local project service", () => {
     };
     const before = await read();
     try {
-      const refreshEvidence = await installTransitionEvidence(before);
+      await installTransitionEvidence(before);
       await exposeVisualTestApi(page);
       await page.goto(`${origin}/?project=${projectId}`);
       await page.locator("#script-rows").waitFor({ state: "visible" });
@@ -9013,7 +9013,6 @@ describe("browser authoring over the local project service", () => {
       expect(await divider(1).locator("[data-row-transition]").count()).toBe(0);
       await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
       expect((await waitRevision(before.revision + 2)).document.rowTransitions ?? []).toEqual([]);
-      await refreshEvidence(await read());
       await add.click();
       const again = await waitRevision(before.revision + 3);
       const savedIntent = again.document.rowTransitions?.[0];
@@ -9033,7 +9032,6 @@ describe("browser authoring over the local project service", () => {
       expect(await other.locator("[data-row-transition-id]").count()).toBe(0);
       expect(await divider(3).locator("[data-row-transition]").count()).toBe(0);
       const current = await read();
-      await refreshEvidence(current);
       const pairRows = current.document.activeDraft.blocks.filter(row =>
         row.id === seeded.rowIds[0] || row.id === seeded.rowIds[1]);
       const settingsEdit = { kind: "edit_row_transition", transitionId: savedIntent!.id,
@@ -9051,7 +9049,6 @@ describe("browser authoring over the local project service", () => {
       expect(edited.document.rowTransitions).toEqual([{ ...savedIntent, settings: settingsEdit.settings }]);
       await page.getByRole("button", { name: "Undo Edit transition", exact: true }).click();
       expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([savedIntent]);
-      await refreshEvidence(await read());
       expect(await queueEdit(settingsEdit)).toBe(true);
       const persisted = await waitRevision(before.revision + 8);
       await page.reload();
@@ -9096,7 +9093,7 @@ describe("browser authoring over the local project service", () => {
       const read = async () => (await appRequest(page, path)).body as SavedDocument;
       const before = await read();
       try {
-        const refreshEvidence = await installTransitionEvidence(before);
+        await installTransitionEvidence(before);
         await page.goto(`${origin}/?project=${projectId}`);
         const opening = page.locator(`[data-row-gap][data-before-row-id="${a}"]`);
         const cross = page.locator(`[data-row-gap][data-before-row-id="${c}"]`);
@@ -9133,10 +9130,8 @@ describe("browser authoring over the local project service", () => {
         expect(await add(ordinary).count()).toBe(1);
         await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
         expect(await revision(2)).toEqual([]);
-        await refreshEvidence(await read());
         await add(opening).click();
         const [openingSaved] = await revision(3);
-        await refreshEvidence(await read());
         await add(cross).click();
         const [openingAgain, crossSaved] = await revision(4);
         expect(openingAgain).toEqual(openingSaved);
@@ -9147,7 +9142,6 @@ describe("browser authoring over the local project service", () => {
         expect(await add(next).count()).toBe(0);
         await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
         expect(await revision(5)).toEqual([openingSaved]);
-        await refreshEvidence(await read());
         await add(cross).click();
         const both = await revision(6);
         await page.reload();

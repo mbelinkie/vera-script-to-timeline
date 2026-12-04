@@ -401,14 +401,14 @@ def test_compiles_prepared_input_offline_without_provider_or_resolve(
 
 
 @pytest.mark.slow
-def test_build_cli_explains_an_out_of_range_anchored_music_cue(
+def test_build_cli_explains_a_music_pin_outside_the_verified_source(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     options = _inputs(tmp_path / "inputs")
     _add_music(options)
     doc = json.loads(options.script.read_bytes())
     doc["rowAudioSpans"][0]["timing"] = {
-        "sourceOutFrame": 1,
+        "sourceOutFrame": 240,
         "timelineIn": {"kind": "frame", "frame": 0},
         "timelineOut": {"kind": "frame", "frame": 12},
     }
@@ -421,7 +421,7 @@ def test_build_cli_explains_an_out_of_range_anchored_music_cue(
         )
         == 2
     )
-    assert "Adjust a source trim or move a timeline pin" in capsys.readouterr().err
+    assert "A pinned audio point falls outside the source" in capsys.readouterr().err
     assert options.script.read_bytes() == frozen
 
 
