@@ -5437,7 +5437,7 @@ describe("browser authoring over the local project service", () => {
       occupiedSlot.payload = {
         kind: "visual", payloadId: randomUUID(), pictureKind: "intentional_placeholder",
         source: { kind: "intentional_placeholder", text: "Authored picture" },
-        audioPolicy: "mute", framingPolicy: "contain",
+        sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
       };
       const outgoing = blank("zd");
       const incoming = blank("ze");
