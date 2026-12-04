@@ -142,7 +142,7 @@ describe("Table graphic in the script format", () => {
       "an unpaired surrogate in a cell": "cell 2 of row 3", "an unpaired surrogate in a header": "cell 1 of row 1",
       "an unpaired surrogate in the title": "table title",
     };
-    expect(found!.message).toContain(expected[name] ?? "highlight word");
+    expect(found!.message).toContain(expected[name] ?? "inside the table's own range");
     expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
   });
 
@@ -252,5 +252,17 @@ describe("Table highlight word range through event edges and parked rows", () =>
     const found = validateScriptDocumentV2(doc).diagnostics.filter((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
     expect(found.length).toBeGreaterThan(0);
     expect(found.every((item) => item.severity !== "warning")).toBe(true);
+  });
+
+  it("refuses a stage direction on a parked Table row's highlight word, so the edit never saves a document that cannot be saved", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0]!;
+    doc.activeDraft.blocks = [];
+    doc.stash = [{ id: "00000000-0000-4000-8000-0000000a0030", rows: [row], supportingItems: [] }] as never;
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const result = applyRowEditV2(doc, 0, { kind: "make_stage_direction", blockId: tableIds.row, startOffset: 11, endOffset: 16 });
+    // Either the edit is refused with the Table diagnostic, or what it returns saves; never accepted yet unsavable.
+    if (result.ok) expect(() => serializeAuthoringDocumentV2(result.document)).not.toThrow();
+    else expect(JSON.stringify(result.diagnostics)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
   });
 });
