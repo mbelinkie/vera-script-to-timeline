@@ -4,6 +4,9 @@
 //
 //   node --import tsx packages/project-service-host/test/fidelity-app-host.ts
 //
+// Optional: VERA_RESEARCH_BEARER (and VERA_RESEARCH_URL) connect a loopback Research
+// service exactly as serve.ts does, for the DF-03 design seed (#1111).
+//
 // Prints one line `FIDELITY_APP_READY {"origin":…,"launchCode":…}` and runs
 // until it receives SIGTERM or SIGINT, or its stdin closes.
 
@@ -24,8 +27,12 @@ import {
   applyProjectSubtitleCopiesMigration,
 } from "@vera/project-documents";
 
+import { createResearchClient } from "@vera/contracts/research-clip-client";
+
+import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import type { QaConfig } from "../src/qa-config.js";
+import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -54,6 +61,24 @@ function pglitePool(database: PGlite): QaPgPool {
       return client;
     },
     close: async () => await database.close(),
+  };
+}
+
+/* The same host-owned Research catalog serve.ts builds from its environment. */
+function researchCatalogFromEnvironment(env: NodeJS.ProcessEnv): AuthoringResearchCatalog | undefined {
+  if (!env.VERA_RESEARCH_BEARER) return undefined;
+  const client = createResearchClient({ bearer: env.VERA_RESEARCH_BEARER,
+    ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }) });
+  return {
+    ...client,
+    async quotePicture(projectId, quote) {
+      const retained = await client.readQuotePicture(projectId, quote);
+      if (!retained) return null;
+      await retainResearchQuotePicture(retained.picture, retained.bytes);
+      return retained.picture;
+    },
+    quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+    retainedQuotePicture: readRetainedResearchQuotePicture,
   };
 }
 
@@ -99,7 +124,8 @@ async function main(): Promise<void> {
   const database = new PGlite();
   await database.waitReady;
   const pool = pglitePool(database);
-  const host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite });
+  const researchCatalog = researchCatalogFromEnvironment(process.env);
+  const host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite, ...(researchCatalog ? { researchCatalog } : {}) });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
 
   let stopping = false;
