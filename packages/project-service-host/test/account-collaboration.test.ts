@@ -426,15 +426,15 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
     await editor.reload();
     await expect.poll(sync).toBe("Synced");
     expect(await row.innerText()).toBe(original);
-    expect(await drafts()).toEqual(retained);
+    await expect.poll(drafts).toEqual(retained);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toMatchObject({
       revision: restored.revision, digest: restored.digest,
     });
     // The same browser storage is scoped by verified account and project.
-    expect(await editor.evaluate(`import('/collaboration-client.js').then(module => [
+    expect(await editor.evaluate(`import('/collaboration-client.js').then(module => Promise.all([
       module.browserRestoreDraftStore({ actorId: ${JSON.stringify(h.actors.viewer!.principalId)}, projectId: ${JSON.stringify(h.projectId)} }).load(),
       module.browserRestoreDraftStore({ actorId: ${JSON.stringify(h.actors.editor!.principalId)}, projectId: ${JSON.stringify(randomUUID())} }).load()
-    ])`)).toEqual([[], []]);
+    ]))`)).toEqual([[], []]);
   } finally {
     await browser?.close();
     await h.stop();

@@ -138,7 +138,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
   }
   const editable = () => !socketSignal.aborted && !held && ["editor", "producer"].includes(access.role);
-  const canChange = () => editable() && client.failure !== "restore_draft_storage_failed";
+  const canChange = () => editable() && !client.hasPendingRestoreDraft;
   const close = () => {
     if (closed) return;
     closed = true;

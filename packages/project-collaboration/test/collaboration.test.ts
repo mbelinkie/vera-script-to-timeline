@@ -1034,8 +1034,10 @@ describe("live collaboration", () => {
     const online = client();
     const savedDrafts: RetainedRestoreDraft[] = [];
     let storageUnavailable = failFirstWrite;
-    const store = { load: () => [...savedDrafts], save: (draft: RetainedRestoreDraft) => {
+    let finishWrite: (() => void) | undefined;
+    const store = { load: () => [...savedDrafts], save: async (draft: RetainedRestoreDraft) => {
       if (storageUnavailable) throw new Error("Quota exceeded");
+      if (failFirstWrite) await new Promise<void>((resolve) => { finishWrite = resolve; });
       savedDrafts.push(draft);
     } };
     const offline = client({ restoreDraftStore: store });
@@ -1071,9 +1073,14 @@ describe("live collaboration", () => {
         expect(offline.read()).toEqual(draftRoot);
         expect(offline.retainedRestoreDrafts).toHaveLength(1);
         offline.retry();
+        await settle(owner, returning);
         expect(savedDrafts).toEqual([]);
         storageUnavailable = false;
         offline.retry();
+        expect(offline.hasPendingRestoreDraft).toBe(true);
+        expect(offline.read()).toEqual(draftRoot);
+        finishWrite!();
+        await settle(owner, returning);
       }
       expect(savedDrafts).toEqual([expect.objectContaining({
         restoreRevision: 0, basis: { documentRevision: revision, liveSequence }, root: draftRoot,

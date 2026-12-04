@@ -6,27 +6,42 @@ export { CollaborationClient, captureLiveCommentAnchor, connectBrowserCollaborat
   CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "@vera/project-collaboration/client";
 export { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 
+interface StoredRestoreDraft {
+  actorId: string;
+  projectId: string;
+  draft: RetainedRestoreDraft;
+}
+
+async function restoreDraftTransaction<T>(
+  mode: "readonly" | "readwrite", operation: (store: IDBObjectStore) => IDBRequest<T>,
+): Promise<T> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open("vera-authoring-restore-drafts", 1);
+    open.onupgradeneeded = () => {
+      const store = open.result.createObjectStore("drafts", { keyPath: ["actorId", "projectId", "draft.id"] });
+      store.createIndex("scope", ["actorId", "projectId"]);
+    };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => resolve(open.result);
+  });
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const transaction = db.transaction("drafts", mode, { durability: "strict" });
+      const request = operation(transaction.objectStore("drafts"));
+      transaction.onabort = () => reject(transaction.error);
+      transaction.oncomplete = () => resolve(request.result);
+    });
+  } finally { db.close(); }
+}
+
 export function browserRestoreDraftStore({ actorId, projectId }: Pick<BrowserAccess, "actorId" | "projectId">): RestoreDraftStore {
-  const prefix = `vera.authoring.restore-draft.${actorId}.${projectId}.`;
   return {
-    load() {
-      const drafts: RetainedRestoreDraft[] = [];
-      try {
-        for (const key of Object.keys(localStorage)) {
-          if (!key.startsWith(prefix)) continue;
-          const item = localStorage.getItem(key);
-          if (!item) continue;
-          try {
-            const draft = JSON.parse(item) as RetainedRestoreDraft;
-            if (draft?.id === key.slice(prefix.length) && draft.root) drafts.push(draft);
-          } catch { /* A corrupt record does not hide other drafts. */ }
-        }
-      } catch { /* Storage may be disabled by the browser. Saving reports failures. */ }
-      return drafts;
+    async load() {
+      const records = await restoreDraftTransaction("readonly", (store) => store.index("scope").getAll([actorId, projectId]));
+      return (records as StoredRestoreDraft[]).map(({ draft }) => draft);
     },
-    save(draft) {
-      // Each draft has its own key so two tabs can retain edits independently.
-      localStorage.setItem(prefix + draft.id, JSON.stringify(draft));
+    async save(draft) {
+      await restoreDraftTransaction("readwrite", (store) => store.put({ actorId, projectId, draft } satisfies StoredRestoreDraft));
     },
   };
 }

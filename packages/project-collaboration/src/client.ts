@@ -31,8 +31,8 @@ export interface RetainedRestoreDraft {
 }
 
 export interface RestoreDraftStore {
-  load(): RetainedRestoreDraft[];
-  save(draft: RetainedRestoreDraft): void;
+  load(): RetainedRestoreDraft[] | Promise<RetainedRestoreDraft[]>;
+  save(draft: RetainedRestoreDraft): void | Promise<void>;
 }
 
 const REMOTE = "remote";
@@ -79,8 +79,10 @@ export class CollaborationClient {
   private readonly carryOrigin = {};
   private readonly listeners = new Set<() => void>();
   private shared: ReturnType<CollaborationClient["createDocument"]>;
-  private readonly drafts: RetainedRestoreDraft[];
+  private readonly drafts: RetainedRestoreDraft[] = [];
   private pendingDraft: RetainedRestoreDraft | undefined;
+  private savingDraft = false;
+  private destroyed = false;
   /** Generation of the document we have applied, even if a newer greeting arrived. */
   private restoreRevision = 0;
   private draftBasis: RetainedRestoreDraft["basis"];
@@ -97,7 +99,7 @@ export class CollaborationClient {
 
   constructor(private readonly options: ClientOptions = {}) {
     this.shared = this.createDocument();
-    this.drafts = options.restoreDraftStore?.load() ?? [];
+    if (options.restoreDraftStore) void this.loadRestoreDrafts(options.restoreDraftStore);
   }
 
   get doc(): Y.Doc { return this.shared.doc; }
@@ -105,6 +107,16 @@ export class CollaborationClient {
   /** Undo and redo cover only this person's own changes in this session. */
   get undoManager(): Y.UndoManager { return this.shared.undoManager; }
   get retainedRestoreDrafts(): readonly RetainedRestoreDraft[] { return this.drafts; }
+  get hasPendingRestoreDraft(): boolean { return this.pendingDraft !== undefined; }
+
+  private async loadRestoreDrafts(store: RestoreDraftStore): Promise<void> {
+    let saved: RetainedRestoreDraft[];
+    try { saved = await store.load(); } catch { return; }
+    if (this.destroyed) return;
+    const current = new Set(this.drafts.map((draft) => draft.id));
+    this.drafts.unshift(...saved.filter((draft) => !current.has(draft.id)));
+    this.notify();
+  }
 
   private createDocument() {
     const doc = new Y.Doc();
@@ -242,18 +254,23 @@ export class CollaborationClient {
       ...(this.draftBasis && { basis: this.draftBasis }) };
     this.drafts.push(draft);
     this.pendingDraft = draft;
-    this.saveRestoreDraft();
+    void this.saveRestoreDraft();
   }
 
-  private saveRestoreDraft(): void {
-    if (!this.pendingDraft) return;
+  private async saveRestoreDraft(): Promise<void> {
+    if (!this.pendingDraft || this.savingDraft) return;
+    this.savingDraft = true;
     try {
-      this.options.restoreDraftStore?.save(this.pendingDraft);
+      await this.options.restoreDraftStore?.save(this.pendingDraft);
     } catch {
       // Keep the draft and the old document in memory if browser storage is full or unavailable.
       this.failure = "restore_draft_storage_failed";
+      if (!this.destroyed) this.notify();
       return;
+    } finally {
+      this.savingDraft = false;
     }
+    if (this.destroyed) return;
     this.pendingDraft = undefined;
     this.failure = undefined;
     this.resend = false;
@@ -266,11 +283,13 @@ export class CollaborationClient {
     this.shared = this.createDocument();
     // A Yjs document cannot unapply just the unaccepted operations. The next
     // connection asks for the full live head using the new, empty document.
+    const connected = this.transport !== undefined;
     this.disconnect();
     previous.undoManager.destroy();
     previous.awareness.destroy();
     previous.doc.destroy();
     this.awareness.setLocalState(presence);
+    if (!connected) this.notify();
   }
 
   receive(bytes: Uint8Array): void {
@@ -355,8 +374,7 @@ export class CollaborationClient {
   /** Send again whatever the server refused (for example after a brief outage). */
   retry(): void {
     if (this.pendingDraft) {
-      this.saveRestoreDraft();
-      this.notify();
+      void this.saveRestoreDraft();
       return;
     }
     if (!this.transport || !this.handshaken || !this.resend || !this.status) return;
@@ -389,6 +407,8 @@ export class CollaborationClient {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.disconnect();
     this.undoManager.destroy();
     this.awareness.destroy();
