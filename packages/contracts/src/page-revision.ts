@@ -695,17 +695,20 @@ function linkedRefreshEvidence(
  * Remap never auto-confirms: every region needs an explicit accept, remove or redraw.
  */
 export function commitRefresh(history: PageHistory, review: RefreshReview, commit: RefreshCommit, savedAt: string): PageSaveResult {
+  // Validate the wire shape without widening readonly evidence to Array.isArray's any[].
+  const validRegionEntries = (value: unknown): boolean =>
+    Array.isArray(value) && value.every((entry: unknown) => record(entry) && isId(entry.regionId));
   const base = latest(history);
   if (!record(commit)) return refuse(history, "invalid_decision");
   if (commit.action === "cancel") return refuse(history, "cancelled");
   if (commit.action !== "save") return refuse(history, "invalid_decision");
   if (!record(review) || !validHead(review.baseHead) || !validCapture(review.capture) ||
-      !Array.isArray(review.regions) || !review.regions.every((o) => record(o) && isId(o.regionId)) ||
-      (review.evidence !== undefined && (!Array.isArray(review.evidence) || !review.evidence.every((e) => record(e) && isId(e.regionId))))) {
+      !validRegionEntries(review.regions) ||
+      (review.evidence !== undefined && !validRegionEntries(review.evidence))) {
     return refuse(history, "invalid_review");
   }
-  if (!validHead(commit.expected) || !validCapture(commit.capture) || !Array.isArray(commit.decisions) ||
-      !commit.decisions.every((d) => record(d) && isId(d.regionId))) return refuse(history, "invalid_decision");
+  if (!validHead(commit.expected) || !validCapture(commit.capture) ||
+      !validRegionEntries(commit.decisions)) return refuse(history, "invalid_decision");
   if (commit.expected.revision !== base.revision || commit.expected.revisionHash !== base.revisionHash ||
       review.baseHead.revision !== base.revision || review.baseHead.revisionHash !== base.revisionHash) {
     return refuse(history, "stale_head");
