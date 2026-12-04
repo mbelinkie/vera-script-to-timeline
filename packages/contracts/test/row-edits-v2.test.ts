@@ -321,6 +321,37 @@ describe("#677 ordinary row transitions", () => {
       expect(session.undo().document).toEqual({ ...parked.document, rowEditRevision: 3 });
     });
 
+    it("Cuts an exact reviewed occurrence split between Draft and Stash, but never replaces it", () => {
+      const original = fixture();
+      delete original.rowAudioSpans;
+      const pair = original.rowTransitions![0]!;
+      const session = createRowEditSessionV2(original);
+      const split = session.apply({ kind: "stash_rows", rowIds: [pair.fromRowId!], bundleId: id(99011) });
+      expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+      expect(split.document.rowTransitions![0]!.state).toBe("needs_review");
+      const replaced = applyRowEditV2(split.document, split.document.rowEditRevision ?? 0,
+        removal(split.document, [replace(pair.id)]), undefined, undefined, undefined, undefined, undefined, trustedMenu);
+      expect(replaced.ok).toBe(false);
+      expect(replaced.diagnostics[0]?.code).toBe("ROW_TRANSITION_PAIR_INVALID");
+      const result = session.apply(removal(split.document, [{ kind: "cut", transitionId: pair.id }]));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...split.document, rowEditRevision: 2,
+        scriptSettings: { transitionMenu: [wipe] }, rowTransitions: [original.rowTransitions![1]] });
+      expect(session.undo().document).toEqual({ ...split.document, rowEditRevision: 3 });
+      // A changed neighboring row version still invalidates the confirmed snapshot.
+      const stale = removal(split.document, [{ kind: "cut", transitionId: pair.id }]);
+      stale.removals[0]!.expectedUses[0]!.fromVersion = 99;
+      refuse(split.document, stale, "ROW_TRANSITION_STALE");
+      // Ordinary removal of the same exact reviewed occurrence follows the same rule.
+      const from = split.document.stash!.flatMap(bundle => bundle.rows).find(item => item.id === pair.fromRowId)!;
+      const to = split.document.activeDraft.blocks.find(item => item.id === pair.toRowId) as NarrationBlockV2;
+      const remove = { ...commandFor(from as NarrationBlockV2, to, 0), transitionId: pair.id, kind: "remove_row_transition" } as const;
+      const removed = applyTransitionEdit(split.document, split.document.rowEditRevision ?? 0, remove);
+      expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+      expect(removed.document.rowTransitions).toEqual([original.rowTransitions![1]]);
+      refuse(split.document, { ...remove, expectedFromVersion: from.version + 1 }, "ROW_TRANSITION_STALE");
+    });
+
     it("replaces exact IDs and validates both targets against one final candidate, atomically", () => {
       const original = fixture();
       const actions = original.rowTransitions!.map(item => replace(item.id));

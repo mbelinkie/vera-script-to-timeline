@@ -523,14 +523,16 @@ export function validTransitionMenuCommand(value: unknown): value is TransitionM
     }));
 }
 
-/** Ordinary and confirmed removal share the same exact divider rules, including
- * the narrow reviewed fallback. Parked intact active pairs are not editable here. */
+/** Exact divider rules for ordinary edits. The narrow reviewed fallback lets
+ * an exact saved needs-review occurrence be removed wherever its rows now are
+ * (Draft, Stash, or split between them); its row versions are still checked. */
 function currentTransitionDivider(document: ScriptDocumentV2, fromRowId: string | undefined,
   toRowId: string, reviewed: boolean) {
   const blocks = document.activeDraft.blocks;
-  const from = blocks.find((block): block is Row => block.type !== "section" && block.id === fromRowId);
-  const to = blocks.find((block): block is Row => block.type !== "section" && block.id === toRowId) ??
-    (reviewed && fromRowId === undefined ? stashRowById(document, toRowId) : undefined);
+  const find = (id: string) => blocks.find((block): block is Row => block.type !== "section" && block.id === id) ??
+    (reviewed ? stashRowById(document, id) : undefined);
+  const from = fromRowId === undefined ? undefined : find(fromRowId);
+  const to = find(toRowId);
   return rowTransitionDividerV2(blocks, fromRowId, toRowId) ??
     (reviewed && to && (fromRowId === undefined || from) ? { from, to } : null);
 }
@@ -570,15 +572,13 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
       const snapshot = snapshots.find(item => item.intent.id === action.transitionId);
       if (!snapshot) return fail("ROW_TRANSITION_STALE", "Choose only a confirmed occurrence of the removed entry.");
       const { intent } = snapshot;
-      // Cut may remove an exact, intact parked pair; a replacement still
-      // requires current Draft geometry. Complete use snapshots were checked above.
-      const parked = action.kind === "cut" && intent.fromRowId !== undefined
-        ? document.stash?.some(bundle => bundle.rows.some((row, index) =>
-          row.id === intent.fromRowId && bundle.rows[index + 1]?.id === intent.toRowId))
-        : false;
-      const divider = currentTransitionDivider(document, intent.fromRowId, intent.toRowId,
-        action.kind === "cut" && intent.state === "needs_review");
-      if (!divider && !parked || action.kind === "replace" && intent.state !== "active") return fail("ROW_TRANSITION_PAIR_INVALID", "Keep parked or reviewed occurrences unless they can be safely changed at the exact saved divider.");
+      // Cut removes only the exact confirmed occurrence: the complete use
+      // snapshot (intent and both row versions) was checked above, wherever
+      // its rows now are (Draft, Stash or split). A replacement still
+      // requires an active occurrence at the current Draft divider.
+      const divider = action.kind === "replace"
+        ? currentTransitionDivider(document, intent.fromRowId, intent.toRowId, false) : null;
+      if (action.kind === "replace" && (!divider || intent.state !== "active")) return fail("ROW_TRANSITION_PAIR_INVALID", "Keep parked or reviewed occurrences unless they can be safely changed at the exact saved divider.");
       const index = exactTransitionIndex(working.rowTransitions ?? [], intent.id, intent.fromRowId, intent.toRowId);
       if (index < 0) return fail("ROW_TRANSITION_STALE", "The selected occurrence is no longer saved.");
       if (action.kind === "cut") working.rowTransitions!.splice(index, 1);
