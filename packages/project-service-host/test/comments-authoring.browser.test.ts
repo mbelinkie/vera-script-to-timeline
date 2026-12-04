@@ -813,3 +813,26 @@ it("#786 a collaborator's synced edit does not rebuild the panel or drop keyboar
     await h.stop();
   }
 }, 120_000);
+
+it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const { page, errors } = await actor(browser, h, "editor");
+    await page.getByRole("button", { name: "Stash", exact: true }).click();
+    await page.locator("#stash-note").fill("Saved Stash note");
+    await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+    const entry = page.locator("#stash-panel [data-stash-row-id]").filter({ hasText: "Saved Stash note" });
+    await entry.waitFor(wait);
+    await saved(page);
+    await entry.getByRole("button", { name: "Edit note", exact: true }).click();
+    await entry.getByRole("textbox", { name: /^Edit note:/u }).fill("Unsaved edit survives");
+    await page.locator("#open-comments").click();
+    await expect.poll(() => page.locator("#stash-panel").isHidden(), wait).toBe(true);
+    await page.getByRole("button", { name: "Stash", exact: true }).click();
+    const reopened = page.locator("#stash-panel [data-stash-row-id]").filter({ hasText: "Saved Stash note" });
+    await expect.poll(() => reopened.getByRole("textbox", { name: /^Edit note:/u }).inputValue(), wait)
+      .toBe("Unsaved edit survives");
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); }
+}, 60_000);
