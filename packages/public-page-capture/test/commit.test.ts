@@ -379,7 +379,7 @@ async function runAndCommit(
   return { ...staged, response };
 }
 
-async function failNextAttempt(service: CaptureService, code: string, retryable: boolean) {
+async function stageTerminalAttempt(service: CaptureService, code: string, retryable: boolean) {
   const claimed = await service.claimLease({
     schemaVersion: "public-page-capture-worker/v1",
     messageType: "claim_lease",
@@ -429,6 +429,11 @@ async function failNextAttempt(service: CaptureService, code: string, retryable:
     },
   };
 
+  return request;
+}
+
+async function failNextAttempt(service: CaptureService, code: string, retryable: boolean) {
+  const request = await stageTerminalAttempt(service, code, retryable);
   return { request, response: await service.failAttempt(request) };
 }
 
@@ -901,6 +906,29 @@ describe("atomic capture commit", () => {
       jobState: "failed",
     });
   }, 60_000);
+  it("#1028 refuses inconsistent retry evidence without recording a terminal outcome", async () => {
+    const { db, service } = await harness();
+    const captureId = await createCapture(service);
+    await queue(service, captureId, 1);
+    const request = await stageTerminalAttempt(service, "connection_timeout", true);
+    await expect(service.failAttempt({ ...request, retryable: false }))
+      .rejects.toMatchObject({ code: "object_verification_unavailable" });
+    expect(await db.query("SELECT count(*)::int AS evidence FROM capture_provenance_manifests"))
+      .toMatchObject({ rows: [{ evidence: 0 }] });
+    expect(await service.failAttempt(request)).toMatchObject({ jobState: "queued" });
+  }, 60_000);
+
+  it("#1028 refuses a retryable origin refusal even when its staged evidence agrees", async () => {
+    const { db, service } = await harness();
+    const captureId = await createCapture(service);
+    await queue(service, captureId, 1);
+    const request = await stageTerminalAttempt(service, "origin_capture_refused", true);
+    await expect(service.failAttempt(request))
+      .rejects.toMatchObject({ code: "object_verification_unavailable" });
+    expect(await db.query("SELECT count(*)::int AS evidence FROM capture_provenance_manifests"))
+      .toMatchObject({ rows: [{ evidence: 0 }] });
+  }, 60_000);
+
   it("#1028 keeps the saved capture after refusal and through timeout retry, preserving frozen bytes", async () => {
     const { db, service } = await harness();
     const captureId = await createCapture(service);
@@ -970,6 +998,17 @@ describe("atomic capture commit", () => {
     expect(stale.response.job.conditionalSelectionResult).toBe("conflict");
     expect((await service.readRasterArtifact(PROJECT_ID, winner.response.revision.revisionId, target, PRINCIPAL)).bytes).toEqual(newBytes);
     expect((await service.readRasterArtifact(PROJECT_ID, original.revisionId, build, PRINCIPAL)).bytes).toEqual(originalBytes);
+    const current = (await service.getCapture(PROJECT_ID, captureId, PRINCIPAL)).capture;
+    const changed = await service.createConfigurationVersion({
+      schemaVersion: "public-page-capture-api/v1", messageType: "create_configuration_version",
+      projectId: PROJECT_ID, captureId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+      expectedCaptureRowVersion: current.rowVersion,
+      requestedUrl: "https://capture.example.org/story?edition=changed",
+      regionIntent: { kind: "full_viewport" }, acquisitionPolicy: { kind: "now" },
+      captureProfileId: CAPTURE_PROFILE_V1.profileId, captureProfileVersion: CAPTURE_PROFILE_V1.profileVersion,
+    }, PRINCIPAL);
+    await expect(retryPublicPagePicture(service, PROJECT_ID, PRINCIPAL, refreshing.jobId, changed.capture.rowVersion))
+      .rejects.toMatchObject({ code: "version_conflict" });
   }, 120_000);
 
 });
