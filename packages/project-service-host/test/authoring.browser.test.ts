@@ -9188,6 +9188,107 @@ describe("browser authoring over the local project service", () => {
     }
   }, 150_000);
 
+  it.each([{ width: 1024, height: 768 }, { width: 1280, height: 800 }])(
+    "#1033 Edit offers host-validated recovery by keyboard and resolves legacy settings at $width × $height", async viewport => {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const projectId = await createProject(page, origin, "Transition edit recovery");
+      const { document, rowIds } = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip"]);
+      prepareTransitionFixture(document);
+      const incoming = document.activeDraft.blocks.find(row => row.id === rowIds[1]);
+      if (incoming?.type !== "narration") throw new Error("Missing incoming row");
+      const slot = incoming.primaryVisualSequence?.slots[0];
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing incoming visual");
+      // Four incoming handle frames: a centered 8-frame dissolve is legal, 24 is not.
+      slot.payload.sourceUsage = { sourceInFrame: 4 };
+      const cross = "resolve/native/simple/cross-dissolve";
+      document.scriptSettings = { ...document.scriptSettings, transitionMenu: [cross] };
+      const use = { id: randomUUID(), fromRowId: rowIds[0]!, toRowId: rowIds[1]!, effect: "Cross Dissolve",
+        state: "active" as const, settings: { durationFrames: 8, alignment: "center" as const } };
+      document.rowTransitions = [use];
+      await saveDocumentFixture(page, projectId, document);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      const before = await read();
+      const dialog = page.locator("#transition-menu-dialog");
+      const status = dialog.locator("[data-transition-status]");
+      const edit = page.locator(`[data-row-transition-id="${use.id}"]`).getByRole("button", { name: /^Edit transition /u });
+      const duration = dialog.getByRole("spinbutton", { name: "Duration in frames" });
+      const alignment = dialog.getByRole("combobox", { name: "Alignment" });
+      const focused = async (locator: Locator) => await locator.evaluate(el => el === el.ownerDocument.activeElement);
+      const waitRevision = async (revision: number) => {
+        await expect.poll(async () => (await read()).revision).toBe(revision);
+        const head = await read();
+        expect(head.document.activeDraft).toEqual(before.document.activeDraft);
+        expect(head.document.rowAudioSpans).toEqual(before.document.rowAudioSpans);
+        return head;
+      };
+      const lengthen = async () => {
+        await edit.focus();
+        await page.keyboard.press("Enter");
+        await duration.waitFor({ state: "visible" });
+        expect(await focused(duration)).toBe(true);
+        expect(await duration.inputValue()).toBe("8");
+        await page.keyboard.press("ControlOrMeta+A");
+        await page.keyboard.type("24");
+        await page.keyboard.press("Tab");
+        expect(await focused(alignment)).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused(dialog.getByRole("button", { name: "Apply settings" }))).toBe(true);
+        await page.keyboard.press("Enter");
+        await expect.poll(() => status.textContent()).toContain("incoming lead-in needs 12 frames (available 4)");
+      };
+      try {
+        await installTransitionEvidence(before, "21.1.1.10");
+        await page.goto(`${origin}/?project=${projectId}`);
+        await lengthen();
+        expect(await read()).toEqual(before);
+        const align = dialog.getByRole("button", { name: "Align right · 24 frames" });
+        expect(await align.isVisible()).toBe(true);
+        expect(await dialog.getByRole("button", { name: /^Shorten to [0-9]+ frames$/u }).count()).toBe(1);
+        expect(await dialog.getByRole("button", { name: "Change to Cut" }).isVisible()).toBe(true);
+        await align.focus();
+        await page.keyboard.press("Enter");
+        await dialog.waitFor({ state: "hidden" });
+        expect((await waitRevision(before.revision + 1)).document.rowTransitions).toEqual([
+          { ...use, settings: { durationFrames: 24, alignment: "right" } }]);
+        await page.getByRole("button", { name: "Undo Edit transition", exact: true }).click();
+        expect((await waitRevision(before.revision + 2)).document.rowTransitions).toEqual([use]);
+        // The original evidence still applies after these transition-only saves.
+        await lengthen();
+        const cut = dialog.getByRole("button", { name: "Change to Cut" });
+        await cut.focus();
+        await page.keyboard.press("Enter");
+        await dialog.waitFor({ state: "hidden" });
+        expect((await waitRevision(before.revision + 3)).document.rowTransitions ?? []).toEqual([]);
+        await page.getByRole("button", { name: "Undo Remove transition", exact: true }).click();
+        await waitRevision(before.revision + 4);
+
+        // A valid legacy half-second dissolve without alignment.
+        const legacy = structuredClone((await read()).document);
+        legacy.rowTransitions = [{ ...use, settings: { durationSeconds: { numerator: 1, denominator: 2 } } }];
+        await saveDocumentFixture(page, projectId, legacy);
+        await page.reload();
+        await edit.focus();
+        await page.keyboard.press("Enter");
+        await duration.waitFor({ state: "visible" });
+        expect(await duration.inputValue()).toBe("12");
+        expect(await alignment.inputValue()).toBe("center");
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Project transition settings" }).click();
+        await dialog.getByRole("button", { name: "Remove Cross Dissolve from menu" }).click();
+        await dialog.getByRole("button", { name: "Keep existing and remove" }).waitFor({ state: "visible" });
+        expect(await dialog.textContent()).not.toContain("undefined");
+        expect(await dialog.locator("label.transition-menu-entry").textContent()).toContain("0.5 s");
+      } finally {
+        transitionEvidence = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 150_000);
+
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();

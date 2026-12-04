@@ -7,6 +7,10 @@ export function retainedTransition(document, effect) {
   return id !== null && !menuIds(document).includes(id);
 }
 const name = (entry) => entry.descriptor?.effect ?? entry.id;
+// Saved legacy intent may use exact rational seconds instead of frames.
+const durationText = (settings) => settings.durationFrames !== undefined ? settings.durationFrames + " frames" :
+  settings.durationSeconds ? Number((settings.durationSeconds.numerator / settings.durationSeconds.denominator).toFixed(3)) + " s" : "saved duration";
+const HANDLE_REFUSAL = /handle|clip duration|source range/i;
 
 export function createTransitionControls({ dialog, read, submit }) {
   const doc = dialog.ownerDocument;
@@ -176,7 +180,7 @@ export function createTransitionControls({ dialog, read, submit }) {
     for (const { intent } of uses) {
       const row = node("label");
       row.className = "transition-menu-entry";
-      node("span", label(intent.fromRowId) + " → " + label(intent.toRowId) + " · " + intent.settings.durationFrames + " frames", row);
+      node("span", label(intent.fromRowId) + " → " + label(intent.toRowId) + " · " + durationText(intent.settings), row);
       if (intent.state === "needs_review") node("small", "Needs review; replacement is unavailable.", row);
       const select = node("select", undefined, row);
       select.setAttribute("aria-label", "Action for " + label(intent.fromRowId) + " to " + label(intent.toRowId));
@@ -216,6 +220,19 @@ export function createTransitionControls({ dialog, read, submit }) {
       });
     }
     cancel.focus();
+  }
+  // Offer only host-validated exact alternatives no longer than the request.
+  function offerRecoveries(recovery, entry, settings, retry, cutLabel, cut) {
+    const offered = new Set();
+    for (const alternative of entry?.recoveries ?? []) {
+      if (alternative.durationFrames === settings.durationFrames && alternative.alignment === settings.alignment) continue;
+      if (alternative.durationFrames > settings.durationFrames || offered.has(alternative.alignment)) continue;
+      offered.add(alternative.alignment);
+      const label = alternative.alignment === settings.alignment ? "Shorten to " + alternative.durationFrames + " frames" :
+        "Align " + alternative.alignment + " · " + alternative.durationFrames + " frames";
+      button(label, () => void retry(alternative), recovery);
+    }
+    button(cutLabel, cut, recovery);
   }
   function renderChooser(intent) {
     reset("Choose transition");
@@ -260,17 +277,8 @@ export function createTransitionControls({ dialog, read, submit }) {
       const submitChoice = async settings => {
         recovery.replaceChildren();
         if (await commit({ ...command, choice: { menuId: entry.id, settings } }, "Add transition")) return;
-        if (!dialog.open || !/handle|clip duration|source range/i.test(status.textContent)) return;
-        const offered = new Set();
-        for (const alternative of entry.recoveries ?? []) {
-          if (alternative.durationFrames === settings.durationFrames && alternative.alignment === settings.alignment) continue;
-          if (alternative.durationFrames > settings.durationFrames || offered.has(alternative.alignment)) continue;
-          offered.add(alternative.alignment);
-          const label = alternative.alignment === settings.alignment ? "Shorten to " + alternative.durationFrames + " frames" :
-            "Align " + alternative.alignment + " · " + alternative.durationFrames + " frames";
-          button(label, () => void submitChoice(alternative), recovery);
-        }
-        button("Choose Cut instead", close, recovery);
+        if (!dialog.open || !HANDLE_REFUSAL.test(status.textContent)) return;
+        offerRecoveries(recovery, entry, settings, submitChoice, "Choose Cut instead", close);
       };
       const add = button(name(entry), () => {
         const choice = selected();
@@ -288,9 +296,13 @@ export function createTransitionControls({ dialog, read, submit }) {
     const saved = basis.rowTransitions?.find(item => item.id === intent.transitionId);
     if (!saved || saved.effect !== "Cross Dissolve") { status.textContent = "The transition changed."; return; }
     node("p", "Edit the saved intent. Current timing and source handles are checked on Apply; Build still verifies delivery.");
+    // The host resolves legacy rational durations from verified timing and
+    // the placement's default alignment; never guess a frame rate here.
+    const resolved = projection.transitionEditSettings;
+    if (saved.settings.durationFrames === undefined) node("small", "Saved duration: " + durationText(saved.settings));
     const duration = node("input");
     duration.type = "number"; duration.min = "2"; duration.step = "2";
-    duration.value = String(saved.settings.durationFrames);
+    duration.value = String(resolved?.durationFrames ?? saved.settings.durationFrames ?? "");
     duration.setAttribute("aria-label", "Duration in frames");
     const alignment = node("select");
     alignment.setAttribute("aria-label", "Alignment");
@@ -298,16 +310,25 @@ export function createTransitionControls({ dialog, read, submit }) {
       const option = node("option", value, alignment);
       option.value = value;
     }
-    alignment.value = saved.settings.alignment;
-    button("Apply settings", () => void commit({ ...intent, settings: {
-      durationFrames: Number(duration.value), alignment: alignment.value,
-    } }, "Edit transition"));
+    alignment.value = resolved?.alignment ?? saved.settings.alignment ?? (intent.fromRowId ? "center" : "right");
+    const entry = [...projection.transitionMenu.inMenu, ...projection.transitionMenu.outsideMenu]
+      .find(item => item.descriptor?.effect === "Cross Dissolve");
+    let recovery;
+    const apply = async settings => {
+      recovery.replaceChildren();
+      if (await commit({ ...intent, settings }, "Edit transition")) return;
+      if (!dialog.open || !HANDLE_REFUSAL.test(status.textContent)) return;
+      offerRecoveries(recovery, entry, settings, apply, "Change to Cut",
+        () => void commit({ ...intent, kind: "remove_row_transition" }, "Remove transition"));
+    };
+    button("Apply settings", () => void apply({ durationFrames: Number(duration.value), alignment: alignment.value }));
+    recovery = node("div");
     duration.focus();
   }
   return {
     openMenu: trigger => open(trigger, "Edit this project's menu…", renderMenu),
     openChooser: (trigger, intent) => open(trigger, "Choose transition", () => renderChooser(intent), intent),
-    openEdit: (trigger, intent) => open(trigger, "Edit Cross Dissolve", () => renderEdit(intent)),
+    openEdit: (trigger, intent) => open(trigger, "Edit Cross Dissolve", () => renderEdit(intent), intent),
     close,
   };
 }

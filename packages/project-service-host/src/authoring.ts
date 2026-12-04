@@ -1904,6 +1904,45 @@ export function createAuthoringHandler(
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
         const legacyDefault = target === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
+        // Editing names an existing active Cross Dissolve at exactly this divider.
+        const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
+        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+          saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
+        // Legacy settings may omit alignment or use rational seconds. Resolve
+        // frames only from current verified timing; never guess a rate.
+        let editSettings: { durationFrames: number; alignment: "left" | "center" | "right" } | undefined;
+        if (editing) {
+          const { durationFrames, durationSeconds, alignment } = editing.settings as { durationFrames?: unknown;
+            durationSeconds?: { numerator?: unknown; denominator?: unknown }; alignment?: unknown };
+          const rate = record(inputs) && record(inputs.timeline) && record(inputs.timeline.frameRate) ? inputs.timeline.frameRate : undefined;
+          const frames = typeof durationFrames === "number" ? durationFrames :
+            typeof durationSeconds?.numerator === "number" && typeof durationSeconds.denominator === "number" &&
+            typeof rate?.numerator === "number" && typeof rate.denominator === "number"
+              ? durationSeconds.numerator * rate.numerator / (durationSeconds.denominator * rate.denominator) : undefined;
+          const resolvedAlignment = alignment === undefined ? editing.fromRowId ? "center" : "right" : alignment;
+          if (frames !== undefined && Number.isSafeInteger(frames) && frames > 0 && frames % 2 === 0 &&
+              (resolvedAlignment === "left" || resolvedAlignment === "center" || resolvedAlignment === "right")) {
+            editSettings = { durationFrames: frames, alignment: resolvedAlignment };
+          }
+        }
+        // Edit recovery mirrors the edit command: current geometry, then the
+        // same final-candidate qualification when a menu or target applies.
+        const editQualified = document.scriptSettings?.transitionMenu !== undefined || transitionEvidence?.resolveTarget !== undefined;
+        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+          ? (["center", "left", "right"] as const).flatMap(alignment => {
+            const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
+            for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
+              const settings = { durationFrames, alignment };
+              if (isDeepStrictEqual(settings, editing.settings) ||
+                  !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) continue;
+              const candidate: ScriptDocumentV2 = { ...document, rowTransitions: document.rowTransitions!.map(item =>
+                item.id === editing.id ? { ...item, settings } : item) };
+              if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
+                [{ transitionId: editing.id, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings } }]).ok) continue;
+              legal.push(settings);
+            }
+            return legal;
+          }) : undefined;
         // The short default comes from current geometry, never from a target
         // preset or a browser-supplied handle count. Other options stay exact.
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
@@ -1921,7 +1960,8 @@ export function createAuthoringHandler(
           }),
           // Recovery buttons are offered only for exact settings that pass
           // the same final-candidate validator on the current saved basis.
-          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+            entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
             selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
               const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
               for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
@@ -1940,6 +1980,7 @@ export function createAuthoringHandler(
           outsideMenu: menu.outsideMenu.map(withChoices) },
           transitionMenuEditable: editable,
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
+          ...(editSettings ? { transitionEditSettings: editSettings } : {}),
           ...(editable ? {} : { transitionMenuUnavailableReason: trustedAccountBrowser ?
             "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
       } catch {
