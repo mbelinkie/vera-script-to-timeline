@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
-import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
   ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
@@ -9,7 +9,7 @@ import {
 } from "../src/row-audio-cue.js";
 import { researchCandidate, researchId as id, researchNote, researchStashFixture } from "./issue-367-fixture.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { resolveMusicFadeOutFrames } from "../src/row-audio-music.js";
+import { resolveMusicFadeOutFrames, resolveRowAudioFadeFrames } from "../src/row-audio-music.js";
 
 const hash = "sha256:" + "b".repeat(64);
 const file: RowAudioSourceV2 = { mediaReferenceId: id(1), artifactId: id(2), artifactVersion: 1, contentHash: hash };
@@ -26,7 +26,7 @@ function setup() {
     anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value, anchorVersion: row.version, affinity } });
   const request = (overlap: PlaceDirectClipAudioV2["overlap"]): PlaceDirectClipAudioV2 => ({ kind: "place_direct_clip_audio",
     cueId: id(920900), expectedRevision: doc.rowEditRevision ?? 0, point: word(0, "before"), endPoint: word(1, "after"),
-    sourceInFrame: 0, sourceOutFrame: 24, overlap });
+    sourceInFrame: 0, ...(overlap.kind === "writer_acknowledged" ? { sourceOutFrame: 24 } : {}), overlap });
   return { doc, request };
 }
 
@@ -68,7 +68,7 @@ describe("#1035 single audio cue contract", () => {
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     expect(plan.span.timing).not.toHaveProperty("sourceOutFrame");
-    expect(plan.command).toBeNull();
+    expect(plan.command.kind).toBe("place_direct_clip_audio");
     const four = planDirectClipAudioV2(clip, request({ kind: "writer_acknowledged" }));
     expect(four.ok && four.command).not.toBeNull();
   });
@@ -80,23 +80,66 @@ describe("#1035 single audio cue contract", () => {
     const plan = planDirectClipAudioV2(clip, three);
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.command).toBeNull();
+    expect(plan.command.kind).toBe("place_direct_clip_audio");
     expect(plan.span).toEqual({ id: three.cueId, role: "dialogue", startRowId: three.point.anchor.blockId, endRowId: three.endPoint.anchor.blockId,
-      source: clip, settings: { overlapPolicy: "allow_overlap" },
+      source: clip, settings: { overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 },
       timing: { sourceInFrame: 0, timelineIn: three.point, timelineOut: three.endPoint } });
   });
 
-  it("has no save path for the default placement until package 3 adds the command", () => {
+  it("saves direct clip audio and makes each timing, fade and level edit independently undoable", () => {
     const { doc, request } = setup();
-    const { sourceOutFrame: _out, ...three } = request({ kind: "allow_overlap" });
-    void _out;
-    // Package 1 depends on package 3: the shipped row editor refuses the command and saves nothing.
-    const saved = applyRowEditV2(doc, 0, three as never, undefined, clip);
-    expect(saved.ok).toBe(false);
-    expect(saved.diagnostics.map((item) => item.code)).toEqual(["ROW_COMMAND_INVALID"]);
-    expect(doc.rowAudioSpans ?? []).toEqual([]);
-    const plan = planDirectClipAudioV2(clip, three);
-    expect(plan.ok && plan.command).toBeNull();
+    const command = request({ kind: "allow_overlap" });
+    const session = createRowEditSessionV2(doc);
+    expect(session.apply(command).ok).toBe(false);
+    expect(session.undoDepth).toBe(0);
+    const placed = session.apply(command, 0, clip);
+    if (!placed.ok) throw new Error(JSON.stringify(placed.diagnostics));
+    const cue = placed.document.rowAudioSpans![0]!;
+    expect(cue.settings).toEqual({ overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 });
+    expect(cue.timing).not.toHaveProperty("sourceOutFrame");
+    const pinSourceOut = { kind: "edit_saved_row_audio", cueId: cue.id, expectedRevision: session.revision,
+      edit: { kind: "timing", timing: { sourceOutFrame: 12, timelineIn: command.point, timelineOut: command.endPoint } } } as const;
+    expect(session.apply(pinSourceOut).diagnostics[0]?.code).toBe("ROW_AUDIO_TRIM_UNVERIFIED");
+    expect(applyRowEditV2(placed.document, session.revision, pinSourceOut, undefined, undefined, [], 48).ok).toBe(true);
+    const edits = [
+      { kind: "timing", timing: { sourceInFrame: 0, timelineIn: { kind: "word", anchor: { ...command.endPoint.anchor, affinity: "before" } },
+        timelineOut: command.endPoint } },
+      { kind: "level", level: "low" },
+      { kind: "fades", fadeInMs: 250, fadeOutMs: 0 },
+    ] as const;
+    const beforeEach = [];
+    for (const edit of edits) {
+      beforeEach.push(session.document.rowAudioSpans);
+      const result = session.apply({ kind: "edit_saved_row_audio", cueId: cue.id, expectedRevision: session.revision, edit });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    }
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document));
+    expect(loaded).toEqual({ ok: true, document: session.document });
+    expect(session.document.rowAudioSpans![0]!.settings).toEqual({ overlapPolicy: "allow_overlap", level: "low", fadeInMs: 250, fadeOutMs: 0 });
+    for (const previous of beforeEach.reverse()) {
+      expect(session.undo().ok).toBe(true);
+      expect(session.document.rowAudioSpans).toEqual(previous);
+    }
+    expect(session.undo().ok).toBe(true);
+    expect(session.document.rowAudioSpans).toEqual(doc.rowAudioSpans);
+  });
+
+  it("refuses dragging an unpinned endpoint and a direct trim past verified audio", () => {
+    const { doc, request } = setup();
+    const clipCommand = request({ kind: "writer_acknowledged" });
+    const outOfBounds = applyRowEditV2(doc, 0, clipCommand, undefined, clip, [], 12);
+    expect(outOfBounds.diagnostics[0]?.code).toBe("ROW_AUDIO_TRIM_INVALID");
+    expect(outOfBounds.document).toBe(doc);
+
+    const three = request({ kind: "allow_overlap" });
+    const placed = applyRowEditV2(doc, 0, three, undefined, clip);
+    if (!placed.ok) throw new Error(JSON.stringify(placed.diagnostics));
+    const now = placed.document;
+    now.rowAudioSpans![0]!.timing = { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: three.point };
+    const refused = applyRowEditV2(now, 1, { kind: "edit_saved_row_audio", cueId: three.cueId, expectedRevision: 1,
+      edit: { kind: "move_endpoint", endpoint: "timelineOut", point: three.endPoint } });
+    expect(refused.diagnostics[0]?.code).toBe("ROW_AUDIO_ANCHOR_INVALID");
+    expect(refused.document).toBe(now);
   });
 
   it("reports a record with both overlap fields as a conflict, not an acknowledgment", () => {
@@ -153,8 +196,8 @@ describe("#1035 single audio cue contract", () => {
       ["acknowledgment with gain above 0", { ...good, settings: { gainDb: 3, narrationOverlapAcknowledged: true } }],
       ["policy with gain below -60", { ...good, settings: { gainDb: -61, overlapPolicy: "allow_overlap" } }],
       ["acknowledgment with non-finite gain", { ...good, settings: { gainDb: Number.NaN, narrationOverlapAcknowledged: true } }],
-      ["acknowledgment with a fade-in", { ...good, settings: { narrationOverlapAcknowledged: true, fadeInMs: 100 } }],
-      ["acknowledgment with a Dialogue fade-out", { ...good, settings: { narrationOverlapAcknowledged: true, fadeOutMs: 100 } }],
+      ["acknowledgment with a fade-in", { ...good, settings: { narrationOverlapAcknowledged: true, fadeInMs: -1 } }],
+      ["acknowledgment with a Dialogue fade-out", { ...good, settings: { narrationOverlapAcknowledged: true, fadeOutMs: 0.5 } }],
     ];
     for (const [name, span] of cases) {
       const problems = validateRowAudioCueV2(span);
@@ -177,19 +220,7 @@ describe("#1035 single audio cue contract", () => {
     expect(section).not.toMatch(/`narrationOverlapAcknowledged: true` means the writer confirmed it/);
   });
 
-  it("package 3 requires every refused three-pin Dialogue shape from the table, with one downstream fixture per shape", () => {
-    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
-    const refused = text.split("\n").filter((line) => line.startsWith("| Dialogue |") && !/\| builds/.test(line))
-      .map((line) => line.split("|")[2]!.trim()).filter((pins) => pins !== "all four");
-    expect(refused).toHaveLength(4);
-    const pkg3 = text.slice(text.indexOf("3. **Compiler: `allow_overlap`"), text.indexOf("3b. **Signed")).replace(/\s+/g, " ");
-    for (const shape of refused) expect(pkg3, shape).toContain(shape);
-    expect(pkg3).toMatch(/all four three-pin Dialogue shapes/);
-    expect(pkg3).toMatch(/one (compiled )?fixture per shape/);
-    expect(pkg3).not.toMatch(/a missing Source Out for Dialogue/);
-  });
-
-  it("the doc names only levels and changes that exist: Footage audioPolicy is mute or quiet, and this PR touches the browser Place path", () => {
+  it("keeps pictured Footage Full/Low delivery separate from saved cues", () => {
     const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8").replace(/\s+/g, " ");
     // The saved pictured-Footage policy has no Full: only mute (Off) and quiet (fixed -18 dB).
     const schema = readFileSync(new URL("../src/generated/contracts-v2.ts", import.meta.url), "utf8");
@@ -197,16 +228,13 @@ describe("#1035 single audio cue contract", () => {
     expect(narrated).toMatch(/audioPolicy: "mute" \| "quiet";/);
     expect(text).toMatch(/saved narrated-Footage `audioPolicy` has only `mute` \(Off\) and `quiet` \(the fixed -18 dB Quiet\)/);
     expect(text).toMatch(/Full under narration[^.]*package 2b/);
-    const pkg2b = text.slice(text.indexOf("2b. **Footage"), text.indexOf("3. **Compiler"));
+    const pkg2b = text.slice(text.indexOf("2b. **Footage"), text.indexOf("5. **Resolve proof"));
     expect(pkg2b).toMatch(/Full/);
-    // The host is not untouched: browser Place for an unassigned file changed.
-    expect(text).not.toMatch(/no command, host or compiler change/);
-    expect(text).toMatch(/only host change is the browser Place path for an unassigned audio file/);
   });
 
   it("refuses an unsafe-integer source bound, each bound on its own", () => {
     const { request } = setup();
-    const { sourceOutFrame: _out, ...base } = request({ kind: "allow_overlap" });
+    const { sourceOutFrame: _out, ...base } = request({ kind: "writer_acknowledged" });
     void _out;
     const unsafe = Number.MAX_SAFE_INTEGER + 1;
     expect(Number.isInteger(unsafe)).toBe(true);
@@ -259,7 +287,7 @@ describe("#1035 single audio cue contract", () => {
     expect(text).not.toMatch(/role chooser only/i);
     expect(text).toMatch(/no role chooser/i);
     // Footage is source-only: Source In and Source Out, zero Script pins, in the timing section and in package 5.
-    const timing = text.slice(text.indexOf("**Source-only**"), text.indexOf("Shipped today, per role"));
+    const timing = text.slice(text.indexOf("**Source-only**"), text.indexOf("The compiler and signed verifier accept"));
     const pkg5 = text.slice(text.indexOf("5. **Resolve proof"));
     for (const [name, part] of [["timing section", timing], ["package 5", pkg5]] as const) {
       expect(part, name).toMatch(/source-only/i);
@@ -271,7 +299,7 @@ describe("#1035 single audio cue contract", () => {
     expect(timing).toMatch(/only Source In and Source Out/);
     // Both Footage modes are named in the timing section: the script-lane mode
     // uses the three-of-four rule, the source-only mode does not.
-    const modes = text.slice(text.indexOf("Footage has two modes"), text.indexOf("Shipped today, per role"));
+    const modes = text.slice(text.indexOf("Footage has two modes"), text.indexOf("The compiler and signed verifier accept"));
     expect(modes).toMatch(/- \*\*With a script lane\*\*[^\n]*\n?[^-]*three-of-four rule/);
     expect(modes).toMatch(/- \*\*Source-only\*\*/);
     expect(modes.match(/^- \*\*/gm)).toHaveLength(2);
@@ -327,9 +355,9 @@ describe("#1035 single audio cue contract", () => {
     const plan = planDirectClipAudioV2(clip, request({ kind: "allow_overlap" }));
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.command).toBeNull();
+    expect(plan.command.kind).toBe("place_direct_clip_audio");
     // Footage alone plays at Full: no saved gain, so the normal level applies.
-    expect(plan.span.settings).toEqual({ overlapPolicy: "allow_overlap" });
+    expect(plan.span.settings).toEqual({ overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 });
     expect(rowAudioLevelGainDbV2(plan.span, "full")).toEqual({ ok: true, offsetDb: nominalRowAudioGainDb("dialogue", "footage_audio") });
     expect(Object.hasOwn(plan.span.settings, "narrationOverlapAcknowledged")).toBe(false);
     expect(rowAudioOverlapProvenanceV2(plan.span)).toEqual({ kind: "policy_allow_overlap" });
@@ -345,16 +373,21 @@ describe("#1035 single audio cue contract", () => {
     expect(planDirectClipAudioV2(clip, { ...request({ kind: "allow_overlap" }), sourceOutFrame: 0 })).toMatchObject({ ok: false });
   });
 
-  it("does not enforce r10's fade cap yet: a five-second Music fade on a six-second cue still resolves (package 4)", () => {
-    expect(resolveMusicFadeOutFrames(5000, 144, { numerator: 24, denominator: 1 })).toBe(120);
+  it("caps new fades at half the playable cue or eight seconds and preserves legacy Music fades", () => {
+    const rate = { numerator: 24, denominator: 1 };
+    expect(resolveMusicFadeOutFrames(5000, 144, rate)).toBe(120);
+    expect(() => resolveRowAudioFadeFrames(5000, 144, rate)).toThrow("half the playable cue");
+    expect(() => resolveRowAudioFadeFrames(8001, 480, rate)).toThrow("eight seconds");
+    expect(resolveRowAudioFadeFrames(8000, 480, rate)).toBe(192);
+    expect(resolveRowAudioFadeFrames(0, 1, rate)).toBe(0);
   });
 
   it("flags a fabricated acknowledgment or unsupported fade, never rewrites legacy records", () => {
     const base = { id: id(5), startRowId: id(6), endRowId: id(6), source: file };
     expect(validateRowAudioCueV2({ ...base, settings: { gainDb: -12 } })).toEqual([]);
     expect(validateRowAudioCueV2({ ...base, role: "music", settings: { fadeOutMs: 500 } })).toEqual([]);
-    expect(validateRowAudioCueV2({ ...base, role: "effects", settings: { fadeOutMs: 500 } })).not.toEqual([]);
-    expect(validateRowAudioCueV2({ ...base, role: "music", settings: { fadeInMs: 100 } })).not.toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "effects", settings: { fadeOutMs: 500 } })).toEqual([]);
+    expect(validateRowAudioCueV2({ ...base, role: "music", settings: { fadeInMs: 100 } })).toEqual([]);
     expect(validateRowAudioCueV2({ ...base, role: "dialogue", settings: { narrationOverlapAcknowledged: true } })).toEqual([]);
     expect(validateRowAudioCueV2({ ...base, role: "music", settings: { narrationOverlapAcknowledged: true } })).not.toEqual([]);
   });

@@ -27,7 +27,7 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
@@ -363,7 +363,8 @@ async function researchAudioFrameRate(config: ResearchMediaConfig, projectId: st
 /** Both Library and Stash use the same authorized source and role placement rules. */
 function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevision: number, cueId: string,
   role: ResearchAudioRole, destination: ReturnType<typeof currentResearchAudioWords>,
-  prepared: PreparedResearchMusic, rate: Awaited<ReturnType<typeof researchAudioFrameRate>>): RowEditResultV2 {
+  prepared: PreparedResearchMusic, rate: Awaited<ReturnType<typeof researchAudioFrameRate>>,
+  overlapPolicy?: "allow_overlap"): RowEditResultV2 {
   const { row, tokens, first, last } = destination;
   const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000, rate);
   const anchor = (index: number, affinity: "before" | "after") => ({
@@ -372,6 +373,11 @@ function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevisi
   });
   const base = { kind: "place_row_audio" as const, cueId,
     expectedRevision, point: anchor(first, "before"), sourceInFrame: 0 };
+  if (overlapPolicy === "allow_overlap") {
+    return applyRowEditV2(document, expectedRevision, {
+      ...base, kind: "place_direct_clip_audio", endPoint: anchor(last, "after"), overlap: { kind: overlapPolicy },
+    }, undefined, prepared.source, undefined, sourceOutFrame);
+  }
   return role === "music"
     ? applyRowEditV2(document, expectedRevision, {
       kind: "create_row_audio_span", cueId, rowId: row.id, expectedRowVersion: row.version,
@@ -734,7 +740,6 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
   };
 }
 
-/** Same-origin access to only the single-writer project/document routes. */
 /** Read-only project scope; account sessions do not inherit Research media operations. */
 export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "preparedInputs"> & {
   /** Trusted host adapter, bound to the exact document being evaluated. Missing
@@ -742,6 +747,7 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
   resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
 };
 
+/** Same-origin access to only the single-writer project/document routes. */
 export function createAuthoringHandler(
   origin: string,
   authorization: string,
@@ -1731,9 +1737,10 @@ export function createAuthoringHandler(
     }
     if (isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio) {
       const body: unknown = await request.json().catch(() => null);
+      const policyRequest = !isResearchAudio && record(body) && Object.hasOwn(body, "overlapPolicy");
       if (!record(body) || !exact(body, ["timelineProjectId", "document", "researchProjectId",
         ...(isResearchAudio ? ["itemId", "itemVersion", "sourceVersion", "role"] : ["clipId", "clipVersion", "authorizationConfirmed"]),
-        "expectedDocumentRevision", "placement", "cueId", "acknowledgeNarrationOverlap",
+        "expectedDocumentRevision", "placement", "cueId", policyRequest ? "overlapPolicy" : "acknowledgeNarrationOverlap",
         ...(isResearchClipAudio ? ["preparedReceipt"] : [])]) ||
         !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.cueId) ||
         (isResearchAudio ? !uuid(body.itemId) || !revision(body.itemVersion) || body.itemVersion === 0 ||
@@ -1742,7 +1749,8 @@ export function createAuthoringHandler(
           typeof body.acknowledgeNarrationOverlap !== "boolean" ||
           body.role === "dialogue" && body.acknowledgeNarrationOverlap !== true :
           !uuid(body.clipId) || !revision(body.clipVersion) || body.clipVersion === 0 ||
-          body.authorizationConfirmed !== true || body.acknowledgeNarrationOverlap !== true) ||
+          body.authorizationConfirmed !== true ||
+          (policyRequest ? body.overlapPolicy !== "allow_overlap" : body.acknowledgeNarrationOverlap !== true)) ||
         !revision(body.expectedDocumentRevision) || !validateScriptDocumentV2(body.document).valid ||
         !researchAudioWords(body.placement)) {
         return researchResponse(400, { error: isResearchAudio ? "Choose saved audio, current spoken words and confirm Dialogue overlap." : "Choose a logged clip and confirm audio-only placement over narration." });
@@ -1782,7 +1790,7 @@ export function createAuthoringHandler(
           // Exclude the whole-document revision: unrelated edits may advance it
           // while acquisition runs. Bind the exact selected row and word range.
           const identity = fingerprint([projectId, document.id, researchProjectId, clipId, clipVersion,
-            body.cueId, body.authorizationConfirmed, body.acknowledgeNarrationOverlap]);
+            body.cueId, body.authorizationConfirmed, policyRequest ? body.overlapPolicy : body.acknowledgeNarrationOverlap]);
           const selection = fingerprint([row.id, row.version, row.primaryVisualSequence?.version,
             row.text, placement.startTokenId, placement.endTokenId,
             tokens.slice(first, last + 1).map(token => [token.id, token.value])]);
@@ -1805,7 +1813,7 @@ export function createAuthoringHandler(
           prepared = receipt;
         }
         const result = placeResolvedResearchAudioV2(document, body.expectedDocumentRevision,
-          body.cueId, role, destination, prepared, rate);
+          body.cueId, role, destination, prepared, rate, policyRequest ? "allow_overlap" : undefined);
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {
@@ -2149,7 +2157,7 @@ export function createAuthoringHandler(
               }
             }
           }
-          if (rowCommand.kind === "edit_saved_row_audio" && rowCommand.edit.kind === "trim" &&
+          if (rowCommand.kind === "edit_saved_row_audio" && (rowCommand.edit.kind === "trim" || rowCommand.edit.kind === "timing") &&
               researchMedia?.projectId === document.projectId && researchMedia.preparedInputs) {
             try {
               const frozen = JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
@@ -2178,11 +2186,11 @@ export function createAuthoringHandler(
               transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
             try {
               await authorizeTimelineProject?.(document.projectId, "edit_document");
-              const readHead = () => projects(new Request(
-                `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
-              const saved = await readHead();
+              const readProject = (path: string) => projects(new Request(
+                `${origin}/v1/projects/${document.projectId}/${path}`, { headers: { authorization } }));
+              const saved = await readProject("document");
               if (saved.ok) {
-                const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+                const head = await saved.json() as DocumentView;
                 if (isDeepStrictEqual(head.document, document)) {
                   const scoped = transitionEvidence?.projectId === document.projectId ? transitionEvidence : undefined;
                   let frozen: unknown;
@@ -2192,7 +2200,7 @@ export function createAuthoringHandler(
                     } catch { /* Menu-only actions do not need timing. */ }
                   }
                   if (menuCommand || legacyGeometry) target = resolveTransitionTarget(head.document);
-                  const latest = await readHead();
+                  const latest = await readProject("document");
                   if (latest.ok) {
                     const current = await latest.json() as typeof head;
                     if (current.revision === head.revision && current.digest === head.digest &&

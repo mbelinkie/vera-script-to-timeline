@@ -3784,7 +3784,7 @@
       "type": "object",
       "additionalProperties": false,
       "if": { "required": ["role"], "properties": { "role": { "const": "dialogue" } } },
-      "then": { "required": ["timing"], "properties": { "timing": { "type": "object", "minProperties": 4 } } },
+      "then": { "required": ["timing"], "properties": { "timing": { "type": "object" } } },
       "else": { "properties": { "timing": { "type": "object", "maxProperties": 3 } } },
       "required": [
         "id",
@@ -3809,7 +3809,7 @@
         "role": { "$ref": "#/$defs/RowAudioRoleV2" },
         "settings": {
           "type": "object",
-          "description": "Per-cue Full gain, optional Low choice and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
+          "description": "Per-cue Full gain, optional Low choice and independent fade durations. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
           "properties": {
             "gainDb": {
               "type": "number",
@@ -3819,6 +3819,10 @@
             "level": {
               "description": "Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.",
               "const": "low"
+            },
+            "fadeInMs": {
+              "description": "Explicit fade-in in milliseconds, including zero. Omit for the legacy short fade.",
+              "$ref": "#/$defs/NonNegativeSafeInteger"
             },
             "fadeOutMs": {
               "description": "Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.",
@@ -3837,7 +3841,7 @@
     },
     "MusicCueTimingV2": {
       "type": "object",
-      "description": "Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.",
+      "description": "Fix three points at normal playback speed. Legacy Dialogue can retain all four. Source points are frame boundaries on the build's timeline rate.",
       "additionalProperties": false,
       "minProperties": 3,
       "maxProperties": 4,

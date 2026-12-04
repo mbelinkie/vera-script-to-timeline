@@ -672,7 +672,7 @@ describe("#797 trusted Effects point occurrences", () => {
     expect(result.diagnostics.map((item) => item.code)).toEqual(["AUDIO_REVIEW_REQUIRED"]);
     expect(result.document).toBe(changed);
   });
-  it("blocks a fixed window with no full source frame or a section/program overrun", () => {
+  it("blocks a fixed window with no full source frame and reports a calculated end cut off by the program", () => {
     const { doc, deps, command, add } = fixture();
     const changed = add(doc, command(103, 1, 0, 1));
     const binding = deps.musicBindings![0]!;
@@ -689,6 +689,12 @@ describe("#797 trusted Effects point occurrences", () => {
     changed.rowAudioSpans![0]!.timing!.sourceOutFrame = 200;
     const overlong = compileTimelineV2(changed, deps);
     if (!overlong.ok) throw new Error(JSON.stringify(overlong.diagnostics));
-    expect(overlong.report.status).toBe("blocked");
+    expect(overlong.report.status).toBe("ready");
+    expect(overlong.manifest.events.find((item) => item.kind === "row_audio")).toMatchObject({
+      recordRange: { startFrame: 36, endFrame: overlong.manifest.timeline.durationFrames },
+      sourceRange: { startFrame: 0, endFrame: overlong.manifest.timeline.durationFrames - 36 },
+    });
+    expect(overlong.report.diagnostics.find(item => item.code === "MUSIC_SOURCE_SHORTER")?.message)
+      .toContain("at the end of the program range");
   });
 });

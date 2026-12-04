@@ -630,6 +630,31 @@ describe("#579 what still points at a split or joined row", () => {
     expect(joined.rowAudioSpans).toEqual([cue]);
   });
 
+  it("moves both Effects pins and the single Dialogue pin with their words", () => {
+    const row = rowOf(1, "one two three four");
+    const point = (index: number, affinity: "before" | "after") => ({ kind: "word" as const,
+      anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value,
+        affinity, anchorVersion: row.version } });
+    const effect: RowAudioSpanIntentV2 = { ...span(70, row.id, row.id), role: "effects",
+      timing: { sourceInFrame: 0, timelineIn: point(0, "before"), timelineOut: point(3, "after") } };
+    const speech: RowAudioSpanIntentV2 = { ...span(80, row.id, row.id), role: "dialogue",
+      settings: { narrationOverlapAcknowledged: true },
+      timing: { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: point(2, "before") } };
+    const initial = documentOf([row], { rowAudioSpans: [effect, speech] });
+    const split = apply(initial, { kind: "split_row", rowId: row.id, newRowId: NEW_ROW,
+      at: { beforeTokenId: row.tokens[2]!.id } });
+    expect(split.rowAudioSpans).toMatchObject([
+      { startRowId: row.id, endRowId: NEW_ROW,
+        timing: { timelineIn: { anchor: { blockId: row.id } }, timelineOut: { anchor: { blockId: NEW_ROW } } } },
+      { startRowId: NEW_ROW, endRowId: NEW_ROW, timing: { timelineIn: { anchor: { blockId: NEW_ROW } } } },
+    ]);
+    const gain = apply(split, { kind: "edit_saved_row_audio", cueId: effect.id, expectedRevision: split.rowEditRevision!,
+      edit: { kind: "gain", gainDb: -24 } });
+    expect(gain.rowAudioSpans?.[0]).toMatchObject({ startRowId: row.id, endRowId: NEW_ROW, settings: { gainDb: -24 } });
+    const joined = apply(split, { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null });
+    expect(joined.rowAudioSpans).toEqual([effect, speech]);
+  });
+
   const A = 1;
   const B = 2;
   const C = 3;

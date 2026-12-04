@@ -562,34 +562,42 @@ describe("browser transition commands (#677)", () => {
     const dir = await mkdtemp(join(tmpdir(), "transition-evidence-"));
     dirs.push(dir);
     const evidencePath = join(dir, "compiler-dependencies.json");
+    const savedRevision = (input: ScriptDocumentV2) => (input.rowEditRevision ?? 0) + 1;
+    const view = (input: ScriptDocumentV2): DocumentView => ({
+      projectId: input.projectId, document: input, revision: savedRevision(input), digest: input.liveContentHash,
+    });
     let current = document;
-    const projects = vi.fn(() => Promise.resolve(Response.json({
-      document: current, revision: (current.rowEditRevision ?? 0) + 1, digest: current.liveContentHash,
-    })));
+    const history = new Map<number, DocumentView>();
+    const projects = vi.fn((request: Request) => {
+      const path = new URL(request.url).pathname;
+      const saved = path.endsWith("/document") ? view(current) : history.get(Number(path.split("/").at(-1)));
+      return Promise.resolve(saved ? Response.json(saved) : Response.json({ error: "not_found" }, { status: 404 }));
+    });
     const { authorized } = await authoringRequests(projects, {
       projectId: document.projectId, mediaRoot: dir, preparedInputs: dir, cwd: dir, python: "unused",
     });
     const refresh = async (input: ScriptDocumentV2) => {
       current = input;
-      await writeFile(evidencePath, JSON.stringify(transitionEvidenceFixture(input, (input.rowEditRevision ?? 0) + 1)));
+      history.set(savedRevision(input), view(input));
+      await writeFile(evidencePath, JSON.stringify(transitionEvidenceFixture(input, savedRevision(input))));
     };
     const absent = await authoringRequests();
-    await refresh(document);
     const command = { kind: "add_row_transition", transitionId: randomUUID(), fromRowId: source.id,
       toRowId: narrated.id, expectedFromVersion: source.version, expectedToVersion: narrated.version };
     const envelope = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
-    const unavailable = (result: CommandResult) => {
-      expect(result).toMatchObject({ ok: false, document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    const unavailable = (result: CommandResult, unchanged = document) => {
+      expect(result).toMatchObject({ ok: false, document: unchanged, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
     };
     unavailable(await commandResult(await absent.authorized("command", envelope)));
-    const staleEvidence = transitionEvidenceFixture(document, (document.rowEditRevision ?? 0) + 1);
+    unavailable(await commandResult(await authorized("command", envelope)));
+    const staleEvidence = transitionEvidenceFixture(document, savedRevision(document));
     staleEvidence.document.liveHeadSequence += 1;
     await writeFile(evidencePath, JSON.stringify(staleEvidence));
     unavailable(await commandResult(await authorized("command", envelope)));
-    const wrongRevision = transitionEvidenceFixture(document, (document.rowEditRevision ?? 0) + 2);
+    const wrongRevision = transitionEvidenceFixture(document, savedRevision(document) + 1);
     await writeFile(evidencePath, JSON.stringify(wrongRevision));
     unavailable(await commandResult(await authorized("command", envelope)));
-    const foreign = transitionEvidenceFixture(document, (document.rowEditRevision ?? 0) + 1);
+    const foreign = transitionEvidenceFixture(document, savedRevision(document));
     foreign.document.projectId = randomUUID();
     await writeFile(evidencePath, JSON.stringify(foreign));
     unavailable(await commandResult(await authorized("command", envelope)));
@@ -606,9 +614,12 @@ describe("browser transition commands (#677)", () => {
       toRowId: narrated.id, effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active" }]);
     expect(added.document.activeDraft).toEqual(document.activeDraft);
     expect(added.document.rowEditRevision).toBe(envelope.expectedRowEditRevision + 1);
-    await refresh(added.document);
+    current = added.document;
     const edit = { ...command, kind: "edit_row_transition", settings: { durationFrames: 20, alignment: "left" } };
     const editEnvelope = { document: added.document, command: edit, expectedRowEditRevision: added.document.rowEditRevision };
+    expect(await commandResult(await authorized("command", { ...editEnvelope, expectedRowEditRevision: envelope.expectedRowEditRevision })))
+      .toMatchObject({ ok: false, document: added.document, diagnostics: [{ code: "ROW_REVISION_STALE" }] });
+    unavailable(await commandResult(await authorized("command", envelope)));
     expect((await authorized("command", { ...editEnvelope, command: { ...edit, settings: { ...edit.settings, handles: 100 } } })).status).toBe(400);
     expect((await authorized("command", { document: added.document, command: edit })).status).toBe(400);
     const overlong = await commandResult(await authorized("command", {
@@ -619,6 +630,21 @@ describe("browser transition commands (#677)", () => {
     expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
     expect(edited.document).toEqual({ ...added.document, rowEditRevision: (added.document.rowEditRevision ?? 0) + 1,
       rowTransitions: [{ ...added.document.rowTransitions![0]!, settings: edit.settings }] });
+
+    const changed = { ...added.document, title: "Changed after preparation" };
+    current = changed;
+    unavailable(await commandResult(await authorized("command", { ...editEnvelope, document: changed })), changed);
+    const changedClip = structuredClone(added.document);
+    const row = changedClip.activeDraft.blocks[0];
+    const clip = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+    if (clip?.kind !== "content" || clip.payload.kind !== "visual") throw new Error("missing clip root");
+    clip.payload.sourceUsage = { sourceInFrame: 31 };
+    current = changedClip;
+    unavailable(await commandResult(await authorized("command", { ...editEnvelope, document: changedClip })), changedClip);
+    current = added.document;
+    history.delete(savedRevision(document));
+    unavailable(await commandResult(await authorized("command", editEnvelope)), added.document);
+
     const removed = await commandResult(await authorized("command", {
       document: added.document, command: { ...command, kind: "remove_row_transition" },
       expectedRowEditRevision: added.document.rowEditRevision,
@@ -637,7 +663,7 @@ describe("browser transition commands (#677)", () => {
 
     const opening = { kind: "add_row_transition", transitionId: randomUUID(), toRowId: source.id,
       expectedToVersion: source.version };
-    await refresh(across.document);
+    current = across.document;
     const withOpening = await commandResult(await authorized("command", {
       document: across.document, command: opening, expectedRowEditRevision: across.document.rowEditRevision,
     }));

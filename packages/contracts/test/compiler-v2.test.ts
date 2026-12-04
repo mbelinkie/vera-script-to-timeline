@@ -12,7 +12,7 @@ import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type Trus
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { planDirectClipAudioV2, ROW_AUDIO_FADE_SUPPORT, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
+import { planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2, validateRowAudioCueV2 } from "../src/row-audio-cue.js";
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
@@ -1699,7 +1699,7 @@ describe("#100 verified A5 music compilation", () => {
     const { doc, deps } = threeRowMusicFixture();
     const span = doc.rowAudioSpans![0]!;
     for (const [timelineOut, message] of [
-      [{ kind: "frame", frame: 288 }, "Adjust a source trim"],
+      [{ kind: "frame", frame: 289 }, "outside the program"],
       [{ kind: "row_edge", blockId: id(189), edge: "end" }, "end row edge is no longer current"],
     ] as const) {
       span.timing = { sourceOutFrame: 24, timelineIn: { kind: "frame", frame: 0 }, timelineOut };
@@ -5055,7 +5055,7 @@ describe("#1035 saved audio compatibility", () => {
     for (const span of reloaded.rowAudioSpans!) expect(validateRowAudioCueV2(span)).toEqual([]);
   });
 
-  it("does not turn a missing writer acknowledgment or an unsupported policy into a ready cue", () => {
+  it("accepts signed logged-clip overlap without fabricating a writer acknowledgment", () => {
     const { doc, deps } = legacyAudioFixture();
     const speech = doc.rowAudioSpans![3]!;
     speech.settings = { gainDb: -6 };
@@ -5067,14 +5067,17 @@ describe("#1035 saved audio compatibility", () => {
       cutHash: digest("cut"), probeHash: digest("probe"), sourceAudioHash: digest("stream"), streamIndex: 1, firstSample: 6000, endSample: 198000 } };
     const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
     const plan = planDirectClipAudioV2(clip, { kind: "place_direct_clip_audio", cueId: speech.id, expectedRevision: 0,
-      point: word(first, 1, "before"), endPoint: word(first, 3, "after"), sourceInFrame: 0, sourceOutFrame: 30, overlap: { kind: "allow_overlap" } });
+      point: word(first, 1, "before"), endPoint: word(first, 3, "after"), sourceInFrame: 0, overlap: { kind: "allow_overlap" } });
     if (!plan.ok) throw new Error(plan.message);
     doc.rowAudioSpans![3] = plan.span;
     deps.musicBindings![3] = { ...deps.musicBindings![3]!, source: structuredClone(clip) };
     const policy = compileTimelineV2(doc, deps);
-    expect(policy.ok && policy.report.status).toBe("blocked");
-    expect(policy.ok && policy.report.diagnostics.some((item) => item.message.includes("narration overlap acknowledgement"))).toBe(true);
-    expect(audioEvents(policy).map((event) => event.trackRole)).not.toContain("dialogue");
+    expect(policy.ok && policy.report.status).toBe("ready");
+    expect(audioEvents(policy).find((event) => event.trackRole === "dialogue")).toMatchObject({
+      recordRange: { startFrame: 12, endFrame: 42 }, sourceRange: { startFrame: 0, endFrame: 30 },
+      music: { gainDb: -6, fadeInFrames: 0, fadeOutFrames: 0 },
+    });
+    expect(doc.rowAudioSpans![3].settings).not.toHaveProperty("narrationOverlapAcknowledged");
   });
 
   it("blocks a four-pin Dialogue cue that carries both overlapPolicy and a true acknowledgment, on the settings allowlist alone", () => {
@@ -5088,17 +5091,7 @@ describe("#1035 saved audio compatibility", () => {
     expect(audioEvents(result).map((event) => event.trackRole)).not.toContain("dialogue");
   });
 
-  it("refuses a three-pin Dialogue cue with no Source Out at the saved schema, even with a writer acknowledgment", () => {
-    const { doc, deps } = legacyAudioFixture();
-    const speech = doc.rowAudioSpans![3]!;
-    delete speech.timing!.sourceOutFrame;
-    const result = compileTimelineV2(doc, deps);
-    expect(result.ok).toBe(false);
-    expect(result.ok ? [] : result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "SCHEMA_INVALID" })]));
-    expect(validateScriptDocumentV2(doc).valid).toBe(false);
-  });
-
-  it("accepts exactly the shipped timing pins per role named in row-audio-single-cue.md, and refuses the rest", () => {
+  it("builds each three-pin combination for every role and keeps the legacy four-pin Dialogue window", () => {
     const base = legacyAudioFixture();
     const ready = compileTimelineV2(base.doc, base.deps);
     expect(ready.ok && ready.report.status).toBe("ready");
@@ -5108,15 +5101,19 @@ describe("#1035 saved audio compatibility", () => {
       sourceIn: { sourceInFrame: 0 }, sourceOut: { sourceOutFrame: sourceOut }, scriptIn: { timelineIn: scriptIn }, scriptOut: { timelineOut: scriptOut } });
     const roles = [
       { role: "music", index: 0, pins: pins(42, word(first, 0, "before"), word(first, 3, "after")) },
-      { role: "effects", index: 1, pins: pins(24, word(first, 0, "before"), word(first, 3, "after")) },
-      { role: "ambience", index: 2, pins: pins(60, word(first, 0, "before"), word(second, 3, "after")) },
+      { role: "effects", index: 1, pins: pins(42, word(first, 0, "before"), word(first, 3, "after")) },
+      { role: "ambience", index: 2, pins: pins(138, word(first, 0, "before"), word(second, 3, "after")) },
       { role: "dialogue", index: 3, pins: pins(30, word(first, 1, "before"), word(first, 3, "after")) },
     ] as const;
     const order: Pin[] = ["sourceIn", "sourceOut", "scriptIn", "scriptOut"];
     const allRoles = ["ambience", "dialogue", "effects", "music"];
     const outcome = (index: number, role: string, chosen: Pin[], pinSet: Record<Pin, MusicCueTimingV2>) => {
       const copy = structuredClone(base.doc);
-      copy.rowAudioSpans![index]!.timing = Object.assign({}, ...chosen.map((pin) => pinSet[pin])) as MusicCueTimingV2;
+      const cue = copy.rowAudioSpans![index]!;
+      const timing = Object.assign({}, ...chosen.map((pin) => pinSet[pin])) as MusicCueTimingV2;
+      cue.timing = timing;
+      if (timing.timelineIn?.kind === "word" && !timing.timelineOut) cue.endRowId = timing.timelineIn.anchor.blockId;
+      if (timing.timelineOut?.kind === "word" && !timing.timelineIn) cue.startRowId = timing.timelineOut.anchor.blockId;
       const result = compileTimelineV2(copy, base.deps);
       const emitted: string[] = result.ok ? audioEvents(result).map((event) => event.trackRole).sort() : [];
       const codes = (result.ok ? result.report.diagnostics : result.diagnostics).map((item) => item.code);
@@ -5125,15 +5122,14 @@ describe("#1035 saved audio compatibility", () => {
       return { layer, status, emitted, codes };
     };
     // The reported status, the edited cue's diagnostic and the cues that still emit, per layer.
-    const detail = (layer: string, role: string) => layer === "schema" ? { layer, status: "invalid", emitted: [], codes: ["SCHEMA_INVALID", "SCHEMA_INVALID"] }
-      : layer === "compiler" ? { layer, status: "blocked", emitted: allRoles.filter((item) => item !== role), codes: ["MUSIC_SPAN_INVALID"] }
+    const detail = (layer: string) => layer === "schema" ? { layer, status: "invalid", emitted: [], codes: ["SCHEMA_INVALID", "SCHEMA_INVALID"] }
       : { layer, status: "ready", emitted: allRoles, codes: [] };
     // Every role, every three-pin combination, and all four pins. The doc table lists exactly this.
     const expected: Record<string, Record<string, string>> = {
       music: { "": "schema", sourceIn: "builds", sourceOut: "builds", scriptIn: "builds", scriptOut: "builds" },
-      effects: { "": "schema", sourceIn: "compiler", sourceOut: "compiler", scriptIn: "compiler", scriptOut: "builds" },
-      ambience: { "": "schema", sourceIn: "compiler", sourceOut: "builds", scriptIn: "compiler", scriptOut: "compiler" },
-      dialogue: { "": "builds", sourceIn: "schema", sourceOut: "schema", scriptIn: "schema", scriptOut: "schema" },
+      effects: { "": "schema", sourceIn: "builds", sourceOut: "builds", scriptIn: "builds", scriptOut: "builds" },
+      ambience: { "": "schema", sourceIn: "builds", sourceOut: "builds", scriptIn: "builds", scriptOut: "builds" },
+      dialogue: { "": "builds", sourceIn: "builds", sourceOut: "builds", scriptIn: "builds", scriptOut: "builds" },
     };
     // Key = the pin left out ("" = all four are saved). Effects builds without Script Out; Ambience without Source Out.
     const left = (pin: Pin) => order.filter((item) => item !== pin);
@@ -5145,34 +5141,55 @@ describe("#1035 saved audio compatibility", () => {
       const line = doc.split("\n").find((item) => item.startsWith(`| ${role[0]!.toUpperCase()}${role.slice(1)} | ${pinText} |`));
       return line?.split("|")[3]?.trim().match(/^(builds|schema|compiler)/)?.[1];
     };
-    // Package 3c must require a downstream fixture for every refused Effects and Ambience three-pin shape in this table.
-    const pkg3c = doc.slice(doc.indexOf("3c. **Compiler"), doc.indexOf("4. **Compiler: per-role"));
-    expect(pkg3c).toMatch(/Effects and Ambience/);
-    expect(pkg3c).toMatch(/three\s+refused three-pin combinations/);
-    expect(pkg3c).toMatch(/one fixture per shape/);
-    const refusedShapes = Object.entries(expected).filter(([role]) => role === "effects" || role === "ambience")
-      .flatMap(([, byOmitted]) => Object.entries(byOmitted).filter(([omitted, layer]) => omitted !== "" && layer === "compiler"));
-    expect(refusedShapes).toHaveLength(6);
     for (const { role, index, pins: pinSet } of roles) {
-      expect(outcome(index, role, order, pinSet), `${role}, all four pins`).toEqual(detail(expected[role]![""]!, role));
+      expect(outcome(index, role, order, pinSet), `${role}, all four pins`).toEqual(detail(expected[role]![""]!));
       expect(docResult(role, order), `doc: ${role}, all four pins`).toBe(expected[role]![""]);
       for (const omitted of order) {
-        expect(outcome(index, role, left(omitted), pinSet), `${role} without ${omitted}`).toEqual(detail(expected[role]![omitted]!, role));
+        expect(outcome(index, role, left(omitted), pinSet), `${role} without ${omitted}`).toEqual(detail(expected[role]![omitted]!));
         expect(docResult(role, left(omitted)), `doc: ${role} without ${omitted}`).toBe(expected[role]![omitted]);
       }
     }
   });
 
-  it("delivers a fade-out duration only for Music; other roles stay blocked until proved", () => {
-    const { doc, deps } = legacyAudioFixture();
-    for (const index of [1, 2, 3]) {
-      const copy = structuredClone(doc);
-      copy.rowAudioSpans![index]!.settings = { ...copy.rowAudioSpans![index]!.settings, fadeOutMs: 500 };
-      const result = compileTimelineV2(copy, deps);
-      expect(result.ok && result.report.status, `span ${index}`).toBe("blocked");
-    }
-    for (const role of ["music", "ambience", "effects", "dialogue"] as const) {
-      expect(ROW_AUDIO_FADE_SUPPORT[role].fadeOutMs).toBe(role === "music");
-    }
+  it("delivers independent fades and signed Low gain for every cue role", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    deps.rowAudioLowAttenuationDb = -10;
+    for (const span of spans) Object.assign(span.settings, { level: "low", fadeInMs: 375, fadeOutMs: 0 });
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok && result.report.status).toBe("ready");
+    expect(audioEvents(result).map((event) => [event.trackRole, event.music?.gainDb, event.music?.fadeInFrames, event.music?.fadeOutFrames]).sort())
+      .toEqual([["ambience", -31, 9, 0], ["dialogue", -16, 9, 0], ["effects", -34, 9, 0], ["music", -22, 9, 0]]);
+    const defaults = { ...deps };
+    delete defaults.rowAudioLowAttenuationDb;
+    const defaultBuild = compileTimelineV2(doc, defaults);
+    expect(audioEvents(defaultBuild).find(event => event.trackRole === "effects")?.music?.gainDb).toBe(-39);
+    expect(spans[1]!.settings.gainDb).toBe(-24);
+    expect(result.ok && result.report.dependenciesHash).not.toEqual(defaultBuild.ok && defaultBuild.report.dependenciesHash);
+
+    deps.rowAudioLowAttenuationDb = -60;
+    const floor = compileTimelineV2(doc, deps);
+    expect(audioEvents(floor)).toEqual([]);
+    expect(floor.ok && floor.report.diagnostics.some(item => item.message.includes("below the -60 dB floor"))).toBe(true);
+    deps.rowAudioLowAttenuationDb = -10;
+    spans[1]!.settings.fadeOutMs = 501;
+    const long = compileTimelineV2(doc, deps);
+    expect(audioEvents(long).some(event => event.trackRole === "effects")).toBe(false);
+    expect(long.ok && long.report.diagnostics.some(item => item.message.includes("half the playable cue"))).toBe(true);
+  });
+
+  it("keeps the range end pinned when a source runs short at the start", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    spans[0]!.timing = { sourceOutFrame: 12, timelineIn: { kind: "frame", frame: 10 }, timelineOut: { kind: "frame", frame: 40 } };
+    delete spans[0]!.settings.fadeOutMs;
+    const build = compileTimelineV2(doc, deps);
+    if (!build.ok) throw new Error(JSON.stringify(build.diagnostics));
+    const { manifest, report } = build;
+    expect(manifest.events.find((event) => event.trackRole === "music")).toMatchObject({
+      recordRange: { startFrame: 28, endFrame: 40 }, sourceRange: { startFrame: 0, endFrame: 12 },
+    });
+    expect(report.diagnostics.find(item => item.code === "MUSIC_SOURCE_SHORTER")?.message).toContain("18 frames uncovered at the start");
+    expect(manifest.events.find(event => event.marker?.supportingItemId === spans[0]!.id)).toMatchObject({
+      kind: "script_marker", recordRange: { startFrame: 10, endFrame: 11 },
+    });
   });
 });

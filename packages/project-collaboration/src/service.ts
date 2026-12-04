@@ -41,6 +41,7 @@ export interface LiveStatus {
   /** Digest of that exact saved revision, not of the pending live text. */
   documentDigest?: string;
   ideasRevision: number;
+  /** Latest Restore's saved revision. Its absence denotes the initial edit generation. */
   restoreRevision?: number;
   materialization: Materialization;
   /** True only when the saved revision holds the live text and passes script validation. */
@@ -76,7 +77,8 @@ export interface LiveHistoryEntry {
 
 export class CollaborationError extends Error {
   override readonly name = "CollaborationError";
-  constructor(readonly code: "update_refused" | "update_too_large" | "client_identity_conflict" | "not_found") {
+  constructor(readonly code: "update_refused" | "update_too_large" | "client_identity_conflict" | "not_found" |
+    "restore_epoch_mismatch") {
     super(code);
   }
 }
@@ -277,6 +279,15 @@ export class ProjectCollaborationService {
     }
   }
 
+  private async readRestoreRevision(db: SqlClient, projectId: string, revision: number): Promise<number | undefined> {
+    const restored = await db.query<{ revision: string | null }>(
+      "SELECT max(new_revision)::text AS revision FROM stt_document_restores WHERE project_id=$1 AND new_revision<=$2",
+      [projectId, revision],
+    );
+    const latest = restored.rows[0]?.revision;
+    return latest == null ? undefined : Number(latest);
+  }
+
   /** The room as stored, creating it from the saved script the first time. */
   private async load(db: SqlClient, projectId: string, create: boolean): Promise<{ room: Room; created: boolean } | null> {
     const stored = await db.query<HeadRow>(
@@ -319,7 +330,8 @@ export class ProjectCollaborationService {
     const room: Room = {
       doc, liveSequence: 0,
       documentRevision: basis.documentRevision, documentDigest: basis.documentDigest, ideasRevision: basis.ideasRevision,
-      materializedSequence: 1, materialization: "current", restoreRevision: undefined,
+      materializedSequence: 1, materialization: "current",
+      restoreRevision: await this.readRestoreRevision(db, projectId, basis.documentRevision),
       diagnostics: diagnosticsFor(basis.document), lastActor: basis.documentUpdatedBy,
     };
     await this.log(db, projectId, room, basis.documentUpdatedBy, "seed", Y.encodeStateAsUpdate(doc), [doc.clientID]);
@@ -367,13 +379,7 @@ export class ProjectCollaborationService {
       return;
     }
     if (basis.documentRevision !== room.documentRevision) {
-      const restored = await db.query<{ revision: string | null }>(
-        "SELECT max(new_revision)::text AS revision FROM stt_document_restores" +
-          " WHERE project_id=$1 AND new_revision>$2 AND new_revision<=$3",
-        [projectId, room.documentRevision, basis.documentRevision],
-      );
-      const revision = restored.rows[0]?.revision;
-      if (revision != null) room.restoreRevision = Number(revision);
+      room.restoreRevision = await this.readRestoreRevision(db, projectId, basis.documentRevision);
     }
     room.documentRevision = basis.documentRevision;
     room.ideasRevision = basis.ideasRevision;
@@ -572,11 +578,11 @@ export class ProjectCollaborationService {
    */
   async applyUpdate(
     projectIdInput: string, principal: PrincipalRef, writeSessionId: string,
-    update: Uint8Array, source?: unknown,
+    update: Uint8Array, restoreRevision: number, source?: unknown,
     browserAdmission?: { verify: () => Promise<void>; assertOpen: () => void },
   ): Promise<LiveStatus> {
     const projectId = requireUuid(projectIdInput);
-    return await this.serial(projectId, () => this.retry(projectId, async () => {
+    const applied = await this.serial(projectId, () => this.retry(projectId, async () => {
       // Browser sign-out can happen while this update waits its turn.
       await browserAdmission?.verify();
       const updates: Uint8Array[] = [];
@@ -587,17 +593,25 @@ export class ProjectCollaborationService {
         await this.reconcile(db, projectId, room, updates);
         browserAdmission?.assertOpen();
         let rowId: string | undefined;
-        const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; });
-        try {
-          if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
-        } finally { stopObserving(); }
-        if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
+        // Reconcile reads the locked saved head. A Restore that committed while
+        // this writer was in flight takes effect here, even before fan-out.
+        const epochMismatch = restoreRevision !== (room.restoreRevision ?? 0);
+        if (!epochMismatch) {
+          const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; });
+          try {
+            if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
+          } finally { stopObserving(); }
+          if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
+        }
         const changed = this.stamp(room) !== before;
         if (changed) await this.save(db, projectId, room);
-        return { room, changed, acceptedEdit: rowId === undefined ? undefined : { actorId: actor, rowId } };
+        return { room, changed, epochMismatch, acceptedEdit: rowId === undefined ? undefined : { actorId: actor, rowId } };
       }, writeSessionId);
-      return this.finish(projectId, result.room, updates, result.changed, source, update, result.acceptedEdit);
+      const status = this.finish(projectId, result.room, updates, result.changed, source, update, result.acceptedEdit);
+      return { status, epochMismatch: result.epochMismatch };
     }));
+    if (applied.epochMismatch) throw new CollaborationError("restore_epoch_mismatch");
+    return applied.status;
   }
 
   /**
@@ -682,6 +696,11 @@ export class ProjectCollaborationService {
 
   /** The Yjs update a client needs, given the state vector it already has. */
   async encodeState(projectIdInput: string, stateVector?: Uint8Array): Promise<Uint8Array> {
+    return (await this.encodeSyncState(projectIdInput, stateVector)).update;
+  }
+
+  /** Capture the update and its generation from the same room state. */
+  async encodeSyncState(projectIdInput: string, stateVector?: Uint8Array): Promise<{ update: Uint8Array; status: LiveStatus }> {
     const projectId = requireUuid(projectIdInput);
     return await this.serial(projectId, async () => {
       let room = this.rooms.get(projectId);
@@ -691,7 +710,7 @@ export class ProjectCollaborationService {
         room = loaded.room;
         this.rooms.set(projectId, room);
       }
-      return Y.encodeStateAsUpdate(room.doc, stateVector);
+      return { update: Y.encodeStateAsUpdate(room.doc, stateVector), status: this.statusOf(projectId, room) };
     });
   }
 
