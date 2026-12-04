@@ -415,10 +415,10 @@ test("an overlay whose start follows 12,000 Table starts resolves without overfl
     table: { templateRevision: TABLE_REVISION, values: singleTable() },
   }));
   tables.forEach((table, i) => {
-    if (i < links - 1) table.timing = { ...table.timing, start: { kind: "event_edge", eventId: tables[i + 1]!.id, edge: "start" } };
+    if (i < links - 1) table.timing.start = { kind: "event_edge", eventId: tables[i + 1]!.id, edge: "start" };
   });
   row(input).overlayEvents.push(...tables);
-  first.timing = { ...first.timing, start: { kind: "event_edge", eventId: tables[0]!.id, edge: "start" } };
+  first.timing.start = { kind: "event_edge", eventId: tables[0]!.id, edge: "start" };
   const checked = validateScriptDocumentV2(input.document);
   expect(checked.diagnostics.filter((item) => item.severity !== "warning").slice(0, 3)).toEqual([]);
   const result = compileTimelineV2(input.document, input.dependencies);
