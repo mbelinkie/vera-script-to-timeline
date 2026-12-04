@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { it } from "vitest";
 import {
-  applyPageEdit, applyRevisionToPlacement, commitRefresh, pageHead, pinNewPlacement,
+  applyPageEdit, applyRevisionToPlacement, commitRefresh, createPage, pageHead, pinNewPlacement,
   readPagePlacementPin, refreshConfirmationDigest, resolvePinnedRevision,
   type PageHistory, type PagePlacementPin, type RefreshCommit, type RefreshReview, type RegionOutcome,
 } from "../src/page-revision.js";
@@ -312,4 +312,182 @@ it("A4-5-ok a single present cue applies to a readable pin", () => {
   const result = applyRevisionToPlacement(history, pin, approval(pin, pin.revision - 1));
   assert.ok(result.ok);
   assert.deepEqual(readPagePlacementPin(result.pin), result.pin);
+});
+
+// Finding 3: initial creation is the conditional append from absence, not an overwrite.
+function createRace() {
+  const { history } = fixture();
+  const first = history.revisions[0]!;
+  const input = { pageId: first.pageId, sourceId: first.sourceId, capture: first.capture };
+  const a = createPage({ ...input, savedAt: first.savedAt });
+  const b = createPage({ ...input, savedAt: T });
+  assert.notEqual(pageHead(a).revisionHash, pageHead(b).revisionHash);
+  return { a, b, input };
+}
+const persistenceProse = () => readFileSync(new URL("../PAGE-REVISIONS.md", import.meta.url), "utf8");
+it.fails("P-1 [in] initial Research creation must conditionally insert a previously absent Page", () => {
+  const { a, b } = createRace();
+  const pin = pinNewPlacement(a, { placementId: ids.placementA });
+  assert.equal(resolvePinnedRevision(b, pin), undefined);
+  let stored: PageHistory | undefined;
+  const insert = (next: PageHistory) => {
+    if (stored !== undefined) return false;
+    stored = next;
+    return true;
+  };
+  assert.equal(insert(a), true);
+  assert.equal(insert(b), false);
+  assert.equal(stored, a);
+  assert.ok(resolvePinnedRevision(a, pin));
+  const prose = persistenceProse();
+  assert.match(prose, /(?:createPage|initial (?:Page|creation))[^.]{0,240}(?:absen|not exist|insert.if.absent)/iu);
+  assert.match(prose, /(?:createPage|initial (?:Page|creation))[\s\S]{0,500}(?:refuse|reject|conflict|preserve)/iu);
+});
+it("P-1-ok creating a distinct Page does not compete with an existing Page id", () => {
+  const { a, input } = createRace();
+  const other = createPage({ ...input, pageId: ids.placementC, savedAt: T });
+  const stored = new Map([[input.pageId, a]]);
+  assert.equal(stored.has(other.revisions[0]!.pageId), false);
+  stored.set(other.revisions[0]!.pageId, other);
+  assert.equal(stored.size, 2);
+});
+
+// Finding 3/4: creation of a Timeline pin must not replace a competing placement.
+it.fails("P-2 [in] new pin writes must conditionally create the placement rather than overwrite it", () => {
+  const { history } = fixture();
+  const a = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
+  const edit = applyPageEdit(history, pageHead(history), { kind: "rename_group", groupId: ids.revenue, name: "New head" }, T);
+  assert.ok(edit.ok);
+  const b = pinNewPlacement(edit.history, { placementId: ids.placementA, cuedGroupIds: [ids.qualification] });
+  assert.notEqual(a.revisionHash, b.revisionHash);
+  assert.ok(resolvePinnedRevision(edit.history, a));
+  assert.ok(resolvePinnedRevision(edit.history, b));
+  let stored: PagePlacementPin | undefined;
+  const insert = (next: PagePlacementPin) => {
+    if (stored !== undefined) return false;
+    stored = next;
+    return true;
+  };
+  assert.equal(insert(a), true);
+  assert.equal(insert(b), false);
+  assert.deepEqual(stored, a);
+  const prose = persistenceProse();
+  assert.match(prose, /(?:pinNewPlacement|new placements?)[^.]{0,280}(?:absen|not exist|insert.if.absent)/iu);
+  assert.match(prose, /(?:pinNewPlacement|new placements?)[\s\S]{0,500}(?:refuse|reject|conflict|preserve)/iu);
+});
+it("P-2-ok distinct placements can pin committed revisions independently across a Page append", () => {
+  const { history, head, a, pin } = twoWriters();
+  const first = pinNewPlacement(history, { placementId: ids.placementB });
+  assert.equal(first.revision, head.revision);
+  assert.equal(pin.revision, head.revision + 1);
+  assert.ok(resolvePinnedRevision(a, first));
+  assert.ok(resolvePinnedRevision(a, pin));
+});
+
+function pinRace() {
+  const { history } = fixture();
+  const pin = pinNewPlacement(history, { placementId: ids.placementA });
+  const a = applyRevisionToPlacement(history, pin, approval(pin, 1));
+  const b = applyRevisionToPlacement(history, pin, approval(pin, 2));
+  assert.ok(a.ok && b.ok);
+  return { history, pin, a: a.pin, b: b.pin };
+}
+function conditionalPinStore(initial: PagePlacementPin) {
+  let stored = initial;
+  return {
+    read: () => stored,
+    write(expected: PagePlacementPin, next: PagePlacementPin) {
+      if (expected.placementId !== stored.placementId || expected.revision !== stored.revision ||
+        expected.revisionHash !== stored.revisionHash || expected.placementVersion !== stored.placementVersion ||
+        expected.cuedGroupIds.length !== stored.cuedGroupIds.length ||
+        !expected.cuedGroupIds.every((id, i) => id === stored.cuedGroupIds[i])) return false;
+      stored = next;
+      return true;
+    },
+  };
+}
+
+// Finding 4: checking expectedPin in memory is not enough to serialize two committed applies.
+it.fails("P-3 [in] explicit apply requires atomic conditional write against the stored pin", () => {
+  const { history, pin, a, b } = pinRace();
+  assert.equal(a.placementVersion, b.placementVersion);
+  assert.notEqual(a.revisionHash, b.revisionHash);
+  const store = conditionalPinStore(pin);
+  assert.equal(store.write(pin, a), true);
+  assert.equal(store.write(pin, b), false);
+  assert.deepEqual(store.read(), a);
+  assert.ok(resolvePinnedRevision(history, store.read()));
+  const prose = persistenceProse();
+  assert.match(prose, /(?:applyRevisionToPlacement|explicit apply)[\s\S]{0,700}(?:atomic|compare.and.swap|CAS)[\s\S]{0,250}(?:stored|persisted|durable) pin/iu);
+  assert.match(prose, /(?:stored|persisted|durable) pin[\s\S]{0,450}(?:stale|refuse|reject|conflict)[\s\S]{0,200}(?:reload|re.read|reapprove|recompute|preserve)/iu);
+});
+it("P-3-ok reapproval against the winning pin can apply the second target", () => {
+  const { history, pin, a, b } = pinRace();
+  const store = conditionalPinStore(pin);
+  assert.equal(store.write(pin, a), true);
+  const retry = applyRevisionToPlacement(history, store.read(), approval(store.read(), b.revision));
+  assert.ok(retry.ok);
+  assert.equal(store.write(a, retry.pin), true);
+  assert.equal(store.read().placementVersion, pin.placementVersion + 2);
+});
+
+// Finding 4: cue-only writes share the same conditional boundary with explicit apply and other cues.
+it.fails("P-4 [in] cue changes and applies must compete on the same stored pin including ordered cues", () => {
+  const { history, pin, a } = pinRace();
+  // Caller-owned cue edits have no exported write operation; the contract must specify their storage boundary.
+  const cueA = { ...pin, cuedGroupIds: [ids.revenue] };
+  const cueB = { ...pin, cuedGroupIds: [ids.qualification] };
+  assert.ok(resolvePinnedRevision(history, cueA));
+  assert.ok(resolvePinnedRevision(history, cueB));
+  const cueFirst = conditionalPinStore(pin);
+  assert.equal(cueFirst.write(pin, cueA), true);
+  assert.equal(cueFirst.write(pin, a), false);
+  assert.equal(cueFirst.write(pin, cueB), false);
+  assert.deepEqual(cueFirst.read(), cueA);
+  const applyFirst = conditionalPinStore(pin);
+  assert.equal(applyFirst.write(pin, a), true);
+  assert.equal(applyFirst.write(pin, cueA), false);
+  assert.deepEqual(applyFirst.read(), a);
+  const prose = persistenceProse();
+  assert.match(prose, /cue(?:.only)? (?:changes?|edits?|writes?|updates?)[\s\S]{0,400}(?:atomic|compare.and.swap|CAS|same conditional)/iu);
+  assert.match(prose, /(?:atomic|compare.and.swap|CAS|conditional)[\s\S]{0,500}(?:placementVersion|placement version)[\s\S]{0,180}(?:cuedGroupIds|ordered cues|cue snapshot)/iu);
+  assert.match(prose, /cue(?:.only)? (?:changes?|edits?|writes?|updates?)[\s\S]{0,600}(?:stale|refuse|reject|conflict)[\s\S]{0,200}(?:reload|re.read|reapprove|recompute|preserve)/iu);
+});
+it("P-4-ok a fresh cue edit on the winning pin can be stored without losing the applied revision", () => {
+  const { history, pin, b } = pinRace();
+  const store = conditionalPinStore(pin);
+  assert.equal(store.write(pin, b), true);
+  const fresh = { ...store.read(), cuedGroupIds: [ids.revenue] };
+  assert.ok(resolvePinnedRevision(history, fresh));
+  assert.equal(store.write(b, fresh), true);
+  assert.equal(store.read().revisionHash, b.revisionHash);
+});
+
+// Finding 3: a pin must not expose a speculative revision that lost the conditional append.
+it.fails("P-5 [in] new and updated pins reference only committed Research revisions", () => {
+  const { history, a, b } = twoWriters();
+  const old = pinNewPlacement(history, { placementId: ids.placementB });
+  const speculative = pinNewPlacement(b, { placementId: ids.placementA });
+  const applied = applyRevisionToPlacement(b, old, approval(old, speculative.revision));
+  assert.ok(applied.ok);
+  assert.ok(resolvePinnedRevision(b, speculative));
+  assert.ok(resolvePinnedRevision(b, applied.pin));
+  // A won; B's local result never became part of the durable history.
+  assert.equal(resolvePinnedRevision(a, speculative), undefined);
+  assert.equal(resolvePinnedRevision(a, applied.pin), undefined);
+  const store = conditionalPinStore(old);
+  const persistApply = (next: PagePlacementPin) => !!resolvePinnedRevision(a, next) && store.write(old, next);
+  assert.equal(persistApply(applied.pin), false);
+  assert.deepEqual(store.read(), old);
+  const prose = persistenceProse();
+  assert.match(prose, /(?:new|creat)[^.]{0,100}pin[s\s\S]{0,500}(?:committed|durable|persisted) (?:Research |Page )?revision/iu);
+  assert.match(prose, /(?:apply|updated? pin)[\s\S]{0,500}(?:committed|durable|persisted) (?:Research |Page )?revision/iu);
+});
+it("P-5-ok creation and apply from the winning committed history both resolve", () => {
+  const { history, a, pin } = twoWriters();
+  const old = pinNewPlacement(history, { placementId: ids.placementB });
+  const applied = applyRevisionToPlacement(a, old, approval(old, pin.revision));
+  assert.ok(applied.ok);
+  assert.ok(resolvePinnedRevision(a, pin));
+  assert.ok(resolvePinnedRevision(a, applied.pin));
 });
