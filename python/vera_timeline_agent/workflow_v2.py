@@ -2376,6 +2376,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
     """The accepted #109 target guard with v2-only placement and readback."""
 
     _require_existing_timeline = False
+    _v2_transition_plans: tuple[Mapping[str, Any], ...] = ()
 
     def __init__(self, resolve: Any) -> None:
         super().__init__(resolve)
@@ -2398,7 +2399,6 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._native_otio_imported = False
         self._capture_row_map = False
         self._reopened_row_items: list[dict[str, Any]] = []
-        self._v2_transition_plans: tuple[Mapping[str, Any], ...] = ()
         self._v2_transition_uids: dict[str, str] = {}
         self._bar_removal_runtime_enabled = False
 
@@ -2470,7 +2470,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
 
     def _verify_v2_transitions(self, discrepancies: list[str]) -> None:
         """Post-reopen readback includes native effects without counting as clips."""
-        if not getattr(self, "_v2_transition_plans", ()):
+        if not self._v2_transition_plans:
             return
         expected = {
             p["id"]: p for p in self._v2_transition_plans if p["disposition"] == "apply"
@@ -3132,7 +3132,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
         discrepancies: list[str] = []
         transition_source_handles: dict[str, tuple[int, int]] = {}
-        for plan in getattr(self, "_v2_transition_plans", ()):
+        for plan in self._v2_transition_plans:
             if plan["disposition"] != "apply" or "outgoingEventId" not in plan:
                 continue
             outgoing, incoming = plan["outgoingEventId"], plan["incomingEventId"]
@@ -3207,7 +3207,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 for index in range(1, track_count + 1):
                     expected = by_track.get((kind, index), [])
                     actual_items = list(self.timeline.GetItemListInTrack(kind, index))
-                    if getattr(self, "_v2_transition_plans", ()) and kind == "video":
+                    if self._v2_transition_plans and kind == "video":
                         actual_items = [
                             item
                             for item in actual_items
