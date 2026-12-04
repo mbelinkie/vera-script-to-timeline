@@ -107,7 +107,7 @@ export function consume(service: SpotlightEvidenceService, input: Parameters<Spo
 }
 
 // Finding 2: the upstream Confirmation returned by confirm is a pass-through, without a cast.
-it.fails("S-2 typed conformance: actual confirm return fits a found RegionOutcome", () => {
+it("S-2 typed conformance: actual confirm return fits a found RegionOutcome", () => {
   assert.deepEqual(consumerDiagnostics('const outcome: RegionOutcome = { regionId: "region", outcome: "remapped", confirmation }; return outcome;'), []);
 }, 20_000);
 it("S-2-ok typed conformance: actual confirm return fits the existing unknown-input adapter", () => {
@@ -127,7 +127,7 @@ function twoWriters() {
   const pin = pinNewPlacement(a.history, { placementId: ids.placementA });
   return { history, head, a: a.history, b: b.history, pin };
 }
-it.fails("S-3 [in] consumer contract requires atomic conditional append against stored head", () => {
+it("S-3 [in] consumer contract requires atomic conditional append against stored head", () => {
   const { history, head, a, b, pin } = twoWriters();
   // Blind replacement loses A's committed revision and strands its pin.
   assert.equal(resolvePinnedRevision(b, pin), undefined);
@@ -185,7 +185,7 @@ it("S-4-ok a newly approved uncued pin can apply", () => {
 });
 
 // Finding 5: malformed serialized head/capture records return the identical previous history.
-it.fails("S-5 [in] null nested refresh envelopes refuse without throwing", () => {
+it("S-5 [in] null nested refresh envelopes refuse without throwing", () => {
   const { history, review, commit } = fixture();
   const cases: [RefreshReview, RefreshCommit][] = [
     [review, { ...commit, expected: null } as unknown as RefreshCommit],
@@ -206,7 +206,7 @@ it("S-5-ok intact serialized refresh envelopes save", () => {
 });
 
 // Finding 6: a stored cue must belong to the pinned revision, not just be a UUID.
-it.fails("S-6 [in] a stored pin cueing its capture UUID does not resolve", () => {
+it("S-6 [in] a stored pin cueing its capture UUID does not resolve", () => {
   const { history } = fixture();
   const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
   const stored = readPagePlacementPin({ ...pin, cuedGroupIds: [pin.captureId] });
@@ -224,7 +224,7 @@ function versionCase(version: number) {
   const pin = readPagePlacementPin({ ...pinNewPlacement(history, { placementId: ids.placementA }), placementVersion: version });
   return { history, pin, input: approval(pin, pin.revision - 1) };
 }
-it.fails("S-7 [in] applying at MAX_SAFE_INTEGER is refused", () => {
+it("S-7 [in] applying at MAX_SAFE_INTEGER is refused", () => {
   const { history, pin, input } = versionCase(Number.MAX_SAFE_INTEGER);
   assert.equal(applyRevisionToPlacement(history, pin, input).ok, false);
 });

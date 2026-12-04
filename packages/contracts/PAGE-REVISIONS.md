@@ -40,7 +40,8 @@ pins is opt-in, per placement.
 ## Behaviour
 
 - **Immutability.** Histories and revisions are deeply frozen when read or saved; pin resolution (which also checks the pin's capture id) returns
-  the frozen stored revision, so a later Build read cannot see changed pixels under the same hash.
+  the frozen stored revision only if every cued group belongs to that revision, so a later Build read
+  cannot see changed pixels under the same hash or resolve a dangling group cue.
 - **Stable ids.** An id leaves a revision only through a removal naming its exact parent group. A removed
   id is reserved for the whole history: it can return only in a revision that lists it in `restores`
   (explicit Undo) as the same kind of thing, so a deleted group id cannot be reused by an unrelated group.
@@ -48,8 +49,8 @@ pins is opt-in, per placement.
   it adds and restores no ids, every text region carries a fresh `remap` from the parent revision for the
   same region id (so old-capture lines can never be stored on a new capture), and drawn boxes carry none.
   On an unchanged capture a marker must be one that region already carried on that capture **with the same
-  line boxes and word range** (ordinary edits and same-capture Undo keep it; a geometry edit drops it), and
-  `restore_group` refuses any region that carries a marker.
+  line boxes and word range** (ordinary edits and same-capture Undo keep it; an actual geometry or
+  word-range change drops it; a no-op retains it), and `restore_group` refuses any region that carries a marker.
 - **One box.** A text region's box must equal its line boxes plus 10 px padding, clamped to the capture, so the stored geometry is validated, not trusted.
 - **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit: add/rename/
   reorder/remove, `set_region_shape`, `set_region_geometry` and `move_region` (both keep the region id),
@@ -80,7 +81,8 @@ pins is opt-in, per placement.
 - **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
   that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion`;
   otherwise `stale_pin`). `placementVersion` starts at 1 and increases on every applied change, so an
-  approval cannot be replayed after the placement moves away and back to the same revision. A different
+  approval cannot be replayed after the placement moves away and back to the same revision. Apply
+  refuses an update at the safe-integer version limit rather than writing an unreadable pin. A different
   capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
   target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
   Research, which saves a newer revision). No other function changes a pin, so a refresh cannot alter
@@ -89,6 +91,10 @@ pins is opt-in, per placement.
 ## Ownership
 
 Research stores Pages and revisions, assigns group/region ids and decides what a save is (#245
-persistence). Timeline stores placements and pins and runs explicit apply. Per-placement capture
+persistence). Each save must use an atomic compare-and-swap (conditional append) against the stored
+head revision number and hash. The storage transaction must append only if that head still matches the
+expected head; otherwise refuse as stale, preserve the winning revision and its pins, and recompute
+against the current head. Never blindly replace a history calculated by another writer.
+Timeline stores placements and pins and runs explicit apply. Per-placement capture
 switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.
 Callers supply ids and timestamps. Authorization of who may apply stays with the caller.

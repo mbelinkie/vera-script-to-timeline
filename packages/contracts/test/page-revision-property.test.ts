@@ -122,7 +122,7 @@ function refusal(result: unknown): boolean {
 // Findings 5–7 and the brief's public-input property: malformed JSON must never escape as
 // a native exception; save refusals retain identity. Legitimate legacy objects and pure hash/
 // geometry results may succeed where the contract permits them; known-invalid records may not.
-it.fails("A2-2 [in] seeded serialized input sweep returns refusals or PageRevisionError, never native crashes", () => {
+it("A2-2 [in] seeded serialized input sweep returns refusals or PageRevisionError, never native crashes", () => {
   const failures = new Map<string, Set<string>>();
   const add = (family: string, problem: string) => {
     const seen = failures.get(family) ?? new Set<string>();

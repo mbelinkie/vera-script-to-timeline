@@ -122,7 +122,7 @@ function sameGeometry(name: string) {
 describe("no-op and round-trip rules", () => {
   it("identical text geometry before refresh preserves all saved region fields", () => sameGeometry("base"));
   // A1-1: brief's no-op rule; main deletes remap even when the geometry and word range are identical.
-  it.fails("A1-1 identical text geometry after refresh preserves reviewed provenance", () => sameGeometry("refresh"));
+  it("A1-1 identical text geometry after refresh preserves reviewed provenance", () => sameGeometry("refresh"));
   for (const name of ["base", "refresh", "refresh-after-edit"]) {
     it(`identical box geometry preserves stored fields: ${name}`, () => {
       const group = latest(history(name)).groups[0]!;

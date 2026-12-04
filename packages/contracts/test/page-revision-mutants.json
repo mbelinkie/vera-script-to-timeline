@@ -162,5 +162,196 @@
     "killedBy": [
       "F5: a stored pin must belong"
     ]
+  },
+  {
+    "id": "json-depth",
+    "guard": "Translate native JSON recursion/clone overflow to a typed error",
+    "find": "    if (error instanceof RangeError) return fail(\"JSON nesting exceeds the supported depth.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "json-refusal",
+    "guard": "Adapters return their specified refusal on typed digest errors",
+    "find": "    if (error instanceof PageRevisionError) return refusal;",
+    "replace": "",
+    "killedBy": [
+      "adapter returns undefined on an unrepresentably deep geometry payload",
+      "refresh returns unchanged history for an invalid digest decision field"
+    ]
+  },
+  {
+    "id": "line-envelope",
+    "guard": "Line union requires an array of records and a capture record",
+    "find": "  if (!Array.isArray(lineBoxes) || lineBoxes.length === 0 || !lineBoxes.every(record) || !record(capture)) {\n    return fail(\"A text region needs line boxes and capture dimensions.\");\n  }",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "active-envelope",
+    "guard": "Active region access refuses nonrecord or nonarray geometry",
+    "find": "  if (!record(region) || (region.lineBoxes && !Array.isArray(region.lineBoxes))) return fail(\"Invalid region geometry.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "schema-label",
+    "guard": "Schema error never coerces an untrusted object",
+    "find": "const schemaLabel = (schema: unknown): string => typeof schema === \"string\" ? schema : typeof schema;",
+    "replace": "const schemaLabel = (schema: unknown): string => String(schema);",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "latest-envelope",
+    "guard": "History head needs a nonempty revision array",
+    "find": "  if (!record(history) || !Array.isArray(history.revisions) || !record(history.revisions.at(-1))) return fail(\"A Page history needs revisions.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "create-envelope",
+    "guard": "Create input must be a record",
+    "find": "  if (!record(input)) return fail(\"A Page needs input.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "edit-envelope",
+    "guard": "Edit head and edit must be records",
+    "find": "  if (!record(expected) || !record(edit)) return refuse(history, record(expected) ? \"invalid_edit\" : \"stale_head\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "edit-order-array",
+    "guard": "Reorder must receive an array",
+    "find": "      if (!Array.isArray(edit.order)) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "undo-revision-number",
+    "guard": "Undo revision index must be a positive safe integer",
+    "find": "      if (!posInt(edit.revision)) return refuse(history, \"unknown_target\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "restore-group-envelope",
+    "guard": "Cue repair group must be a record",
+    "find": "      if (!record(edit.group)) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "geometry-noop",
+    "guard": "No-op geometry keeps reviewed provenance",
+    "find": "      if (markerKey(region) !== before) delete region.remap;",
+    "replace": "      delete region.remap;",
+    "killedBy": [
+      "A1-1 identical text geometry after refresh"
+    ]
+  },
+  {
+    "id": "confirmation-type",
+    "guard": "Confirmation accepts upstream readonly OCR or manual geometry",
+    "find": "  geometry: readonly ({ id: string; granularity: \"word\" | \"line\" } & PageRect)[] | PageRect;",
+    "replace": "  geometry: ({ id: string; granularity: \"word\" | \"line\" } & PageRect)[];",
+    "killedBy": [
+      "S-2 typed conformance"
+    ]
+  },
+  {
+    "id": "adapter-capture-envelope",
+    "guard": "Confirmation destination capture must be a record",
+    "find": "  if (!record(capture)) return undefined;",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "digest-decision-shape",
+    "guard": "Digest sorting requires an array of string region ids",
+    "find": "  if (!Array.isArray(decisions) || !decisions.every((d) => record(d) && typeof d.regionId === \"string\")) return fail(\"Invalid refresh decisions.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "refresh-envelope",
+    "guard": "Refresh validates both nested heads and captures before dereference",
+    "find": "  if (!record(commit) || (commit.action !== \"cancel\" && (!record(review) ||\n      !record(commit.expected) || !record(review.baseHead) || !record(review.capture) || !record(commit.capture)))) {\n    return refuse(history, \"invalid_review\");\n  }",
+    "replace": "",
+    "killedBy": [
+      "S-5 [in]",
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "resolve-envelope",
+    "guard": "Pin resolution refuses malformed history, pin and numeric index",
+    "find": "  if (!record(history) || !Array.isArray(history.revisions) || !record(pin) || !posInt(pin.revision)) return undefined;",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "resolve-cues",
+    "guard": "Resolved pin cues must be groups on the pinned revision",
+    "find": " && Array.isArray(pin.cuedGroupIds) &&\n    pin.cuedGroupIds.every((id) => rev.groups.some((g) => g.id === id))",
+    "replace": "",
+    "killedBy": [
+      "S-6 [in]"
+    ]
+  },
+  {
+    "id": "pin-envelope",
+    "guard": "New pin input and supplied cues must have the right shape",
+    "find": "  if (!record(input) || (input.cuedGroupIds != null && !Array.isArray(input.cuedGroupIds))) return fail(\"A placement needs input and an array of cues.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "apply-envelope",
+    "guard": "Apply validates envelope, pin, expected pin and target index",
+    "find": "  if (!record(apply) || !record(pin) || !record(apply.expectedPin) || !posInt(apply.toRevision)) {\n    return { ok: false, reason: !record(apply) || !record(pin) ? \"not_authorized\" :\n      !record(apply.expectedPin) ? \"stale_pin\" : \"unknown_revision\" };\n  }",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "apply-version-limit",
+    "guard": "Apply cannot emit a pin beyond the representable limit",
+    "find": "  if (!posInt(pin.placementVersion) || pin.placementVersion >= Number.MAX_SAFE_INTEGER) return { ok: false, reason: \"stale_pin\" };",
+    "replace": "",
+    "killedBy": [
+      "S-7 [in]"
+    ]
   }
 ]

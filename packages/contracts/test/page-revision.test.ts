@@ -7,7 +7,7 @@ import {
   PAGE_REVISION_SCHEMA, PageRevisionError, activeRegionBoxes, applyPageEdit, applyRevisionToPlacement, classifyStoredPlacement,
   commitRefresh, oneBoxFromLines, pageHead, pageRevisionHash, pinNewPlacement, readPageHistory, readPagePlacementPin,
   pageLinesFromSpotlightConfirmation, readPageRevision, refreshConfirmationDigest, resolvePinnedRevision, type ExplicitApply, type PageHistory,
-  type SpotlightConfirmation,
+  type SpotlightConfirmation, type PageRect,
   type PageEdit, type PagePlacementPin, type PageRegion, type PageRevision, type RefreshCommit, type RefreshDecision, type RefreshReview, type RegionOutcome,
 } from "../src/page-revision.js";
 import { buildBaseHistory, capture, digest, ids, revenueLines } from "./page-revision-scenario.js";
@@ -19,8 +19,9 @@ const json = <V>(v: V): V => JSON.parse(JSON.stringify(v)) as V;
 
 const movedLines = revenueLines.map((l) => ({ ...l, y: l.y - 10 }));
 /** Real #41 author confirmations on capture B, generated once by packages/spotlight-evidence (see the fixture's description). */
+type OcrConfirmation = SpotlightConfirmation & { geometry: readonly ({ id: string; granularity: "word" | "line" } & PageRect)[] };
 const conf41 = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "page-revision", "spotlight-confirmations.json"), "utf8")) as
-  { revenue: SpotlightConfirmation; qualification: SpotlightConfirmation };
+  { revenue: OcrConfirmation; qualification: OcrConfirmation };
 /** The #41 geometry digest: SHA-256 of key-sorted JSON plus a newline (packages/spotlight-evidence `digest`). */
 const geometryDigest41 = (geometry: unknown) => {
   const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon).join(",")}]`
@@ -28,7 +29,7 @@ const geometryDigest41 = (geometry: unknown) => {
   return `sha256:${createHash("sha256").update(`${canon(geometry)}\n`, "utf8").digest("hex")}`;
 };
 /** A #41 confirmation re-issued (with a matching geometry digest) for other line rectangles on the same raster. */
-const withGeometry = (c: SpotlightConfirmation, rects: { x: number; y: number; width: number; height: number }[]): SpotlightConfirmation => {
+const withGeometry = (c: SpotlightConfirmation, rects: { x: number; y: number; width: number; height: number }[]): OcrConfirmation => {
   const geometry = rects.map((r, i) => ({ id: `sha256:${String(i).repeat(64)}`, granularity: "line" as const, ...r }));
   return { ...c, geometry, geometryDigest: geometryDigest41(geometry) };
 };
@@ -611,7 +612,7 @@ describe("guards proven by mutation (round 4)", () => {
   it("a geometry edit drops the carried-over marker (the geometry is no longer the remap's)", () => {
     const { refreshed } = refreshedHistory();
     expect(refreshed.revisions[8]!.groups[1]!.regions[0]!.remap).toBeDefined();
-    const result = edit({ kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines }, refreshed);
+    const result = edit({ kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines.map((line) => ({ ...line, y: line.y + 1 })) }, refreshed);
     if (!result.ok) throw new Error(result.reason);
     expect(result.revision.groups[1]!.regions[0]!.remap).toBeUndefined();
   });
@@ -939,5 +940,24 @@ describe("round 5: missing guard coverage (F7, F8)", () => {
     expect(resolvePinnedRevision(history, absent)).toBeUndefined();
     expect(applyRevisionToPlacement(history, absent, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
       expectedPin: { revision: 99, revisionHash: pin.revisionHash, placementVersion: 1 }, toRevision: 7 })).toEqual({ ok: false, reason: "pinned_revision_missing" });
+  });
+});
+
+describe("malformed digest input is refused at the public boundary", () => {
+  it("adapter returns undefined on an unrepresentably deep geometry payload", () => {
+    let extra: unknown = null;
+    for (let i = 0; i < 6000; i++) extra = { next: extra };
+    const confirmation = { ...conf41.revenue, geometry: conf41.revenue.geometry.map((r) => ({ ...r, extra })) };
+    expect(pageLinesFromSpotlightConfirmation(confirmation, capture(ids.cap2, "b"))).toBeUndefined();
+  });
+
+  it("refresh returns unchanged history for an invalid digest decision field", () => {
+    const history = buildBaseHistory();
+    const review = reviewFor(history);
+    const commit = commitFor(review);
+    const invalid = { ...commit, decisions: [...commit.decisions, { regionId: null, decision: "remove" }] } as unknown as RefreshCommit;
+    const result = commitRefresh(history, review, invalid, T);
+    expect(result.ok).toBe(false);
+    expect(result.history).toBe(history);
   });
 });
