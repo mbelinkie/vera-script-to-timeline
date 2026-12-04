@@ -3397,6 +3397,15 @@ describe("browser authoring over the local project service", () => {
         await page.reload();
         await editor.waitFor();
         expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
+        // #1100 review: edit the named cue AFTER the reload, then reload again.
+        await page.locator(`[data-audio-cue="${effects.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const reGain = page.locator(`[data-audio-occurrence="${effects.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await reGain.getByRole("spinbutton").fill("-9");
+        await reGain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-9);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-9);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };

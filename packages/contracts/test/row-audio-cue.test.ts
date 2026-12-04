@@ -251,6 +251,20 @@ describe("#1035 single audio cue contract", () => {
     expect(Object.hasOwn(file, "role")).toBe(false);
   });
 
+  // #1100 review: a bracket edit moves the timing pins, not startRowId/endRowId.
+  it("treats the middle row of a Music bed extended by its end bracket as occupied", () => {
+    const { doc } = setup();
+    const rows = [doc.activeDraft.blocks[0]! as never, researchNote(920600), researchNote(920700)] as never as { id: string; version: number }[];
+    doc.activeDraft.blocks = rows as never;
+    const bed = applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920921), rowId: rows[0]!.id, expectedRowVersion: rows[0]!.version, source: file }, undefined, undefined, [file]);
+    expect(bed.ok, JSON.stringify(bed.diagnostics)).toBe(true);
+    expect(roleLessRowAudioRoleV2(bed.document, rows[1]!.id)).toBe("music");
+    const span = bed.document.rowAudioSpans![0]!;
+    span.timing = { ...span.timing, timelineIn: { kind: "row_edge", blockId: rows[0]!.id, edge: "start" }, timelineOut: { kind: "row_edge", blockId: rows[2]!.id, edge: "end" } };
+    expect(roleLessRowAudioRoleV2(bed.document, rows[1]!.id)).toBe("effects");
+    expect(roleLessRowAudioRoleV2(bed.document, rows[2]!.id)).toBe("effects");
+  });
+
   it("place_row_audio refuses Music, so the host must route Music and unassigned files through create_row_audio_span (doc package 1)", () => {
     const { doc } = setup();
     const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number; tokens: { id: string; value: string }[] };
