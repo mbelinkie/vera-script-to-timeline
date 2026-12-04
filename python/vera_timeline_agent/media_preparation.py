@@ -427,6 +427,182 @@ def inspect_logged_cut_audio(path: Path, *, tools: MediaTools) -> MediaInspectio
     )
 
 
+_MAX_MOOV_BYTES = 64 * 1024 * 1024
+
+
+def _mp4_children(buf: bytes, start: int, end: int) -> list[tuple[bytes, int, int]]:
+    out: list[tuple[bytes, int, int]] = []
+    offset = start
+    while offset < end:
+        if offset + 8 > end:
+            raise ValueError("truncated MP4 box")
+        size = int.from_bytes(buf[offset : offset + 4], "big")
+        kind = bytes(buf[offset + 4 : offset + 8])
+        header = 8
+        if size == 1:
+            size = int.from_bytes(buf[offset + 8 : offset + 16], "big")
+            header = 16
+        elif size == 0:
+            size = end - offset
+        if size < header or offset + size > end:
+            raise ValueError("malformed MP4 box")
+        out.append((kind, offset + header, offset + size))
+        offset += size
+    return out
+
+
+def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
+    """Upper bound on the probed audio track's playable presentation end.
+
+    Invariant: a returned value is the presentation time at which the track's
+    last media (non-empty) edit ends, i.e. the sum of every edit duration up to
+    and including it. Edits after that point are empty by definition, so no
+    audio can present later. The caller only ever takes min() with the
+    timestamped end, so this cap can tighten coverage but never loosen it.
+
+    Returns None (no extra cap) only when that end cannot be determined: no
+    readable moov/elst, a non-sound track at stream_index (the same order
+    ffprobe uses for MP4), a non-unit rate, or a media edit with zero duration
+    (in a fragmented file that means "the rest of the media", whose end the
+    edit list does not state). Zero-length empty edits are just zero.
+    """
+    try:
+        with path.open("rb") as stream:
+            size = path.stat().st_size
+            offset = 0
+            moov: bytes | None = None
+            while offset + 8 <= size:
+                stream.seek(offset)
+                header = stream.read(16)
+                box = int.from_bytes(header[:4], "big")
+                body = 8
+                if box == 1:
+                    box = int.from_bytes(header[8:16], "big")
+                    body = 16
+                elif box == 0:
+                    box = size - offset
+                if box < body or offset + box > size:
+                    return None
+                if header[4:8] == b"moov":
+                    if box > _MAX_MOOV_BYTES:
+                        return None
+                    stream.seek(offset + body)
+                    moov = stream.read(box - body)
+                    if len(moov) != box - body:
+                        return None
+                    break
+                offset += box
+    except OSError as error:
+        raise MediaPreparationError(
+            "unsupported_audio_offset", "audio edit list could not be read"
+        ) from error
+    if moov is None:
+        return None
+    try:
+        children = _mp4_children(moov, 0, len(moov))
+        top = {k: (a, b) for k, a, b in children}
+        mvhd = moov[top[b"mvhd"][0] : top[b"mvhd"][1]]
+        timescale = int.from_bytes(mvhd[12:16] if mvhd[0] == 0 else mvhd[20:24], "big")
+        traks = [(a, b) for k, a, b in children if k == b"trak"]
+        start, end = traks[stream_index]
+        trak = {k: (a, b) for k, a, b in _mp4_children(moov, start, end)}
+        mdia = {k: (a, b) for k, a, b in _mp4_children(moov, *trak[b"mdia"])}
+        handler = mdia[b"hdlr"][0]
+        if timescale <= 0 or moov[handler + 8 : handler + 12] != b"soun":
+            return None
+        edts = {k: (a, b) for k, a, b in _mp4_children(moov, *trak[b"edts"])}
+        edits = moov[edts[b"elst"][0] : edts[b"elst"][1]]
+        version = edits[0]
+        count = int.from_bytes(edits[4:8], "big")
+        width = {0: 12, 1: 20}[version]
+        if count < 1 or len(edits) != 8 + count * width:
+            return None
+        entries: list[tuple[int, int]] = []
+        for index in range(count):
+            raw = edits[8 + index * width : 8 + (index + 1) * width]
+            if version == 0:
+                duration = int.from_bytes(raw[0:4], "big")
+                media_time = int.from_bytes(raw[4:8], "big", signed=True)
+                rate = raw[8:12]
+            else:
+                duration = int.from_bytes(raw[0:8], "big")
+                media_time = int.from_bytes(raw[8:16], "big", signed=True)
+                rate = raw[16:20]
+            if rate != b"\x00\x01\x00\x00":
+                return None
+            entries.append((duration, media_time))
+        last_media = max(
+            (i for i, (_, media_time) in enumerate(entries) if media_time != -1),
+            default=-1,
+        )
+        if last_media < 0 or any(
+            duration == 0 and media_time != -1 for duration, media_time in entries
+        ):
+            return None
+        return Fraction(
+            sum(duration for duration, _ in entries[: last_media + 1]), timescale
+        )
+    except (ValueError, KeyError, IndexError):
+        return None
+
+
+def _audio_tick(value: Any) -> int:
+    if type(value) is int:
+        return value
+    if (
+        isinstance(value, str)
+        and value.isascii()
+        and (value.isdecimal() or (value.startswith("-") and value[1:].isdecimal()))
+    ):
+        return int(value)
+    raise ValueError("missing or invalid integer audio timestamp")
+
+
+def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
+    """Exclusive file-PTS end of the selected timestamped MP4 audio stream.
+
+    Never derived from decoded sample counts: AAC output may include padding.
+    """
+    try:
+        base = Fraction(audio["time_base"])
+        if not 0 < base <= Fraction(1, 1000) or not frames:
+            raise ValueError("invalid audio timebase or empty frames")
+        start = _audio_tick(audio["start_pts"])
+        duration = _audio_tick(audio["duration_ts"])
+        first_pts = _audio_tick(frames[0]["pts"])
+        last_pts = _audio_tick(frames[-1]["pts"])
+        if duration <= 0 or last_pts < first_pts:
+            raise ValueError("invalid audio extent")
+        # Depending on the container, duration_ts either already includes a
+        # leading offset (empty edit) or is measured from start_pts (fragmented
+        # MP4 with a delayed start). Never add start_pts blindly: the stream
+        # label is either of the two candidates, and the terminal decoded frame
+        # end decides between them when it matches one exactly.
+        candidates = {duration, start + duration}
+        end_tick = min(candidates)
+        last = frames[-1]
+        terminal = last.get("duration")
+        if terminal is None or terminal == "N/A":
+            terminal = last.get("pkt_duration")
+        if terminal is not None and terminal != "N/A":
+            ticks = _audio_tick(terminal)
+            if ticks <= 0:
+                raise ValueError("invalid terminal audio duration")
+            terminal_end = last_pts + ticks
+            end_tick = (
+                terminal_end
+                if terminal_end in candidates
+                else min(end_tick, terminal_end)
+            )
+        if end_tick <= last_pts:
+            raise ValueError("stream ends before terminal decoded frame")
+        return end_tick * base
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
+        raise MediaPreparationError(
+            "unsupported_audio_offset", "timestamped audio end could not be verified"
+        ) from error
+
+
 def _inspect_media_checked(
     path: Path,
     *,

@@ -159,11 +159,14 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     from .media_preparation import (
         MediaPreparationError,
         MediaTools,
+        audio_track_playable_end,
         inspect_logged_cut_audio,
+        logged_audio_timestamp_end,
     )
     from .music_input import inspect_music
     from .research_cut_binding import (
         copy_cut,
+        cut_commits_transcript_clock,
         verified_transcript_clock,
         verify_cut,
     )
@@ -208,6 +211,17 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         # stronger transcript-clock binding exists, use that actual source
         # origin rather than assuming the first decoded frame is at the
         # requested export start.
+        try:
+            committed = cut_commits_transcript_clock(video)
+        except (OSError, ValueError) as error:
+            raise ResearchCutError(
+                "Logged clip source clock could not be inspected."
+            ) from error
+        if committed and "transcriptClock" not in manifest:
+            raise ResearchCutError(
+                "Logged clip commits to a source clock but the manifest has "
+                "no transcriptClock."
+            )
         if "transcriptClock" in manifest:
             clock = verified_transcript_clock(cut, snapshot, media)
             if clock is None:
@@ -224,8 +238,28 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
             source_at_audio_origin = start + media.audio_origin
         offset_start = start - source_at_audio_origin
         offset_end = end - source_at_audio_origin
-        if offset_start < 0 or offset_end > Fraction(
-            media.audio_samples, int(media.audio["sample_rate"])
+        try:
+            timestamped_end = logged_audio_timestamp_end(
+                media.audio, media.audio_frames
+            )
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip timestamped audio end could not be verified."
+            ) from error
+        try:
+            playable_end = audio_track_playable_end(video, int(media.audio["index"]))
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip audio edit list could not be verified."
+            ) from error
+        if playable_end is not None:
+            # Leading/trailing empty edits and padding are not playable audio.
+            timestamped_end = min(timestamped_end, playable_end)
+        if (
+            offset_start < 0
+            or media.audio_origin + offset_end > timestamped_end
+            or offset_end
+            > Fraction(media.audio_samples, int(media.audio["sample_rate"]))
         ):
             raise ResearchCutError(
                 "Logged clip audio does not cover the exact saved window."

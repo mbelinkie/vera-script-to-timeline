@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable, Iterable
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from vera_timeline_agent.media_preparation import MediaTools
@@ -648,3 +650,226 @@ def test_cached_numbered_research_cut_reaches_delivery(
         start = int(clip.source_range.start_time.value)
         duration = int(clip.source_range.duration.value)
         assert decoded_numbers[start : start + duration] == expected
+
+
+def _tail_box(uuid_hex: str) -> bytes:
+    return (56).to_bytes(4, "big") + b"uuid" + bytes.fromhex(uuid_hex) + bytes(32)
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+
+_HEAD = _box(b"ftyp", b"isom" + bytes(8)) + _box(b"free", b"x" * 40)
+_CLOCK_UUID = "8a4266a98b524776bd451c894db33d53"
+_OFFSET_UUID = "c30e9fa558be458a9873487a4c1824c6"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (_HEAD + _tail_box(_CLOCK_UUID), True),
+        (_HEAD + _tail_box(_OFFSET_UUID) + _tail_box(_CLOCK_UUID), True),
+        (_HEAD + _tail_box(_OFFSET_UUID), True),
+        (_HEAD + _tail_box("00" * 16), False),
+        (_HEAD, False),
+        # Right payload bytes under a non-uuid box type (free) is no commitment.
+        (
+            _HEAD
+            + (56).to_bytes(4, "big")
+            + b"free"
+            + bytes.fromhex(_CLOCK_UUID)
+            + bytes(32),
+            False,
+        ),
+        # A lookalike nested inside a final free box is not at a box boundary.
+        (
+            _HEAD
+            + _box(
+                b"free", b"y" * 4 + _tail_box(_CLOCK_UUID)[:0] + _tail_box(_CLOCK_UUID)
+            ),
+            False,
+        ),
+        # Short terminal zero padding (less than a box header) is tolerated.
+        (_HEAD + bytes(4), False),
+        (_HEAD + _tail_box(_CLOCK_UUID) + bytes(7), True),
+        # A commitment in a valid extended-size (64-bit) box is still seen.
+        (
+            _HEAD
+            + (1).to_bytes(4, "big")
+            + b"uuid"
+            + (64).to_bytes(8, "big")
+            + bytes.fromhex(_CLOCK_UUID)
+            + bytes(32),
+            True,
+        ),
+        # A valid commitment followed by another top-level box is still a commitment.
+        (_HEAD + _tail_box(_CLOCK_UUID) + _box(b"free", b"y" * 80), True),
+    ],
+)
+def test_cut_commits_transcript_clock_detects_eof_marker(
+    tmp_path: Path, payload: bytes, expected: bool
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(payload)
+    assert cut_commits_transcript_clock(video) is expected
+
+
+def test_cut_commits_transcript_clock_refuses_malformed_structure(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    # Marker-shaped tail after bytes that are not a valid box sequence.
+    video.write_bytes(b"x" * 100 + _tail_box(_CLOCK_UUID))
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_refuses_unreadable_or_symlink(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(tmp_path / "missing.mp4")
+    target = tmp_path / "target.mp4"
+    target.write_bytes(b"x" * 100)
+    link = tmp_path / "link.mp4"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(link)
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(tmp_path)
+
+
+def test_cut_commits_transcript_clock_refuses_declared_size_past_eof(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    # A top-level uuid box that declares 57 bytes with only 56 available.
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(
+        _HEAD
+        + (57).to_bytes(4, "big")
+        + b"uuid"
+        + bytes.fromhex(_CLOCK_UUID)
+        + bytes(32)
+    )
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
+
+
+@pytest.mark.parametrize("changed_call", [2, 3])
+def test_cut_commits_transcript_clock_refuses_identity_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_call: int
+) -> None:
+    from vera_timeline_agent import research_cut_binding as binding
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + _tail_box(_CLOCK_UUID))
+    real = binding._file_identity
+    calls = {"n": 0}
+
+    def fake(info: os.stat_result) -> tuple[int, int, int, int, int]:
+        calls["n"] += 1
+        identity = real(info)
+        if calls["n"] == changed_call:
+            return (identity[0], identity[1], identity[2] + 1, *identity[3:])
+        return identity
+
+    monkeypatch.setattr(binding, "_file_identity", fake)
+    with pytest.raises(ValueError):
+        binding.cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_refuses_short_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import research_cut_binding as binding
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + _tail_box(_CLOCK_UUID))
+    real_fdopen = os.fdopen
+
+    class Short:
+        def __init__(self, stream: Any) -> None:
+            self._stream = stream
+
+        def __enter__(self) -> Short:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            self._stream.close()
+
+        def fileno(self) -> int:
+            return int(self._stream.fileno())
+
+        def seek(self, *args: Any) -> int:
+            return int(self._stream.seek(*args))
+
+        def read(self, size: int) -> bytes:
+            return bytes(self._stream.read(size))[:-1]
+
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: Short(real_fdopen(*a, **k)))
+    with pytest.raises(ValueError):
+        binding.cut_commits_transcript_clock(video)
+
+
+@pytest.mark.parametrize("extra", [1, -1])
+def test_cut_commits_transcript_clock_refuses_known_marker_with_bad_length(
+    tmp_path: Path, extra: int
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    payload = bytes.fromhex(_CLOCK_UUID) + bytes(32 + extra)
+    video.write_bytes(_HEAD + _box(b"uuid", payload))
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_refuses_non_zero_trailing_bytes(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + b"\x00\x00\x01")
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_scans_every_box_through_eof(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    # More than 100,000 legal empty free boxes: the scan has no box-count
+    # limit (each box is at least 8 bytes, so the walk is bounded by size).
+    padding = _box(b"free", b"") * 100_005
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + padding)
+    assert cut_commits_transcript_clock(video) is False
+    video.write_bytes(_HEAD + padding + _tail_box(_CLOCK_UUID))
+    assert cut_commits_transcript_clock(video) is True
+
+
+@pytest.mark.parametrize("uuid_hex", [_CLOCK_UUID, _OFFSET_UUID])
+def test_cut_commits_transcript_clock_refuses_malformed_marker_after_valid_one(
+    tmp_path: Path, uuid_hex: str
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(
+        _HEAD
+        + _tail_box(_CLOCK_UUID)
+        + _box(b"uuid", bytes.fromhex(uuid_hex) + bytes(31))
+    )
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)

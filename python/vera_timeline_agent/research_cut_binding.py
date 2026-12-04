@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,11 @@ from .build_stage_receipt import hash_file
 from .media_preparation import MediaInspection, MediaTools, inspect_media, wire
 
 Json = dict[str, Any]
+
+_TRANSCRIPT_CLOCK_UUID = bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+_AUDIO_OFFSET_UUID = bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
+_CLOCK_BOX_SIZE = 56
+_CLOCK_PAYLOAD_SIZE = 48  # 16-byte producer UUID + 32-byte SHA-256
 
 
 def cut_identity(snapshot: Json) -> Json:
@@ -180,27 +186,114 @@ def verified_transcript_clock(
     # The media commits the clock's digest without carrying transcript IDs.
     evidence = {key: value for key, value in clock.items() if key != "mediaSha256"}
     canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
-    expected = (
-        (56).to_bytes(4, "big")
-        + b"uuid"
-        + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
-        + hashlib.sha256(canonical).digest()
-    )
+    expected = hashlib.sha256(canonical).digest()
     try:
         with os.fdopen(
             os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
         ) as stream:
             if _file_identity(os.fstat(stream.fileno())) != initial:
                 return None
-            stream.seek(-len(expected), os.SEEK_END)
+            # Every top-level producer clock marker must carry this digest;
+            # a malformed producer marker anywhere refuses the cut.
+            clocks = [
+                digest
+                for marker, digest in _producer_markers(stream, initial[2])
+                if marker == _TRANSCRIPT_CLOCK_UUID
+            ]
             if (
-                stream.read(len(expected)) != expected
+                not clocks
+                or any(digest != expected for digest in clocks)
                 or _file_identity(os.fstat(stream.fileno())) != initial
             ):
                 return None
-    except OSError:
+    except (OSError, ValueError):
         return None
     return clock
+
+
+def cut_commits_transcript_clock(video: Path) -> bool:
+    """Whether the cut carries a producer clock commitment (presence only).
+
+    Walks every top-level MP4 box through EOF (`_producer_markers`), so a
+    commitment followed by another box is still seen. The digest
+    is never trusted here: `verified_transcript_clock` remains the authority. A
+    known audio-offset box counts as incomplete committed-clock evidence.
+    Raises OSError/ValueError on any read or structure problem: failure is not
+    absence.
+    """
+    import stat
+
+    initial = _file_identity(video.stat(follow_symlinks=False))
+    with os.fdopen(
+        os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
+            raise ValueError("Research cut changed during clock inspection")
+        found = bool(_producer_markers(stream, info.st_size))
+        if _file_identity(os.fstat(stream.fileno())) != initial:
+            raise ValueError("Research cut changed during clock inspection")
+        return found
+
+
+def _producer_markers(stream: Any, end: int) -> list[tuple[bytes, bytes]]:
+    """(producer UUID, digest) for every top-level producer uuid box.
+
+    The one shared scan for detection and verification. Walks every top-level
+    box through EOF; a uuid box whose usertype is a producer UUID must have
+    exactly a 48-byte payload, wherever it sits, or ValueError is raised.
+    """
+    markers: list[tuple[bytes, bytes]] = []
+    for offset, size, kind, header in _top_level_boxes(stream, end):
+        if kind != b"uuid" or size - header < 16:
+            continue
+        stream.seek(offset + header)
+        marker = stream.read(16)
+        if len(marker) != 16:
+            raise ValueError("Research cut changed during clock inspection")
+        if marker not in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID):
+            continue
+        if size - header != _CLOCK_PAYLOAD_SIZE:
+            raise ValueError("Malformed producer clock commitment")
+        digest = stream.read(_CLOCK_PAYLOAD_SIZE - 16)
+        if len(digest) != _CLOCK_PAYLOAD_SIZE - 16:
+            raise ValueError("Research cut changed during clock inspection")
+        markers.append((marker, digest))
+    return markers
+
+
+def _top_level_boxes(stream: Any, end: int) -> Iterator[tuple[int, int, bytes, int]]:
+    """Yield (offset, size, type, header length) of top-level MP4 boxes.
+
+    Raises ValueError if the box structure is malformed.
+    """
+    offset = 0
+    while True:
+        if offset == end:
+            return
+        if offset + 8 > end:
+            # Short terminal zero padding (less than a box header) is tolerated.
+            stream.seek(offset)
+            if stream.read(end - offset).strip(b"\x00"):
+                raise ValueError("Malformed MP4 box header")
+            return
+        stream.seek(offset)
+        header = stream.read(16)
+        if len(header) < 8:
+            raise ValueError("Malformed MP4 box header")
+        size = int.from_bytes(header[:4], "big")
+        header_length = 8
+        if size == 1:
+            if len(header) < 16:
+                raise ValueError("Malformed MP4 box header")
+            size = int.from_bytes(header[8:16], "big")
+            header_length = 16
+        elif size == 0:
+            size = end - offset
+        if size < header_length or offset + size > end:
+            raise ValueError("Malformed MP4 box header")
+        yield offset, size, bytes(header[4:8]), header_length
+        offset += size
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
