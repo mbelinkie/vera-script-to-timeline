@@ -262,6 +262,18 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(derived(2, "start", { start: wordAt(2), durationMs: 250 })).toBe(false);
   });
 
+  it("resolves a Table start that follows another overlay's start to beta", () => {
+    const build = (index: number) => {
+      const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+      const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+      row.overlayEvents.push({ ...second({ kind: "word", anchor: wordAnchor(3) }), timing: { kind: "timed",
+        start: { kind: "word", anchor: wordAnchor(1) }, end: { kind: "word", anchor: wordAnchor(3) } } } as never);
+      (overlayOf(doc).timing as { start: unknown }).start = { kind: "event_edge", eventId: "00000000-0000-4000-8000-0000000a0020", edge: "start" };
+      return doc;
+    };
+    expect(diagnosticsOf(build(0)).map((item) => item.code), "alpha").toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+    expect(diagnosticsOf(build(2)), "gamma").toEqual([]);
+  });
   const uid = (n: number) => `00000000-0000-4000-8000-${(0xb00000000000 + n).toString(16).padStart(12, "0")}`;
   const neighbour = (doc: ScriptDocumentV2, n: number) => {
     const clone = structuredClone(doc.activeDraft.blocks[0]) as unknown as NarrationBlockV2;
@@ -399,7 +411,24 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(doc)).toEqual([]);
     const projected = projectPrimarySequenceV2(doc, timed ? { narrationTimingMaps: [timingMap(row)] } : {});
     const table = projected.rows[0]!.overlays.find((item) => item.overlayEventId === tableIds.overlay);
-    expect(table?.humanOrdinal).not.toBeNull();
+    // Every chain link starts at the onset of beta, as the Table does; the Table is first among them.
+    expect(table?.humanOrdinal).toBe(1);
+  });
+
+  it("times a Table that has only an end and a duration to its exact ordinal", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    // The Table ends at the onset of delta (1.2 s) and lasts 900 ms, so it starts at 0.3 s, before the overlays at beta (0.4 s) and gamma (0.8 s).
+    row.overlayEvents[0]!.timing = { kind: "timed", end: { kind: "word", anchor: wordAnchor(3) }, durationMs: 900 } as never;
+    const overlayAt = (n: number, word: number) => ({ ...second({}), id: uid(n), payload: { ...second({}).payload, payloadId: uid(n + 1) },
+      timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(word) }, end: { kind: "word", anchor: wordAnchor(4) } } });
+    row.overlayEvents.push(overlayAt(0x800, 2) as never, overlayAt(0x810, 1) as never);
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const ordinals = (options: Parameters<typeof projectPrimarySequenceV2>[1]) =>
+      projectPrimarySequenceV2(doc, options).rows[0]!.overlays.map((item) => [item.overlayEventId, item.humanOrdinal]);
+    // Its start needs verified timing: without it the Table has no ordinal, with it the Table comes first.
+    expect(ordinals({})).toEqual([[tableIds.overlay, null], [uid(0x800), 2], [uid(0x810), 1]]);
+    expect(ordinals({ narrationTimingMaps: [timingMap(row)] })).toEqual([[tableIds.overlay, 1], [uid(0x800), 3], [uid(0x810), 2]]);
   });
 
   it("refuses a bound whose word became a stage direction, and a parked edit that would leave it stale", () => {
