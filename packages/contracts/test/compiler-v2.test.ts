@@ -4861,13 +4861,21 @@ describe("#1035 saved audio compatibility", () => {
       { role: "dialogue", index: 3, pins: pins(30, word(first, 1, "before"), word(first, 3, "after")) },
     ] as const;
     const order: Pin[] = ["sourceIn", "sourceOut", "scriptIn", "scriptOut"];
+    const allRoles = ["ambience", "dialogue", "effects", "music"];
     const outcome = (index: number, role: string, chosen: Pin[], pinSet: Record<Pin, MusicCueTimingV2>) => {
       const copy = structuredClone(base.doc);
       copy.rowAudioSpans![index]!.timing = Object.assign({}, ...chosen.map((pin) => pinSet[pin])) as MusicCueTimingV2;
       const result = compileTimelineV2(copy, base.deps);
-      if (!result.ok) return "schema";
-      return audioEvents(result).some((event) => event.trackRole === role) ? "builds" : result.report.diagnostics.some((item) => item.code === "MUSIC_SPAN_INVALID") ? "compiler" : "other";
+      const emitted = result.ok ? audioEvents(result).map((event) => event.trackRole).sort() : [];
+      const codes = (result.ok ? result.report.diagnostics : result.diagnostics).map((item) => item.code);
+      const status = result.ok ? result.report.status : "invalid";
+      const layer = !result.ok ? "schema" : emitted.includes(role) ? "builds" : codes.includes("MUSIC_SPAN_INVALID") ? "compiler" : "other";
+      return { layer, status, emitted, codes };
     };
+    // The reported status, the edited cue's diagnostic and the cues that still emit, per layer.
+    const detail = (layer: string, role: string) => layer === "schema" ? { layer, status: "invalid", emitted: [], codes: ["SCHEMA_INVALID", "SCHEMA_INVALID"] }
+      : layer === "compiler" ? { layer, status: "blocked", emitted: allRoles.filter((item) => item !== role), codes: ["MUSIC_SPAN_INVALID"] }
+      : { layer, status: "ready", emitted: allRoles, codes: [] };
     // Every role, every three-pin combination, and all four pins. The doc table lists exactly this.
     const expected: Record<string, Record<string, string>> = {
       music: { "": "schema", sourceIn: "builds", sourceOut: "builds", scriptIn: "builds", scriptOut: "builds" },
@@ -4886,10 +4894,10 @@ describe("#1035 saved audio compatibility", () => {
       return line?.split("|")[3]?.trim().match(/^(builds|schema|compiler)/)?.[1];
     };
     for (const { role, index, pins: pinSet } of roles) {
-      expect(outcome(index, role, order, pinSet), `${role}, all four pins`).toBe(expected[role]![""]);
+      expect(outcome(index, role, order, pinSet), `${role}, all four pins`).toEqual(detail(expected[role]![""]!, role));
       expect(docResult(role, order), `doc: ${role}, all four pins`).toBe(expected[role]![""]);
       for (const omitted of order) {
-        expect(outcome(index, role, left(omitted), pinSet), `${role} without ${omitted}`).toBe(expected[role]![omitted]);
+        expect(outcome(index, role, left(omitted), pinSet), `${role} without ${omitted}`).toEqual(detail(expected[role]![omitted]!, role));
         expect(docResult(role, left(omitted)), `doc: ${role} without ${omitted}`).toBe(expected[role]![omitted]);
       }
     }
