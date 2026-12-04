@@ -289,7 +289,7 @@ it("A5-5 does not apply a revision to a pin with an unknown schema", () => {
 });
 
 // PAGE-REVISIONS.md, Reviewed refresh: removing the last region keeps the empty group and its cue identity.
-it.fails("A7-1 refuses a stored capture change that deletes a group instead of retaining it empty", () => {
+it("A7-1 refuses a stored capture change that deletes a group instead of retaining it empty", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -303,7 +303,7 @@ it.fails("A7-1 refuses a stored capture change that deletes a group instead of r
 });
 
 // PAGE-REVISIONS.md, Reviewed refresh: accept, remove or redraw each saved region; move_region is a separate autosave.
-it.fails("A7-2 refuses a stored refresh that silently moves confirmed text to a different group", () => {
+it("A7-2 refuses a stored refresh that silently moves confirmed text to a different group", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -319,7 +319,7 @@ it.fails("A7-2 refuses a stored refresh that silently moves confirmed text to a 
 });
 
 // PAGE-REVISIONS.md, Reviewed refresh: the adapter requires the exact new raster; malformed evidence is refused without throwing.
-it.fails("A7-3 refuses a null serialized capture at the confirmation adapter", () => {
+it("A7-3 refuses a null serialized capture at the confirmation adapter", () => {
   const { review } = refreshFixture();
   const found = review.regions.find((r) => r.regionId === ids.rRevenueText);
   if (!found || !("confirmation" in found)) throw new Error("Fixture needs a confirmed text region");

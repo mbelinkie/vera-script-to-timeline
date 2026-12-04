@@ -318,8 +318,9 @@ export function readPageHistory(value: unknown): PageHistory {
 const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBoxes: r.lineBoxes, wordRange: r.wordRange });
 
 /**
- * A capture change is a reviewed refresh: it adds and restores nothing, and every text region on the
- * new capture carries a fresh marker from the parent revision (its old lines belong to the old raster).
+ * A capture change is a reviewed refresh: it adds and restores nothing, keeps every group and each
+ * surviving region's parent group, and every text region on the new capture carries a fresh marker
+ * from the parent revision (its old lines belong to the old raster).
  * On an unchanged capture a marker can only be one this region already carried on this capture with
  * the same line boxes and word range, so a caller can never attach carried-over provenance to new pixels.
  */
@@ -328,8 +329,16 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
   const regions = rev.groups.flatMap((g) => g.regions);
   const key = (id: string) => `${rev.capture.captureId} ${id}`;
   if (prev && prev.capture.captureId !== rev.capture.captureId) {
-    if (rev.restores.length > 0 || [...idMap(rev).keys()].some((id) => !before.has(id))) {
+    const after = idMap(rev);
+    if (rev.restores.length > 0 || [...after.keys()].some((id) => !before.has(id))) {
       fail("A refresh revision cannot add or restore ids.");
+    }
+    for (const [id, info] of before) {
+      const surviving = after.get(id);
+      if (info.kind === "group" && !surviving) fail("A refresh revision must retain every group, even when empty.");
+      if (info.kind === "region" && surviving && surviving.groupId !== info.groupId) {
+        fail("A refresh revision cannot move a region to another group.");
+      }
     }
     const prevKinds = new Map(prev.groups.flatMap((g) => g.regions).map((r) => [r.id, r.kind]));
     for (const r of regions) {
@@ -606,6 +615,7 @@ function spotlightDigest(value: unknown): string {
  */
 export function pageLinesFromSpotlightConfirmation(value: unknown, capture: PageCaptureRef):
   { evidenceId: string; lineBoxes: PageRect[] } | undefined {
+  if (!validCapture(capture) || !DIGEST.test(capture.rasterDigest)) return undefined;
   if (!record(value) || value.recordType !== "author_confirmation" || value.source !== "ocr_proposal" || !isId(value.recordId)) return undefined;
   const raster = value.raster;
   if (!record(raster) || raster.captureRevisionId !== capture.captureId || raster.rasterDigest !== capture.rasterDigest ||
