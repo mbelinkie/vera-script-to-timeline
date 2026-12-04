@@ -186,10 +186,14 @@ accepted mixer proofs are untouched (no command, host or compiler change).
 2b. **Footage Low delivery.** Replace the fixed -18 dB Quiet policy with the
    adjustable Low for pictured Footage and test the -60..0 limits through
    build.
-3. **Compiler: `allow_overlap` and three-pin Dialogue.** Accept `overlapPolicy`
-   and a missing Source Out for Dialogue, keep the acknowledgment rule for
-   old records, add `place_direct_clip_audio` to `RowEditCommandV2`. Test:
-   golden unchanged for old records.
+3. **Compiler: `allow_overlap` and three-pin Dialogue.** Accept `overlapPolicy`,
+   and in the saved schema and compiler accept all four three-pin Dialogue
+   shapes the table refuses today: Source In + Source Out + Script In,
+   Source In + Source Out + Script Out, Source In + Script In + Script Out (the
+   r10 default) and Source Out + Script In + Script Out. Keep the acknowledgment
+   rule for old records, add `place_direct_clip_audio` to `RowEditCommandV2`.
+   Test: one compiled fixture per shape (four), the per-role table test
+   updated, and the golden unchanged for old records.
 3b. **Signed verification and lanes.** Teach signed-package verification the
    policy, define A8 collision handling, keep the native guard.
 3c. **Compiler: three-of-four for Effects and Ambience.** Accept the

@@ -177,6 +177,18 @@ describe("#1035 single audio cue contract", () => {
     expect(section).not.toMatch(/`narrationOverlapAcknowledged: true` means the writer confirmed it/);
   });
 
+  it("package 3 requires every refused three-pin Dialogue shape from the table, with one downstream fixture per shape", () => {
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const refused = text.split("\n").filter((line) => line.startsWith("| Dialogue |") && !/\| builds/.test(line))
+      .map((line) => line.split("|")[2]!.trim()).filter((pins) => pins !== "all four");
+    expect(refused).toHaveLength(4);
+    const pkg3 = text.slice(text.indexOf("3. **Compiler: `allow_overlap`"), text.indexOf("3b. **Signed")).replace(/\s+/g, " ");
+    for (const shape of refused) expect(pkg3, shape).toContain(shape);
+    expect(pkg3).toMatch(/all four three-pin Dialogue shapes/);
+    expect(pkg3).toMatch(/one (compiled )?fixture per shape/);
+    expect(pkg3).not.toMatch(/a missing Source Out for Dialogue/);
+  });
+
   it("refuses an unsafe-integer source bound, each bound on its own", () => {
     const { request } = setup();
     const { sourceOutFrame: _out, ...base } = request({ kind: "allow_overlap" });
