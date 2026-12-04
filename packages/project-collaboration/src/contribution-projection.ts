@@ -664,7 +664,9 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   const counts = new Map<string, number>();
   for (const unit of rangeUnits) {
     const actor = unit.records[0]!.actorId!;
-    counts.set(actor, (counts.get(actor) ?? 0) + 1);
+    // Keep actors with only overwritten evidence, but count surviving units once.
+    const survives = unit.parts.some(part => part.view.state !== "overwritten");
+    counts.set(actor, (counts.get(actor) ?? 0) + (survives ? 1 : 0));
   }
   const contributors = [...counts].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([actorId, count]) => ({ actorId, count, displayName: request.displayNames?.[actorId] ?? actorId }));
