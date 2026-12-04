@@ -511,3 +511,35 @@ it("A15-1 refuses a stored refresh sharing a new confirmation between distinct o
   next.revisionHash = pageRevisionHash(next);
   expect(() => readPageHistory(forged)).toThrow();
 });
+
+// Finding 1 and PAGE-REVISIONS.md, Reviewed refresh: each fresh confirmation is produced by accepting a remap of its parent confirmation.
+it.fails("A17-1 refuses cyclic confirmation ancestry when a refresh returns to an earlier raster", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const old = history.revisions.at(-1)!;
+  const parent = refreshed.revision;
+  const original = old.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  const carried = parent.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === original.id)!;
+  expect(original.confirmationId).toBeDefined();
+  expect(carried.remap!.evidenceId).not.toBe(original.confirmationId);
+  const next = structuredClone(parent);
+  next.revision = parent.revision + 1;
+  next.parentRevision = parent.revision;
+  next.parentHash = parent.revisionHash;
+  next.capture = structuredClone(old.capture);
+  next.removals = parent.groups.flatMap((g) => g.regions.filter((r) => r.id !== original.id)
+    .map((r) => ({ groupId: g.id, regionId: r.id, reason: "author" as const })));
+  const returned = structuredClone(original);
+  delete returned.confirmationId;
+  returned.remap = { fromRevision: parent.revision, fromRegionId: original.id, outcome: "remapped",
+    evidenceId: ids.evidence };
+  next.groups = parent.groups.map((g) => ({ ...g, regions: g.id === ids.revenue ? [returned] : [] }));
+  next.revisionHash = pageRevisionHash(next);
+  // A return to the same immutable raster with a fresh confirmation is structurally valid.
+  expect(readPageHistory({ revisions: [...refreshed.history.revisions, next] }).revisions.length).toBe(next.revision);
+  // Reusing the original confirmation instead creates A -> B -> A: neither record can precede the other.
+  returned.remap.evidenceId = original.confirmationId!;
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory({ revisions: [...refreshed.history.revisions, next] })).toThrow();
+});
