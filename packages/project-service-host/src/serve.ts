@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ProjectAuthorizationService } from "@vera/project-authorization";
+import type { TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
@@ -212,6 +213,90 @@ export async function startQaServer(
   }
 }
 
+/** Host-owned optional services for local Authoring, derived only from the launch environment. */
+export function authoringInfrastructureFromEnvironment(
+  env: NodeJS.ProcessEnv,
+): Pick<QaHostInfrastructure, "researchCatalog" | "researchMedia" | "transitionEvidence"> {
+  // Research is optional: missing/invalid credentials disable Footage, not writing.
+  // The existing Research client constrains outbound requests to loopback,
+  // sends a server-owned bearer and refuses redirects.
+  let researchCatalog: AuthoringResearchCatalog | undefined;
+  if (env.VERA_RESEARCH_BEARER) {
+    try {
+      const client = createResearchClient({ bearer: env.VERA_RESEARCH_BEARER,
+        ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }) });
+      researchCatalog = {
+        ...client,
+        async quotePicture(projectId, quote) {
+          const retained = await client.readQuotePicture(projectId, quote);
+          if (!retained) return null;
+          await retainResearchQuotePicture(retained.picture, retained.bytes);
+          return retained.picture;
+        },
+        quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+        retainedQuotePicture: readRetainedResearchQuotePicture,
+      };
+    } catch {
+      // An unavailable Research service must not prevent local authoring.
+    }
+  }
+  const projectId = env.VERA_RESEARCH_MEDIA_PROJECT;
+  const mediaRoot = env.VERA_RESEARCH_MEDIA_ROOT;
+  const python = env.VERA_RESEARCH_MEDIA_PYTHON;
+  const exportRoot = env.VERA_RESEARCH_EXPORT_ROOT;
+  const preparedInputs = env.VERA_AUTHORING_PREPARED_INPUTS;
+  let researchMedia: ResearchMediaConfig | undefined;
+  if (projectId || mediaRoot || python || preparedInputs) {
+    if (!projectId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(projectId) ||
+        !mediaRoot || !isAbsolute(mediaRoot) || !python || !isAbsolute(python) ||
+        (exportRoot !== undefined && !isAbsolute(exportRoot)) ||
+        (preparedInputs !== undefined && !isAbsolute(preparedInputs))) {
+      throw new QaStartupRefusal();
+    }
+    researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
+      ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
+  }
+  const attestationPath = env.VERA_AUTHORING_TRANSITION_TARGET;
+  if (attestationPath !== undefined && (!isAbsolute(attestationPath) || !researchMedia)) throw new QaStartupRefusal();
+  // Host-attested Build facts for the exact project; never discovered from or started in Resolve here.
+  const transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia && {
+    projectId: researchMedia.projectId,
+    ...(researchMedia.preparedInputs ? { preparedInputs: researchMedia.preparedInputs } : {}),
+    ...(attestationPath === undefined ? {} : { resolveTarget: (document) => readTransitionTarget(attestationPath, document.projectId) }),
+  };
+  return {
+    ...(researchCatalog ? { researchCatalog } : {}),
+    ...(researchMedia ? { researchMedia } : {}),
+    ...(transitionEvidence ? { transitionEvidence } : {}),
+  };
+}
+
+const TARGET_KEYS = ["edition", "build", "selectedIdentityVerified", "scripting", "route", "freshProject",
+  "frameRate", "directCompositionQualified", "edgeWipeCompositionQualified"];
+
+/** Strict, project-scoped reader for the host-owned target attestation. Unknown shapes supply nothing. */
+function readTransitionTarget(path: string, projectId: string): TransitionBuildTargetV2 | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const { projectId: attested, target, ...rest } = parsed as Record<string, unknown>;
+    if (Object.keys(rest).length > 0 || attested !== projectId || typeof target !== "object" || target === null) return undefined;
+    const fields = target as Record<string, unknown>;
+    const rate = fields.frameRate as Record<string, unknown> | undefined;
+    if (Object.keys(fields).length !== TARGET_KEYS.length || !TARGET_KEYS.every(key => Object.hasOwn(fields, key)) ||
+        (fields.edition !== "studio" && fields.edition !== "free") || typeof fields.build !== "string" ||
+        typeof fields.selectedIdentityVerified !== "boolean" ||
+        (fields.scripting !== "Local" && fields.scripting !== "Network" && fields.scripting !== "unavailable") ||
+        (fields.route !== "qualified_external_cli" && fields.route !== "other") ||
+        typeof fields.freshProject !== "boolean" || typeof fields.directCompositionQualified !== "boolean" ||
+        typeof fields.edgeWipeCompositionQualified !== "boolean" || typeof rate !== "object" || rate === null ||
+        Object.keys(rate).length !== 2 || !Number.isSafeInteger(rate.numerator) || !Number.isSafeInteger(rate.denominator)) return undefined;
+    return target as TransitionBuildTargetV2;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Only the trusted checkout's own HEAD is used for source pin verification. */
 export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
@@ -235,49 +320,7 @@ export async function serveQaFromEnvironment(
       VERA_STT_QA_PORT: env.VERA_STT_QA_PORT ?? DEFAULT_AUTHORING_PORT,
       VERA_STT_SOURCE_SHA: sha,
     }, sha, REPOSITORY_ROOT);
-    // Research is optional: missing/invalid credentials disable Footage, not writing.
-    // The existing Research client constrains outbound requests to loopback,
-    // sends a server-owned bearer and refuses redirects.
-    let researchCatalog: AuthoringResearchCatalog | undefined;
-    if (env.VERA_RESEARCH_BEARER) {
-      try {
-        const client = createResearchClient({ bearer: env.VERA_RESEARCH_BEARER,
-          ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }) });
-        researchCatalog = {
-          ...client,
-          async quotePicture(projectId, quote) {
-            const retained = await client.readQuotePicture(projectId, quote);
-            if (!retained) return null;
-            await retainResearchQuotePicture(retained.picture, retained.bytes);
-            return retained.picture;
-          },
-          quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
-          retainedQuotePicture: readRetainedResearchQuotePicture,
-        };
-      } catch {
-        // An unavailable Research service must not prevent local authoring.
-      }
-    }
-    const projectId = env.VERA_RESEARCH_MEDIA_PROJECT;
-    const mediaRoot = env.VERA_RESEARCH_MEDIA_ROOT;
-    const python = env.VERA_RESEARCH_MEDIA_PYTHON;
-    const exportRoot = env.VERA_RESEARCH_EXPORT_ROOT;
-    const preparedInputs = env.VERA_AUTHORING_PREPARED_INPUTS;
-    let researchMedia: ResearchMediaConfig | undefined;
-    if (projectId || mediaRoot || python || preparedInputs) {
-      if (!projectId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(projectId) ||
-          !mediaRoot || !isAbsolute(mediaRoot) || !python || !isAbsolute(python) ||
-          (exportRoot !== undefined && !isAbsolute(exportRoot)) ||
-          (preparedInputs !== undefined && !isAbsolute(preparedInputs))) {
-        throw new QaStartupRefusal();
-      }
-      researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
-        ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
-    }
-    return await startQaServer({ ...config, authoringToken }, {
-      ...(researchCatalog ? { researchCatalog } : {}),
-      ...(researchMedia ? { researchMedia } : {}),
-    });
+    return await startQaServer({ ...config, authoringToken }, authoringInfrastructureFromEnvironment(env));
   } catch {
     throw new QaStartupRefusal();
   }

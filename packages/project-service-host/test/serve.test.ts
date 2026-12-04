@@ -17,7 +17,7 @@ import { boundPrimaryFixture, researchCandidate, researchId, researchNote, resea
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
-import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
+import { authoringInfrastructureFromEnvironment, startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
@@ -873,6 +873,52 @@ describe("browser transition chooser at the selected divider (#1033 review)", ()
         expectedFromVersion: earlier.source.version, expectedToVersion: earlier.narrated.version,
         settings: { durationFrames: 12, alignment: "center" } } }));
     expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+  });
+});
+
+describe("local Authoring launcher transition target (#1033 review)", () => {
+  it("wires the attested project-scoped Build target so the chooser keeps the divider Add path", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const dir = await mkdtemp(join(tmpdir(), "launcher-transition-"));
+    dirs.push(dir);
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, 5)));
+    const attestation = join(dir, "transition-target.json");
+    const env = { VERA_RESEARCH_MEDIA_PROJECT: document.projectId, VERA_RESEARCH_MEDIA_ROOT: dir,
+      VERA_RESEARCH_MEDIA_PYTHON: "/usr/bin/python3", VERA_AUTHORING_PREPARED_INPUTS: dir,
+      VERA_AUTHORING_TRANSITION_TARGET: attestation };
+    // Local Authoring started with prepared timing but no attestation stays fail-closed.
+    const bare = authoringInfrastructureFromEnvironment({ ...env, VERA_AUTHORING_TRANSITION_TARGET: undefined });
+    expect(bare.transitionEvidence?.resolveTarget?.(document)).toBeUndefined();
+    await writeFile(attestation, JSON.stringify({ projectId: document.projectId, target: transitionTargetFixture() }));
+    const launched = authoringInfrastructureFromEnvironment(env);
+    expect(launched.transitionEvidence?.resolveTarget?.(document)).toEqual(transitionTargetFixture());
+    // Scoped to the project; a foreign or malformed attestation supplies nothing.
+    expect(launched.transitionEvidence?.resolveTarget?.({ ...document, projectId: randomUUID() })).toBeUndefined();
+    await writeFile(attestation, JSON.stringify({ projectId: randomUUID(), target: transitionTargetFixture() }));
+    expect(launched.transitionEvidence?.resolveTarget?.(document)).toBeUndefined();
+    await writeFile(attestation, JSON.stringify({ projectId: document.projectId, target: { ...transitionTargetFixture(), extra: 1 } }));
+    expect(launched.transitionEvidence?.resolveTarget?.(document)).toBeUndefined();
+    await writeFile(attestation, JSON.stringify({ projectId: document.projectId, target: transitionTargetFixture() }));
+    expect(() => authoringInfrastructureFromEnvironment({ ...env, VERA_AUTHORING_TRANSITION_TARGET: "relative.json" }))
+      .toThrow(QaStartupRefusal);
+
+    // Through the real handler wiring used by startQaServer: an eligible divider offers Cross Dissolve.
+    const projects = vi.fn(() => Promise.resolve(Response.json({ document, revision: 5, digest: document.liveContentHash })));
+    const { authorized } = await authoringRequests(projects, launched.researchMedia, launched.transitionEvidence ?? launched.researchMedia);
+    const response = await authorized("projection", { document, includeTransitionMenu: true,
+      divider: { fromRowId: source.id, toRowId: narrated.id } });
+    const menu = await response.json() as { transitionMenu: { inMenu: Array<{ id: string; availability: { available: boolean };
+      choices: Array<{ placement: string; availability: { available: boolean } }> }> } };
+    const entry = menu.transitionMenu.inMenu.find(item => item.id === cross)!;
+    expect(entry.availability.available).toBe(true);
+    expect(entry.choices.some(choice => choice.placement === "adjacent" && choice.availability.available)).toBe(true);
   });
 });
 
