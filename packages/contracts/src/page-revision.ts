@@ -318,9 +318,10 @@ export function readPageHistory(value: unknown): PageHistory {
 const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBoxes: r.lineBoxes, wordRange: r.wordRange });
 
 /**
- * A capture change is a reviewed refresh: it adds and restores nothing, keeps every group and each
- * surviving region's parent group, and every text region on the new capture carries a fresh marker
- * from the parent revision (its old lines belong to the old raster).
+ * A capture change is a reviewed refresh: it adds and restores nothing, keeps every group's name
+ * and order and each surviving region's parent group, and every text region on the new capture
+ * carries a fresh marker from a bound text region in the parent revision (its old lines belong to
+ * the old raster).
  * On an unchanged capture a marker can only be one this region already carried on this capture with
  * the same line boxes and word range, so a caller can never attach carried-over provenance to new pixels.
  */
@@ -340,10 +341,15 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
         fail("A refresh revision cannot move a region to another group.");
       }
     }
-    const prevKinds = new Map(prev.groups.flatMap((g) => g.regions).map((r) => [r.id, r.kind]));
+    if (prev.groups.some((g, i) => rev.groups[i]?.id !== g.id || rev.groups[i]?.name !== g.name)) {
+      fail("A refresh revision cannot rename or reorder groups.");
+    }
+    const prevRegions = new Map(prev.groups.flatMap((g) => g.regions).map((r) => [r.id, r]));
     for (const r of regions) {
+      const old = prevRegions.get(r.id);
       const fresh = r.kind === "text"
-        ? r.remap?.fromRevision === prev.revision && r.remap.fromRegionId === r.id && prevKinds.get(r.id) === "text"
+        ? r.remap?.fromRevision === prev.revision && r.remap.fromRegionId === r.id && old?.kind === "text" &&
+          (old.remap?.evidenceId ?? old.confirmationId) !== undefined
         : r.remap === undefined;
       if (!fresh) fail("Text geometry on a new capture needs a reviewed remap marker from the parent revision.");
     }

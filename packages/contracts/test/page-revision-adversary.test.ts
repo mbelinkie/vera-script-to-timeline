@@ -328,7 +328,7 @@ it("A7-3 refuses a null serialized capture at the confirmation adapter", () => {
 });
 
 // PAGE-REVISIONS.md, Reviewed refresh: text without a saved confirmation binding cannot be accepted on a new capture.
-it.fails("A9-1 refuses stored refresh provenance when the parent text lost its confirmation binding", () => {
+it("A9-1 refuses stored refresh provenance when the parent text lost its confirmation binding", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -351,7 +351,7 @@ it.fails("A9-1 refuses stored refresh provenance when the parent text lost its c
 });
 
 // PAGE-REVISIONS.md, Autosave and Reviewed refresh: rename is a separate committed edit, not an accept/remove/redraw decision.
-it.fails("A9-2 refuses a stored capture change that silently renames a group", () => {
+it("A9-2 refuses a stored capture change that silently renames a group", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
@@ -363,7 +363,7 @@ it.fails("A9-2 refuses a stored capture change that silently renames a group", (
 });
 
 // PAGE-REVISIONS.md, Autosave and Reviewed refresh: reorder is a separate committed edit; refresh decisions concern regions.
-it.fails("A9-3 refuses a stored capture change that silently reorders groups", () => {
+it("A9-3 refuses a stored capture change that silently reorders groups", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
