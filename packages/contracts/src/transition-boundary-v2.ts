@@ -75,7 +75,7 @@ export function requestedTransitionFrames(
   return Number(frames);
 }
 
-/** Handles must describe the *delivered* clips, never just logical source bounds. */
+/** Exact record-frame geometry. Logical preparation capacity is not delivered-media proof. */
 export interface V2BoundaryGeometry {
   boundaryId: string;
   boundaryFrame: number;
@@ -141,4 +141,48 @@ export function decideTransitionBoundary(
     };
   }
   return { kind: "apply", startFrame, endFrame, durationFrames: frames };
+}
+
+/** Floor inspected source handle capacity into record frames without rounding up. */
+export function sourceHandleRecordFramesV2(
+  availableSourceFrames: number, sourceRate: V2Rate, recordRate: V2Rate,
+): number {
+  if (!Number.isSafeInteger(availableSourceFrames) || availableSourceFrames < 0) {
+    throw new RangeError("unknown or invalid source handle");
+  }
+  const frames = BigInt(availableSourceFrames) *
+    positiveInteger(sourceRate?.denominator, "source rate denominator") *
+    positiveInteger(recordRate?.numerator, "record rate numerator") /
+    (positiveInteger(sourceRate?.numerator, "source rate numerator") *
+      positiveInteger(recordRate?.denominator, "record rate denominator"));
+  return Number(frames > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : frames);
+}
+
+export type V2ExplicitTransitionSettings = { durationFrames: number; alignment: V2TransitionAlignment };
+type AppliedBoundary = Extract<V2BoundaryDecision, { kind: "apply" }>;
+
+/** Only the new default may shorten, and it must remain centered. */
+export function defaultCrossDissolveV2(
+  geometry: V2BoundaryGeometry, accepts: (decision: AppliedBoundary) => boolean = () => true,
+): AppliedBoundary | null {
+  for (let frames = 12; frames >= 2; frames -= 2) {
+    const decision = decideTransitionBoundary(geometry, frames, "center");
+    if (decision.kind === "apply" && accepts(decision)) return decision;
+  }
+  return null;
+}
+
+/** Explicit edits are exact: no implicit alignment or duration conversion. */
+export function checkedCrossDissolveEditV2(
+  geometry: V2BoundaryGeometry, settings: V2ExplicitTransitionSettings, rate: V2Rate,
+): AppliedBoundary {
+  if (!settings || Object.keys(settings).length !== 2 ||
+      !Object.hasOwn(settings, "durationFrames") || !Object.hasOwn(settings, "alignment") ||
+      !["left", "center", "right"].includes(settings.alignment)) {
+    throw new RangeError("Choose explicit frames and left, center or right alignment.");
+  }
+  const frames = requestedTransitionFrames(settings, rate);
+  const decision = decideTransitionBoundary(geometry, frames, settings.alignment);
+  if (decision.kind !== "apply") throw new RangeError("The requested transition is too long for the adjacent clips or available handles. Shorten it or choose Cut.");
+  return decision;
 }

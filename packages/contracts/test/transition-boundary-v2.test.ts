@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  checkedCrossDissolveEditV2,
+  defaultCrossDissolveV2,
   decideTransitionBoundary,
+  sourceHandleRecordFramesV2,
   requestedTransitionFrames,
 } from "../src/transition-boundary-v2.js";
 
@@ -65,5 +68,39 @@ describe("#88 exact transition duration and boundary planning", () => {
     expect(() => decideTransitionBoundary(adjacent, 23)).toThrow(/invalid transition/);
     expect(() => decideTransitionBoundary({ ...adjacent, boundaryFrame: Number.MAX_SAFE_INTEGER, outgoingEndFrame: Number.MAX_SAFE_INTEGER, incomingStartFrame: Number.MAX_SAFE_INTEGER }, 24)).toThrow(/endpoint overflow/);
     expect(() => decideTransitionBoundary(adjacent, 24, "middle" as never)).toThrow(/invalid transition/);
+  });
+});
+
+describe("#1029 exact authored defaults and edits", () => {
+  const rate = { numerator: 24, denominator: 1 };
+  it("chooses the longest even centered default at or below twelve", () => {
+    for (const [handles, expected] of [[24, 12], [5, 10], [2, 4], [1, 2], [0, null]] as const) {
+      const decision = defaultCrossDissolveV2({ ...adjacent, incomingLeftHandleFrames: handles });
+      expect(decision?.durationFrames ?? null).toBe(expected);
+      if (decision) expect(decision.startFrame + decision.endFrame).toBe(144);
+    }
+    expect(defaultCrossDissolveV2({ ...adjacent, outgoingDurationFrames: 5 })?.durationFrames).toBe(4);
+    expect(defaultCrossDissolveV2(adjacent, (decision) => decision.startFrame >= 70)?.durationFrames).toBe(4);
+    expect(() => defaultCrossDissolveV2({ ...adjacent, incomingStartFrame: 73 })).toThrow(/adjacent cut/);
+  });
+
+  it("does not clamp explicit settings, even for asymmetric handles", () => {
+    const geometry = { ...adjacent, outgoingRightHandleFrames: 0 };
+    expect(checkedCrossDissolveEditV2(geometry, { durationFrames: 20, alignment: "left" }, rate))
+      .toEqual({ kind: "apply", startFrame: 52, endFrame: 72, durationFrames: 20 });
+    expect(() => checkedCrossDissolveEditV2(geometry, { durationFrames: 12, alignment: "center" }, rate)).toThrow(/too long/);
+    expect(() => checkedCrossDissolveEditV2(adjacent, { durationFrames: 13, alignment: "center" }, rate)).toThrow(/even frame/);
+    expect(() => checkedCrossDissolveEditV2(adjacent, { durationFrames: 74, alignment: "left" }, rate)).toThrow(/too long/);
+    expect(() => checkedCrossDissolveEditV2(adjacent, { durationFrames: 12 } as never, rate)).toThrow(/explicit/);
+  });
+
+  it("floors exact rational capacity instead of rounding fractional handles up", () => {
+    const source = { numerator: 30000, denominator: 1001 };
+    const record = { numerator: 24000, denominator: 1001 };
+    expect(sourceHandleRecordFramesV2(7, source, record)).toBe(5);
+    expect(sourceHandleRecordFramesV2(8, source, record)).toBe(6);
+    expect(sourceHandleRecordFramesV2(1, source, record)).toBe(0);
+    expect(sourceHandleRecordFramesV2(Number.MAX_SAFE_INTEGER, record, source)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(() => sourceHandleRecordFramesV2(-1, source, record)).toThrow(/invalid/);
   });
 });

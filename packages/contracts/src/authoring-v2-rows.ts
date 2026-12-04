@@ -10,6 +10,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
@@ -190,6 +191,13 @@ export type DraftSupportingItemCommandV2 =
   | (DraftSupportingTargetV2 & { kind: "unplace_draft_supporting_item"; reason: string })
   | (DraftSupportingTargetV2 & { kind: "dismiss_draft_supporting_item" });
 
+/** Host-owned resolver, evaluated against the current saved document, not client geometry. */
+export type TrustedTransitionSettingsV2 = (
+  document: ScriptDocumentV2,
+  divider: { transitionId: string; fromRowId?: string; toRowId: string },
+  settings?: V2ExplicitTransitionSettings,
+) => { ok: true; settings: V2ExplicitTransitionSettings } | { ok: false; reason: string };
+
 export type RowEditCommandV2 =
   | DraftSupportingItemCommandV2
   | EditSavedRowAudioV2
@@ -252,6 +260,7 @@ export type RowEditCommandV2 =
   | MoveMusicCueEndpointV2
   | PlaceRowAudioV2
   | { kind: "add_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
+  | { kind: "edit_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number; settings: V2ExplicitTransitionSettings }
   | { kind: "remove_row_transition"; transitionId: string; toRowId: string; expectedToVersion: number; fromRowId?: string; expectedFromVersion?: number }
   | { kind: "create_row"; row: Row; destination: RowGapV2 }
   | { kind: "delete_rows"; rowIds: string[]; stashBranch?: { attachedClipIds: string[] } }
@@ -431,6 +440,13 @@ function validTransitionCommand(value: unknown): boolean {
   const keys = ["kind", "transitionId", "toRowId", "expectedToVersion"];
   const hasFrom = Object.hasOwn(value, "fromRowId");
   if (hasFrom) keys.push("fromRowId", "expectedFromVersion");
+  if (value.kind === "edit_row_transition") {
+    keys.push("settings");
+    const settings = value.settings;
+    if (!plainObject(settings) || !exactKeys(settings, ["durationFrames", "alignment"]) ||
+        typeof settings.durationFrames !== "number" || !Number.isSafeInteger(settings.durationFrames) ||
+        (settings.alignment !== "left" && settings.alignment !== "center" && settings.alignment !== "right")) return false;
+  }
   const version = (item: unknown): boolean => typeof item === "number" && Number.isSafeInteger(item) && item > 0;
   return exactKeys(value, keys) && uuid(value.transitionId) && uuid(value.toRowId) &&
     version(value.expectedToVersion) && (!hasFrom || uuid(value.fromRowId) && version(value.expectedFromVersion));
@@ -1857,6 +1873,7 @@ export function applyRowEditV2(
   trustedRowAudioSource?: RowAudioSourceV2,
   eligibleMusicSources: readonly RowAudioSourceV2[] = [],
   verifiedRowAudioSourceFrames?: number,
+  trustedTransitionSettings?: TrustedTransitionSettingsV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -1865,7 +1882,7 @@ export function applyRowEditV2(
     }
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
-    if ((command.kind === "add_row_transition" || command.kind === "remove_row_transition") && !validTransitionCommand(command)) {
+    if ((command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition") && !validTransitionCommand(command)) {
       return refused(document, "ROW_COMMAND_INVALID", "Provide the exact transition ID and current IDs and versions for its divider.");
     }
     if (command.kind === "stash_rows" && (!isJsonValue(command) ||
@@ -2050,7 +2067,7 @@ export function applyRowEditV2(
       timing: { sourceInFrame: command.sourceInFrame, timelineIn: structuredClone(command.point),
         ...(command.role === "ambience" ? { timelineOut: structuredClone(command.endPoint) } : { sourceOutFrame: command.sourceOutFrame, ...(command.role === "dialogue" ? { timelineOut: structuredClone(command.endPoint) } : {}) }) },
     });
-  } else if (command.kind === "add_row_transition" || command.kind === "remove_row_transition") {
+  } else if (command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition") {
     const transitions = working.rowTransitions ?? [];
     const reviewed = command.kind === "remove_row_transition" && transitions.some((intent) =>
       intent.state === "needs_review" && intent.id === command.transitionId &&
@@ -2065,22 +2082,57 @@ export function applyRowEditV2(
       return refused(document, "ROW_TRANSITION_STALE", "A neighboring row changed. Choose the current divider again.");
     }
     const sameDivider = (intent: (typeof transitions)[number]) => intent.fromRowId === command.fromRowId && intent.toRowId === command.toRowId;
-    if (command.kind === "add_row_transition") {
+    if (command.kind !== "remove_row_transition") {
       if (!qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
         return refused(document, "ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip for this transition.");
       }
-      if (documentUuids(document).has(command.transitionId.toLowerCase())) {
-        return refused(document, "ROW_TRANSITION_ID_OCCUPIED", "Use a new transition ID.");
-      }
       const fromId = divider.from?.id;
       const toId = divider.to.id;
-      if (rowTransitionConflictsV2(transitions, fromId, toId)) {
-        return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one at this divider.");
+      const selected = transitions.find((intent) => intent.id === command.transitionId && sameDivider(intent));
+      if (command.kind === "add_row_transition") {
+        if (documentUuids(document).has(command.transitionId.toLowerCase())) {
+          return refused(document, "ROW_TRANSITION_ID_OCCUPIED", "Use a new transition ID.");
+        }
+        if (rowTransitionConflictsV2(transitions, fromId, toId)) {
+          return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one at this divider.");
+        }
+      } else if (!selected || selected.state !== "active" || selected.effect !== "Cross Dissolve") {
+        return refused(document, "ROW_TRANSITION_NOT_FOUND", "Choose the exact active Cross Dissolve at this divider.");
       }
-      (working.rowTransitions ??= []).push({
-        id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
-        effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: fromId === undefined ? "right" : "center" }, state: "active",
-      });
+      const requested = command.kind === "edit_row_transition" ? command.settings : undefined;
+      if (requested && (requested.durationFrames <= 0 || requested.durationFrames % 2 !== 0)) {
+        return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Choose a positive even frame duration.");
+      }
+      if (requested && fromId === undefined && (requested.durationFrames !== 24 || requested.alignment !== "right")) {
+        return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Opening fades support only 24 frames aligned right.");
+      }
+      if (!trustedTransitionSettings) {
+        return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Prepare current project timing and source evidence before choosing a transition.");
+      }
+      const resolved = trustedTransitionSettings(document, {
+        transitionId: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
+      }, requested);
+      if (!resolved.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved.reason);
+      const settings = resolved.settings;
+      if (!Number.isSafeInteger(settings.durationFrames) || settings.durationFrames <= 0 || settings.durationFrames % 2 !== 0 ||
+          (settings.alignment !== "left" && settings.alignment !== "center" && settings.alignment !== "right") ||
+          (fromId === undefined && (settings.durationFrames !== 24 || settings.alignment !== "right")) ||
+          (requested ? settings.durationFrames !== requested.durationFrames || settings.alignment !== requested.alignment :
+            fromId !== undefined && (settings.durationFrames > 12 || settings.alignment !== "center"))) {
+        return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Current transition evidence did not resolve the exact supported settings.");
+      }
+      const savedSettings = { durationFrames: settings.durationFrames, alignment: settings.alignment };
+      if (command.kind === "edit_row_transition" && selected) {
+        if (sameAuthoringJsonV2(selected.settings, savedSettings)) {
+          return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the saved transition unchanged.");
+        }
+        selected.settings = savedSettings;
+      } else {
+        (working.rowTransitions ??= []).push({
+          id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
+          effect: "Cross Dissolve", settings: savedSettings, state: "active",
+        });
+      }
     } else {
       const index = transitions.findIndex((intent) => intent.id === command.transitionId && sameDivider(intent) && (intent.state === "active" || intent.state === "needs_review"));
       if (index < 0) return refused(document, "ROW_TRANSITION_NOT_FOUND", "The named transition is not saved for these rows.");
@@ -3279,13 +3331,13 @@ export function applyRowEditV2(
     };
     blocks.splice(index, 0, ...moved);
   } else return refused(document, "ROW_COMMAND_INVALID", "Unknown row edit command.");
-  const transitionOnly = command.kind === "add_row_transition" || command.kind === "remove_row_transition";
+  const transitionOnly = command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition";
   if (!transitionOnly) {
     if (working.stashSections?.length === 0) delete working.stashSections;
     if (working.stashOutline?.length === 0 && !working.stashSections?.length) delete working.stashOutline;
     if (working.stash?.length === 0 && document.stash === undefined) delete working.stash;
   }
-  const researchLocationProblem = reconcileResearchStashLocationsV2(working);
+  const researchLocationProblem = transitionOnly ? null : reconcileResearchStashLocationsV2(working);
   if (researchLocationProblem) return refused(document, "RESEARCH_STASH_INVALID", researchLocationProblem);
   if (JSON.stringify(working) === JSON.stringify(document)) return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave Stash and Draft unchanged.");
   // A split or join has already moved each transition and music cue to the row that holds its words.
@@ -3365,7 +3417,7 @@ export function deserializeAuthoringDocumentV2(json: string): { ok: true; docume
 
 /** Session-owned history is independent of consumer views; no collaborative undo is implied. */
 export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs = LEGACY_VISUAL_HOLD_MS,
-  eligibleMusicSources: readonly RowAudioSourceV2[] = []) {
+  eligibleMusicSources: readonly RowAudioSourceV2[] = [], trustedTransitionSettings?: TrustedTransitionSettingsV2) {
   let current = structuredClone(initial);
   let revision = current.rowEditRevision ?? 0;
   const history: ScriptDocumentV2[] = [];
@@ -3399,7 +3451,7 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
         current = { ...structuredClone(split.before), rowEditRevision: revision };
         return { ok: true, document: structuredClone(current), diagnostics: [] };
       }
-      const result = applyRowEditV2(current, current.rowEditRevision ?? 0, command, projectHoldMs, trustedRowAudioSource, eligibleMusicSources);
+      const result = applyRowEditV2(current, current.rowEditRevision ?? 0, command, projectHoldMs, trustedRowAudioSource, eligibleMusicSources, undefined, trustedTransitionSettings);
       if (result.ok) {
         lastSplit = command.kind === "split_row"
           ? { revision: revision + 1, before: current, rowIds: [command.rowId, command.newRowId] }

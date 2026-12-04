@@ -97,3 +97,36 @@ it.each(["create", "reply"])("removes an unavailable selected mention from a ret
     expect(await page.evaluate(() => (window as unknown as { requests: unknown[] }).requests)).toHaveLength(1);
   } finally { await browser.close(); }
 }, 30_000);
+
+it("#786 round 3: the 26th mention is refused and its checkbox does not stay checked", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const source = readFileSync(new URL("../browser/comments-composer.js", import.meta.url), "utf8");
+    await page.route("https://composer.test/**", async route => {
+      if (new URL(route.request().url()).pathname === "/comments-composer.js") {
+        await route.fulfill({ contentType: "text/javascript", body: source });
+        return;
+      }
+      await route.fulfill({ contentType: "text/html", body: `<main id="root"></main><script type="module">
+        import { mountCommentComposer } from '/comments-composer.js';
+        const targets = Array.from({ length: 26 }, (_, i) => ({ actorId: 'a' + i, label: 'Person ' + i }));
+        const view = { projectId: 'p', documentRevision: 1, commentRevision: 0, threads: [] };
+        const composer = mountCommentComposer({ root: document.querySelector('#root'),
+          client: { read: async () => view, submit: async () => { throw new Error('unused'); } },
+          directory: () => targets,
+          selection: () => ({ projectId: 'p', documentRevision: 1,
+            anchor: { kind: 'text', blockId: 'b', startTokenId: 's', endTokenId: 'e' } }) });
+        composer.setContext({ projectId: 'p', canComment: true, canEdit: false, view });
+        composer.begin({ kind: 'create', threadId: 'new' });
+      </script>` });
+    });
+    await page.goto("https://composer.test/");
+    await page.getByRole("textbox").fill("Body");
+    for (let i = 0; i < 26; i++) await page.getByRole("checkbox", { name: "Person " + i, exact: true }).click();
+    expect(await page.getByRole("checkbox", { name: "Person 25", exact: true }).isChecked()).toBe(false);
+    expect(await page.getByRole("checkbox", { checked: true }).count()).toBe(25);
+  } finally {
+    await browser.close();
+  }
+}, 60_000);
