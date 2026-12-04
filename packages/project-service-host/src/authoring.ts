@@ -25,7 +25,7 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
@@ -743,10 +743,17 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
   };
 }
 
-/** Same-origin access to only the single-writer project/document routes. */
+function transitionEvidenceBasis(document: ScriptDocumentV2) {
+  const basis = { ...document };
+  delete basis.rowTransitions;
+  delete basis.rowEditRevision;
+  return basis;
+}
+
 /** Read-only project scope; account sessions do not inherit Research media operations. */
 export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "preparedInputs">;
 
+/** Same-origin access to only the single-writer project/document routes. */
 export function createAuthoringHandler(
   origin: string,
   authorization: string,
@@ -2003,22 +2010,34 @@ export function createAuthoringHandler(
               transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
             try {
               await authorizeTimelineProject?.(document.projectId, "edit_document");
-              const readHead = () => projects(new Request(
-                `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
-              const saved = await readHead();
+              const readProject = (path: string) => projects(new Request(
+                `${origin}/v1/projects/${document.projectId}/${path}`, { headers: { authorization } }));
+              const saved = await readProject("document");
               if (saved.ok) {
-                const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+                const head = await saved.json() as DocumentView;
                 if (isDeepStrictEqual(head.document, document)) {
                   const frozen: unknown = JSON.parse(await readFile(
                     join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
                   // Local saved revisions need not advance the collaboration
-                  // sequence. Bind the evidence to the storage revision too.
-                  if (record(frozen) && record(frozen.document) && frozen.document.revision === head.revision) {
-                    const latest = await readHead();
-                    if (latest.ok) {
-                      const current = await latest.json() as typeof head;
-                      if (current.revision === head.revision && current.digest === head.digest &&
-                          isDeepStrictEqual(current.document, head.document)) transitionInputs = frozen;
+                  // sequence. Read the stored basis when the revision advanced.
+                  if (record(frozen) && record(frozen.document) && revision(frozen.document.revision)) {
+                    const preparedRevision = frozen.document.revision;
+                    let matchesPrepared = preparedRevision === head.revision;
+                    if (preparedRevision < head.revision) {
+                      const historical = await readProject(`history/${preparedRevision}`);
+                      if (historical.ok) {
+                        const prepared = await historical.json() as DocumentView;
+                        matchesPrepared = prepared.revision === preparedRevision && isDeepStrictEqual(
+                          transitionEvidenceBasis(prepared.document), transitionEvidenceBasis(head.document));
+                      }
+                    }
+                    if (matchesPrepared) {
+                      const latest = await readProject("document");
+                      if (latest.ok) {
+                        const current = await latest.json() as DocumentView;
+                        if (current.revision === head.revision && current.digest === head.digest &&
+                            isDeepStrictEqual(current.document, head.document)) transitionInputs = frozen;
+                      }
                     }
                   }
                 }
