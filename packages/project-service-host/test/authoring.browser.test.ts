@@ -5408,6 +5408,142 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#970 offers Wall of Text only on true empty rows without transition intent", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Wall of Text menu");
+      const { document } = documentFixture(projectId);
+      const narrated = document.activeDraft.blocks.find((row) => row.type === "narration");
+      const ordinary = document.activeDraft.blocks.find((row) => row.type === "visual_only");
+      if (!narrated || !ordinary) throw new Error("Missing fixture rows");
+      const blank = (orderKey: string): typeof narrated => ({
+        type: "narration", id: randomUUID(), orderKey, version: 1, state: "active",
+        timingPolicy: "narration_spine", text: "", tokens: [], notes: [], overlayEvents: [],
+        primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+          id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+          boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval",
+          payload: { kind: "on_camera", presenterChoiceId: null },
+        }] },
+      });
+      const empty = blank("za");
+      const undefinedBase = blank("zb");
+      const undefinedSlot = undefinedBase.primaryVisualSequence!.slots[0]!;
+      if (undefinedSlot.kind !== "content") throw new Error("Missing base slot");
+      undefinedSlot.payload = { kind: "undefined", payloadId: randomUUID(), description: "Not chosen" };
+      const occupied = blank("zc");
+      const occupiedSlot = occupied.primaryVisualSequence!.slots[0]!;
+      if (occupiedSlot.kind !== "content") throw new Error("Missing base slot");
+      occupiedSlot.payload = {
+        kind: "visual", payloadId: randomUUID(), pictureKind: "intentional_placeholder",
+        source: { kind: "intentional_placeholder", text: "Authored picture" },
+        audioPolicy: "mute", framingPolicy: "contain",
+      };
+      const outgoing = blank("zd");
+      const incoming = blank("ze");
+      const opening = blank("zf");
+      const chosenPresenter = blank("zg");
+      const presenterSlot = chosenPresenter.primaryVisualSequence!.slots[0]!;
+      if (presenterSlot.kind !== "content") throw new Error("Missing base slot");
+      presenterSlot.payload = { kind: "on_camera", presenterChoiceId: randomUUID() };
+      document.activeDraft.blocks.push(empty, undefinedBase, occupied, outgoing, incoming, opening, chosenPresenter);
+      document.rowTransitions = [{
+        id: randomUUID(), fromRowId: outgoing.id, toRowId: incoming.id,
+        effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "needs_review",
+      }, {
+        id: randomUUID(), toRowId: opening.id,
+        effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "right" }, state: "needs_review",
+      }];
+      await saveDocumentFixture(page, projectId, document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const row = (id: string) => page.locator(`[data-row-id="${id}"]`);
+      await row(narrated.id).waitFor();
+      expect(await row(narrated.id).locator("[data-wordless-add], [data-wordless-type=wall_of_text]").count()).toBe(0);
+      const choices = async (id: string) => {
+        const target = row(id);
+        await target.getByRole("button", { name: "+ Visual" }).click();
+        const menu = target.getByRole("menu", { name: "Add wordless visual" });
+        const labels = await menu.getByRole("menuitem").allTextContents();
+        await target.getByRole("button", { name: "+ Visual" }).click();
+        return labels;
+      };
+      const ordinaryChoices = ["Onscreen Placeholder", "Need to Find"];
+      expect(await choices(empty.id)).toEqual([...ordinaryChoices, "Wall of Text"]);
+      expect(await choices(undefinedBase.id)).toEqual([...ordinaryChoices, "Wall of Text"]);
+      for (const id of [ordinary.id, occupied.id, incoming.id, outgoing.id, opening.id, chosenPresenter.id]) {
+        expect(await choices(id)).toEqual(ordinaryChoices);
+      }
+      await row(empty.id).getByRole("button", { name: "+ Visual" }).click();
+      await row(empty.id).getByRole("menuitem", { name: "Wall of Text" }).click();
+      await expect.poll(async () => {
+        const response = await appRequest(page, `/authoring/projects/${projectId}/document`);
+        const saved = (response.body as SavedDocument).document.activeDraft.blocks.find((item) => item.id === empty.id);
+        return saved?.type === "visual_only" ? saved.payload.pictureKind : null;
+      }).toBe("wall_of_text");
+      await expect.poll(() => row(empty.id).getAttribute("data-row-kind")).toBe("visual_only");
+      expect(await row(empty.id).locator("[data-wordless-add]").count()).toBe(0);
+      expect(await row(empty.id).locator("[data-visual-hold]").inputValue()).toBe("4.0");
+    } finally {
+      await page.close();
+    }
+  }, 150_000);
+
+  it("#970 renders saved copy collapsed without media or individual card actions and retains fixed Hold", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Collapsed Wall of Text");
+      const { document } = documentFixture(projectId);
+      const rowId = randomUUID();
+      const payloadId = randomUUID();
+      const copy = "  First paragraph <b>literal</b> — 世界\n\nSecond paragraph  ";
+      document.activeDraft.blocks.push({
+        type: "visual_only", id: rowId, orderKey: "za", version: 1,
+        payload: { kind: "visual", payloadId, pictureKind: "wall_of_text",
+          source: { kind: "wall_of_text", text: copy }, audioPolicy: "mute" },
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      });
+      await saveDocumentFixture(page, projectId, document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const row = page.locator(`[data-row-id="${rowId}"]`);
+      const card = row.locator(`.visual-card[data-payload-id="${payloadId}"]`);
+      await card.waitFor();
+      expect(await card.getAttribute("data-kind")).toBe("wall-of-text");
+      expect(await card.getAttribute("aria-label")).toBe("Wall of Text");
+      const details = card.locator("details[data-wall-copy]");
+      const input = details.locator("[data-wall-copy-input]");
+      expect(await details.getAttribute("open")).toBeNull();
+      expect(await input.isVisible()).toBe(false);
+      expect(await card.innerText()).not.toContain("First paragraph");
+      expect(await card.locator(".visual-card__image, .visual-card__preview, [data-visual-action-trigger], [data-audio-match], [data-matched-hold], [data-inspect-footage], [data-attach-visual], [data-footage-use], [data-reselect-open]").count()).toBe(0);
+      expect(await card.getAttribute("data-visual-drag")).toBeNull();
+      expect(await card.getAttribute("data-footage-placement")).toBeNull();
+      expect(await card.evaluate((element) => (element as HTMLElement).draggable)).toBe(false);
+      expect(await row.locator("[data-wordless-add]").count()).toBe(0);
+      await details.locator("summary").click();
+      expect(await input.isVisible()).toBe(true);
+      expect(await input.inputValue()).toBe(copy);
+      expect(await card.locator("b").count()).toBe(0);
+      const hold = card.locator("[data-visual-hold]");
+      expect(await hold.inputValue()).toBe("4.0");
+      await hold.fill("5.5");
+      await hold.press("Enter");
+      await expect.poll(async () => {
+        const response = await appRequest(page, `/authoring/projects/${projectId}/document`);
+        const saved = (response.body as SavedDocument).document.activeDraft.blocks.find((item) => item.id === rowId);
+        return saved?.type === "visual_only" ? saved.visualOnlyTiming.durationOverrideMs : null;
+      }).toBe(5500);
+      await page.reload();
+      await card.waitFor();
+      expect(await details.getAttribute("open")).toBeNull();
+      await details.locator("summary").click();
+      expect(await input.inputValue()).toBe(copy);
+      expect(await hold.inputValue()).toBe("5.5");
+    } finally {
+      await page.close();
+    }
+  }, 150_000);
+
   it("#621 promotes a blank row, adds two pictures, reorders, edits Hold and moves a wordless picture", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
