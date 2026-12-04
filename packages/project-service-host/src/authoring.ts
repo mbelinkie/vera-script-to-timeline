@@ -12,7 +12,7 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
-import { projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
@@ -1814,10 +1814,24 @@ export function createAuthoringHandler(
     if (isProjection) {
       try {
         const body: unknown = await request.json();
-        if (!record(body) || !exact(body, Object.hasOwn(body, "includeTransitionMenu") ? ["document", "includeTransitionMenu"] : ["document"]) ||
+        if (!record(body) || !exact(body, ["document",
+            ...(Object.hasOwn(body, "includeTransitionMenu") ? ["includeTransitionMenu"] : []),
+            ...(Object.hasOwn(body, "transitionDivider") ? ["transitionDivider"] : [])]) ||
             Object.hasOwn(body, "includeTransitionMenu") && body.includeTransitionMenu !== true ||
             !validateScriptDocumentV2(body.document).valid) {
           return Response.json({ error: "invalid_projection" }, { status: 400 });
+        }
+        let divider: { transitionId: string; fromRowId?: string; toRowId: string } | undefined;
+        if (Object.hasOwn(body, "transitionDivider")) {
+          const value = body.transitionDivider;
+          if (body.includeTransitionMenu !== true || !record(value) ||
+              !exact(value, ["transitionId", "toRowId", ...(Object.hasOwn(value, "fromRowId") ? ["fromRowId"] : [])]) ||
+              !uuid(value.transitionId) || !uuid(value.toRowId) ||
+              Object.hasOwn(value, "fromRowId") && !uuid(value.fromRowId)) {
+            return Response.json({ error: "invalid_projection" }, { status: 400 });
+          }
+          divider = { transitionId: value.transitionId, toRowId: value.toRowId,
+            ...(typeof value.fromRowId === "string" ? { fromRowId: value.fromRowId } : {}) };
         }
         // Read-only: a projection cannot create, redeem or invalidate D124 split context.
         const projection = projectPrimarySequenceV2(body.document);
@@ -1826,34 +1840,77 @@ export function createAuthoringHandler(
         // The ordinary projection is pure. An explicit capability request
         // may use scoped host facts, only for the current authorized saved head.
         let target: TransitionBuildTargetV2 | undefined;
+        let inputs: unknown;
         let editable = false;
         if (!trustedAccountBrowser) {
           try {
-            const saved = await projects(new Request(
+            const readHead = () => projects(new Request(
               `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+            const saved = await readHead();
             if (saved.ok) {
-              const head = await saved.json() as { document: ScriptDocumentV2 };
+              const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
               editable = isDeepStrictEqual(head.document, document);
-              if (editable) target = resolveTransitionTarget(head.document);
+              if (editable) {
+                target = resolveTransitionTarget(head.document);
+                if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
+                  try {
+                    const frozen: unknown = JSON.parse(await readFile(join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
+                    const latest = await readHead();
+                    if (latest.ok) {
+                      const current = await latest.json() as typeof head;
+                      editable = current.revision === head.revision && current.digest === head.digest &&
+                        isDeepStrictEqual(current.document, head.document);
+                      if (editable && record(frozen) && record(frozen.document) && frozen.document.revision === head.revision) inputs = frozen;
+                    } else editable = false;
+                  } catch { /* Missing evidence does not hide the saved menu. */ }
+                  if (!editable) target = undefined;
+                }
+              }
             }
           } catch { /* Missing or stale head is unavailable. */ }
         }
         const menu = projectTransitionMenuV2(document.scriptSettings, target);
-        // Display explicit supported settings, without implying that the
-        // current divider has enough handles (the command checks geometry).
+        const selectedDivider = divider;
+        const logicalDefault = divider && inputs !== undefined
+          ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
+        const legacyDefault = target === undefined && document.scriptSettings?.transitionMenu === undefined &&
+          logicalDefault?.ok ? logicalDefault.settings : undefined;
+        // The short default comes from current geometry, never from a target
+        // preset or a browser-supplied handle count. Other options stay exact.
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
           ...entry,
-          choices: (["opening", "adjacent"] as const).flatMap(placement =>
-            (placement === "opening" ? [24] : [12, 24]).map(durationFrames => {
+          choices: (["opening", "adjacent"] as const).flatMap(placement => {
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+              placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
+              ? logicalDefault.settings.durationFrames : 12;
+            return (placement === "opening" ? [24] : [...new Set([short, 12, 24])]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
               return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
                 { placement, ...settings }, []) };
-            })),
+            });
+          }),
+          // Recovery buttons are offered only for exact settings that pass
+          // the same final-candidate validator on the current saved basis.
+          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+            selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
+              const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
+              for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
+                const settings = { durationFrames, alignment };
+                const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
+                  id: selectedDivider.transitionId, fromRowId: selectedDivider.fromRowId!, toRowId: selectedDivider.toRowId,
+                  effect: "Cross Dissolve", state: "active", settings,
+                }] };
+                if (validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
+                  [{ transitionId: selectedDivider.transitionId, choice: { menuId: entry.id, settings } }]).ok) legal.push(settings);
+              }
+              return legal;
+            }) : [],
         });
         return Response.json({ projection, transitionMenu: { inMenu: menu.inMenu.map(withChoices),
           outsideMenu: menu.outsideMenu.map(withChoices) },
           transitionMenuEditable: editable,
+          ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editable ? {} : { transitionMenuUnavailableReason: trustedAccountBrowser ?
             "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
       } catch {
@@ -2065,7 +2122,7 @@ export function createAuthoringHandler(
                       frozen = JSON.parse(await readFile(join(scoped.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
                     } catch { /* Menu-only actions do not need timing. */ }
                   }
-                  if (menuCommand) target = resolveTransitionTarget(head.document);
+                  if (menuCommand || legacyGeometry) target = resolveTransitionTarget(head.document);
                   const latest = await readHead();
                   if (latest.ok) {
                     const current = await latest.json() as typeof head;
@@ -2087,7 +2144,8 @@ export function createAuthoringHandler(
             undefined, undefined, verifiedSourceFrames,
             transitionInputs === undefined ? undefined : (current, divider, settings) =>
               resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
-            menuCommand && currentMenuHead ? {
+            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
+              (document.scriptSettings?.transitionMenu !== undefined || transitionEvidence?.resolveTarget !== undefined)) && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,

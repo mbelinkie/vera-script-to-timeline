@@ -3078,7 +3078,14 @@ function resolveEffectTransitionSettingsV2(
     if (outgoing) {
       const geometry = transitionPairGeometry(transitionId, outgoing, incoming, rate);
       if (settings) {
-        const decision = checkedCrossDissolveEditV2(geometry, settings, rate);
+        const frames = requestedTransitionFrames(settings, rate);
+        const decision = decideTransitionBoundary(geometry, frames, settings.alignment);
+        if (decision.kind !== "apply") {
+          const left = settings.alignment === "left" ? frames : settings.alignment === "center" ? frames / 2 : 0;
+          const right = frames - left;
+          return unavailable(`Insufficient source handles or adjacent clip duration: incoming lead-in needs ${left} frames (available ${geometry.incomingLeftHandleFrames}); outgoing tail needs ${right} frames (available ${geometry.outgoingRightHandleFrames}); each adjacent clip needs ${frames} frames (available ${geometry.outgoingDurationFrames} and ${geometry.incomingDurationFrames}). Shorten, change alignment, or choose Cut where qualified.`);
+        }
+        checkedCrossDissolveEditV2(geometry, settings, rate);
         if (!clearsOpening(decision)) return unavailable("The requested transition overlaps the opening fade.");
         effective = { ...settings };
       } else {
@@ -3163,9 +3170,6 @@ export function validateTransitionMenuCandidateV2(
         return unavailable("The requested transition does not match the current saved occurrence.");
       }
       const pair = frozen.pairs.find(item => item.pair.id === transitionId);
-      if (pair?.disposition !== "apply") {
-        return unavailable(pair?.reason ?? "The requested transition does not fit the current verified source range.");
-      }
       const availability = transitionMenuRequestAvailabilityV2(choice.menuId, target, {
         placement: selected.fromRowId === undefined ? "opening" : "adjacent", ...choice.settings,
       }, frozen.pairs.filter(item => item.pair.id !== transitionId && item.disposition === "apply").map(item => item.pair.effect));
@@ -3175,6 +3179,7 @@ export function validateTransitionMenuCandidateV2(
         transitionId, ...(selected.fromRowId === undefined ? {} : { fromRowId: selected.fromRowId }), toRowId: selected.toRowId,
       }, { durationFrames, alignment }, descriptor.effect);
       if (!geometry.ok) return geometry;
+      if (pair?.disposition !== "apply") return unavailable(pair?.reason ?? "The requested transition does not fit the current verified source range.");
     }
     return { ok: true };
   } catch (error) {

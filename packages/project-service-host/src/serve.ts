@@ -1,11 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ProjectAuthorizationService } from "@vera/project-authorization";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
+import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
@@ -212,10 +216,70 @@ export async function startQaServer(
   }
 }
 
+/** The optional local sidecar is an explicit host-owned attestation, not
+ * installed-effect discovery or a browser-supplied target. Bind its composition
+ * facts to the exact non-transition document content, even across menu-only
+ * saves and candidate transition edits. A native Build independently rechecks
+ * the actual runtime; a missing/invalid/stale sidecar certifies nothing. */
+function transitionComposition(document: ScriptDocumentV2): ScriptDocumentV2 {
+  const basis = structuredClone(document);
+  delete basis.rowTransitions;
+  delete basis.rowEditRevision;
+  if (basis.scriptSettings) {
+    delete basis.scriptSettings.transitionMenu;
+    if (Object.keys(basis.scriptSettings).length === 0) delete basis.scriptSettings;
+  }
+  basis.liveHeadSequence = 0;
+  basis.liveStateVector = "";
+  basis.liveContentHash = "";
+  return basis;
+}
+
+function targetRecord(value: unknown): value is TransitionBuildTargetV2 {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const target = value as Record<string, unknown>;
+  const rate = target.frameRate;
+  if (rate === null || typeof rate !== "object" || Array.isArray(rate)) return false;
+  const frames = rate as Record<string, unknown>;
+  return Object.keys(target).length === 9 && Object.keys(frames).length === 2 &&
+    (target.edition === "studio" || target.edition === "free") &&
+    typeof target.build === "string" &&
+    typeof target.selectedIdentityVerified === "boolean" &&
+    (target.scripting === "Local" || target.scripting === "Network" || target.scripting === "unavailable") &&
+    (target.route === "qualified_external_cli" || target.route === "other") &&
+    typeof target.freshProject === "boolean" &&
+    typeof frames.numerator === "number" && Number.isSafeInteger(frames.numerator) && frames.numerator > 0 &&
+    typeof frames.denominator === "number" && Number.isSafeInteger(frames.denominator) && frames.denominator > 0 &&
+    typeof target.directCompositionQualified === "boolean" && typeof target.edgeWipeCompositionQualified === "boolean";
+}
+
+function configuredTransitionEvidence(media: ResearchMediaConfig, targetFile: string): TransitionEvidenceConfig {
+  let basis: ScriptDocumentV2 | undefined;
+  let target: TransitionBuildTargetV2 | undefined;
+  if (isAbsolute(targetFile)) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(targetFile, "utf8"));
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const value = parsed as Record<string, unknown>;
+        if (Object.keys(value).length === 2 && targetRecord(value.target) && validateScriptDocumentV2(value.document).valid) {
+          const document = value.document as ScriptDocumentV2;
+          if (document.projectId === media.projectId) {
+            basis = transitionComposition(document);
+            target = value.target;
+          }
+        }
+      }
+    } catch { /* An unavailable attestation cannot prevent ordinary authoring. */ }
+  }
+  return { projectId: media.projectId, ...(media.preparedInputs ? { preparedInputs: media.preparedInputs } : {}),
+    resolveTarget: document => basis && isDeepStrictEqual(transitionComposition(document), basis) ? target : undefined };
+}
+
 /** Only the trusted checkout's own HEAD is used for source pin verification. */
 export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
+  databaseInfrastructure: Pick<QaHostInfrastructure, "createPool" | "migrate"> = {},
 ): Promise<QaRunningServer> {
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
@@ -225,7 +289,7 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT));
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), databaseInfrastructure);
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -274,9 +338,14 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const targetFile = env.VERA_AUTHORING_TRANSITION_TARGET_FILE;
+    const transitionEvidence = researchMedia?.preparedInputs && targetFile
+      ? configuredTransitionEvidence(researchMedia, targetFile) : undefined;
     return await startQaServer({ ...config, authoringToken }, {
+      ...databaseInfrastructure,
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchMedia ? { researchMedia } : {}),
+      ...(transitionEvidence ? { transitionEvidence } : {}),
     });
   } catch {
     throw new QaStartupRefusal();

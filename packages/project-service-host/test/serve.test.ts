@@ -540,7 +540,7 @@ describe("saved prompter export HTTP boundary", () => {
   });
 });
 
-type CommandResult = { ok: boolean; document: ScriptDocumentV2; diagnostics: Array<{ code: string }>;
+type CommandResult = { ok: boolean; document: ScriptDocumentV2; diagnostics: Array<{ code: string; message?: string }>;
   evidence?: { kind: string; blockIds: string[]; payloadIds: string[] } };
 
 async function commandResult(response: Response): Promise<CommandResult> {
@@ -667,6 +667,49 @@ describe("browser transition commands (#677)", () => {
 });
 
 describe("browser transition menu commands (#1033)", () => {
+  it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    document.scriptSettings = { transitionMenu: [cross] };
+    const dir = await mkdtemp(join(tmpdir(), "transition-edit-target-"));
+    dirs.push(dir);
+    let head = document;
+    let revision = 7;
+    let build = "21.2.0.6";
+    const refresh = async (next: ScriptDocumentV2) => {
+      head = next;
+      await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(head, revision)));
+    };
+    const { authorized } = await authoringRequests(() => Promise.resolve(Response.json({
+      document: head, revision, digest: head.liveContentHash,
+    })), undefined, { projectId: document.projectId, preparedInputs: dir,
+      resolveTarget: () => ({ ...transitionTargetFixture(), build }) });
+    await refresh(document);
+    const pair = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id,
+      expectedFromVersion: source.version, expectedToVersion: narrated.version };
+    const add = await commandResult(await authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { ...pair, kind: "add_row_transition", choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } } }));
+    expect(add.ok, JSON.stringify(add.diagnostics)).toBe(true);
+    revision++;
+    await refresh(add.document);
+    const edit = { ...pair, kind: "edit_row_transition", settings: { durationFrames: 12, alignment: "center" } };
+    const envelope = { document: head, command: edit, expectedRowEditRevision: head.rowEditRevision };
+    const denied = await commandResult(await authorized("command", envelope));
+    expect(denied).toMatchObject({ ok: false, document: head, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    expect(denied.diagnostics[0]?.message).toContain("24-frame");
+    build = "21.1.1.10";
+    const allowed = await commandResult(await authorized("command", envelope));
+    expect(allowed.ok, JSON.stringify(allowed.diagnostics)).toBe(true);
+    expect(allowed.document.rowTransitions?.[0]?.settings).toEqual(edit.settings);
+    expect(allowed.document.activeDraft).toEqual(head.activeDraft);
+  });
+
   it("binds qualification and all selected replacements to the current saved revision", async () => {
     const { document, source, narrated, blank } = pictureMoveFixture();
     const root = source.primaryVisualSequence!.slots[0]!;

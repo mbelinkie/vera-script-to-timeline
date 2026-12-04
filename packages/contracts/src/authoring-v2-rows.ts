@@ -11,7 +11,7 @@ import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChec
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
-  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
@@ -2304,11 +2304,25 @@ export function applyRowEditV2(
             return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the saved transition unchanged.");
           }
           selected.settings = savedSettings;
+          // The same exact Build target governs changed settings as new
+          // selections. Do not rewrite historic intent merely on read/Undo.
+          if (trustedTransitionMenu) {
+            const qualified = trustedTransitionMenu.validateCandidate(document, working, [{
+              transitionId: selected.id, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings: savedSettings },
+            }]);
+            if (!qualified.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", qualified.reason);
+          }
         } else {
           (working.rowTransitions ??= []).push({
             id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
             effect: "Cross Dissolve", settings: savedSettings, state: "active",
           });
+          if (trustedTransitionMenu) {
+            const qualified = trustedTransitionMenu.validateCandidate(document, working, [{
+              transitionId: command.transitionId, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings: savedSettings },
+            }]);
+            if (!qualified.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", qualified.reason);
+          }
         }
       }
     } else {

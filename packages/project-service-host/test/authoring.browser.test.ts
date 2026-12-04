@@ -31,7 +31,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { QaConfig } from "../src/qa-config.js";
 import type { QaPgPool } from "../src/pg-pool.js";
-import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
+import { serveQaFromEnvironment, startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
@@ -619,6 +619,7 @@ describe("browser authoring over the local project service", () => {
   let researchClips = [loggedClip];
   let researchMedia: ResearchMediaConfig | undefined;
   let transitionEvidence: QaHostInfrastructure["transitionEvidence"];
+  let transitionLauncherEnv: NodeJS.ProcessEnv | undefined;
   let musicFixture: { selection: ResearchMusicSelectionV2; wav: Buffer<ArrayBuffer>; stale: boolean } | undefined;
   let transcriptWorkspace: unknown;
   let directory: string;
@@ -634,6 +635,10 @@ describe("browser authoring over the local project service", () => {
     database = new PGlite({ dataDir: databaseDirectory });
     await database.waitReady;
     const pool = pglitePool(database);
+    if (transitionLauncherEnv) {
+      host = await serveQaFromEnvironment(transitionLauncherEnv, true, { createPool: () => pool, migrate: migratePGlite });
+      return;
+    }
     host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite,
       ...(researchMedia ? { researchMedia } : {}),
       ...(transitionEvidence ? { transitionEvidence } : {}),
@@ -9049,9 +9054,29 @@ describe("browser authoring over the local project service", () => {
         await add.click();
         await dialog.getByRole("combobox", { name: "Cross Dissolve duration" }).selectOption("24");
         await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
-        await expect.poll(() => dialog.locator("[data-transition-status]").textContent()).toMatch(/range|handle|geometry/i);
+        await expect.poll(() => dialog.locator("[data-transition-status]").textContent()).toContain("incoming lead-in needs 12 frames (available 2)");
+        expect(await dialog.getByRole("button", { name: "Choose Cut instead" }).isVisible()).toBe(true);
+        expect(await dialog.getByRole("button", { name: /^Shorten to /u }).count()).toBe(0);
         expect(await read()).toEqual(changed);
         await page.keyboard.press("Escape");
+        // A saved unknown identity must remain disabled even with a qualified
+        // target and a current saved head. It must not disappear or mutate.
+        const unknown = "resolve/native/simple/unknown";
+        const ambiguous = structuredClone(changed.document);
+        ambiguous.scriptSettings = { ...ambiguous.scriptSettings, transitionMenu: [cross, wipe, unknown] };
+        await saveDocumentFixture(page, projectId, ambiguous);
+        const withUnknown = await read();
+        await refreshEvidence(withUnknown);
+        await page.reload();
+        await add.click();
+        const unknownChoice = dialog.getByRole("button", { name: unknown, exact: true });
+        await unknownChoice.waitFor({ state: "visible" });
+        expect(await unknownChoice.isEnabled()).toBe(false);
+        expect(await dialog.textContent()).toContain("Unknown or ambiguous verified transition identity.");
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        expect(await add.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        expect(await read()).toEqual(withUnknown);
         // Without trusted runtime facts, catalog effects remain visible but unavailable.
         transitionEvidence = undefined;
         researchMedia = undefined;
@@ -9062,7 +9087,7 @@ describe("browser authoring over the local project service", () => {
         expect(await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).isEnabled()).toBe(false);
         expect(await dialog.getByRole("button", { name: "Edge Wipe", exact: true }).isEnabled()).toBe(false);
         expect(await dialog.textContent()).toContain("Qualified Resolve Build target is not known.");
-        expect(await read()).toEqual(changed);
+        expect(await read()).toEqual(withUnknown);
       } finally {
         transitionEvidence = undefined;
         researchMedia = undefined;
@@ -9070,6 +9095,91 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 150_000);
+
+  it("#1033 real local launcher preserves logical Add and offers the qualified shorter default and handle recovery", async () => {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const origin = `http://127.0.0.1:${config.port}`;
+    const projectId = await createProject(page, origin, "Launcher transition evidence");
+    const { document, rowIds } = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip"]);
+    prepareTransitionFixture(document);
+    const incoming = document.activeDraft.blocks.find(row => row.id === rowIds[1]);
+    if (incoming?.type !== "narration") throw new Error("Missing incoming row");
+    const slot = incoming.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing incoming visual");
+    slot.payload.sourceUsage = { sourceInFrame: 4 };
+    await saveDocumentFixture(page, projectId, document);
+    const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    const before = await read();
+    const mediaRoot = await realpath(await mkdtemp(join(directory, "transition-launcher-")));
+    const targetFile = join(mediaRoot, "transition-target.json");
+    const refresh = async (head: SavedDocument) => {
+      await writeFile(join(mediaRoot, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(head.document, head.revision)));
+      await writeFile(targetFile, JSON.stringify({ document: head.document, target: { ...transitionTargetFixture(), build: "21.1.1.10" } }));
+    };
+    const dialog = page.locator("#transition-menu-dialog");
+    const add = page.locator(`[data-row-gap][data-before-row-id="${rowIds[1]}"]`).getByRole("button", { name: /^Add transition /u });
+    const waitRevision = async (revision: number) => {
+      await expect.poll(async () => (await read()).revision).toBe(revision);
+      const head = await read();
+      expect(head.document.activeDraft).toEqual(before.document.activeDraft);
+      expect(head.document.rowAudioSpans).toEqual(before.document.rowAudioSpans);
+      return head;
+    };
+    try {
+      await refresh(before);
+      transitionLauncherEnv = {
+        VERA_STT_QA_AUTHORING_TOKEN: authoringToken,
+        VERA_STT_QA_PORT: String(config.port),
+        VERA_STT_QA_DATABASE_URL: config.databaseUrl,
+        VERA_STT_QA_IDENTITY_FILE: config.identityFile,
+        VERA_RESEARCH_MEDIA_PROJECT: projectId,
+        VERA_RESEARCH_MEDIA_ROOT: mediaRoot,
+        VERA_RESEARCH_MEDIA_PYTHON: "/unused-python",
+        VERA_AUTHORING_PREPARED_INPUTS: mediaRoot,
+      };
+      await restartHostAndDatabase();
+      await page.goto(`${origin}/?project=${projectId}`);
+      await add.click();
+      await dialog.getByRole("button", { name: "Author Cross Dissolve intent (8 frames)" }).click();
+      expect((await waitRevision(before.revision + 1)).document.rowTransitions?.[0]?.settings)
+        .toEqual({ durationFrames: 8, alignment: "center" });
+      await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
+      const undone = await waitRevision(before.revision + 2);
+      expect(undone.document.rowTransitions ?? []).toEqual([]);
+      await refresh(undone);
+      transitionLauncherEnv.VERA_AUTHORING_TRANSITION_TARGET_FILE = targetFile;
+      await restartHostAndDatabase();
+      await page.reload();
+      await add.click();
+      const duration = dialog.getByRole("combobox", { name: "Cross Dissolve duration" });
+      await duration.waitFor({ state: "visible" });
+      expect(await duration.inputValue()).toBe("8");
+      await duration.selectOption("24");
+      await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
+      await expect.poll(() => dialog.locator("[data-transition-status]").textContent()).toContain("incoming lead-in needs 12 frames (available 4)");
+      expect(await read()).toEqual(undone);
+      expect(await dialog.getByRole("button", { name: "Align right · 24 frames" }).isVisible()).toBe(true);
+      expect(await dialog.getByRole("button", { name: "Choose Cut instead" }).isVisible()).toBe(true);
+      await dialog.getByRole("button", { name: "Shorten to 8 frames" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      const accepted = await waitRevision(before.revision + 3);
+      expect(accepted.document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 8, alignment: "center" });
+      await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
+      const restored = await waitRevision(before.revision + 4);
+      expect(restored.document.rowTransitions ?? []).toEqual([]);
+      await refresh(restored);
+      await add.click();
+      expect(await duration.inputValue()).toBe("8");
+      await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
+      expect((await waitRevision(before.revision + 5)).document.rowTransitions?.[0]?.settings)
+        .toEqual({ durationFrames: 8, alignment: "center" });
+    } finally {
+      transitionLauncherEnv = undefined;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 150_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

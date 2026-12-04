@@ -54,7 +54,7 @@ export function createTransitionControls({ dialog, read, submit }) {
   dialog.querySelector("[data-transition-close]").addEventListener("click", () => {
     if (!busy) { if (back) back(); else close(); }
   });
-  async function open(trigger, title, render) {
+  async function open(trigger, title, render, intent) {
     if (dialog.open || busy) return;
     opener = trigger;
     gapKey = trigger.closest("[data-row-gap]")?.dataset.rowGap;
@@ -64,7 +64,7 @@ export function createTransitionControls({ dialog, read, submit }) {
     status.textContent = "Reading saved transition menu…";
     dialog.showModal();
     try {
-      const result = await read();
+      const result = await read(intent);
       if (current !== generation || !dialog.open) return;
       basis = result.document;
       projection = result.projection;
@@ -75,17 +75,19 @@ export function createTransitionControls({ dialog, read, submit }) {
     }
   }
   async function commit(command, label) {
-    if (busy) return;
+    if (busy) return false;
     busy = true;
     const controls = [...dialog.querySelectorAll("button, input, select")].filter(item => !item.disabled);
     controls.forEach(item => { item.disabled = true; });
     status.textContent = "Saving…";
     try {
       const ok = await submit(basis, command, label);
-      if (ok) close();
-      else status.textContent = "Change refused. Review the current saved script and try again.";
+      if (ok) { close(); return true; }
+      status.textContent = "Change refused. Review the current saved script and try again.";
+      return false;
     } catch (error) {
       status.textContent = error.message;
+      return false;
     } finally {
       busy = false;
       controls.forEach(item => { item.disabled = false; });
@@ -225,6 +227,11 @@ export function createTransitionControls({ dialog, read, submit }) {
     const command = { ...intent, expectedToVersion: to.version, ...(from ? { expectedFromVersion: from.version } : {}) };
     button("Cut (no transition)", close);
     if (!projection.transitionMenuEditable) status.textContent = projection.transitionMenuUnavailableReason;
+    if (projection.transitionMenuEditable && projection.legacyTransitionDefault) {
+      node("p", "Current timing permits a logical Cross Dissolve, but the Build target is unverified.");
+      button("Author Cross Dissolve intent (" + projection.legacyTransitionDefault.durationFrames + " frames)", () =>
+        void commit(command, "Add transition"));
+    }
     for (const entry of projection.transitionMenu.inMenu) {
       const row = node("div");
       row.className = "transition-menu-entry";
@@ -249,9 +256,25 @@ export function createTransitionControls({ dialog, read, submit }) {
         }
       }
       const selected = () => supported.find(choice => !duration || String(choice.settings.durationFrames) === duration.value);
+      const recovery = node("div", undefined, row);
+      const submitChoice = async settings => {
+        recovery.replaceChildren();
+        if (await commit({ ...command, choice: { menuId: entry.id, settings } }, "Add transition")) return;
+        if (!dialog.open || !/handle|clip duration|source range/i.test(status.textContent)) return;
+        const offered = new Set();
+        for (const alternative of entry.recoveries ?? []) {
+          if (alternative.durationFrames === settings.durationFrames && alternative.alignment === settings.alignment) continue;
+          if (alternative.durationFrames > settings.durationFrames || offered.has(alternative.alignment)) continue;
+          offered.add(alternative.alignment);
+          const label = alternative.alignment === settings.alignment ? "Shorten to " + alternative.durationFrames + " frames" :
+            "Align " + alternative.alignment + " · " + alternative.durationFrames + " frames";
+          button(label, () => void submitChoice(alternative), recovery);
+        }
+        button("Choose Cut instead", close, recovery);
+      };
       const add = button(name(entry), () => {
         const choice = selected();
-        if (choice) void commit({ ...command, choice: { menuId: entry.id, settings: choice.settings } }, "Add transition");
+        if (choice) void submitChoice(choice.settings);
       }, row, !projection.transitionMenuEditable || Boolean(reason) || !selected());
       add.dataset.transitionChoice = entry.id;
       duration?.addEventListener("change", () => { add.disabled = !projection.transitionMenuEditable || !selected(); });
@@ -283,7 +306,7 @@ export function createTransitionControls({ dialog, read, submit }) {
   }
   return {
     openMenu: trigger => open(trigger, "Edit this project's menu…", renderMenu),
-    openChooser: (trigger, intent) => open(trigger, "Choose transition", () => renderChooser(intent)),
+    openChooser: (trigger, intent) => open(trigger, "Choose transition", () => renderChooser(intent), intent),
     openEdit: (trigger, intent) => open(trigger, "Edit Cross Dissolve", () => renderEdit(intent)),
     close,
   };

@@ -143,6 +143,18 @@ narration timing and checks the audio against its saved hash. Refresh the
 prepared inputs after changing the narration. A replacement also needs a
 verified Research cut in the configured project media or export root.
 
+For the verified transition chooser, the same local launcher optionally accepts
+`VERA_AUTHORING_TRANSITION_TARGET_FILE`, an absolute path to a trusted local
+JSON attestation with exactly `document` (the saved ScriptDocumentV2 basis) and
+`target` (the TransitionBuildTargetV2 facts from
+`packages/contracts/src/transition-menu-v2.ts`). Only supply facts independently
+verified for that project's fresh Build and composition; the launcher does not
+discover or start Resolve. Restart with refreshed evidence when the runtime or
+non-transition document content changes. Missing, invalid or stale evidence
+leaves verified effects unavailable. With current prepared timing, a legacy
+uncurated document can still author its old logical Cross Dissolve intent,
+clearly marked as Build-unverified. Native Build independently verifies delivery.
+
 Narration uses the selected voice profile and the same project-local cache on
 each run. If the script needs narration, pass the matching `--data-policy`.
 To generate audio missing from the cache, also pass `--confirm-provider-call`
