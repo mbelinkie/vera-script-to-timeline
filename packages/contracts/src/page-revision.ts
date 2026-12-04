@@ -273,6 +273,8 @@ export function readPageHistory(value: unknown): PageHistory {
   const markers = new Map<string, Set<string>>();
   // A #41 confirmation identifies immutable line geometry on one raster, even after removal.
   const confirmationBindings = new Map<string, string>();
+  // A remap confirmation comes from one proposal naming one old confirmation.
+  const remapParents = new Map<string, string>();
   revisions.forEach((rev, i) => {
     const prev = revisions[i - 1];
     if (rev.revision !== i + 1) fail("Revisions must be numbered 1..n without gaps.");
@@ -314,7 +316,7 @@ export function readPageHistory(value: unknown): PageHistory {
       if (!covered) fail("A group or region may disappear only through an explicit removal.");
     }
     if (!rev.restores.every((id) => now.has(id) && !before.has(id))) fail("Only a previously removed id can be restored.");
-    checkRemapMarkers(rev, prev, before, markers);
+    checkRemapMarkers(rev, prev, before, markers, remapParents);
     for (const region of rev.groups.flatMap((g) => g.regions)) {
       const confirmationId = region.remap?.evidenceId ?? region.confirmationId;
       if (confirmationId === undefined) continue;
@@ -343,7 +345,7 @@ const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBox
  * the same line boxes and word range, so a caller can never attach carried-over provenance to new pixels.
  */
 function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, before: Map<string, IdInfo>,
-  markers: Map<string, Set<string>>): void {
+  markers: Map<string, Set<string>>, remapParents: Map<string, string>): void {
   const regions = rev.groups.flatMap((g) => g.regions);
   const key = (id: string) => `${rev.capture.captureId} ${id}`;
   if (prev && prev.capture.captureId !== rev.capture.captureId) {
@@ -364,11 +366,21 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
     const prevRegions = new Map(prev.groups.flatMap((g) => g.regions).map((r) => [r.id, r]));
     for (const r of regions) {
       const old = prevRegions.get(r.id);
-      const fresh = r.kind === "text"
-        ? r.remap?.fromRevision === prev.revision && r.remap.fromRegionId === r.id && old?.kind === "text" &&
-          (old.remap?.evidenceId ?? old.confirmationId) !== undefined && r.shape === old.shape
-        : r.remap === undefined;
-      if (!fresh) fail("Text geometry on a new capture needs a reviewed remap marker from the parent revision and the same active shape.");
+      const parentConfirmation = old?.remap?.evidenceId ?? old?.confirmationId;
+      if (r.kind === "text") {
+        const marker = r.remap;
+        if (marker === undefined || marker.fromRevision !== prev.revision || marker.fromRegionId !== r.id ||
+            old?.kind !== "text" || parentConfirmation === undefined || r.shape !== old.shape) {
+          return fail("Text geometry on a new capture needs a reviewed remap marker from the parent revision and the same active shape.");
+        }
+        const knownParent = remapParents.get(marker.evidenceId);
+        if (knownParent !== undefined && knownParent !== parentConfirmation) {
+          fail("A reviewed remap confirmation cannot link to different parent confirmations.");
+        }
+        remapParents.set(marker.evidenceId, parentConfirmation);
+      } else if (r.remap !== undefined) {
+        fail("A drawn box on a new capture cannot carry a reviewed remap marker.");
+      }
     }
   } else {
     for (const r of regions) {

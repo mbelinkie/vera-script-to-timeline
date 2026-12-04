@@ -490,7 +490,7 @@ it("A13-5 refuses a supplied null move index instead of silently appending the r
 });
 
 // Finding 1 and PAGE-REVISIONS.md, Reviewed refresh: the accept_remap must link this region's old binding to its exact new confirmation.
-it.fails("A15-1 refuses a stored refresh sharing a new confirmation between distinct old confirmation bindings", () => {
+it("A15-1 refuses a stored refresh sharing a new confirmation between distinct old confirmation bindings", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);

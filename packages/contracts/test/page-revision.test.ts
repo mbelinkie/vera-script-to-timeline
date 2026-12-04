@@ -836,6 +836,27 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     last.revisionHash = pageRevisionHash(last);
     expect(() => readPageHistory(forged)).toThrow(/line geometry/u);
   });
+
+  it("allows regions to share a reviewed confirmation when they share its exact parent binding", () => {
+    const { refreshed } = refreshedHistory();
+    const shared = json(refreshed);
+    const parent = shared.revisions[7]!;
+    const oldRevenue = parent.groups[0]!.regions[0]!;
+    const oldQual = parent.groups[1]!.regions[0]!;
+    oldQual.confirmationId = oldRevenue.confirmationId!;
+    oldQual.lineBoxes = oldRevenue.lineBoxes!;
+    oldQual.box = oldRevenue.box;
+    parent.revisionHash = pageRevisionHash(parent);
+    const next = shared.revisions[8]!;
+    const revenue = next.groups[0]!.regions[0]!;
+    const qual = next.groups[1]!.regions[0]!;
+    qual.remap!.evidenceId = revenue.remap!.evidenceId;
+    qual.lineBoxes = revenue.lineBoxes!;
+    qual.box = revenue.box;
+    next.parentHash = parent.revisionHash;
+    next.revisionHash = pageRevisionHash(next);
+    expect(readPageHistory(shared).revisions).toHaveLength(9);
+  });
 });
 
 describe("round 5 (Codex review of 6d24dcf)", () => {
