@@ -265,9 +265,14 @@ def _synthetic_audio_mp4(
         # Contiguous media edits: the end of the last one, trailing silence excluded.
         ([(3000, 0), (8, 3000), (7, -1)], Fraction(3008, 1000)),
         ([(10, -1), (1000, 0), (2000, 1000), (7, -1)], Fraction(3010, 1000)),
+        # Several trailing (or leading) empty edits are one stretch of silence.
+        ([(3000, 0), (7, -1), (3, -1)], Fraction(3000, 1000)),
+        ([(4, -1), (6, -1), (3000, 0)], Fraction(3010, 1000)),
         # Unsupported shapes add no cap.
         ([(3000, 0), (7, -1), (5, 3000)], None),
-        ([(7, -1), (7, -1), (3000, 0)], None),
+        ([(7, -1), (7, -1), (3000, 0)], Fraction(3014, 1000)),
+        # An interior empty edit (a gap in the audio) adds no cap.
+        ([(1000, 0), (7, -1), (2000, 1000)], None),
         ([(7, -1)], None),
         ([(0, -1), (3000, 0)], None),
     ],

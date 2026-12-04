@@ -236,12 +236,14 @@ def cut_commits_transcript_clock(video: Path) -> bool:
             raise ValueError("Research cut changed during clock inspection")
         found = False
         for offset, size, kind, header in _top_level_boxes(stream, info.st_size):
-            if kind == b"uuid" and size - header == _CLOCK_PAYLOAD_SIZE:
+            if kind == b"uuid" and size - header >= 16:
                 stream.seek(offset + header)
                 marker = stream.read(16)
                 if len(marker) != 16:
                     raise ValueError("Research cut changed during clock inspection")
                 if marker in (_TRANSCRIPT_CLOCK_UUID, _AUDIO_OFFSET_UUID):
+                    if size - header != _CLOCK_PAYLOAD_SIZE:
+                        raise ValueError("Malformed producer clock commitment")
                     found = True
                     break
         if _file_identity(os.fstat(stream.fileno())) != initial:
@@ -262,7 +264,11 @@ def _top_level_boxes(stream: Any, end: int) -> Iterator[tuple[int, int, bytes, i
         if offset == end:
             return
         if offset + 8 > end:
-            raise ValueError("Malformed MP4 box header")
+            # Short terminal zero padding (less than a box header) is tolerated.
+            stream.seek(offset)
+            if stream.read(end - offset).strip(b"\x00"):
+                raise ValueError("Malformed MP4 box header")
+            return
         stream.seek(offset)
         header = stream.read(16)
         if len(header) < 8:

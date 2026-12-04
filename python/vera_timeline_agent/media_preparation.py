@@ -528,6 +528,14 @@ def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
             entries.append((duration, media_time))
         # Optional leading empty edit, one or more media edits, optional
         # trailing empty edit. The playable end is the end of the last media edit.
+        # Adjacent empty edits are one stretch of silence.
+        merged: list[tuple[int, int]] = []
+        for duration, media_time in entries:
+            if merged and media_time == -1 and merged[-1][1] == -1:
+                merged[-1] = (merged[-1][0] + duration, -1)
+            else:
+                merged.append((duration, media_time))
+        entries = merged
         empties = [media_time == -1 for _, media_time in entries]
         last_media = max(
             (index for index, empty in enumerate(empties) if not empty), default=-1

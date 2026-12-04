@@ -690,6 +690,9 @@ _OFFSET_UUID = "c30e9fa558be458a9873487a4c1824c6"
             ),
             False,
         ),
+        # Short terminal zero padding (less than a box header) is tolerated.
+        (_HEAD + bytes(4), False),
+        (_HEAD + _tail_box(_CLOCK_UUID) + bytes(7), True),
         # A commitment in a valid extended-size (64-bit) box is still seen.
         (
             _HEAD
@@ -815,3 +818,27 @@ def test_cut_commits_transcript_clock_refuses_short_read(
     monkeypatch.setattr(os, "fdopen", lambda *a, **k: Short(real_fdopen(*a, **k)))
     with pytest.raises(ValueError):
         binding.cut_commits_transcript_clock(video)
+
+
+@pytest.mark.parametrize("extra", [1, -1])
+def test_cut_commits_transcript_clock_refuses_known_marker_with_bad_length(
+    tmp_path: Path, extra: int
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    payload = bytes.fromhex(_CLOCK_UUID) + bytes(32 + extra)
+    video.write_bytes(_HEAD + _box(b"uuid", payload))
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
+
+
+def test_cut_commits_transcript_clock_refuses_non_zero_trailing_bytes(
+    tmp_path: Path,
+) -> None:
+    from vera_timeline_agent.research_cut_binding import cut_commits_transcript_clock
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(_HEAD + b"\x00\x00\x01")
+    with pytest.raises(ValueError):
+        cut_commits_transcript_clock(video)
