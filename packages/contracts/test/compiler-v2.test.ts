@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -1928,6 +1928,54 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
   }
   expect(actual).toBe(readFileSync(path, "utf8"));
 }
+
+describe("#1029 trusted transition authoring geometry", () => {
+  const divider = { transitionId: id(200), fromRowId: id(6), toRowId: id(60) };
+  it("chooses twelve or a proven shorter even default without mutating saved inputs", () => {
+    for (const [mode, expected] of [["apply", 12], ["short", 2]] as const) {
+      const { doc, deps } = transitionRowsFixture(mode);
+      delete doc.rowTransitions;
+      const before = JSON.stringify([doc, deps]);
+      expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider)).toMatchObject({
+        ok: true, settings: { durationFrames: expected, alignment: "center" }, mediaQualification: "requires_preparation",
+      });
+      expect(JSON.stringify([doc, deps])).toBe(before);
+    }
+    const { doc, deps } = transitionRowsFixture("short");
+    delete doc.rowTransitions;
+    deps.occurrenceResolutions[0]!.logicalSourceBounds.endFrame = 121;
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider)).toMatchObject({ ok: false, reason: expect.stringMatching(/No legal/) });
+  });
+
+  it("refuses stale, foreign, missing and ambiguous source or timing evidence", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    delete doc.rowTransitions;
+    for (const alter of [
+      (d: CompilerDependenciesV2) => { d.document.liveHeadSequence++; },
+      (d: CompilerDependenciesV2) => { d.document.projectId = id(99); },
+      (d: CompilerDependenciesV2) => { d.narrationTimingMaps[0]!.blockRevision++; },
+      (d: CompilerDependenciesV2) => { d.occurrenceResolutions.pop(); },
+      (d: CompilerDependenciesV2) => { d.occurrenceResolutions.push(structuredClone(d.occurrenceResolutions[0]!)); },
+      (d: CompilerDependenciesV2) => { d.occurrenceResolutions[1]!.occurrenceSourceInFrame++; },
+    ]) {
+      const stale = structuredClone(deps);
+      alter(stale);
+      expect(resolveAuthoringTransitionSettingsV2(doc, stale, divider).ok).toBe(false);
+    }
+    expect(resolveAuthoringTransitionSettingsV2(doc, undefined, divider).ok).toBe(false);
+  });
+
+  it("validates the exact existing occurrence without clamping explicit duration", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 12, alignment: "left" }))
+      .toMatchObject({ ok: true, settings: { durationFrames: 12, alignment: "left" } });
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 14, alignment: "left" }).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 11, alignment: "center" }).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, { ...divider, transitionId: id(211) }, { durationFrames: 12, alignment: "center" }).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 24, alignment: "center" }))
+      .toMatchObject({ ok: true, mediaQualification: "verified_delivered" });
+  });
+});
 
 describe("#88 frozen row-to-row transition compilation", () => {
   it("refuses to plan a wall countdown over a clip whose opening fade has no delivered lead-in", () => {
