@@ -3214,9 +3214,9 @@ async function rebaseSortingTrial(trial) {
   Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
     document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
-  // A redraw would unmount a narration editor that is mid-composition and lose
-  // its input. The composition's end requests the forced redraw instead.
-  if (composingRows.size) { updateSortingControls(); scheduleRender(true); }
+  // A redraw would lose text mid-composition or refused text the writer has
+  // not discarded. The deferred renderer already guards both states.
+  if (composingRows.size || editRefused) { updateSortingControls(); scheduleRender(true); }
   else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }
