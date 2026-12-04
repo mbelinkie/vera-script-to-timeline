@@ -1876,7 +1876,7 @@ export function createAuthoringHandler(
               options.unshift([fallback.durationFrames, fallback.alignment]);
             }
             return options.flatMap(([durationFrames, alignment]) => {
-              const settings = { durationFrames, alignment: alignment as "left" | "center" | "right",
+              const settings = { durationFrames, alignment: alignment,
                 ...(effect === "Edge Wipe" ? { angle: 180 } : {}) };
               const availability = transitionMenuRequestAvailabilityV2(entry.id, target, { placement, ...settings }, []);
               const isDefault = placement === "adjacent" && fallback !== undefined &&

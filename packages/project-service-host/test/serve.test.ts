@@ -790,7 +790,7 @@ describe("browser transition chooser at the selected divider (#1033 review)", ()
     };
     blank.state = "excluded";
     prepareTransitionFixture(document);
-    const incoming = narrated.primaryVisualSequence!.slots[0]!;
+    const incoming = narrated.primaryVisualSequence!.slots[0];
     if (incoming.kind !== "content" || incoming.payload.kind !== "visual") throw new Error("missing incoming clip");
     incoming.payload.sourceUsage = { sourceInFrame: lead };
     const dir = await mkdtemp(join(tmpdir(), "transition-divider-evidence-"));
