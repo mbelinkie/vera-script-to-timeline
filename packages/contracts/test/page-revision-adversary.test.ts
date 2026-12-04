@@ -561,7 +561,7 @@ it("A19-1 refuses a stored refresh that silently reorders surviving regions with
 });
 
 // PAGE-REVISIONS.md, New placements; pinNewPlacement's optional cue list and the existing invalid-cue tests: supplied cues must be a distinct list of existing groups, not null.
-it.fails("A21-1 refuses a serialized new placement with null cues instead of silently creating an uncued pin", () => {
+it("A21-1 refuses a serialized new placement with null cues instead of silently creating an uncued pin", () => {
   const history = buildBaseHistory();
   expect(pinNewPlacement(history, { placementId: ids.placementA }).cuedGroupIds.length).toBe(0);
   expect(pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [] }).cuedGroupIds.length).toBe(0);

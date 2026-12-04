@@ -531,6 +531,15 @@ describe("placement pins", () => {
     expect(() => pinNewPlacement(base, { placementId: ids.placementC, cuedGroupIds: [ids.revenue, ids.revenue] })).toThrow(PageRevisionError);
   });
 
+  it("refuses malformed new placement cue lists rather than defaulting or coercing them", () => {
+    for (const cuedGroupIds of [null, ids.revenue, {}, 0, false, [null], [ids.revenue, null]]) {
+      const malformed = JSON.parse(JSON.stringify({ placementId: ids.placementA, cuedGroupIds })) as Parameters<typeof pinNewPlacement>[1];
+      expect(() => pinNewPlacement(base, malformed)).toThrow(PageRevisionError);
+    }
+    expect(pinNewPlacement(base, { placementId: ids.placementA }).cuedGroupIds).toEqual([]);
+    expect(pinNewPlacement(base, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] }).cuedGroupIds).toEqual([ids.revenue]);
+  });
+
   it("an existing placement changes only through an authorized explicit apply", () => {
     const pin = pinA([ids.revenue]);
     expect(applyRevisionToPlacement(refreshed, pin, apply(pin, { authorized: false }))).toEqual({ ok: false, reason: "not_authorized" });

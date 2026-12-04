@@ -894,8 +894,10 @@ export function resolvePinnedRevision(history: PageHistory, pin: PagePlacementPi
 /** A new placement pins the latest revision. Cued groups must exist in it. */
 export function pinNewPlacement(history: PageHistory, input: { placementId: string; cuedGroupIds?: string[] }): PagePlacementPin {
   const rev = latest(history);
-  const cued = input.cuedGroupIds ?? [];
-  if (!isId(input.placementId) || new Set(cued).size !== cued.length || !cued.every((id) => rev.groups.some((g) => g.id === id))) {
+  if (!record(input)) return fail("A new placement must be an object.");
+  const cued = input.cuedGroupIds === undefined ? [] : input.cuedGroupIds;
+  if (!isId(input.placementId) || !Array.isArray(cued) || new Set(cued).size !== cued.length ||
+      ![...cued].every((id) => rev.groups.some((g) => g.id === id))) {
     return fail("A new placement can cue only distinct groups present in the latest revision.");
   }
   return { schema: PAGE_PLACEMENT_PIN_SCHEMA, placementId: input.placementId, pageId: rev.pageId,

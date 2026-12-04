@@ -91,7 +91,8 @@ pins is opt-in, per placement.
   or malformed outcome (found without line boxes, missing with them), an unknown decision value, a redraw without a box, an unchanged capture, a changed review or
   decision set, an undecided or disallowed decision, or invalid geometry all return the previous
   history. OCR/remap never auto-confirms.
-- **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.
+- **New placements** (`pinNewPlacement`) pin the latest revision; the cue list may be omitted (no cues),
+  but if supplied must be an array of distinct group IDs that exist in that revision, not null or another shape.
 - **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
   that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion`
   and a copied `cuedGroupIds` snapshot; otherwise `stale_pin`). Stored pins resolve only if all distinct
