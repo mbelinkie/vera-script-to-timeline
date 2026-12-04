@@ -1206,7 +1206,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const row = narrationRow(scriptDocument, root);
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
-    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, stashWords, watchLiveText } =
+    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1259,6 +1259,14 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     still.setAttribute("role", "menuitem");
     visualMenu.append(still);
     visualChoices.push(still);
+  }
+  if (typeof chooseGraphic === "function") {
+    const graphic = element(document, "button", "narration-editor__visual-choice", "Graphic…");
+    graphic.type = "button";
+    graphic.dataset.visualType = "graphic-template";
+    graphic.setAttribute("role", "menuitem");
+    visualMenu.append(graphic);
+    visualChoices.push(graphic);
   }
   const stageButton = element(document, "button", "narration-editor__action", "Make stage direction");
   stageButton.type = "button";
@@ -2101,14 +2109,16 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   document.addEventListener("pointerdown", dismissVisualMenu, true);
   const visualListeners = visualChoices.map((button) => {
     const onClick = () => {
-      if (button.dataset.visualType !== "footage" && button.dataset.visualType !== "research-still") {
+      if (!["footage", "research-still", "graphic-template"].includes(button.dataset.visualType)) {
         performAddVisual(button.dataset.visualType); return;
       }
       const selection = savedSelection && { ...savedSelection };
       if (!selectedSpokenWords(localRow, selection)) return;
       closeVisualMenu();
       actions.hidden = true;
-      if (button.dataset.visualType === "research-still") {
+      if (button.dataset.visualType === "graphic-template") {
+        chooseGraphic?.({ rowId: localRow.id, text: localRow.text, selection, from: editor });
+      } else if (button.dataset.visualType === "research-still") {
         chooseStill?.({ rowId: localRow.id, text: localRow.text, selection, from: editor });
       } else {
         chooseFootage?.({ rowId: localRow.id, text: localRow.text, selection,

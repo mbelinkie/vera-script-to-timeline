@@ -25,7 +25,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any, TypeGuard, cast
 
-from . import native_image_motion, quote_box_native
+from . import lower_third_native, native_image_motion, quote_box_native
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
@@ -675,6 +675,7 @@ def _validate_view(
         }:
             if isinstance(event, Mapping) and event.get("kind") in {
                 "quote_box",
+                "lower_third",
                 "still_credit",
             }:
                 event_id = event.get("eventId")
@@ -1059,16 +1060,19 @@ def _validate_view(
                     or provenance.get("sourceId") is not None
                 ):
                     raise WorkflowV2Error("still credit identity or values are invalid")
-            elif event_kind == "quote_box":
-                quote_box = original.get("quoteBox")
+            elif event_kind in {"quote_box", "lower_third"}:
+                field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
+                title = original.get(field)
                 if (
                     source_id != event_id
                     or delivery_source.get("kind") != "still"
-                    or not isinstance(quote_box, Mapping)
+                    or not isinstance(title, Mapping)
                     or not isinstance(original.get("provenance"), Mapping)
                     or original["provenance"].get("sourceId") is not None
                 ):
-                    raise WorkflowV2Error("quote box identity or values are invalid")
+                    raise WorkflowV2Error(
+                        f"{event_kind} identity or values are invalid"
+                    )
             elif provenance_source is not None:
                 if (
                     source_id != provenance_source
@@ -1145,6 +1149,7 @@ def _validate_view(
             "source_audio",
             "placeholder",
             "quote_box",
+            "lower_third",
             "still_credit",
             "music",
             "row_audio",
@@ -1220,7 +1225,10 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
     if picture is None:
         return event_kind != "placeholder" and (
             source_kind in {"video", "audio"}
-            or (event_kind in {"quote_box", "still_credit"} and source_kind == "still")
+            or (
+                event_kind in {"quote_box", "lower_third", "still_credit"}
+                and source_kind == "still"
+            )
         )
     if not isinstance(picture, Mapping):
         return False
@@ -1391,6 +1399,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
             else 7,
         ),
         ("quote_box", "video", "V", 4),
+        ("lower_third", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -1429,7 +1438,7 @@ def _native_otio_has_unqualified_plain_stills(view: Mapping[str, Any]) -> bool:
     source_kinds = {source["id"]: source["kind"] for source in view["sources"]}
     return any(
         _uses_still_composition(event, source_kinds[event["sourceId"]])
-        and event.get("kind") not in {"quote_box", "still_credit"}
+        and event.get("kind") not in {"quote_box", "lower_third", "still_credit"}
         and not (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]
@@ -2327,7 +2336,7 @@ def _native_otio_single_frame_hold(
     return (
         source.get("kind") == "still"
         and (
-            event.get("kind") in {"quote_box", "still_credit"}
+            event.get("kind") in {"quote_box", "lower_third", "still_credit"}
             or (
                 isinstance(picture, Mapping)
                 and isinstance(picture.get("imageMotion"), Mapping)
@@ -2359,6 +2368,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties: dict[str, dict[str, Any]] = {}
         self.expected_quote_boxes: dict[str, dict[str, str | int]] = {}
         self.quote_box_setting_path: Path | None = None
+        self.lower_third_setting_path: Path | None = None
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
         self.timeline_marker_stamps: dict[int, str] = {}
@@ -2556,7 +2566,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         for event in view["events"]:
             if event["kind"] == "music":
                 self._configure_native_music(event)
-            elif event["kind"] == "quote_box":
+            elif event["kind"] in {"quote_box", "lower_third"}:
                 track = next(
                     track for track in view["tracks"] if track["id"] == event["trackId"]
                 )
@@ -2573,9 +2583,14 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 ]
                 if len(matches) != 1:
                     raise WorkflowV2Error(
-                        "native OTIO quote box has no unique source-bound V4 item"
+                        "native OTIO Fusion title has no unique source-bound V4 item"
                     )
-                self._configure_quote_box(event, matches[0])
+                if event["kind"] == "quote_box":
+                    self._configure_quote_box(event, matches[0])
+                else:
+                    self._read_or_configure_lower_third(
+                        event, matches[0], configure=True
+                    )
 
         # Native OTIO can import raw timeline markers, but not VERA's custom
         # readback stamp. Replace *only* the expected marker positions on this
@@ -2643,6 +2658,26 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         "imported Edge Wipe identity or geometry differs"
                     )
                 self._v2_transition_uids[plan["id"]] = item.GetUniqueId()
+
+    def _read_or_configure_lower_third(
+        self, event: Mapping[str, Any], item: Any, *, configure: bool
+    ) -> None:
+        original = event.get("v2Event")
+        snapshot = original.get("lowerThird") if isinstance(original, Mapping) else None
+        setting = self.lower_third_setting_path
+        if not isinstance(snapshot, Mapping) or setting is None:
+            raise WorkflowV2Error(
+                "EV24 Lower Third is missing its verified setting or values"
+            )
+        try:
+            if configure:
+                lower_third_native.configure_lower_third(item, setting, snapshot)
+            else:
+                lower_third_native.verify_lower_third(
+                    item, setting, lower_third_native.lower_third_controls(snapshot)
+                )
+        except lower_third_native.StudioGraphicError as error:
+            raise WorkflowV2Error(str(error)) from error
 
     def _configure_quote_box(self, event: Mapping[str, Any], item: Any) -> None:
         if event.get("kind") != "quote_box":
@@ -2943,6 +2978,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             raise WorkflowV2Error("Resolve could not stamp the v2 event")
         if event["kind"] == "quote_box":
             self._configure_quote_box(event, item)
+        elif event["kind"] == "lower_third":
+            self._read_or_configure_lower_third(event, item, configure=True)
         expected_properties: dict[str, Any] = {}
         bar_properties: dict[str, Any] = {}
         if event["kind"] == "source_audio":
@@ -3452,6 +3489,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                 )
                             except quote_box_native.QuoteBoxNativeError:
                                 discrepancies.append("quote-box")
+                        if event.get("kind") == "lower_third":
+                            try:
+                                self._read_or_configure_lower_third(
+                                    event, item, configure=False
+                                )
+                            except WorkflowV2Error as error:
+                                discrepancies.append(f"lower-third: {error}")
             actual_markers = self.timeline.GetMarkers()
             expected_marker_frames = set(self.timeline_marker_stamps)
             if (
@@ -3705,12 +3749,13 @@ def _event_source_provenance_matches(
             and isinstance(manifest_event.get("provenance"), Mapping)
             and manifest_event["provenance"].get("sourceId") is None
         )
-    if event.get("kind") == "quote_box":
+    if event.get("kind") in {"quote_box", "lower_third"}:
+        field = "quoteBox" if event["kind"] == "quote_box" else "lowerThird"
         return (
             source_id == event.get("id")
             and source.get("kind") == "still"
-            and manifest_event.get("kind") == "quote_box"
-            and isinstance(manifest_event.get("quoteBox"), Mapping)
+            and manifest_event.get("kind") == event["kind"]
+            and isinstance(manifest_event.get(field), Mapping)
             and isinstance(manifest_event.get("provenance"), Mapping)
             and manifest_event["provenance"].get("sourceId") is None
         )
@@ -3782,7 +3827,12 @@ def _fractional_source_range_matches(
                 source_start, _source_duration = _frame_range(
                     event.get("sourceRange"), "still event source range"
                 )
-                if event.get("kind") in {"placeholder", "quote_box", "still_credit"}:
+                if event.get("kind") in {
+                    "placeholder",
+                    "quote_box",
+                    "lower_third",
+                    "still_credit",
+                }:
                     manifest_start = 0
                     manifest_duration = record_duration
                     if manifest_event.get("sourceRange") is not None:
@@ -3801,6 +3851,7 @@ def _fractional_source_range_matches(
                     "overlay_visual",
                     "placeholder",
                     "quote_box",
+                    "lower_third",
                     "still_credit",
                 }
                 or source_start != 0
@@ -4250,6 +4301,15 @@ def run_workflow_delivery_v2(
                 )
             except quote_box_native.QuoteBoxNativeError as error:
                 raise WorkflowV2Error(str(error)) from error
+        has_lower_thirds = any(
+            event.get("kind") == "lower_third" for event in view["events"]
+        )
+        lower_third_setting: Path | None = None
+        if action == "build" and has_lower_thirds:
+            try:
+                lower_third_setting = lower_third_native.verify_installed_lower_third()
+            except lower_third_native.StudioGraphicError as error:
+                raise WorkflowV2Error(str(error)) from error
         timeline = cast(Mapping[str, Any], manifest["timeline"])
         bar_removal_opt_in = any(
             isinstance(event, Mapping) and "encodedBars" in event
@@ -4492,6 +4552,7 @@ def run_workflow_delivery_v2(
                             for event in stills
                         )
                         or has_quote_boxes
+                        or has_lower_thirds
                         or not result["nativeMusicRateQualified"]
                     )
                 )
@@ -4582,6 +4643,7 @@ def run_workflow_delivery_v2(
             for binding in manifest["preparationBindings"]
         }
         cast(Any, adapter).quote_box_setting_path = quote_box_setting
+        cast(Any, adapter).lower_third_setting_path = lower_third_setting
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -12,7 +12,7 @@ import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQu
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
-import type { CompilerDependenciesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
+import type { CompilerDependenciesV2, LowerThirdValuesV2, MusicCueTimingV2, NarrationBlockV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = (name: string): string => `${repo}tests/data/authoring_v2/${name}`;
@@ -109,6 +109,80 @@ function quoteBoxFixture(): { doc: ScriptDocumentV2; deps: CompilerDependenciesV
   deps.quoteBoxTemplateRevision = quoteBoxRevision;
   return { doc, deps, overlayId, backgroundPayloadId };
 }
+
+const lowerThirdRevision = "sha256:7abb4e07a3c6472fd93e6b752a8623855f2fa03a8591fff10e6e33746e7ff2df";
+
+function lowerThirdFixture(values: LowerThirdValuesV2) {
+  const { doc, deps } = quoteBoxFixture();
+  const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+  const overlay = row.overlayEvents[0]!;
+  delete overlay.quoteBox;
+  overlay.lowerThird = { templateRevision: lowerThirdRevision, values };
+  delete deps.quoteBoxTemplateRevision;
+  deps.lowerThirdTemplateRevision = lowerThirdRevision;
+  deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 3, denominator: 1 };
+  return { doc, deps };
+}
+
+describe("EV24 Lower Third", () => {
+  const withoutYear: LowerThirdValuesV2 = { country: "switzerland", topLineOverride: null,
+    bottomLineOverride: "Nemo", badgeOverrideAssetId: null };
+  const builtIn: LowerThirdValuesV2 = { ...withoutYear, year: 2024 };
+  const otis: LowerThirdValuesV2 = { ...withoutYear, country: "otis" };
+
+  it.each([builtIn, otis])(
+    "round-trips semantic values and compiles a deterministic editable V4 occurrence", (values) => {
+      const { doc, deps } = lowerThirdFixture(values);
+      const wire: unknown = JSON.parse(JSON.stringify(doc));
+      expect(validateScriptDocumentV2(wire).valid).toBe(true);
+      const compiled = compileTimelineV2(wire, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+      const title = compiled.manifest.events.find((event) => event.kind === "lower_third");
+      expect(title).toMatchObject({
+        trackId: "quote-graphics", recordRange: { startFrame: 0, endFrame: 72 },
+        lowerThird: { templateRevision: lowerThirdRevision, values },
+        sourceRange: null, provenance: { payloadId: null, sourceId: null },
+      });
+      expect(compileTimelineV2(wire, deps)).toEqual(compiled);
+    },
+  );
+
+  it("blocks an overlapping V4 visual placed after the title in the row", () => {
+    const { doc, deps } = lowerThirdFixture(builtIn);
+    const other = sharedPreparationFixture();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    row.overlayEvents.push((other.doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!);
+    deps.occurrenceResolutions.push(other.deps.occurrenceResolutions[1]!);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics.find((item) => item.code === "SOURCE_MAPPING_MISMATCH")?.message)
+      .toContain("overlaps another graphic on V4");
+  });
+
+  it("rejects missing Year and machine paths in badge references", () => {
+    expect(validateScriptDocumentV2(lowerThirdFixture(withoutYear).doc).valid).toBe(false);
+    expect(validateScriptDocumentV2(lowerThirdFixture({
+      ...builtIn, badgeOverrideAssetId: "/Users/example/badge.png",
+    }).doc).valid).toBe(false);
+  });
+
+  it.each(["LOWER_THIRD_TEMPLATE_MISSING", "LOWER_THIRD_TOO_SHORT", "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"])(
+    "blocks %s with a remediation diagnostic", (code) => {
+      const { doc, deps } = lowerThirdFixture({
+        ...builtIn, badgeOverrideAssetId: code.includes("BADGE") ? "asset_custom" : null,
+      });
+      if (code.includes("MISSING")) deps.lowerThirdTemplateRevision = null;
+      if (code.includes("SHORT")) deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 1, denominator: 2 };
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status).toBe("blocked");
+      expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({ code }));
+      if (code.includes("BADGE")) expect(compiled.manifest.events.some((event) => String(event.kind) === "lower_third")).toBe(false);
+    },
+  );
+});
 
 function sequentialSpeechCutFixture(previousEnd?: { numerator: number; denominator: number }): {
   doc: ScriptDocumentV2;
@@ -1900,6 +1974,39 @@ describe("#1034 native Edge Wipe compilation", () => {
 });
 
 describe("#88 frozen row-to-row transition compilation", () => {
+  it("refuses to plan a wall countdown over a clip whose opening fade has no delivered lead-in", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const first = doc.activeDraft.blocks[0]!;
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
+    });
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    if (!authored.ok) return;
+    doc.rowTransitions = authored.document.rowTransitions!;
+    expect(compileTimelineV2(doc, deps).ok).toBe(false);
+    doc.activeDraft.blocks.push({
+      type: "visual_only", id: id(320), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(321), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    const plan = planWallCountdownsV2(doc, deps, 72);
+    expect(plan.ok, JSON.stringify(plan)).toBe(false);
+  });
+
+  it("plans a wall countdown after a delivered transition using the frozen handles", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    doc.activeDraft.blocks.push({
+      type: "visual_only", id: id(300), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(301), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    const plan = planWallCountdownsV2(doc, deps, 72);
+    expect(plan.ok, JSON.stringify(plan)).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.entries).toHaveLength(1);
+    expect(plan.entries[0]).toMatchObject({ wallRowId: id(300) });
+  });
+
   it("compiles the browser-authored standard preset and returns to a cut after removal", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     delete doc.rowTransitions;
@@ -3471,6 +3578,15 @@ describe("pure v2 compiler", () => {
       readGolden("undefined-preview-forced.manifest", forced.manifestJson);
       readGolden("undefined-preview-forced.report", forced.reportJson);
     }
+
+    // #971: a forced-preview slate is a non-clip predecessor, not a planner refusal.
+    const walled = structuredClone(previewDoc);
+    walled.activeDraft.blocks.push({
+      type: "visual_only", id: id(310), orderKey: "z0", version: 1,
+      payload: { kind: "visual", payloadId: id(311), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Countdown" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    expect(planWallCountdownsV2(walled, previewDeps, 72)).toEqual({ ok: true, entries: [] });
 
     const releaseDeps = structuredClone(previewDeps);
     releaseDeps.build.buildClass = "release";

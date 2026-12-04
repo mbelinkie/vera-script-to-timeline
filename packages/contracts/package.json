@@ -26,6 +26,7 @@
     "./research-clip-replacement": "./src/research-clip-replacement.ts",
     "./prompter-export": "./src/prompter-export.ts",
     "./template-library": "./src/template-library.ts",
+    "./ev24-identity": "./src/ev24-identity.ts",
     "./ev24-lower-third": "./src/ev24-lower-third.ts",
     "./shoot-registration": "./src/shoot-registration.ts",
     "./presenter-framing": "./src/presenter-framing.ts",

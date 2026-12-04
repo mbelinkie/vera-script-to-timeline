@@ -46,6 +46,10 @@ type DiagnosticCodeV2 = Literal[
     "MUSIC_SETTINGS_UNSUPPORTED",
     "QUOTE_BOX_TEMPLATE_MISSING",
     "QUOTE_BOX_TEMPLATE_MISMATCH",
+    "LOWER_THIRD_TEMPLATE_MISSING",
+    "LOWER_THIRD_TEMPLATE_MISMATCH",
+    "LOWER_THIRD_TOO_SHORT",
+    "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE",
 ]
 
 
@@ -173,6 +177,7 @@ class EventResultV2(TypedDict):
         "primary_visual",
         "overlay_visual",
         "quote_box",
+        "lower_third",
         "still_credit",
         "source_audio",
         "music",
