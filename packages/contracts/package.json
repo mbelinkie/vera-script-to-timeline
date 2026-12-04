@@ -32,7 +32,8 @@
     "./shoot-registration": "./src/shoot-registration.ts",
     "./presenter-framing": "./src/presenter-framing.ts",
     "./presenter-framing-request": "./src/presenter-framing-request.ts",
-    "./page-revision": "./src/page-revision.ts"
+    "./page-revision": "./src/page-revision.ts",
+    "./transition-menu-v2": "./src/transition-menu-v2.ts"
   },
   "scripts": {
     "lint": "eslint src test --max-warnings=0",

@@ -20,6 +20,9 @@ type EntityVersion = PositiveSafeInteger
 type ContentHash = str
 
 
+type TransitionMenuItem = str
+
+
 type ProjectRelativePath = str
 
 
@@ -820,6 +823,7 @@ type StashResearchItemV2 = (
 
 class ScriptSettings(TypedDict):
     presenterStillOverride: NotRequired[PresenterStillReference]
+    transitionMenu: NotRequired[list[TransitionMenuItem]]
 
 
 class NarratedVisualPayloadV2(TypedDict):

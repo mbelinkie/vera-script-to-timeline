@@ -374,6 +374,16 @@
       "properties": {
         "presenterStillOverride": {
           "$ref": "#/$defs/PresenterStillReference"
+        },
+        "transitionMenu": {
+          "description": "Ordered project chooser identities, not applied transition policy. Absence uses the legacy menu; an empty array offers only Cut.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^resolve/native/simple/[a-z0-9]+(?:-[a-z0-9]+)*$"
+          }
         }
       }
     },
