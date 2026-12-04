@@ -585,6 +585,7 @@
             "primary_visual",
             "overlay_visual",
             "quote_box",
+            "lower_third",
             "still_credit",
             "source_audio",
             "music",
@@ -689,6 +690,9 @@
         },
         "quoteBox": {
           "$ref": "script-document-v2.schema.json#/$defs/QuoteBoxV2"
+        },
+        "lowerThird": {
+          "$ref": "script-document-v2.schema.json#/$defs/LowerThirdV2"
         },
         "quoteBackgroundParts": {
           "description": "Row-local ownership of one continuous Research quote still.",
@@ -826,6 +830,34 @@
             }
           },
           "else": { "not": { "properties": { "stillCredit": {} }, "required": ["stillCredit"] } }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "lower_third" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["lowerThird"],
+            "properties": {
+              "lowerThird": {
+                "type": "object",
+                "properties": {
+                  "values": {
+                    "type": "object",
+                    "properties": { "badgeOverrideAssetId": { "type": "null" } }
+                  }
+                }
+              },
+              "trackRole": { "const": "overlay" },
+              "provenance": { "type": "object", "properties": { "sourceId": { "type": "null" }, "payloadId": { "type": "null" } } },
+              "sourceRange": { "type": "null" },
+              "sourceTimeMapping": { "type": "null" },
+              "preparationBindingHash": { "type": "null" },
+              "audio": { "type": "null" },
+              "pictureTreatment": { "type": "null" }
+            }
+          },
+          "else": { "not": { "properties": { "lowerThird": {} }, "required": ["lowerThird"] } }
         },
         {
           "if": {

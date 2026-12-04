@@ -273,6 +273,53 @@ def test_quote_boxes_compile_package_roundtrip_and_attest(quote_case: Any) -> No
     }
 
 
+@pytest.mark.slow
+def test_lower_third_packages_a_source_free_editable_v4_title(quote_case: Any) -> None:
+    case = quote_case
+    document, deps, manifest, report = [
+        json.loads(path.read_text())
+        for path in (
+            case.document_path,
+            case.dependencies_path,
+            case.manifest_path,
+            case.report_path,
+        )
+    ]
+    row = document["activeDraft"]["blocks"][0]
+    row["overlayEvents"] = row["overlayEvents"][:1]
+    event = row["overlayEvents"][0]
+    del event["quoteBox"]
+    event["timing"]["durationMs"] = 3000
+    revision = "sha256:7abb4e07a3c6472fd93e6b752a8623855f2fa03a8591fff10e6e33746e7ff2df"
+    event["lowerThird"] = {
+        "templateRevision": revision,
+        "values": {
+            "country": "switzerland",
+            "year": 2024,
+            "topLineOverride": None,
+            "bottomLineOverride": "Nemo",
+            "badgeOverrideAssetId": None,
+        },
+    }
+    deps["lowerThirdTemplateRevision"] = revision
+    del deps["quoteBoxTemplateRevision"]
+    _refresh_document_closure(document, deps, manifest, report)
+    case.document_path.write_text(json.dumps(document))
+    case.dependencies_path.write_text(json.dumps(deps))
+    _compile_case(case)
+
+    built = case.build()
+    verified = verify_v2_package(built.project_root)
+    build_root = built.project_root / BUILD_DIRECTORY / built.build_id
+    view = json.loads((build_root / DELIVERY_VIEW_FILENAME).read_text())
+    [title] = [item for item in view["events"] if item["kind"] == "lower_third"]
+    assert title["recordRange"] == {"startFrame": 0, "durationFrames": 72}
+    assert title["v2Event"]["lowerThird"] == event["lowerThird"]
+    assert title["trackId"] == "quote-graphics"
+    assert title["sourceId"] == title["id"]
+    assert verified.event_count == len(view["events"])
+
+
 def test_still_credit_compiles_packages_and_verifies_real_graphic(
     tmp_path: Path,
 ) -> None:

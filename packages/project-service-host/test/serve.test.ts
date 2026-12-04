@@ -10,7 +10,8 @@ import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2 } fr
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
-import { checkedDocument } from "@vera/project-documents";
+import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
+import { harness } from "../../project-documents/test/helpers.js";
 import { boundPrimaryFixture, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
@@ -1919,6 +1920,114 @@ describe("development QA service bootstrap and shutdown", () => {
     });
     expect(projects).not.toHaveBeenCalled();
   });
+
+  it("accepts only exact revisioned Wall of Text add and copy commands", async () => {
+    const { document, source, blank } = pictureMoveFixture();
+    const { authorized, projects } = await authoringRequests();
+    const add = { kind: "add_visual_to_wordless_row", rowId: blank.id,
+      payloadId: randomUUID(), slotId: randomUUID(), visualType: "wall_of_text" };
+    const envelope = { document, command: add, expectedRowEditRevision: 0 };
+    for (const command of [
+      { ...add, visualType: "unknown" }, { ...add, visualType: ["wall_of_text"] },
+      { ...add, source: { kind: "wall_of_text", text: "forged" } },
+    ]) expect((await authorized("command", { ...envelope, command })).status).toBe(400);
+    for (const command of [
+      { kind: "add_visual_on_selection", blockId: source.id, slotId: randomUUID(),
+        payloadId: randomUUID(), startTokenId: source.tokens[0]!.id,
+        endTokenId: source.tokens[0]!.id, visualType: "wall_of_text" },
+      { kind: "change_visual_type", blockId: source.id, slotId: source.primaryVisualSequence!.slots[0]!.id,
+        to: { type: "wall_of_text" } },
+    ]) expect((await authorized("command", { document, command,
+      expectedSequenceVersion: source.primaryVisualSequence!.version })).status).toBe(400);
+    const added = await commandResult(await authorized("command", envelope));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.activeDraft.blocks.find(row => row.id === blank.id)).toMatchObject({
+      type: "visual_only", payload: { payloadId: add.payloadId, pictureKind: "wall_of_text",
+        source: { kind: "wall_of_text", text: "" } }, visualOnlyTiming: { durationOverrideMs: 4000 },
+    });
+    const copy = { kind: "set_wall_of_text_copy", rowId: blank.id, payloadId: add.payloadId,
+      text: "  first paragraph\n\n第二段 🐈\n " };
+    const edit = { document: added.document, command: copy, expectedRowEditRevision: 1 };
+    for (const bad of [
+      { ...edit, expectedRowEditRevision: undefined }, { ...edit, expectedRowEditRevision: -1 },
+      { ...edit, expectedRowEditRevision: 1.5 }, { ...edit, expectedRowEditRevision: "1" },
+      { ...edit, expectedSequenceVersion: 1 }, { ...edit, extra: true },
+      { ...edit, command: { ...copy, text: undefined } },
+      { ...edit, command: { ...copy, text: null } },
+      { ...edit, command: { ...copy, text: ["forged"] } },
+      { ...edit, command: { ...copy, rowId: "bad" } },
+      { ...edit, command: { ...copy, payloadId: "bad" } },
+      { ...edit, command: { ...copy, source: { kind: "wall_of_text", text: "forged" } } },
+      { ...edit, command: { ...copy, kind: "unknown_wall_command" } },
+    ]) expect((await authorized("command", bad)).status).toBe(400);
+    for (const bad of [
+      { ...edit, expectedRowEditRevision: 0 },
+      { ...edit, command: { ...copy, payloadId: randomUUID() } },
+      { ...edit, command: { ...copy, rowId: source.id } },
+      { ...edit, command: { ...add, payloadId: randomUUID(), slotId: randomUUID() } },
+    ]) {
+      const refused = await commandResult(await authorized("command", bad));
+      expect(refused).toMatchObject({ ok: false, document: added.document });
+    }
+    const edited = await commandResult(await authorized("command", edit));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(edited.document.rowEditRevision).toBe(2);
+    expect(edited.document.activeDraft.blocks.find(row => row.id === blank.id)).toMatchObject({
+      payload: { payloadId: add.payloadId, source: { kind: "wall_of_text", text: copy.text } },
+    });
+    expect(projects).not.toHaveBeenCalled();
+  });
+
+  it("persists verbatim Wall of Text through authenticated document PUT and fresh GET", async () => {
+    const h = await harness();
+    try {
+      const { document, blank } = pictureMoveFixture();
+      await h.service.createProject(h.owner, { projectId: document.projectId, document,
+        title: "Synthetic wall", clientRequestId: randomUUID() });
+      const api = createProjectApiHandler({ authorization: h.auth, documents: h.service,
+        identity: { authenticate: (request) => {
+          expect(request.headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+          return Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" });
+        } } });
+      const { authorized, host, sessionProof } = await authoringRequests(api);
+      const path = `http://127.0.0.1:38429/authoring/projects/${document.projectId}/document`;
+      const headers = { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: "http://127.0.0.1:38429", "X-VERA-Session": sessionProof };
+      const read = await host.handle(new Request(path, { headers }));
+      expect(read?.status).toBe(200);
+      const head = await read!.json() as DocumentView;
+      const payloadId = randomUUID();
+      const added = await commandResult(await authorized("command", { document: head.document,
+        expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+        command: { kind: "add_visual_to_wordless_row", rowId: blank.id, payloadId,
+          slotId: randomUUID(), visualType: "wall_of_text" } }));
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      const text = "  First paragraph\r\n\r\n第二段 🐈\n" + "long copy ".repeat(600) + "\n  ";
+      const edited = await commandResult(await authorized("command", { document: added.document,
+        expectedRowEditRevision: added.document.rowEditRevision,
+        command: { kind: "set_wall_of_text_copy", rowId: blank.id, payloadId, text } }));
+      expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+      expect(await h.service.getDocument(document.projectId, h.owner)).toEqual(head);
+      const saved = await host.handle(new Request(path, { method: "PUT", headers,
+        body: JSON.stringify({ expectedRevision: head.revision, clientMutationId: randomUUID(),
+          document: edited.document }) }));
+      expect(saved?.status).toBe(200);
+      const fresh = await authoringRequests(api);
+      const reloaded = await fresh.host.handle(new Request(path, {
+        headers: { ...headers, "X-VERA-Session": fresh.sessionProof },
+      }));
+      expect(reloaded?.status).toBe(200);
+      const view = await reloaded!.json() as DocumentView;
+      expect(view.revision).toBe(head.revision + 1);
+      expect(view.document.activeDraft.blocks).toEqual(edited.document.activeDraft.blocks);
+      expect(view.document.activeDraft.blocks.find(row => row.id === blank.id)).toMatchObject({
+        payload: { payloadId, source: { kind: "wall_of_text", text } },
+      });
+      expect(view).toEqual(await h.service.getDocument(document.projectId, h.owner));
+    } finally {
+      await h.db.close();
+    }
+  }, 90_000);
 
   it("requires the destination wordless row revision when moving a narrated visual", async () => {
     const { document, source, blank } = pictureMoveFixture();

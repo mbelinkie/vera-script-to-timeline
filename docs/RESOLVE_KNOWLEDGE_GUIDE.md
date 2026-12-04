@@ -165,6 +165,14 @@ inspection had no authoritative source FPS; it is not Resolve motion evidence.
 #12's pinned EV24 timing is specific to this authored template, not a general
 animation rule. Semantic highlights use the separate RK-45 proof.
 
+**#9 V2 Lower Third.** The regular Build CLI placed the pinned EV24 graph
+on a transparent carrier on V4 over an ordinary narration row in a disposable
+Studio **21.2.0 build 6** project. At 1920×1080/24 fps, a 72-frame title at
+frame 0 retained its name, editable Fusion comp, Switzerland/2024, blank
+Top Line (automatic), explicit Bottom Line “Nemo,” and built-in badge atlas
+mapping after save, close, and reopen. This used the ordinary append route.
+Custom badges require their own native verification.
+
 **EV24 Quote Box.** Studio 21.2 build 6 retained three separately editable,
 48-frame instances on V4 over one continuous V1 still with centered Dynamic
 Zoom at 1920×1080, 24 fps. Import the pinned setting on each transparent
