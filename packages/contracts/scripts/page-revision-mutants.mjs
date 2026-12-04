@@ -20,7 +20,7 @@ function clean() {
     git("diff", "--quiet").status === 0 && git("diff", "--cached", "--quiet").status === 0;
 }
 if (!clean()) throw new Error("Mutation gate requires a clean checkout; refusing to alter source.");
-if (!Array.isArray(manifest) || manifest.length < 1 || manifest.length >= 40 ||
+if (!Array.isArray(manifest) || manifest.length < 1 ||
     new Set(manifest.map((m) => m.id)).size !== manifest.length) throw new Error("Invalid mutant manifest size or duplicate ID.");
 const original = readFileSync(source, "utf8");
 const scratch = mkdtempSync(join(tmpdir(), "vera-page-mutants-"));

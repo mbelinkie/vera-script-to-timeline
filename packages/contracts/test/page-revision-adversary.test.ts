@@ -491,3 +491,151 @@ it("P-5-ok creation and apply from the winning committed history both resolve", 
   assert.ok(resolvePinnedRevision(a, pin));
   assert.ok(resolvePinnedRevision(a, applied.pin));
 });
+
+// Mid-loop review C-1/C-2: independently load the immutable confirmation records from
+// the generated fixture, never from the review passed to the write. The extra field is
+// the proposed trusted-read seam; phase 5 currently ignores it.
+function evidenceWithConfirmations(history: PageHistory, capture: RefreshReview["capture"]) {
+  const independent = fixture().review;
+  return { ...trustedEvidence(history, capture), confirmations: independent.regions.flatMap(
+    (o) => "confirmation" in o ? [o.confirmation] : []) };
+}
+function saveWithConfirmations(history: PageHistory, review: RefreshReview, commit: RefreshCommit) {
+  return commitWithEvidence(history, review, { ...commit, confirmationDigest: refreshConfirmationDigest(review, commit.decisions) },
+    T, evidenceWithConfirmations(history, commit.capture));
+}
+it.fails("C-1 [in] clearing review remap metadata cannot disguise a trusted remap as carry-over", () => {
+  const { history, review, commit } = fixture();
+  const revenue = found(review, ids.rRevenueText);
+  const qualification = found(review, ids.rQual);
+  const disguised = { ...qualification.confirmation, remapDecisionId: null, remapProposalId: null };
+  const swapped = replaceOutcome(review, { ...revenue, outcome: "carried_over", confirmation: disguised });
+  refusesSave(history, saveWithConfirmations(history, swapped, commit));
+});
+it("C-1-ok original independently loaded carry-over and remap records save", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(saveWithConfirmations(history, review, commit).ok);
+});
+it.fails("C-2 [in] genuine confirmation IDs do not authorize substituted geometry and digest", () => {
+  const { history, review, commit } = fixture();
+  const revenue = found(review, ids.rRevenueText);
+  const qualification = found(review, ids.rQual);
+  assert.notDeepEqual(revenue.confirmation.geometry, qualification.confirmation.geometry);
+  const substituted = replaceOutcome(review, { ...revenue, confirmation: {
+    ...revenue.confirmation, geometry: qualification.confirmation.geometry, geometryDigest: qualification.confirmation.geometryDigest,
+  } });
+  refusesSave(history, saveWithConfirmations(history, substituted, commit));
+});
+it("C-2-ok independently loaded geometry saves under its genuine confirmation ID", () => {
+  const { history, review, commit } = fixture();
+  const saved = saveWithConfirmations(history, review, commit);
+  assert.ok(saved.ok);
+  const revenue = found(review, ids.rRevenueText);
+  const actual = saved.revision.groups.flatMap((g) => g.regions).find((r) => r.id === revenue.regionId);
+  assert.equal(actual?.remap?.evidenceId, revenue.confirmation.recordId);
+  const geometry = revenue.confirmation.geometry;
+  assert.ok(Array.isArray(geometry));
+  assert.deepEqual(actual?.lineBoxes, geometry.map(({ x, y, width, height }) => ({ x, y, width, height })));
+});
+
+// C-3: already-implemented guards need individually discriminating plain tests and mutants,
+// not expected-failure markers that would fail the healthy baseline.
+it("C-3a [in] trusted decision kind alone must be accept_remap", () => {
+  const { history, review, commit } = fixture();
+  const trusted = evidenceWithConfirmations(history, commit.capture);
+  trusted.decisions[0] = { ...trusted.decisions[0]!, decision: "redraw" };
+  refusesSave(history, commitWithEvidence(history, review, commit, T, trusted));
+});
+it("C-3b [in] trusted destination confirmation ID alone must match", () => {
+  const { history, review, commit } = fixture();
+  const trusted = evidenceWithConfirmations(history, commit.capture);
+  trusted.decisions[0] = { ...trusted.decisions[0]!, newConfirmationId: trusted.decisions[1]!.newConfirmationId };
+  refusesSave(history, commitWithEvidence(history, review, commit, T, trusted));
+});
+it("C-3-ok unchanged trusted decision kind and destination authorize the refresh", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(saveWithConfirmations(history, review, commit).ok);
+});
+
+// C-4: vary exactly one trusted scope/raster field at a time, with the review unchanged.
+const scopeChanges: [string, (trusted: ReturnType<typeof evidenceWithConfirmations>) => void][] = [
+  ["page", (t) => { t.pageId = ids.placementA; }],
+  ["head-number", (t) => { t.baseHead = { ...t.baseHead, revision: t.baseHead.revision - 1 }; }],
+  ["head-hash", (t) => { t.baseHead = { ...t.baseHead, revisionHash: "sha256:" + "0".repeat(64) }; }],
+  ["raster-id", (t) => { t.proposals[0]!.newRaster.captureRevisionId = ids.placementA; }],
+  ["raster-digest", (t) => { t.proposals[0]!.newRaster.rasterDigest = "sha256:" + "0".repeat(64); }],
+  ["raster-width", (t) => { t.proposals[0]!.newRaster.width += 1; }],
+  ["raster-height", (t) => { t.proposals[0]!.newRaster.height += 1; }],
+];
+for (const [field, change] of scopeChanges) {
+  it("C-4 " + field + " [in] trusted scope or proposal raster must match independently", () => {
+    const { history, review, commit } = fixture();
+    const trusted = evidenceWithConfirmations(history, commit.capture);
+    change(trusted);
+    refusesSave(history, commitWithEvidence(history, review, commit, T, trusted));
+  });
+}
+it("C-4-ok unchanged trusted scope and raster authorize the original review", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(saveWithConfirmations(history, review, commit).ok);
+});
+
+// C-5: target revision 7 contains both groups and shares the current capture; no other refusal masks the cue check.
+function cueChange(before: string[], after: string[]) {
+  const { history } = fixture();
+  const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: before });
+  const changed = { ...pin, cuedGroupIds: after };
+  assert.ok(resolvePinnedRevision(history, changed));
+  return { history, pin, changed, target: pin.revision - 1 };
+}
+it("C-5a [in] same-length cue replacement invalidates approval", () => {
+  const { history, pin, changed, target } = cueChange([ids.revenue], [ids.qualification]);
+  assert.deepEqual(applyRevisionToPlacement(history, changed, approval(pin, target)), { ok: false, reason: "stale_pin" });
+});
+it("C-5b [in] order-only cue change invalidates approval", () => {
+  const { history, pin, changed, target } = cueChange([ids.revenue, ids.qualification], [ids.qualification, ids.revenue]);
+  assert.deepEqual(applyRevisionToPlacement(history, changed, approval(pin, target)), { ok: false, reason: "stale_pin" });
+});
+it("C-5-ok fresh approvals with the replacement or reordered cues apply", () => {
+  for (const [before, after] of [
+    [[ids.revenue], [ids.qualification]],
+    [[ids.revenue, ids.qualification], [ids.qualification, ids.revenue]],
+  ] as [string[], string[]][]) {
+    const { history, changed, target } = cueChange(before, after);
+    const applied = applyRevisionToPlacement(history, changed, approval(changed, target));
+    assert.ok(applied.ok);
+    assert.deepEqual(applied.pin.cuedGroupIds, after);
+  }
+});
+
+// C-6: a competing result with the same revision number but a different hash must not overwrite
+// the winner. Check the consumer's conditional append model AND the real edit boundary.
+it("C-6 [in] matching stored head number with a different hash refuses and preserves the winner", () => {
+  const { a, b, pin } = twoWriters();
+  const wrong = pageHead(b);
+  const actual = pageHead(a);
+  assert.equal(wrong.revision, actual.revision);
+  assert.notEqual(wrong.revisionHash, actual.revisionHash);
+  const edit = { kind: "rename_group" as const, groupId: ids.qualification, name: "Retry B" };
+  const candidate = applyPageEdit(b, wrong, edit, T);
+  assert.ok(candidate.ok);
+  let stored = a;
+  const conditionalAppend = (expected: typeof actual, next: PageHistory) => {
+    const head = pageHead(stored);
+    if (head.revision !== expected.revision || head.revisionHash !== expected.revisionHash) return false;
+    stored = next;
+    return true;
+  };
+  assert.equal(conditionalAppend(wrong, candidate.history), false);
+  assert.equal(stored, a);
+  const refusal = applyPageEdit(stored, wrong, edit, T);
+  assert.equal(refusal.ok, false);
+  assert.equal(refusal.history, a);
+  assert.ok(resolvePinnedRevision(stored, pin));
+});
+it("C-6-ok exact winning number and hash permit the next edit and preserve its pin", () => {
+  const { a, pin } = twoWriters();
+  const saved = applyPageEdit(a, pageHead(a), { kind: "rename_group", groupId: ids.qualification, name: "Retry B" }, T);
+  assert.ok(saved.ok);
+  assert.ok(resolvePinnedRevision(saved.history, pin));
+});

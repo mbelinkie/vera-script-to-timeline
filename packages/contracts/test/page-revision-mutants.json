@@ -14,7 +14,8 @@
     "find": "if (expected.revision !== base.revision || expected.revisionHash !== base.revisionHash)",
     "replace": "if (expected.revision !== base.revision)",
     "killedBy": [
-      "refuses a stale head field-by-field"
+      "refuses a stale head field-by-field",
+      "C-6 [in]"
     ]
   },
   {
@@ -352,6 +353,139 @@
     "replace": "",
     "killedBy": [
       "S-7 [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-remap",
+    "guard": "Require independently bound old-to-new remap chain",
+    "find": "  for (const o of review.regions) {\n    if (isFound(o) && !matchesTrustedRemap(evidence, base, o, review.capture)) return refuse(history, \"invalid_review\");\n  }",
+    "replace": "",
+    "killedBy": [
+      "S-1 [in]",
+      "A2-1 [in]",
+      "A2-3 [in]",
+      "A4-1 [in]",
+      "A4-2 [in]",
+      "A4-3 [in]"
+    ]
+  },
+  {
+    "id": "refresh-history-capture-envelope",
+    "guard": "Reject non-record captures in stored history before dereference",
+    "find": "  if (!history.revisions.every((r) => record(r) && record(r.capture))) return refuse(history, \"invalid_review\");",
+    "replace": "",
+    "killedBy": [
+      "A4-6 [in]"
+    ]
+  },
+  {
+    "id": "apply-cue-snapshot",
+    "guard": "Require approval snapshot including ordered cues",
+    "find": "  if (!Array.isArray(apply.expectedPin.cuedGroupIds) || apply.expectedPin.cuedGroupIds.length !== pin.cuedGroupIds.length ||\n      !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])) return { ok: false, reason: \"stale_pin\" };",
+    "replace": "",
+    "killedBy": [
+      "S-4 [in]",
+      "A4-4 [in]"
+    ]
+  },
+  {
+    "id": "apply-duplicate-cues",
+    "guard": "Do not emit duplicate cue IDs",
+    "find": "  if (new Set(pin.cuedGroupIds).size !== pin.cuedGroupIds.length) return { ok: false, reason: \"stale_pin\" };",
+    "replace": "",
+    "killedBy": [
+      "A4-5 [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-decision-kind",
+    "guard": "Trusted decision must be accept_remap independently of destination ID",
+    "find": "decision.decision !== \"accept_remap\" || ",
+    "replace": "",
+    "killedBy": [
+      "C-3a [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-decision-destination",
+    "guard": "Trusted decision must name the reviewed confirmation independently of kind",
+    "find": " || decision.newConfirmationId !== outcome.confirmation.recordId",
+    "replace": "",
+    "killedBy": [
+      "C-3b [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-page",
+    "guard": "Trusted evidence belongs to the exact Page",
+    "find": "evidence.pageId !== base.pageId || ",
+    "replace": "",
+    "killedBy": [
+      "C-4 page [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-head-number",
+    "guard": "Trusted evidence names the head revision",
+    "find": "evidence.baseHead.revision !== base.revision || ",
+    "replace": "",
+    "killedBy": [
+      "C-4 head-number [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-head-hash",
+    "guard": "Trusted evidence names the head hash",
+    "find": "evidence.baseHead.revisionHash !== base.revisionHash ||",
+    "replace": "",
+    "killedBy": [
+      "C-4 head-hash [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-id",
+    "guard": "Trusted proposal names the destination capture ID",
+    "find": "proposal.newRaster.captureRevisionId === capture.captureId && ",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-id [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-digest",
+    "guard": "Trusted proposal names the destination raster digest",
+    "find": "proposal.newRaster.rasterDigest === capture.rasterDigest &&",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-digest [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-width",
+    "guard": "Trusted proposal names the exact destination width",
+    "find": "proposal.newRaster.width === capture.width && ",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-width [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-height",
+    "guard": "Trusted proposal names the exact destination height",
+    "find": " && proposal.newRaster.height === capture.height",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-height [in]"
+    ]
+  },
+  {
+    "id": "apply-cue-snapshot-order",
+    "guard": "Approval must match ordered cue IDs, even with unchanged count",
+    "find": " ||\n      !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])",
+    "replace": "",
+    "killedBy": [
+      "C-5a [in]",
+      "C-5b [in]"
     ]
   }
 ]
