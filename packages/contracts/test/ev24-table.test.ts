@@ -262,6 +262,51 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(build(4))).toEqual([]);
   });
 
+  // [A, Table, B, C] with the Table's own start and end set to the given gaps.
+  const gapped = (index: number, start: [string, string] | number, end: [string, string] | number) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+    const [a, b, c] = [neighbour(doc, 0x100), neighbour(doc, 0x200), neighbour(doc, 0x300)];
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    doc.activeDraft.blocks = [a, row, b, c];
+    const ids: Record<string, string> = { A: a.id, Table: row.id, B: b.id, C: c.id };
+    // A number is the onset of that word of the row; a pair is the gap between those two blocks.
+    const gap = (point: [string, string] | number) => typeof point === "number"
+      ? { kind: "word", anchor: wordAnchor(point) }
+      : { kind: "between_blocks", beforeBlockId: ids[point[0]], afterBlockId: ids[point[1]] };
+    Object.assign(row.overlayEvents[0]!.timing, { start: gap(start), end: gap(end) });
+    return diagnosticsOf(doc).some((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID");
+  };
+  it("accepts the current gaps right before and after the row", () => {
+    expect(gapped(2, ["A", "Table"], ["Table", "B"])).toBe(false);
+  });
+  it("refuses a gap elsewhere in the draft as an open bound", () => {
+    expect(gapped(2, ["B", "C"], ["Table", "B"])).toBe(true);
+    expect(gapped(2, ["A", "Table"], ["B", "C"])).toBe(true);
+  });
+  it("refuses a stale gap that names the row but is no longer a current boundary", () => {
+    expect(gapped(2, ["A", "Table"], ["Table", "C"])).toBe(true);
+    expect(gapped(2, ["C", "Table"], ["Table", "B"])).toBe(true);
+  });
+  it("requires each gap to resolve on its own: a gap before the row cannot end it, nor a gap after the row start it", () => {
+    // The other bound is a word, so a gap that failed to resolve would leave an open, accepting bound.
+    expect(gapped(2, 1, ["A", "Table"])).toBe(true);
+    expect(gapped(2, ["Table", "B"], 3)).toBe(true);
+    expect(gapped(2, ["A", "Table"], 3)).toBe(false);
+    expect(gapped(2, 1, ["Table", "B"])).toBe(false);
+  });
+  it("refuses the former neighbour gaps of a Table parked alone in the Stash", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const [a, b] = [neighbour(doc, 0x100), neighbour(doc, 0x200)];
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    Object.assign(overlayOf(doc).timing as object, {
+      start: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: row.id },
+      end: { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: b.id },
+    });
+    doc.activeDraft.blocks = [a, b];
+    doc.stash = [{ id: "00000000-0000-4000-8000-0000000a0030", rows: [row], supportingItems: [] }] as never;
+    expect(diagnosticsOf(doc).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
+  });
+
   it("walks a long acyclic event-edge chain without overflowing the stack", () => {
     const doc = edgeDoc(2);
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;

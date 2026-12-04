@@ -1269,10 +1269,14 @@ function validateTable(
     }
     if (!point) return "unresolved";
     if (point.kind === "between_blocks") {
-      // Only the gaps right next to this row resolve: the one before it is the row start, the one after it the row end.
-      if (point.afterBlockId === block.id) return { at: 0, side: "before" };
-      if (point.beforeBlockId === block.id) return { at: tokens.length - 1, side: "after" };
-      return "unresolved";
+      // Only the current gaps right next to this row resolve: the one before it is the row start, the one after it
+      // the row end. A gap elsewhere, a stale one, or any gap of a parked row cannot bound the range.
+      const blocks = document.activeDraft.blocks;
+      const row = blocks.indexOf(block);
+      if (row < 0) return "invalid";
+      if (blocks[row - 1]?.id === point.beforeBlockId && point.afterBlockId === block.id) return { at: 0, side: "before" };
+      if (point.beforeBlockId === block.id && blocks[row + 1]?.id === point.afterBlockId) return { at: tokens.length - 1, side: "after" };
+      return "invalid";
     }
     if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
     if (point.anchor.blockId !== block.id || !isWordAnchorCurrentV2(point.anchor, block)) return "invalid";
