@@ -7,6 +7,8 @@ import {
   type PageEdit, type PageHistory, type PagePlacementPin, type PageRevision,
 } from "../src/page-revision.js";
 
+import { commitWithEvidence, trustedEvidence } from "./fixtures/page-revision/trusted-refresh.js";
+
 const frozen = (name: string): unknown => JSON.parse(readFileSync(new URL(`./fixtures/page-revision/frozen-main/${name}`, import.meta.url), "utf8"));
 type SaveResult = ReturnType<typeof applyPageEdit>;
 type Case =
@@ -49,16 +51,34 @@ describe("frozen origin/main compatibility", () => {
       expect(readPagePlacementPin(stored)).toEqual(stored);
     });
   }
+  // X4-1/X4-2: findings 1 and 4 intentionally refuse legacy *requests*, not stored outputs.
+  // Preserve every frozen case and result; replay with the newly required trusted context/snapshot.
+  // A4-1 and A4-4 independently require refusal of the unamended request.
+  const expectedRefusals = new Set(["refresh", "refresh-after-edit", "explicit-apply", "same-capture-apply"]);
   // Replay each operation independently against its recorded input, not a result from a previous test.
   for (const c of cases) {
     it(`replays origin/main: ${c.name}`, () => {
       switch (c.kind) {
         case "create": expect(createPage(c.input)).toEqual(c.expected); break;
         case "edit": expect(applyPageEdit(history(c.from), c.head, c.input, c.savedAt)).toEqual(c.expected); break;
-        case "refresh": expect(commitRefresh(history(c.from), c.review, c.commit, c.savedAt)).toEqual(c.expected); break;
+        case "refresh": {
+          const before = history(c.from);
+          const result = expectedRefusals.has(c.name)
+            ? commitWithEvidence(before, c.review, c.commit, c.savedAt, trustedEvidence(before, c.commit.capture))
+            : commitRefresh(before, c.review, c.commit, c.savedAt);
+          expect(result).toEqual(c.expected);
+          break;
+        }
         case "pin": expect(pinNewPlacement(history(c.from), c.input)).toEqual(c.expected); break;
         case "resolve": expect(resolvePinnedRevision(history(c.from), pin(c.pinName))).toEqual(c.expected); break;
-        case "apply": expect(applyRevisionToPlacement(history(c.from), pin(c.pinName), c.input)).toEqual(c.expected); break;
+        case "apply": {
+          const before = pin(c.pinName);
+          const input = expectedRefusals.has(c.name)
+            ? { ...c.input, expectedPin: { ...c.input.expectedPin, cuedGroupIds: [...before.cuedGroupIds] } }
+            : c.input;
+          expect(applyRevisionToPlacement(history(c.from), before, input)).toEqual(c.expected);
+          break;
+        }
       }
     });
   }

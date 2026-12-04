@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { it } from "vitest";
 import * as page from "../src/page-revision.js";
 import { ids } from "./page-revision-scenario.js";
+import { commitWithEvidence, trustedEvidence } from "./fixtures/page-revision/trusted-refresh.js";
 
 const T = "2026-12-02T09:00:00.000Z";
 const fixture = () => JSON.parse(readFileSync(new URL("./fixtures/page-revision/normal-refresh.json", import.meta.url), "utf8")) as {
@@ -170,10 +171,33 @@ it("A2-2-ok valid serialized records, geometry, edit, refresh, and apply remain 
   assert.ok(found && "confirmation" in found);
   assert.ok(page.pageLinesFromSpotlightConfirmation(found.confirmation, review.capture));
   assert.equal(page.refreshConfirmationDigest(review, commit.decisions), commit.confirmationDigest);
-  const saved = page.commitRefresh(history, review, commit, T);
+  const saved = commitWithEvidence(history, review, commit, T, trustedEvidence(history, commit.capture));
   assert.ok(saved.ok);
   const approval = { kind: "explicit_apply" as const, authorized: true, placementId: pin.placementId,
     expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: saved.revision.revision,
     comparison: { fromCaptureId: pin.captureId, toCaptureId: review.capture.captureId } };
   assert.ok(page.applyRevisionToPlacement(saved.history, pin, approval).ok);
+});
+
+
+// Finding 5 neighbour: nested malformed serialized histories must not throw native exceptions.
+// Extend the same deterministic corpus to a valid outer history containing a bad capture record.
+it.fails("A4-6 [in] malformed nested capture in refresh history refuses or raises only PageRevisionError", () => {
+  const { history, review, commit } = fixture();
+  const failures: string[] = [];
+  for (const value of corpus().filter((entry) => entry === null || typeof entry === "string" || typeof entry === "number")) {
+    const malformed = { revisions: history.revisions.map((rev) => ({ ...rev, capture: value as page.PageCaptureRef })) };
+    try {
+      const result = page.commitRefresh(malformed, review, commit, T);
+      assert.equal(result.ok, false);
+      assert.equal(result.history, malformed);
+    } catch (error) {
+      if (!(error instanceof page.PageRevisionError)) failures.push(String(error));
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+it("A4-6-ok the same outer history with valid nested captures saves", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(commitWithEvidence(history, review, commit, T, trustedEvidence(history, commit.capture)).ok);
 });

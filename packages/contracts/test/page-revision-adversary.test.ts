@@ -9,6 +9,7 @@ import {
   type PageHistory, type PagePlacementPin, type RefreshCommit, type RefreshReview, type RegionOutcome,
 } from "../src/page-revision.js";
 import { ids } from "./page-revision-scenario.js";
+import { commitWithEvidence, trustedEvidence } from "./fixtures/page-revision/trusted-refresh.js";
 
 const T = "2026-12-02T09:00:00.000Z";
 const fixture = () => JSON.parse(readFileSync(new URL("./fixtures/page-revision/normal-refresh.json", import.meta.url), "utf8")) as {
@@ -20,7 +21,7 @@ const found = (review: RefreshReview, id: string) => {
   return outcome;
 };
 function saveReview(history: PageHistory, review: RefreshReview, commit: RefreshCommit) {
-  return commitRefresh(history, review, { ...commit, confirmationDigest: refreshConfirmationDigest(review, commit.decisions) }, T);
+  return commitWithEvidence(history, review, { ...commit, confirmationDigest: refreshConfirmationDigest(review, commit.decisions) }, T, trustedEvidence(history, commit.capture));
 }
 function replaceOutcome(review: RefreshReview, replacement: RegionOutcome): RefreshReview {
   return { ...review, regions: review.regions.map((o) => o.regionId === replacement.regionId ? replacement : o) };
@@ -202,7 +203,7 @@ it("S-5 [in] null nested refresh envelopes refuse without throwing", () => {
 });
 it("S-5-ok intact serialized refresh envelopes save", () => {
   const { history, review, commit } = fixture();
-  assert.equal(commitRefresh(history, review, commit, T).ok, true);
+  assert.equal(commitWithEvidence(history, review, commit, T, trustedEvidence(history, commit.capture)).ok, true);
 });
 
 // Finding 6: a stored cue must belong to the pinned revision, not just be a UUID.
@@ -246,4 +247,69 @@ it("S-8 [in] confirmation height alone mismatches the destination raster", () =>
 it("S-8-ok same confirmation with unchanged raster height is accepted", () => {
   const { history, review, commit } = fixture();
   assert.equal(saveReview(history, review, commit).ok, true);
+});
+
+
+// Finding 1: legacy request envelopes lack the trusted old-to-new linkage, not stored history.
+it.fails("A4-1 [in] a remapped refresh without trusted correspondence refuses unchanged", () => {
+  const { history, review, commit } = fixture();
+  refusesSave(history, commitRefresh(history, review, commit, T));
+});
+it("A4-1-ok the same reviewed refresh with trusted correspondence saves", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(saveReview(history, review, commit).ok);
+});
+
+// Finding 1: a carried_over label cannot bypass linkage for evidence produced by a remap.
+it.fails("A4-2 [in] relabeling swapped remap evidence as carried_over does not authorize it", () => {
+  const { history, review, commit } = fixture();
+  const revenue = found(review, ids.rRevenueText);
+  const qualification = found(review, ids.rQual);
+  refusesSave(history, saveReview(history, replaceOutcome(review, { ...revenue,
+    outcome: "carried_over", confirmation: qualification.confirmation }), commit));
+});
+it("A4-2-ok original carried-over confirmation and original remapped confirmation save", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(saveReview(history, review, commit).ok);
+});
+
+// Finding 1 and #41 RemapDecision: only accept_remap naming the actual new confirmation is authority.
+it.fails("A4-3 [in] trusted redraw decision cannot authorize a remapped confirmation", () => {
+  const { history, review, commit } = fixture();
+  const trusted = trustedEvidence(history, commit.capture);
+  trusted.decisions[0] = { ...trusted.decisions[0]!, decision: "redraw", newConfirmationId: null };
+  refusesSave(history, commitWithEvidence(history, review, commit, T, trusted));
+});
+it("A4-3-ok trusted accept_remap decision for the same evidence saves", () => {
+  const { history, review, commit } = fixture();
+  assert.ok(saveReview(history, review, commit).ok);
+});
+
+// Finding 4: an approval with no cue snapshot cannot establish what the author saw.
+it.fails("A4-4 [in] snapshot-less approval cannot authorize even an uncued pin", () => {
+  const { history, pin, input } = versionCase(1);
+  const legacy = { ...input, expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash,
+    placementVersion: pin.placementVersion } };
+  // The serialized legacy envelope deliberately omits the required snapshot.
+  assert.equal(applyRevisionToPlacement(history, pin, legacy as Parameters<typeof applyRevisionToPlacement>[2]).ok, false);
+});
+it("A4-4-ok explicit approval with the empty cue snapshot applies", () => {
+  const { history, pin, input } = versionCase(1);
+  assert.ok(applyRevisionToPlacement(history, pin, input).ok);
+});
+
+// Finding 7 neighbour: apply may not emit a pin its own reader refuses (duplicate cue ids).
+it.fails("A4-5 [in] apply refuses duplicate cues instead of emitting an unreadable pin", () => {
+  const { history } = fixture();
+  const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
+  const duplicate = { ...pin, cuedGroupIds: [ids.revenue, ids.revenue] };
+  const result = applyRevisionToPlacement(history, duplicate, approval(duplicate, pin.revision - 1));
+  assert.equal(result.ok, false);
+});
+it("A4-5-ok a single present cue applies to a readable pin", () => {
+  const { history } = fixture();
+  const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
+  const result = applyRevisionToPlacement(history, pin, approval(pin, pin.revision - 1));
+  assert.ok(result.ok);
+  assert.deepEqual(readPagePlacementPin(result.pin), result.pin);
 });
