@@ -9,6 +9,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const socketSignal = AbortSignal.any([signal, lifetime.signal]);
   const subscribers = new Set();
   let reconnect;
+  let connectionClosed = Promise.resolve();
+  let sharedDocument = client.doc;
   let retryWindow = 1000;
   let connectionRefused = false;
   let connecting = false;
@@ -29,6 +31,15 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   };
   const notify = () => {
     if (client.hasCompletedHandshake) retryWindow = 1000;
+    if (sharedDocument !== client.doc) {
+      sharedDocument = client.doc;
+      // Draft retention replaced the document. Wait for the old socket to
+      // release its binding, then request the new head without backoff.
+      void connectionClosed.then(() => {
+        retryWindow = 1000;
+        reconnectNow();
+      });
+    }
     if (replaying) return;
     if (client.status?.restoreRevision !== restoreRevision) {
       restoreRevision = client.status?.restoreRevision;
@@ -81,6 +92,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   }
   const read = () => ({
     document: client.read().document,
+    documentReady: client.isDocumentReady,
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
     retainedRestoreDrafts: client.retainedRestoreDrafts,
@@ -99,6 +111,11 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       reconnect = setTimeout(() => { reconnect = undefined; void connect(); }, delay);
     }
   };
+  const reconnectNow = () => {
+    clearTimeout(reconnect);
+    reconnect = undefined;
+    void connect();
+  };
   const endAccess = (denied) => {
     if (held || socketSignal.aborted) return;
     held = true;
@@ -111,7 +128,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     try {
       const connection = await module.connectBrowserCollaboration(client, access, socketSignal);
       connectionRefused = false;
-      void connection.closed.then(({ code }) => {
+      connectionClosed = connection.closed.then(({ code }) => {
         if (code === module.CLOSE_ACCESS_REMOVED || code === module.CLOSE_ACCOUNT_SESSION_ENDED) endAccess(true);
         else if (code === module.CLOSE_MEMBERSHIP_CHANGED) endAccess(false);
         else retryLater();
@@ -138,7 +155,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
   }
   const editable = () => !socketSignal.aborted && !held && ["editor", "producer"].includes(access.role);
-  const canChange = () => editable() && !client.hasPendingRestoreDraft;
+  const canChange = () => editable() && client.isDocumentReady;
   const close = () => {
     if (closed) return;
     closed = true;
@@ -240,9 +257,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     retry() {
       if (!editable()) return;
       client.retry();
-      clearTimeout(reconnect);
-      reconnect = undefined;
-      void connect();
+      reconnectNow();
     },
     undo() { return replayLive("undo"); },
     redo() { return replayLive("redo"); },

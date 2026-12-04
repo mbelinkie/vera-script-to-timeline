@@ -108,6 +108,8 @@ export class CollaborationClient {
   get undoManager(): Y.UndoManager { return this.shared.undoManager; }
   get retainedRestoreDrafts(): readonly RetainedRestoreDraft[] { return this.drafts; }
   get hasPendingRestoreDraft(): boolean { return this.pendingDraft !== undefined; }
+  /** The client has a shared document available for changes, including ordinary offline edits. */
+  get isDocumentReady(): boolean { return this.loaded && !this.pendingDraft; }
 
   private async loadRestoreDrafts(store: RestoreDraftStore): Promise<void> {
     let saved: RetainedRestoreDraft[];

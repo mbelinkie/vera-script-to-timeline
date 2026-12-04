@@ -378,13 +378,16 @@ function liveHeadReady() {
 function observeLiveAuthoring(binding) {
   if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
   const live = binding.read();
-  if (live.document && (!liveReadReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
-    liveReadReady = true;
+  const wasReady = liveReadReady;
+  liveReadReady = Boolean(live.documentReady && live.document);
+  if (liveReadReady && (!wasReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
     scriptDocument = live.document;
     lastSplit = null;
     clearPreparedPrompter("Save your script before exporting.");
     void refreshProjection(scriptDocument, true, visualProjection);
     scheduleRender(true);
+  } else if (wasReady && !liveReadReady) {
+    renderEditor();
   }
   const status = live.status;
   // Status carries the saved revision and its digest from the same transaction.
@@ -867,7 +870,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function renderEditor() {
-  if (liveAuthoring && !sortingTrial && composingRows.size) {
+  if (liveAuthoring && liveReadReady && !sortingTrial && composingRows.size) {
     scheduleRender(true);
     return;
   }
@@ -3968,7 +3971,7 @@ function rebaseNarrationEdit(row, command, basis, authoredEdit) {
 }
 
 function queueCommand(command, label, options = {}) {
-  if (!canEditAccount()) return Promise.resolve(false);
+  if (!canEditAccount() || liveAuthoring && !liveReadReady) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
   if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
@@ -4321,7 +4324,7 @@ function updateUndo() {
   const action = actions.at(-1);
   const label = action ? `Undo ${action.label}` : "Undo";
   button.disabled = Boolean(pendingExtras) || !action ||
-    Boolean(liveAuthoring && (!canEditAccount() || commandsPending || editRefused || conflicted));
+    Boolean(liveAuthoring && (!liveReadReady || !canEditAccount() || commandsPending || editRefused || conflicted));
   button.textContent = `↶ ${label}`;
   button.setAttribute("aria-label", label);
   button.title = action ? button.textContent : "Nothing to undo in this session";
@@ -4339,7 +4342,7 @@ function updateUndo() {
 }
 
 function runLiveHistory(direction) {
-  if (!liveAuthoring || !canEditAccount() || pendingExtras || sortingTrial ||
+  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || sortingTrial ||
       prompterDialog.open || composingRows.size || editRefused || conflicted) return;
   const action = liveAuthoring.history(direction).at(-1);
   if (!action) return;

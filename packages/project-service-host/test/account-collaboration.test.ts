@@ -354,12 +354,14 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
 
 it("#1095 reloads a retained offline draft in the browser while showing the restored live head", async () => {
   const h = await accountFixture();
+  const restoredHeadTicket = Promise.withResolvers<void>();
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
     const owner = await openPage(browser, h, "owner");
     await startClient(owner, h.projectId);
     const editor = await openPage(browser, h, "editor");
+    await editor.clock.install();
     await editor.addInitScript(() => {
       const NativeSocket = window.WebSocket;
       window.WebSocket = class extends NativeSocket {
@@ -370,9 +372,12 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
       };
     });
     let offline = false;
+    let returningAfterRestore = false;
+    let reconnectTickets = 0;
     await editor.route(`**${collaborationPath(h)}-ticket`, async (route) => {
-      if (offline) await route.abort();
-      else await route.continue();
+      if (offline) return await route.abort();
+      if (returningAfterRestore && ++reconnectTickets === 2) await restoredHeadTicket.promise;
+      await route.continue();
     });
     await editor.goto(`/?project=${h.projectId}`);
     const sync = () => editor.locator(".collaboration-panel__sync").innerText();
@@ -413,12 +418,23 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
     });
     expect(restore.status).toBe(200);
     const restored = await restore.json() as { revision: number; digest: string };
+    // The replacement connection must start even when backoff timers cannot run.
+    await editor.clock.pauseAt(await editor.evaluate(() => Date.now() + 1000));
+    returningAfterRestore = true;
     offline = false;
     await editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().retry())");
+    await expect.poll(() => reconnectTickets, { timeout: 10_000 }).toBe(2);
+    const visibleNarration = editor.locator('.script-row[data-row-kind="narration"] .narration-text').first();
+    expect(await visibleNarration.innerText()).toBe(offlineText);
+    expect(await visibleNarration.evaluate((element: HTMLElement) => element.isContentEditable)).toBe(false);
+
+    restoredHeadTicket.resolve();
+    await editor.clock.resume();
     await expect.poll(live, { timeout: 10_000 }).toMatchObject({
       acknowledged: true, status: { documentRevision: restored.revision, restoreRevision: restored.revision },
     });
     await expect.poll(() => row.innerText()).toBe(original);
+    expect(await row.isEditable()).toBe(true);
     const retained = await drafts();
     expect(retained).toHaveLength(1);
     expect(JSON.stringify(retained)).toContain(offlineText);
@@ -436,6 +452,7 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
       module.browserRestoreDraftStore({ actorId: ${JSON.stringify(h.actors.editor!.principalId)}, projectId: ${JSON.stringify(randomUUID())} }).load()
     ]))`)).toEqual([[], []]);
   } finally {
+    restoredHeadTicket.resolve();
     await browser?.close();
     await h.stop();
   }
