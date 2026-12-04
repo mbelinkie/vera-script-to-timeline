@@ -710,6 +710,71 @@ describe("browser transition menu commands (#1033)", () => {
     expect(allowed.document.activeDraft).toEqual(head.activeDraft);
   });
 
+  it("carries timing evidence across transition-only saves when the saved basis is otherwise identical", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    document.scriptSettings = { transitionMenu: [cross, wipe] };
+    const dir = await mkdtemp(join(tmpdir(), "transition-menu-carry-"));
+    dirs.push(dir);
+    // Evidence was prepared once, for storage revision 7, and is not refreshed.
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, 7)));
+    const saved = new Map<number, ScriptDocumentV2>([[7, document]]);
+    let revision = 7;
+    const projects = vi.fn((request: Request) => {
+      const history = /\/history\/([0-9]+)$/u.exec(new URL(request.url).pathname);
+      const at = history ? Number(history[1]) : revision;
+      const body = saved.get(at);
+      return Promise.resolve(body ? Response.json({ document: body, revision: at, digest: body.liveContentHash })
+        : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const { authorized } = await authoringRequests(projects, undefined, {
+      projectId: document.projectId, preparedInputs: dir, resolveTarget: () => ({ ...transitionTargetFixture(), build: "21.1.1.10" }),
+    });
+    const save = (next: ScriptDocumentV2) => saved.set(++revision, next);
+    const reordered = await commandResult(await authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] } }));
+    expect(reordered.ok, JSON.stringify(reordered.diagnostics)).toBe(true);
+    save(reordered.document);
+    // After reload the chooser still resolves current geometry for the divider.
+    const divider = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id };
+    const projection = await (await authorized("projection", { document: reordered.document, includeTransitionMenu: true,
+      transitionDivider: divider })).json() as { transitionMenu: { inMenu: Array<{ id: string; recoveries?: unknown[] }> } };
+    expect(projection.transitionMenu.inMenu.find(entry => entry.id === cross)?.recoveries?.length).toBeGreaterThan(0);
+    const add = { kind: "add_row_transition", ...divider, expectedFromVersion: source.version, expectedToVersion: narrated.version,
+      choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } };
+    const added = await commandResult(await authorized("command", { document: reordered.document,
+      expectedRowEditRevision: reordered.document.rowEditRevision, command: add }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowTransitions).toEqual([{ id: divider.transitionId, fromRowId: source.id, toRowId: narrated.id,
+      effect: "Cross Dissolve", state: "active", settings: { durationFrames: 24, alignment: "center" } }]);
+    save(added.document);
+    // A later transition-only save still reuses the same evidence.
+    const edited = await commandResult(await authorized("command", { document: added.document,
+      expectedRowEditRevision: added.document.rowEditRevision, command: { ...add, kind: "edit_row_transition", choice: undefined,
+        settings: { durationFrames: 12, alignment: "center" } } }));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+
+    // Any other saved change since the evidence revision fails closed.
+    const renamed = { ...reordered.document, title: "Changed after preparation" };
+    saved.set(revision = 8, renamed);
+    saved.delete(9);
+    expect(await commandResult(await authorized("command", { document: renamed,
+      expectedRowEditRevision: renamed.rowEditRevision, command: add }))).toMatchObject({
+      ok: false, document: renamed, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    // Unreadable history also fails closed.
+    saved.set(8, reordered.document);
+    saved.delete(7);
+    expect(await commandResult(await authorized("command", { document: reordered.document,
+      expectedRowEditRevision: reordered.document.rowEditRevision, command: add }))).toMatchObject({
+      ok: false, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+  });
+
   it("binds qualification and all selected replacements to the current saved revision", async () => {
     const { document, source, narrated, blank } = pictureMoveFixture();
     const root = source.primaryVisualSequence!.slots[0]!;

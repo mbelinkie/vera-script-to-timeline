@@ -763,6 +763,33 @@ export function createAuthoringHandler(
       return undefined;
     }
   };
+  // Timing evidence names one storage revision. A later saved head may reuse
+  // it only when that exact revision's saved basis is identical apart from
+  // transition intent (menu order, row transitions and the row revision).
+  const transitionBasis = (document: ScriptDocumentV2) => {
+    const basis: Partial<ScriptDocumentV2> = structuredClone(document);
+    delete basis.rowEditRevision;
+    delete basis.rowTransitions;
+    if (basis.scriptSettings) {
+      delete basis.scriptSettings.transitionMenu;
+      if (!Object.keys(basis.scriptSettings).length) delete basis.scriptSettings;
+    }
+    return basis;
+  };
+  const currentTransitionEvidence = async (frozen: unknown, head: { document: ScriptDocumentV2; revision: number }) => {
+    if (!record(frozen) || !record(frozen.document)) return undefined;
+    const evidenceRevision = frozen.document.revision;
+    if (evidenceRevision === head.revision) return frozen;
+    if (typeof evidenceRevision !== "number" || !Number.isSafeInteger(evidenceRevision) || evidenceRevision < 1 ||
+        evidenceRevision >= head.revision) return undefined;
+    const basis = await projects(new Request(`${origin}/v1/projects/${head.document.projectId}/history/${evidenceRevision}`,
+      { headers: { authorization } }));
+    if (!basis.ok) return undefined;
+    const view = await basis.json() as { document?: ScriptDocumentV2; revision?: number };
+    if (view.revision !== evidenceRevision || !record(view.document) ||
+        !isDeepStrictEqual(transitionBasis(view.document), transitionBasis(head.document))) return undefined;
+    return { ...frozen, document: { ...frozen.document, revision: head.revision } };
+  };
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
@@ -1862,7 +1889,7 @@ export function createAuthoringHandler(
                       const current = await latest.json() as typeof head;
                       editable = current.revision === head.revision && current.digest === head.digest &&
                         isDeepStrictEqual(current.document, head.document);
-                      if (editable && record(frozen) && record(frozen.document) && frozen.document.revision === head.revision) inputs = frozen;
+                      if (editable) inputs = await currentTransitionEvidence(frozen, current);
                     } else editable = false;
                   } catch { /* Missing evidence does not hide the saved menu. */ }
                   if (!editable) target = undefined;
@@ -2132,7 +2159,7 @@ export function createAuthoringHandler(
                         isDeepStrictEqual(current.document, head.document)) {
                       currentMenuHead = true;
                       // Storage revision is independent of the live sequence.
-                      if (record(frozen) && record(frozen.document) && frozen.document.revision === head.revision) transitionInputs = frozen;
+                      transitionInputs = await currentTransitionEvidence(frozen, current);
                     }
                   }
                 }
