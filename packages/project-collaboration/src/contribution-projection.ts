@@ -402,6 +402,13 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
         }
       }
       if (emitted || ((evidence.beforeText?.tokens.length || evidence.afterText?.tokens.length) && (removed.length || added.length))) continue;
+      // Changed text without a provable word or gap must not inherit the
+      // entity's current location (for example, a spacing edit with rekeyed IDs).
+      if (record.changeKind !== "added" && evidence.beforeText && evidence.afterText &&
+          evidence.beforeText.value !== evidence.afterText.value) {
+        add("field:" + field, state === "overwritten" ? state : "unknown");
+        continue;
+      }
     }
     add("field:" + field, field.startsWith("payload.") ? contentState : state);
   }

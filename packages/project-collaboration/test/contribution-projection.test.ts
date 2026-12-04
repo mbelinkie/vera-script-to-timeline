@@ -824,6 +824,28 @@ describe("narrow rule (Producer 2026-12-02): credit only what the record proves,
     const wide = text("go  now", "a", "b");
     const edit = modify;
 
+    it("reports a saved spacing change with regenerated IDs unknown after a live reversal", () => {
+      const rekeyed = text("go  now", "x", "y");
+      const restored = text("go now", "x", "y");
+      const result = project([edit(1, "Dana", go, rekeyed, saved(1)), edit(2, "Jonah", rekeyed, restored)],
+        [target("row", script(), { text: restored })]);
+      expect(result.visibleReferences.filter(ref => ref.actorId === "Dana").flatMap(ref => ref.parts)).toEqual([
+        { semanticId: "row", collection: "row", part: "field:text", state: "unknown", location: null, interval: null },
+      ]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"]]]);
+      expect(result.overwrittenSummaries).toEqual([]);
+      expect(result.coverage).toBe("partial");
+    });
+
+    it("still reports a saved spacing change overwritten after a live reversal with stable IDs", () => {
+      const result = project([edit(1, "Dana", go, wide, saved(1)), edit(2, "Jonah", wide, go)],
+        [target("row", script(), { text: go })]);
+      expect(states(result, "Dana")).toEqual([]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"]]]);
+      expect(result.coverage).toBe("complete");
+    });
+
     it("never credits a recreated gap to the earlier author, and a competing unordered writer makes both unknown", () => {
       const result = project([edit(1, "Dana", go, wide), edit(2, "Jonah", wide, go, saved(2)), edit(3, "Eli", go, wide, saved(3))],
         [target("row", script(), { text: wide })]);
