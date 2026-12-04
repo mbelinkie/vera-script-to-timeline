@@ -1516,15 +1516,9 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
       const end = samePlace.rows.findIndex((row) => row.id === span.endRowId);
       if (samePlace.rows.slice(Math.min(start, end), Math.max(start, end) + 1).some((row) => selected.has(row.id))) return true;
     }
-    // Bracket edits move the timing pins, not startRowId/endRowId, so the covered
-    // rows are the saved range plus everything between the pin rows.
-    const pinRow = (point: typeof timelineOut): string | undefined => point?.kind === "word" ? point.anchor.blockId : point?.kind === "row_edge" ? point.blockId : undefined;
-    const pinIds = [pinRow(span.timing?.timelineIn), pinRow(endReference)].filter((id): id is string => id !== undefined);
-    return [[span.startRowId, span.endRowId], ...(pinIds.length === 2 ? [pinIds] : [])].some(([a, b]) => {
-      const start = activeRows.findIndex((row) => row.id === a);
-      const end = activeRows.findIndex((row) => row.id === b);
-      return start >= 0 && end >= 0 && activeRows.slice(Math.min(start, end), Math.max(start, end) + 1).some((row) => selected.has(row.id));
-    });
+    const start = activeRows.findIndex((row) => row.id === span.startRowId);
+    const end = activeRows.findIndex((row) => row.id === span.endRowId);
+    return start >= 0 && end >= 0 && activeRows.slice(Math.min(start, end), Math.max(start, end) + 1).some((row) => selected.has(row.id));
   });
 }
 
