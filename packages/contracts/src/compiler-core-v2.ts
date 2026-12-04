@@ -1755,7 +1755,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       }
       for (const edge of ["start", "end"] as const) {
         const point = overlay.timing[edge];
-        if ((point?.kind === "word" && evidenceHash || point?.kind === "audible_word_end") && isWordAnchorCurrentV2(point.anchor, block)) {
+        if ((point?.kind === "word" || point?.kind === "audible_word_end") && isWordAnchorCurrentV2(point.anchor, block)) {
           const observation = row.tokenTimes.get(point.anchor.tokenId);
           const observed = point.anchor.affinity === "before" ? observation?.start : observation?.evidenced ? observation.end : null;
           if (observed) anchorTimes[placementAnchorKeyV2(point)] = wireOrThrow(observed, "authored overlay edge");
