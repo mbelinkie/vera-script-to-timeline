@@ -916,6 +916,11 @@ describe("atomic capture commit", () => {
     expect(await db.query("SELECT count(*)::int AS evidence FROM capture_provenance_manifests"))
       .toMatchObject({ rows: [{ evidence: 0 }] });
     expect(await service.failAttempt(request)).toMatchObject({ jobState: "queued" });
+    await failNextAttempt(service, "blocked_destination", false);
+    const latest = (await service.getJob(PROJECT_ID, request.lease.jobId, PRINCIPAL)).job;
+    expect(latest).toMatchObject({ state: "failed", failureRecovery: "none", outputRevisionId: null });
+    await expect(retryPublicPagePicture(service, PROJECT_ID, PRINCIPAL, latest.jobId, 1))
+      .rejects.toMatchObject({ code: "job_not_committable" });
   }, 60_000);
 
   it("#1028 refuses a retryable origin refusal even when its staged evidence agrees", async () => {
