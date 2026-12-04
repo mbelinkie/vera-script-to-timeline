@@ -630,11 +630,3 @@
 .row-music-settings [role="status"]:empty {
   display: none;
 }
-
-.row-divider__transition-chip { max-width: calc(100% - var(--divider-split)); }
-.row-divider__transition-chip > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.row-divider__transition-chip > button { flex-shrink: 0; }

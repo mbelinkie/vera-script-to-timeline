@@ -1,5 +1,3 @@
-import { retainedTransition } from "./transition-menu.js";
-
 /*
  * Row authoring controls for the read-only renderer.
  *
@@ -138,7 +136,7 @@ function decorateTransition(state, divider, gap, blocks) {
   const occupied = intents.some((intent) => pair(intent) || from &&
     intent.fromRowId !== undefined && intent.state === "active" &&
     [intent.fromRowId, intent.toRowId].some((id) => id === from.id || id === to.id));
-  if (!saved && (state.chooseTransition === null || occupied || !transitionClipRow(to) || from && !transitionClipRow(from))) return;
+  if (!saved && (occupied || !transitionClipRow(to) || from && !transitionClipRow(from))) return;
   divider.classList.add("row-divider--transition");
   if (!gap.afterRowId || !gap.beforeRowId) divider.classList.add("row-divider--transition-no-options");
   const context = opening ? `from black before “${rowLabel(to)}”` :
@@ -163,17 +161,8 @@ function decorateTransition(state, divider, gap, blocks) {
     chip.dataset.rowTransitionId = saved.id;
     if (opening) chip.title = qualification;
     const caption = state.root.ownerDocument.createElement("span");
-    caption.textContent = (opening ? saved.effect + " · from black" : saved.effect) +
-      (retainedTransition(state.scriptDocument, saved.effect) ? " · retained (not in menu)" : "");
-    caption.title = caption.textContent;
-    chip.append(caption);
-    if (state.editTransition && saved.effect === "Cross Dissolve") {
-      const edit = button(state.root.ownerDocument, "row-divider__transition", "Edit transition " + context, "Edit");
-      edit.dataset.rowTransitionEdit = saved.id;
-      edit.addEventListener("click", () => state.editTransition(edit, { ...transitionCommands.get(control), kind: "edit_row_transition" }));
-      chip.append(edit);
-    }
-    chip.append(control);
+    caption.textContent = opening ? "Cross Dissolve · from black" : saved.effect;
+    chip.append(caption, control);
     divider.append(chip);
   } else {
     divider.append(control);
@@ -993,10 +982,6 @@ function handleClick(state, event) {
     if (!intent || state.busy) return;
     const adding = intent.kind === "add_row_transition";
     const captured = adding ? { ...intent, transitionId: randomId(state) } : intent;
-    if (adding && state.chooseTransition) {
-      void state.chooseTransition(transition, captured);
-      return;
-    }
     void emit(state, (latest) => {
       const rows = rowIndex(blocksOf(latest));
       const from = rows.get(captured.fromRowId)?.row;
@@ -1278,8 +1263,6 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
       command: options.command,
       stashRow: options.stashRow,
       allowMusic: options.allowMusic,
-      chooseTransition: options.chooseTransition,
-      editTransition: options.editTransition,
       musicProjects: options.musicProjects,
       musicChoices: options.musicChoices,
       musicSettings: options.musicSettings,
