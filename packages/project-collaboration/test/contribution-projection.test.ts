@@ -175,6 +175,42 @@ describe("trusted contribution projection", () => {
       .toEqual([["A", "location", "current"], ["A", "word:n", "current"], ["B", "location", "current"]]);
   });
 
+  it("navigates an atomic reorder to the surviving row after its original representative moves to Stash", () => {
+    const a0 = script("row", null, 0);
+    const a1 = script("row", null, 1);
+    const b1 = script("row", null, 1);
+    const b0 = script("row", null, 0);
+    const swap = [
+      event(1, "Dana", "A", "reordered", { before: a0, after: a1 }),
+      event(1, "Dana", "B", "reordered", { before: b1, after: b0 },
+        { sourceCursor: { stream: "live", position: 1, ordinal: 1 } }),
+    ];
+    const original = project(swap, [target("A", a1), target("B", b0)]).visibleReferences[0]!;
+    expect(original).toMatchObject({ semanticId: "A", targetKind: "script",
+      referenceId: JSON.stringify(["live", 1]) + ":move" });
+    const records = [...swap, event(2, "me", "A", "moved",
+      { before: a1, after: stash() }, { targetKind: "stash" })];
+    const current = [
+      target("A", stash(), { label: "Stashed A" }),
+      target("B", b0, { label: "Surviving row B" }),
+    ];
+    for (const showRemoved of [true, false]) {
+      const result = project(records, current, { showRemoved, actorId: "Dana" });
+      expect(result).toMatchObject({ pendingCount: 1, rangeCount: 1,
+        contributors: [{ actorId: "Dana", count: 1 }] });
+      expect(result.visibleReferences).toHaveLength(1);
+      expect(result.visibleReferences[0]).toMatchObject({
+        ...swap[1], referenceId: original.referenceId, label: "Surviving row B", removed: false,
+        parts: [{ semanticId: "B", collection: "row", part: "location", state: "current", location: b0 }],
+        records: swap,
+      });
+      expect(result.visibleReferences[0]!.parts).toHaveLength(1);
+      expect(result.overwrittenSummaries).toEqual([
+        expect.objectContaining({ referenceId: original.referenceId, actorId: "Dana", records: swap }),
+      ]);
+    }
+  });
+
   it("pages removed and overwritten summaries with the references while global counts and the cutoff stay frozen", () => {
     const big: ContributionCutoff = { liveSequence: 600, documentRevision: 0, commentRevision: 0 };
     const records = Array.from({ length: 501 }, (_, index) =>

@@ -679,16 +679,19 @@ export function projectContributions(request: ContributionProjectionRequest): Co
 
   const refs = new Map<Unit, ProjectedContributionReference>();
   for (const unit of selected) {
-    const parts = unit.parts.map(part => part.view).filter(part =>
-      part.state !== "overwritten" && (request.showRemoved || part.state !== "removed"));
-    if (!parts.length) continue;
-    const record = unit.records.find(candidate => candidate.evidence.kind === "entity" &&
-      entityLocation(candidate.evidence)?.collection === "row") ?? unit.records[0]!;
-    const at = record.evidence.kind === "entity" ? entityLocation(record.evidence) : null;
-    const target = current.get(targetKey(at?.collection ?? "comment", record.semanticId));
-    const resolvedSurface = record.targetKind !== "comment"
-      ? parts.find(part => part.semanticId === record.semanticId && part.state === "current")?.location?.surface
-      : undefined;
+    const surviving = unit.parts.filter(({ view }) =>
+      view.state !== "overwritten" && (request.showRemoved || view.state !== "removed"));
+    if (!surviving.length) continue;
+    // Navigate using a surviving fact, preferring located current parts and
+    // then rows within that set. Keep the original unit ID and all its facts.
+    const located = surviving.filter(({ view }) => view.state === "current" && view.location !== null);
+    const candidates = located.length ? located : surviving;
+    const representative = candidates.find(({ view }) => view.collection === "row") ?? candidates[0]!;
+    const record = representative.record;
+    const target = current.get(representative.target);
+    const resolvedSurface = record.targetKind !== "comment" && representative.view.state === "current"
+      ? representative.view.location?.surface : undefined;
+    const parts = surviving.map(part => part.view);
     refs.set(unit, { ...record, targetKind: resolvedSurface ?? record.targetKind, referenceId: unit.id, parts, records: unit.records,
       removed: parts.every(part => part.state === "removed"), label: target?.label ?? record.changeKind });
   }
