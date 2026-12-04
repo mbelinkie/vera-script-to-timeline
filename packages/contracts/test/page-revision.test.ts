@@ -301,6 +301,19 @@ describe("Page edits (Research autosave)", () => {
     expect(reuse).toMatchObject({ ok: false, reason: "invalid_edit" });
   });
 
+  it("refuses malformed autosave envelopes and non-numeric restore identities", () => {
+    const history = buildBaseHistory();
+    const head = pageHead(history);
+    const malformed = JSON.parse("null") as PageEdit;
+    const restore = JSON.parse(JSON.stringify({ kind: "restore_revision", revision: String(head.revision),
+      revisionHash: head.revisionHash })) as PageEdit;
+    for (const [edit, reason] of [[malformed, "invalid_edit"], [restore, "unknown_target"]] as const) {
+      const result = applyPageEdit(history, head, edit, T);
+      expect(result).toMatchObject({ ok: false, reason });
+      expect(result.history).toBe(history);
+    }
+  });
+
   it("keeps comments and quotes out of revisions", () => {
     const keys = new Set<string>();
     JSON.stringify(buildBaseHistory(), (key, value: unknown) => { keys.add(key); return value; });

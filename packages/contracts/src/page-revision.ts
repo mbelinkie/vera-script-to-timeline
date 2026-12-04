@@ -425,7 +425,8 @@ function restoredIds(history: PageHistory, base: PageRevision, after: Map<string
  */
 export function applyPageEdit(history: PageHistory, expected: PageHead, edit: PageEdit, savedAt: string): PageSaveResult {
   const base = latest(history);
-  if (expected.revision !== base.revision || expected.revisionHash !== base.revisionHash) return refuse(history, "stale_head");
+  if (!validHead(expected) || expected.revision !== base.revision || expected.revisionHash !== base.revisionHash) return refuse(history, "stale_head");
+  if (!record(edit)) return refuse(history, "invalid_edit");
   const groups = clone(base.groups);
   const removals: PageRemoval[] = [];
   let restores: string[] = [];
@@ -440,7 +441,7 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
       break;
     case "reorder_groups": {
       const byId = new Map(groups.map((g) => [g.id, g]));
-      if (edit.order.length !== groups.length || new Set(edit.order).size !== groups.length || !edit.order.every((id) => byId.has(id))) {
+      if (!Array.isArray(edit.order) || edit.order.length !== groups.length || new Set(edit.order).size !== groups.length || !edit.order.every((id) => byId.has(id))) {
         return refuse(history, "invalid_edit");
       }
       groups.splice(0, groups.length, ...edit.order.map((id) => byId.get(id)!));
@@ -499,6 +500,7 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
       removals.push({ groupId: group.id, reason: "author" });
       break;
     case "restore_revision": {
+      if (!posInt(edit.revision)) return refuse(history, "unknown_target");
       const source = history.revisions[edit.revision - 1];
       if (!source || source.revisionHash !== edit.revisionHash) return refuse(history, "unknown_target");
       if (!sameCapture(source.capture, base.capture)) return refuse(history, "invalid_edit");
@@ -845,7 +847,7 @@ export type ApplyResult = { ok: true; pin: PagePlacementPin } | { ok: false; rea
  * new placements never touches existing pins, so untouched placements and old Builds keep theirs.
  */
 export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacementPin, apply: ExplicitApply): ApplyResult {
-  if (apply.kind !== "explicit_apply" || apply.authorized !== true) return { ok: false, reason: "not_authorized" };
+  if (!record(apply) || apply.kind !== "explicit_apply" || apply.authorized !== true) return { ok: false, reason: "not_authorized" };
   if (apply.placementId !== pin.placementId) return { ok: false, reason: "placement_mismatch" };
   const current = resolvePinnedRevision(history, pin);
   if (!current) return { ok: false, reason: "pinned_revision_missing" };
@@ -854,6 +856,7 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
       canonical(apply.expectedPin.cuedGroupIds) !== canonical(pin.cuedGroupIds)) {
     return { ok: false, reason: "stale_pin" };
   }
+  if (!posInt(apply.toRevision)) return { ok: false, reason: "unknown_revision" };
   const target = history.revisions[apply.toRevision - 1];
   if (!target) return { ok: false, reason: "unknown_revision" };
   if (target.revision === pin.revision) return { ok: false, reason: "already_pinned" };

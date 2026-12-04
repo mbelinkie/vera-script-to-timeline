@@ -205,7 +205,7 @@ it("S-8 refuses a confirmation whose only changed field is raster height", () =>
 });
 
 // PAGE-REVISIONS.md, Autosave: the head the editor saw is required; finding 5's malformed-head neighbor.
-it.fails("A3-1 refuses a serialized autosave with a null expected head", () => {
+it("A3-1 refuses a serialized autosave with a null expected head", () => {
   const history = buildBaseHistory();
   const expected = JSON.parse("null") as ReturnType<typeof pageHead>;
   const result = applyPageEdit(history, expected, { kind: "rename_group", groupId: ids.revenue, name: "Changed" }, T);
@@ -214,7 +214,7 @@ it.fails("A3-1 refuses a serialized autosave with a null expected head", () => {
 });
 
 // PAGE-REVISIONS.md, Autosave: reorder is a committed edit of the complete ordered groups, not a malformed array.
-it.fails("A3-2 refuses a serialized reorder with a null order without losing the history", () => {
+it("A3-2 refuses a serialized reorder with a null order without losing the history", () => {
   const history = buildBaseHistory();
   const edit = JSON.parse('{"kind":"reorder_groups","order":null}') as Parameters<typeof applyPageEdit>[2];
   const result = applyPageEdit(history, pageHead(history), edit, T);
@@ -223,7 +223,7 @@ it.fails("A3-2 refuses a serialized reorder with a null order without losing the
 });
 
 // PAGE-REVISIONS.md, Existing placements: only an authorized explicit_apply can change a pin.
-it.fails("A3-3 refuses a serialized null apply envelope rather than throwing", () => {
+it("A3-3 refuses a serialized null apply envelope rather than throwing", () => {
   const history = buildBaseHistory();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
   const approval = JSON.parse("null") as Parameters<typeof applyRevisionToPlacement>[2];
@@ -231,7 +231,7 @@ it.fails("A3-3 refuses a serialized null apply envelope rather than throwing", (
 });
 
 // PAGE-REVISIONS.md, Versioning and Existing placements: revision is a numbered identity, not a coerced string.
-it.fails("A3-4 refuses an explicit apply with a string instead of a revision number", () => {
+it("A3-4 refuses an explicit apply with a string instead of a revision number", () => {
   const history = buildBaseHistory();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
   const approval = JSON.parse(JSON.stringify({ kind: "explicit_apply", authorized: true,
