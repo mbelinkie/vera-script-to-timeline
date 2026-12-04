@@ -22,6 +22,7 @@ Json = dict[str, Any]
 _TRANSCRIPT_CLOCK_UUID = bytes.fromhex("8a4266a98b524776bd451c894db33d53")
 _AUDIO_OFFSET_UUID = bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
 _CLOCK_BOX_SIZE = 56
+_CLOCK_PAYLOAD_SIZE = 48  # 16-byte producer UUID + 32-byte SHA-256
 
 
 def cut_identity(snapshot: Json) -> Json:
@@ -185,28 +186,27 @@ def verified_transcript_clock(
     # The media commits the clock's digest without carrying transcript IDs.
     evidence = {key: value for key, value in clock.items() if key != "mediaSha256"}
     canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
-    expected = (
-        (56).to_bytes(4, "big")
-        + b"uuid"
-        + _TRANSCRIPT_CLOCK_UUID
-        + hashlib.sha256(canonical).digest()
-    )
+    expected = hashlib.sha256(canonical).digest()
     try:
         with os.fdopen(
             os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
         ) as stream:
             if _file_identity(os.fstat(stream.fileno())) != initial:
                 return None
-            stream.seek(-len(expected), os.SEEK_END)
+            # The commitment is the last top-level producer uuid box, wherever
+            # it sits among top-level boxes; payload bytes inside another box
+            # never count.
+            committed: bytes | None = None
+            for offset, size, kind, header in _top_level_boxes(stream, initial[2]):
+                if kind == b"uuid" and size - header == _CLOCK_PAYLOAD_SIZE:
+                    stream.seek(offset + header)
+                    payload = stream.read(_CLOCK_PAYLOAD_SIZE)
+                    if len(payload) != _CLOCK_PAYLOAD_SIZE:
+                        return None
+                    if payload[:16] == _TRANSCRIPT_CLOCK_UUID:
+                        committed = payload[16:]
             if (
-                stream.read(len(expected)) != expected
-                or _file_identity(os.fstat(stream.fileno())) != initial
-            ):
-                return None
-            # The commitment must be a real top-level box, not payload bytes
-            # inside another box (for example a trailing free box).
-            if (
-                not _is_top_level_box_start(stream, initial[2] - len(expected))
+                committed != expected
                 or _file_identity(os.fstat(stream.fileno())) != initial
             ):
                 return None
@@ -235,9 +235,9 @@ def cut_commits_transcript_clock(video: Path) -> bool:
         if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
             raise ValueError("Research cut changed during clock inspection")
         found = False
-        for offset, size, kind in _top_level_boxes(stream, info.st_size):
-            if size == _CLOCK_BOX_SIZE and kind == b"uuid":
-                stream.seek(offset + 8)
+        for offset, size, kind, header in _top_level_boxes(stream, info.st_size):
+            if kind == b"uuid" and size - header == _CLOCK_PAYLOAD_SIZE:
+                stream.seek(offset + header)
                 marker = stream.read(16)
                 if len(marker) != 16:
                     raise ValueError("Research cut changed during clock inspection")
@@ -252,8 +252,11 @@ def cut_commits_transcript_clock(video: Path) -> bool:
 _MAX_TOP_LEVEL_BOXES = 100_000
 
 
-def _top_level_boxes(stream: Any, end: int) -> Iterator[tuple[int, int, bytes]]:
-    """Yield (offset, size, type) of top-level MP4 boxes; ValueError if malformed."""
+def _top_level_boxes(stream: Any, end: int) -> Iterator[tuple[int, int, bytes, int]]:
+    """Yield (offset, size, type, header length) of top-level MP4 boxes.
+
+    Raises ValueError if the box structure is malformed.
+    """
     offset = 0
     for _ in range(_MAX_TOP_LEVEL_BOXES):
         if offset == end:
@@ -265,24 +268,19 @@ def _top_level_boxes(stream: Any, end: int) -> Iterator[tuple[int, int, bytes]]:
         if len(header) < 8:
             raise ValueError("Malformed MP4 box header")
         size = int.from_bytes(header[:4], "big")
+        header_length = 8
         if size == 1:
             if len(header) < 16:
                 raise ValueError("Malformed MP4 box header")
             size = int.from_bytes(header[8:16], "big")
+            header_length = 16
         elif size == 0:
             size = end - offset
-        if size < 8 or offset + size > end:
+        if size < header_length or offset + size > end:
             raise ValueError("Malformed MP4 box header")
-        yield offset, size, bytes(header[4:8])
+        yield offset, size, bytes(header[4:8]), header_length
         offset += size
     raise ValueError("Too many top-level MP4 boxes")
-
-
-def _is_top_level_box_start(stream: Any, target: int) -> bool:
-    end = os.fstat(stream.fileno()).st_size
-    return any(
-        offset == target for offset, _size, _kind in _top_level_boxes(stream, end)
-    )
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:

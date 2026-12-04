@@ -690,6 +690,16 @@ _OFFSET_UUID = "c30e9fa558be458a9873487a4c1824c6"
             ),
             False,
         ),
+        # A commitment in a valid extended-size (64-bit) box is still seen.
+        (
+            _HEAD
+            + (1).to_bytes(4, "big")
+            + b"uuid"
+            + (64).to_bytes(8, "big")
+            + bytes.fromhex(_CLOCK_UUID)
+            + bytes(32),
+            True,
+        ),
         # A valid commitment followed by another top-level box is still a commitment.
         (_HEAD + _tail_box(_CLOCK_UUID) + _box(b"free", b"y" * 80), True),
     ],

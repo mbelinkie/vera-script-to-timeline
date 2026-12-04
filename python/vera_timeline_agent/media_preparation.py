@@ -510,7 +510,7 @@ def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
         version = edits[0]
         count = int.from_bytes(edits[4:8], "big")
         width = {0: 12, 1: 20}[version]
-        if not 1 <= count <= 3 or len(edits) != 8 + count * width:
+        if not 1 <= count <= 16 or len(edits) != 8 + count * width:
             return None
         entries: list[tuple[int, int]] = []
         for index in range(count):
@@ -526,15 +526,21 @@ def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
             if rate != b"\x00\x01\x00\x00" or duration <= 0:
                 return None
             entries.append((duration, media_time))
-        media_positions = [
-            index for index, (_, media_time) in enumerate(entries) if media_time != -1
-        ]
-        if len(media_positions) != 1:
+        # Optional leading empty edit, one or more media edits, optional
+        # trailing empty edit. The playable end is the end of the last media edit.
+        empties = [media_time == -1 for _, media_time in entries]
+        last_media = max(
+            (index for index, empty in enumerate(empties) if not empty), default=-1
+        )
+        first_media = empties.index(False) if False in empties else -1
+        if (
+            last_media < 0
+            or any(empties[first_media : last_media + 1])
+            or first_media > 1
+            or len(entries) - 1 - last_media > 1
+        ):
             return None
-        media_index = media_positions[0]
-        if media_index > 1 or count - 1 - media_index > 1:
-            return None
-        total = sum(duration for duration, _ in entries[: media_index + 1])
+        total = sum(duration for duration, _ in entries[: last_media + 1])
         return Fraction(total, timescale)
     except (ValueError, KeyError, IndexError):
         return None

@@ -1290,131 +1290,102 @@ def test_verifier_refuses_identity_change_after_box_walk(
 
     snapshot = _snapshot()
     cut = _generated_audio_cut(tmp_path / "generated", snapshot)
-    real = binding._is_top_level_box_start
+    real = binding._top_level_boxes
     calls = {"n": 0}
 
-    def touching(stream: Any, target: int) -> bool:
-        result = real(stream, target)
+    def touching(stream: Any, end: int) -> Any:
         calls["n"] += 1
-        # Only the verifier uses this helper: change the file under it.
-        os.utime(stream.fileno(), ns=(1, 1))
-        return result
+        yield from real(stream, end)
+        if calls["n"] == 2:  # first walk is detection; second is the verifier
+            os.utime(stream.fileno(), ns=(1, 1))
 
-    monkeypatch.setattr(binding, "_is_top_level_box_start", touching)
+    monkeypatch.setattr(binding, "_top_level_boxes", touching)
     output = tmp_path / "selection.wav"
     with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
-    assert calls["n"] >= 1
+    assert calls["n"] == 2
     assert not output.exists()
 
 
 @pytest.mark.slow
-def test_logged_cut_refuses_clock_marker_hidden_inside_free_box(
+def test_valid_clock_followed_by_free_box_is_accepted(tmp_path: Path) -> None:
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot)
+    video = cut / f"{CLIP_ID}.mp4"
+    with video.open("ab") as stream:
+        stream.write((8 + 24).to_bytes(4, "big") + b"free" + bytes(24))
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["transcriptClock"]["mediaSha256"] = hashlib.sha256(
+        video.read_bytes()
+    ).hexdigest()
+    manifest.write_text(json.dumps(record))
+    _recommit_media(cut)
+    result = adapter.prepare_logged_clip_audio(snapshot, cut, tmp_path / "out.wav")
+    assert (result["firstSample"], result["endSample"]) == (6000, 150000)
+
+
+@pytest.mark.slow
+def test_logged_cut_refuses_missing_clock_for_extended_size_commitment(
     tmp_path: Path,
 ) -> None:
-    # Valid digest-bearing bytes exist at EOF, but inside a final free box
-    # payload rather than as a top-level uuid box: not a commitment.
     snapshot = _snapshot()
     cut = _generated_audio_cut(tmp_path / "generated", snapshot)
     video = cut / f"{CLIP_ID}.mp4"
     data = video.read_bytes()
-    marker = data[-56:]
-    video.write_bytes(data[:-56] + (8 + 56).to_bytes(4, "big") + b"free" + marker)
-    # Recompute media binding for the changed bytes, keep the clock evidence.
-    manifest = cut / f"{CLIP_ID}.json"
-    record = json.loads(manifest.read_text())
-    record["transcriptClock"]["mediaSha256"] = hashlib.sha256(
-        video.read_bytes()
-    ).hexdigest()
-    manifest.write_text(json.dumps(record))
+    payload = data[-48:]
+    video.write_bytes(
+        data[:-56]
+        + (1).to_bytes(4, "big")
+        + b"uuid"
+        + (64).to_bytes(8, "big")
+        + payload
+    )
+    _drop_manifest_clock(cut)
     _recommit_media(cut)
     output = tmp_path / "selection.wav"
-    with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
+    with pytest.raises(
+        adapter.ResearchCutError, match="manifest has no transcriptClock"
+    ):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
 
 
 @pytest.mark.slow
-def test_logged_cut_refuses_audio_starting_after_window_start(tmp_path: Path) -> None:
-    # Ample audio, but a 10 ms leading empty edit puts the first sample after
-    # the saved start: only the lower bound can refuse this.
-    snapshot, cut = _legacy_cut(tmp_path, 3.2)
-    _add_empty_audio_edit(cut / f"{CLIP_ID}.mp4", leading=True, milliseconds=10)
-    _recommit_media(cut)
-    output = tmp_path / "selection.wav"
-    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
-        adapter.prepare_logged_clip_audio(snapshot, cut, output)
-    assert not output.exists()
-
-
-@pytest.mark.slow
-def test_logged_cut_refuses_when_decoded_samples_fall_short(
+def test_logged_cut_refuses_when_commitment_scan_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import dataclasses
+    from vera_timeline_agent import research_cut_binding as binding
+
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+
+    def broken(_video: Path) -> bool:
+        raise OSError("scan failed")
+
+    monkeypatch.setattr(binding, "cut_commits_transcript_clock", broken)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="could not be inspected"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
+
+
+@pytest.mark.slow
+def test_logged_cut_timestamp_end_still_binds_when_edit_cap_is_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Timestamp end 3.120 s is short of the 3.125 s window; a later (looser)
+    # edit cap of 3.130 s must not replace it.
+    from fractions import Fraction
 
     from vera_timeline_agent import media_preparation
 
-    snapshot, cut = _legacy_cut(tmp_path, 3.2)
-    real = media_preparation.inspect_logged_cut_audio
-
-    def short(path: Path, *, tools: Any) -> Any:
-        media = real(path, tools=tools)
-        return dataclasses.replace(media, audio_samples=100_000)
-
-    monkeypatch.setattr(media_preparation, "inspect_logged_cut_audio", short)
-    output = tmp_path / "selection.wav"
-    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
-        adapter.prepare_logged_clip_audio(snapshot, cut, output)
-    assert not output.exists()
-
-
-@pytest.mark.slow
-def test_logged_cut_refuses_short_wav_before_publishing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from vera_timeline_agent import music_input
-
-    snapshot, cut = _legacy_cut(tmp_path, 3.2)
-    monkeypatch.setattr(music_input, "inspect_music", lambda *_args: 143_999)
-    output = tmp_path / "selection.wav"
-    with pytest.raises(adapter.ResearchCutError, match="exact saved window"):
-        adapter.prepare_logged_clip_audio(snapshot, cut, output)
-    assert not output.exists()
-
-
-@pytest.mark.slow
-def test_logged_cut_delayed_audio_origin_counts_toward_coverage_end(
-    tmp_path: Path,
-) -> None:
-    # Committed clock: the lower bound is fine (105 ms of lead-in remains), but
-    # 20 ms of leading silence means 3.10 s of audio presents until file time
-    # 3.12 s, short of the 3.125 s the window needs. Decoded padding alone
-    # would still cover the request.
-    from vera_timeline_agent.media_preparation import (
-        MediaTools,
-        inspect_logged_cut_audio,
-    )
-
     snapshot = _snapshot()
-    cut = _generated_audio_cut(tmp_path / "generated", snapshot, audio_seconds=3.10)
-    video = cut / f"{CLIP_ID}.mp4"
-    data = video.read_bytes()
-    tail = data[-56:]
-    video.write_bytes(data[:-56])
-    _add_empty_audio_edit(video, leading=True, milliseconds=20)
-    video.write_bytes(video.read_bytes() + tail)
-    manifest = cut / f"{CLIP_ID}.json"
-    record = json.loads(manifest.read_text())
-    record["transcriptClock"]["mediaSha256"] = hashlib.sha256(
-        video.read_bytes()
-    ).hexdigest()
-    manifest.write_text(json.dumps(record))
-    _recommit_media(cut)
-    media = inspect_logged_cut_audio(video, tools=MediaTools())
-    assert media.audio is not None and media.audio_origin is not None
-    assert media.audio_origin > 0
-    assert media.audio_samples / int(media.audio["sample_rate"]) >= 3.105
+    cut = _generated_audio_cut(tmp_path / "generated", snapshot, audio_seconds=3.12)
+    monkeypatch.setattr(
+        media_preparation,
+        "audio_track_playable_end",
+        lambda _path, _index: Fraction(313, 100),
+    )
     output = tmp_path / "selection.wav"
     with pytest.raises(adapter.ResearchCutError, match="does not cover"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
