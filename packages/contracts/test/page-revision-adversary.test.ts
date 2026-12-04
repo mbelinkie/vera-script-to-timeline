@@ -4,7 +4,7 @@ import ts from "typescript";
 import { expect, it } from "vitest";
 import {
   applyPageEdit, applyRevisionToPlacement, commitRefresh, pageHead, pageLinesFromSpotlightConfirmation, pageRevisionHash,
-  pinNewPlacement, readPageHistory, readPagePlacementPin, refreshConfirmationDigest,
+  pinNewPlacement, readPageHistory, readPagePlacementPin, readPageRevision, refreshConfirmationDigest,
   resolvePinnedRevision, type PageHistory, type RefreshCommit, type RefreshReview,
 } from "../src/page-revision.js";
 import { buildBaseHistory, ids } from "./page-revision-scenario.js";
@@ -372,4 +372,59 @@ it("A9-3 refuses a stored capture change that silently reorders groups", () => {
   next.groups.reverse();
   next.revisionHash = pageRevisionHash(next);
   expect(() => readPageHistory(forged)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Reviewed refresh: the marker's evidenceId is the exact NEW raster's confirmation recordId.
+it.fails("A11-1 refuses a stored refresh marker that reuses the old raster confirmation id", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const old = history.revisions.at(-1)!.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions.at(-1)!;
+  const region = next.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === old.id)!;
+  expect(old.confirmationId).toBeDefined();
+  expect(region.remap!.evidenceId).not.toBe(old.confirmationId);
+  region.remap!.evidenceId = old.confirmationId!;
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Carried-over markers: drawn boxes carry none; the single revision reader validates stored geometry.
+it.fails("A11-2 refuses a standalone stored drawn box bearing a text remap marker", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const next = structuredClone(refreshed.revision);
+  const region = next.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueBox)!;
+  expect(region.kind).toBe("box");
+  region.remap = { fromRevision: history.revisions.at(-1)!.revision, fromRegionId: region.id,
+    outcome: "remapped", evidenceId: ids.evidence };
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageRevision(next)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Autosave and Reviewed refresh: a shape change is a separate edit; accept replaces lines, word range and derived box.
+it.fails("A11-3 refuses a stored refresh that silently changes the accepted text's active shape", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const old = history.revisions.at(-1)!.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions.at(-1)!;
+  const region = next.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === old.id)!;
+  expect(region.shape).toBe(old.shape);
+  region.shape = old.shape === "lines" ? "box" : "lines";
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
+
+// page-revision.test.ts, "refuses malformed autosave envelopes": null is not a valid supplied region in an add_group edit.
+it.fails("A11-4 refuses a serialized add_group with a null region rather than saving an empty group", () => {
+  const history = buildBaseHistory();
+  const edit = JSON.parse(JSON.stringify({ kind: "add_group", groupId: ids.cap3,
+    name: "Malformed selection", region: null })) as Parameters<typeof applyPageEdit>[2];
+  const result = applyPageEdit(history, pageHead(history), edit, T);
+  expect(result.ok).toBe(false);
+  expect(result.history).toBe(history);
 });
