@@ -22,6 +22,7 @@ import {
 
 import { validateProvenance } from "./contracts.js";
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
+import { captureFailureRecovery } from "./errors.js";
 import { captureConfigurationVersionId } from "./identities.js";
 import type { StagedObject } from "./object-store.js";
 import {
@@ -596,7 +597,8 @@ function buildTerminalProvenance(
     startedMonotonic,
   } = input;
   const inspected = inspectPublicUrl(assignment.exactRequestedUrl);
-  const outcome = denial.phase === "response" ? "failed" : "denied";
+  const outcome = denial.phase === "response" || captureFailureRecovery(denial.code) === "retry"
+    ? "failed" : "denied";
   const terminalPhase =
     denial.phase === "url_parse"
       ? "policy"
@@ -690,7 +692,7 @@ function buildTerminalProvenance(
       code: denial.code,
       sanitizedMessage: denial.safeMessage,
       phase: terminalPhase,
-      retryable: denial.code === "browser_failure",
+      retryable: captureFailureRecovery(denial.code) === "retry",
       navigationStarted: denial.navigationStarted,
       leaseDisposition: "consumed",
     },
@@ -790,6 +792,15 @@ export class LocalPublicPageCaptureWorker {
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
       if (runtime.evidenceClass === "live") {
         realConnectionCount += topLevel.trace.actualConnectionCount;
+      }
+      // A verified top-level authentication/access refusal is not a rendered
+      // page or a transport timeout. Do not launch Chromium or publish a raster.
+      if (topLevel.status === 401 || topLevel.status === 403) {
+        throw new CaptureDenied(
+          "origin_capture_refused",
+          "The public page refused capture. A supplied picture may be used instead.",
+          "response",
+        );
       }
       this.assertWithinDeadline(startedMonotonic, assignment.profile);
       if (heartbeatFailure) {
@@ -1315,7 +1326,7 @@ export class LocalPublicPageCaptureWorker {
       lease: proof,
       terminalCode: denial.code,
       navigationStarted: denial.navigationStarted,
-      retryable: denial.code === "browser_failure",
+      retryable: captureFailureRecovery(denial.code) === "retry",
       terminalEvidenceObject: stagedDescriptor(staged),
     });
   }
