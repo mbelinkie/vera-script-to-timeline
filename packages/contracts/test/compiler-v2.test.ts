@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { editMusicCueV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
-import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
 import { withResearchClipUseRangeV2 } from "../src/authoring-v2-research-snapshot.js";
 import { editResearchQuoteUseCitation, refreshResearchQuoteCitations, researchQuoteCitation } from "../src/research-quote-citations.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
@@ -218,12 +218,10 @@ describe("EV24 Table build guard", () => {
     const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
     const token = first.tokens[0]!;
     const anchor = { blockId: first.id, tokenId: token.id, affinity: "before" as const, quotedWord: token.value, anchorVersion: first.version };
-    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
-      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
-    });
-    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
-    if (!authored.ok) return;
-    doc.rowTransitions = authored.document.rowTransitions!;
+    // A historical saved opening can be invalidated by a later overlay.
+    // This compiler diagnostic fixture must not require a new qualified Add.
+    doc.rowTransitions!.push({ id: id(201), toRowId: first.id,
+      effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "right" }, state: "active" });
     first.overlayEvents.push({
       id: id(330),
       payload: { kind: "visual", payloadId: id(331), pictureKind: "graphic",
@@ -2019,6 +2017,60 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
   expect(actual).toBe(readFileSync(path, "utf8"));
 }
 
+/** Bind the real phase-1 resolver to generated current compiler evidence. */
+const transitionSettingsFor = (deps: CompilerDependenciesV2): TrustedTransitionSettingsV2 =>
+  (document, divider, settings) => resolveAuthoringTransitionSettingsV2(document, deps, divider, settings);
+
+describe("#1029 trusted transition authoring geometry", () => {
+  const divider = { transitionId: id(200), fromRowId: id(6), toRowId: id(60) };
+  it("chooses twelve or a proven shorter even default without mutating saved inputs", () => {
+    for (const [mode, expected] of [["apply", 12], ["short", 2]] as const) {
+      const { doc, deps } = transitionRowsFixture(mode);
+      delete doc.rowTransitions;
+      const before = JSON.stringify([doc, deps]);
+      expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider)).toMatchObject({
+        ok: true, settings: { durationFrames: expected, alignment: "center" }, mediaQualification: "requires_preparation",
+      });
+      expect(JSON.stringify([doc, deps])).toBe(before);
+    }
+    const { doc, deps } = transitionRowsFixture("short");
+    delete doc.rowTransitions;
+    deps.occurrenceResolutions[0]!.logicalSourceBounds.endFrame = 121;
+    const unavailable = resolveAuthoringTransitionSettingsV2(doc, deps, divider);
+    if (unavailable.ok) throw new Error("Expected no legal transition duration");
+    expect(unavailable.reason).toMatch(/No legal/);
+  });
+
+  it("refuses stale, foreign, missing and ambiguous source or timing evidence", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    delete doc.rowTransitions;
+    for (const alter of [
+      (d: CompilerDependenciesV2) => { d.document.liveHeadSequence++; },
+      (d: CompilerDependenciesV2) => { d.document.projectId = id(99); },
+      (d: CompilerDependenciesV2) => { d.narrationTimingMaps[0]!.blockRevision++; },
+      (d: CompilerDependenciesV2) => { d.occurrenceResolutions.pop(); },
+      (d: CompilerDependenciesV2) => { d.occurrenceResolutions.push(structuredClone(d.occurrenceResolutions[0]!)); },
+      (d: CompilerDependenciesV2) => { d.occurrenceResolutions[1]!.occurrenceSourceInFrame++; },
+    ]) {
+      const stale = structuredClone(deps);
+      alter(stale);
+      expect(resolveAuthoringTransitionSettingsV2(doc, stale, divider).ok).toBe(false);
+    }
+    expect(resolveAuthoringTransitionSettingsV2(doc, undefined, divider).ok).toBe(false);
+  });
+
+  it("validates the exact existing occurrence without clamping explicit duration", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 12, alignment: "left" }))
+      .toMatchObject({ ok: true, settings: { durationFrames: 12, alignment: "left" } });
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 14, alignment: "left" }).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 11, alignment: "center" }).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, { ...divider, transitionId: id(211) }, { durationFrames: 12, alignment: "center" }).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 24, alignment: "center" }))
+      .toMatchObject({ ok: true, mediaQualification: "verified_delivered" });
+  });
+});
+
 describe("#1034 native Edge Wipe compilation", () => {
   it.each([90, 180])("signs the exact requested Angle %i for a centered 24-frame wipe", (angle) => {
     const { doc, deps } = transitionRowsFixture("apply");
@@ -2066,13 +2118,9 @@ describe("#1034 native Edge Wipe compilation", () => {
 describe("#88 frozen row-to-row transition compilation", () => {
   it("refuses to plan a wall countdown over a clip whose opening fade has no delivered lead-in", () => {
     const { doc, deps } = transitionRowsFixture("apply");
-    const first = doc.activeDraft.blocks[0]!;
-    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
-      kind: "add_row_transition", transitionId: id(201), toRowId: first.id, expectedToVersion: first.version,
-    });
-    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
-    if (!authored.ok) return;
-    doc.rowTransitions = authored.document.rowTransitions!;
+    // Historical saved intent can lack current qualification; authoring now refuses it.
+    doc.rowTransitions!.push({ id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
+      effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "right" }, state: "active" });
     expect(compileTimelineV2(doc, deps).ok).toBe(false);
     doc.activeDraft.blocks.push({
       type: "visual_only", id: id(320), orderKey: "z0", version: 1,
@@ -2097,32 +2145,42 @@ describe("#88 frozen row-to-row transition compilation", () => {
     expect(plan.entries[0]).toMatchObject({ wallRowId: id(300) });
   });
 
-  it("compiles the browser-authored standard preset and returns to a cut after removal", () => {
+  it("compiles the authored twelve-frame default, edits to the historical 24-frame plan, and restores Cut", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     delete doc.rowTransitions;
     const [from, to] = doc.activeDraft.blocks;
     const pair = { transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
       expectedFromVersion: from!.version, expectedToVersion: to!.version };
-    const added = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "add_row_transition", ...pair });
+    const session = createRowEditSessionV2(doc, undefined, [], transitionSettingsFor(deps));
+    const added = session.apply({ kind: "add_row_transition", ...pair });
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
-    if (!added.ok) return;
     expect(added.document.rowTransitions).toEqual([{ id: id(200), fromRowId: from!.id, toRowId: to!.id,
-      effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "center" }, state: "active" }]);
+      effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active" }]);
     expect(added.document.activeDraft).toEqual(doc.activeDraft);
-    const needs = resolveMediaRequirementsV2(added.document, { timing: deps.narrationTimingMaps,
-      defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
-    expect(needs.ok, JSON.stringify(needs)).toBe(true);
-    if (needs.ok) expect(needs.requirements.map((item) => [item.requestedRange.preHandle, item.requestedRange.postHandle])).toEqual([
-      [{ numerator: 0, denominator: 1 }, { numerator: 1, denominator: 2 }],
-      [{ numerator: 1, denominator: 2 }, { numerator: 0, denominator: 1 }],
-    ]);
-    const compiled = compileTimelineV2(added.document, deps);
+    const twelve = structuredClone(deps);
+    twelve.preparedMedia[0]!.requestedRange.postHandle = { numerator: 1, denominator: 4 };
+    twelve.preparedMedia[1]!.requestedRange.preHandle = { numerator: 1, denominator: 4 };
+    twelve.preparedMedia[1]!.timeMapping.sourceOrigin = { numerator: 1, denominator: 4 };
+    for (const binding of twelve.preparedMedia) binding.verification.decodedFrameCount = 102;
+    const compiledDefault = compileTimelineV2(added.document, twelve);
+    expect(compiledDefault.ok, JSON.stringify(compiledDefault)).toBe(true);
+    if (!compiledDefault.ok) return;
+    expect(compiledDefault.manifest.transitions).toMatchObject([{ id: id(200), boundaryFrame: 96,
+      startFrame: 90, endFrame: 102, requestedDurationFrames: 12, alignment: "center", disposition: "apply" }]);
+    const edit = { kind: "edit_row_transition" as const, ...pair, settings: { durationFrames: 24, alignment: "center" as const } };
+    const edited = session.apply(edit);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    const compiled = compileTimelineV2(edited.document, deps);
     expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
-    if (compiled.ok) readTransitionGolden("two-row-24-frame", compiled);
+    if (!compiled.ok) return;
+    readTransitionGolden("two-row-24-frame", compiled);
+    expect(compiled.manifest.events.map((event) => [event.id, event.recordRange]))
+      .toEqual(compiledDefault.manifest.events.map((event) => [event.id, event.recordRange]));
+    expect(session.undo().document.rowTransitions).toEqual(added.document.rowTransitions);
+    expect(session.redo().document.rowTransitions).toEqual(edited.document.rowTransitions);
 
-    const removed = applyRowEditV2(added.document, added.document.rowEditRevision ?? 0, { kind: "remove_row_transition", ...pair });
+    const removed = session.apply({ kind: "remove_row_transition", ...pair });
     expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
-    if (!removed.ok) return;
     expect(removed.document.rowTransitions).toBeUndefined();
     expect(removed.document.activeDraft).toEqual(doc.activeDraft);
     const cut = transitionRowsFixture("cut");
@@ -2130,6 +2188,31 @@ describe("#88 frozen row-to-row transition compilation", () => {
     const plain = compileTimelineV2(removed.document, cut.deps);
     expect(plain.ok, JSON.stringify(plain)).toBe(true);
     if (plain.ok) readTransitionGolden("two-row-cut", plain);
+  });
+
+  it("saves a proven short default and refuses explicit overlong or unavailable geometry atomically", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    delete doc.rowTransitions;
+    const pair = { transitionId: id(200), fromRowId: id(6), toRowId: id(60), expectedFromVersion: 1, expectedToVersion: 1 };
+    const add = { kind: "add_row_transition" as const, ...pair };
+    const resolver = transitionSettingsFor(deps);
+    const added = applyRowEditV2(doc, 0, add, undefined, undefined, [], undefined, resolver);
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 2, alignment: "center" });
+    const session = createRowEditSessionV2(added.document, undefined, [], resolver);
+    const edit = { kind: "edit_row_transition" as const, ...pair, settings: { durationFrames: 12, alignment: "center" as const } };
+    expect(session.apply(edit).ok).toBe(false);
+    expect(session.document).toEqual(added.document);
+    expect(session.undoDepth).toBe(0);
+    deps.occurrenceResolutions[0]!.logicalSourceBounds.endFrame = 121;
+    const noFit = applyRowEditV2(doc, 0, add, undefined, undefined, [], undefined, resolver);
+    expect(noFit.ok).toBe(false);
+    expect(noFit.document).toBe(doc);
+    expect(noFit.diagnostics[0]?.message).toContain("No legal");
+    deps.document.liveHeadSequence++;
+    const stale = applyRowEditV2(doc, 0, add, undefined, undefined, [], undefined, resolver);
+    expect(stale.ok).toBe(false);
+    expect(stale.document).toBe(doc);
   });
 
   it("requests real source handles, signs a 24-frame exact native plan and leaves narration unchanged", () => {
@@ -2303,10 +2386,13 @@ describe("#590 transition dividers", () => {
     doc.activeDraft.blocks.splice(1, 0, heading);
     const [from, , to] = doc.activeDraft.blocks;
     delete doc.rowTransitions;
-    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
-      kind: "add_row_transition", transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
-      expectedFromVersion: from!.version, expectedToVersion: to!.version,
-    });
+    const pair = { transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
+      expectedFromVersion: from!.version, expectedToVersion: to!.version };
+    const session = createRowEditSessionV2(doc, undefined, [], transitionSettingsFor(deps));
+    const added = session.apply({ kind: "add_row_transition", ...pair });
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 12, alignment: "center" });
+    const authored = session.apply({ kind: "edit_row_transition", ...pair, settings: { durationFrames: 24, alignment: "center" } });
     expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
     if (!authored.ok) return;
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
@@ -2334,13 +2420,14 @@ describe("#590 transition dividers", () => {
     if (!ordinary.ok) return;
 
     const first = doc.activeDraft.blocks[0]!;
-    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
-      kind: "add_row_transition", transitionId: fade.id, toRowId: first.id, expectedToVersion: first.version,
-    });
-    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
-    if (!authored.ok) return;
-    expect(authored.document.rowTransitions?.at(-1)).toEqual(fade);
-    doc.rowTransitions = authored.document.rowTransitions!;
+    const add = { kind: "add_row_transition" as const, transitionId: fade.id, toRowId: first.id, expectedToVersion: first.version };
+    const unavailable = applyRowEditV2(doc, doc.rowEditRevision ?? 0, add, undefined, undefined, [], undefined, transitionSettingsFor(deps));
+    expect(unavailable.ok).toBe(false);
+    expect(unavailable.document).toBe(doc);
+    // Exercise historical opening intent separately from the now-qualified authoring route.
+    const transitions = doc.rowTransitions;
+    if (!transitions) throw new Error("fixture requires the historical two-row transition");
+    transitions.push(fade);
     const needs = { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
       sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate };
     expect(resolveMediaRequirementsV2(doc, needs).ok).toBe(true);
@@ -2354,19 +2441,19 @@ describe("#590 transition dividers", () => {
       [{ durationFrames: 98 }, /cover the full opening fade/],
       [{ durationFrames: 12 }, /support 24 frames at 24 fps/],
     ] as const) {
-      doc.rowTransitions[1] = { ...fade, settings };
+      transitions[1] = { ...fade, settings };
       const result = compileTimelineV2(doc, deps);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(message);
     }
 
     for (const intent of [{ ...fade, state: "needs_review" as const }, { ...fade, effect: "cut" }]) {
-      doc.rowTransitions[1] = intent;
+      transitions[1] = intent;
       const result = compileTimelineV2(doc, deps);
       expect(result.ok && result.manifest.transitions).toEqual(ordinary.manifest.transitions);
     }
 
-    doc.rowTransitions[1] = fade;
+    transitions[1] = fade;
     const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
     slot.payload.sourceUsage = { sourceInFrame: 24 };
@@ -2387,6 +2474,11 @@ describe("#590 transition dividers", () => {
       deliveredHash: descriptor.sourceSnapshot.contentHash,
       probeHash: descriptor.sourceSnapshot.probeHash,
     });
+    transitions.pop();
+    const authored = applyRowEditV2(doc, doc.rowEditRevision ?? 0, add, undefined, undefined, [], undefined, transitionSettingsFor(deps));
+    expect(authored.ok, JSON.stringify(authored.diagnostics)).toBe(true);
+    expect(authored.document.rowTransitions?.at(-1)).toEqual(fade);
+    doc.rowTransitions = authored.document.rowTransitions!;
     const compiled = compileTimelineV2(doc, deps);
     expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
     if (!compiled.ok) return;

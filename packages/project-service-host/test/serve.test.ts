@@ -21,6 +21,7 @@ import { createAuthoringHandler } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
 
 const dirs: string[] = [];
 const running: QaRunningServer[] = [];
@@ -60,9 +61,9 @@ function pictureMoveFixture() {
 }
 
 async function authoringRequests(projects: (request: Request) => Promise<Response> = vi.fn(() =>
-  Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })))) {
+  Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 }))), researchMedia?: ResearchMediaConfig) {
   const origin = "http://127.0.0.1:38429";
-  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects);
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, false, undefined, researchMedia);
   const request = async (path: string, body: unknown, opts: { session?: string; origin?: string; site?: string } = {}) =>
     await host.handle(new Request(`${origin}/authoring/${path}`, {
       method: "POST",
@@ -555,16 +556,68 @@ describe("browser transition commands (#677)", () => {
       ...structuredClone(root), id: randomUUID(),
       payload: { ...root.payload, payloadId: randomUUID() },
     };
-    const { authorized, projects } = await authoringRequests();
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const dir = await mkdtemp(join(tmpdir(), "transition-evidence-"));
+    dirs.push(dir);
+    const evidencePath = join(dir, "compiler-dependencies.json");
+    let current = document;
+    const projects = vi.fn(() => Promise.resolve(Response.json({
+      document: current, revision: (current.rowEditRevision ?? 0) + 1, digest: current.liveContentHash,
+    })));
+    const { authorized } = await authoringRequests(projects, {
+      projectId: document.projectId, mediaRoot: dir, preparedInputs: dir, cwd: dir, python: "unused",
+    });
+    const refresh = async (input: ScriptDocumentV2) => {
+      current = input;
+      await writeFile(evidencePath, JSON.stringify(transitionEvidenceFixture(input, (input.rowEditRevision ?? 0) + 1)));
+    };
+    const absent = await authoringRequests();
+    await refresh(document);
     const command = { kind: "add_row_transition", transitionId: randomUUID(), fromRowId: source.id,
       toRowId: narrated.id, expectedFromVersion: source.version, expectedToVersion: narrated.version };
     const envelope = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const unavailable = (result: CommandResult) => {
+      expect(result).toMatchObject({ ok: false, document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    };
+    unavailable(await commandResult(await absent.authorized("command", envelope)));
+    const staleEvidence = transitionEvidenceFixture(document, (document.rowEditRevision ?? 0) + 1);
+    staleEvidence.document.liveHeadSequence += 1;
+    await writeFile(evidencePath, JSON.stringify(staleEvidence));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    const wrongRevision = transitionEvidenceFixture(document, (document.rowEditRevision ?? 0) + 2);
+    await writeFile(evidencePath, JSON.stringify(wrongRevision));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    const foreign = transitionEvidenceFixture(document, (document.rowEditRevision ?? 0) + 1);
+    foreign.document.projectId = randomUUID();
+    await writeFile(evidencePath, JSON.stringify(foreign));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    await refresh(document);
+    const forged = structuredClone(document);
+    forged.title = "Not the saved head";
+    expect(await commandResult(await authorized("command", { ...envelope, document: forged }))).toMatchObject({
+      ok: false, document: forged, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }],
+    });
+    expect((await authorized("command", { ...envelope, command: { ...command, handles: 100 } })).status).toBe(400);
     const added = await commandResult(await authorized("command", envelope));
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     expect(added.document.rowTransitions).toEqual([{ id: command.transitionId, fromRowId: source.id,
-      toRowId: narrated.id, effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "center" }, state: "active" }]);
+      toRowId: narrated.id, effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active" }]);
     expect(added.document.activeDraft).toEqual(document.activeDraft);
     expect(added.document.rowEditRevision).toBe(envelope.expectedRowEditRevision + 1);
+    await refresh(added.document);
+    const edit = { ...command, kind: "edit_row_transition", settings: { durationFrames: 20, alignment: "left" } };
+    const editEnvelope = { document: added.document, command: edit, expectedRowEditRevision: added.document.rowEditRevision };
+    expect((await authorized("command", { ...editEnvelope, command: { ...edit, settings: { ...edit.settings, handles: 100 } } })).status).toBe(400);
+    expect((await authorized("command", { document: added.document, command: edit })).status).toBe(400);
+    const overlong = await commandResult(await authorized("command", {
+      ...editEnvelope, command: { ...edit, settings: { durationFrames: 200, alignment: "center" } },
+    }));
+    expect(overlong).toMatchObject({ ok: false, document: added.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    const edited = await commandResult(await authorized("command", editEnvelope));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(edited.document).toEqual({ ...added.document, rowEditRevision: (added.document.rowEditRevision ?? 0) + 1,
+      rowTransitions: [{ ...added.document.rowTransitions![0]!, settings: edit.settings }] });
     const removed = await commandResult(await authorized("command", {
       document: added.document, command: { ...command, kind: "remove_row_transition" },
       expectedRowEditRevision: added.document.rowEditRevision,
@@ -576,12 +629,14 @@ describe("browser transition commands (#677)", () => {
     sectioned.activeDraft.blocks.splice(1, 0, {
       type: "section", id: randomUUID(), title: "Second act", orderKey: "a5", version: 1,
     });
+    await refresh(sectioned);
     const across = await commandResult(await authorized("command", { ...envelope, document: sectioned }));
     expect(across.ok, JSON.stringify(across.diagnostics)).toBe(true);
     expect(across.document.rowTransitions).toEqual(added.document.rowTransitions);
 
     const opening = { kind: "add_row_transition", transitionId: randomUUID(), toRowId: source.id,
       expectedToVersion: source.version };
+    await refresh(across.document);
     const withOpening = await commandResult(await authorized("command", {
       document: across.document, command: opening, expectedRowEditRevision: across.document.rowEditRevision,
     }));
@@ -606,7 +661,7 @@ describe("browser transition commands (#677)", () => {
       }));
       expect(refused).toMatchObject({ ok: false, document: input, diagnostics: [{ code }] });
     }
-    expect(projects).not.toHaveBeenCalled();
+    expect(projects).toHaveBeenCalled();
   });
 });
 

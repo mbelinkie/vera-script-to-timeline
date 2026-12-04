@@ -10,6 +10,7 @@ import {
   selectRowRangeV2,
   validateScriptDocumentV2,
   type RowEditCommandV2,
+  type TrustedTransitionSettingsV2,
 } from "@vera/contracts/authoring-v2";
 import type {
   ContentSlot,
@@ -220,6 +221,14 @@ function rows(document: ScriptDocumentV2): string[] {
 
 describe("#677 ordinary row transitions", () => {
   type TransitionCommand = Extract<RowEditCommandV2, { kind: "add_row_transition" | "remove_row_transition" }>;
+  // Unit-level host substitute; compiler-v2.test exercises the real evidence resolver.
+  const trusted: TrustedTransitionSettingsV2 = (_document, divider, settings) => ({
+    ok: true, settings: settings ?? (divider.fromRowId === undefined
+      ? { durationFrames: 24, alignment: "right" } : { durationFrames: 12, alignment: "center" }),
+  });
+  const applyTransitionEdit = (document: ScriptDocumentV2, revision: number, command: RowEditCommandV2) =>
+    applyRowEditV2(document, revision, command, undefined, undefined, [], undefined, trusted);
+  const transitionSession = (document: ScriptDocumentV2) => createRowEditSessionV2(document, undefined, [], trusted);
   const clipRow = (value: number): NarrationBlockV2 => {
     const block = row(value);
     const root = block.primaryVisualSequence!.slots[0] as ContentSlot;
@@ -236,11 +245,11 @@ describe("#677 ordinary row transitions", () => {
   });
   const intentFor = (command: TransitionCommand) => ({
     id: command.transitionId, ...(command.fromRowId === undefined ? {} : { fromRowId: command.fromRowId }), toRowId: command.toRowId,
-    effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "center" }, state: "active" as const,
+    effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active" as const,
   });
   const refuse = (document: ScriptDocumentV2, command: unknown, code: string, revision = document.rowEditRevision ?? 0) => {
     const original = structuredClone(document);
-    const result = applyRowEditV2(document, revision, command as RowEditCommandV2);
+    const result = applyTransitionEdit(document, revision, command as RowEditCommandV2);
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(false);
     expect(result.diagnostics[0]?.code).toBe(code);
     expect(result.document).toBe(document);
@@ -250,13 +259,13 @@ describe("#677 ordinary row transitions", () => {
   it("adds one exact preset, persists it, removes it and records one Undo per action", () => {
     const [a, b, c, d] = [10000, 20000, 30000, 40000].map(clipRow) as [NarrationBlockV2, NarrationBlockV2, NarrationBlockV2, NarrationBlockV2];
     const add = commandFor(a, b);
-    const other = intentFor(commandFor(c, d, 99002));
+    const other = { ...intentFor(commandFor(c, d, 99002)), settings: { durationFrames: 24, alignment: "center" } };
     const initial = documentWith([a, b, c, d], {
       rowTransitions: [other], rowReferences: [{ id: id(99003), rowId: b.id, kind: "comment", anchor: { label: "Keep" } }],
       rowAudioSpans: [audioSpan(99004, a.id, d.id)], supportingItems: [citation(a, 99005)],
     });
     const snapshot = structuredClone(initial);
-    const session = createRowEditSessionV2(initial);
+    const session = transitionSession(initial);
     const added = session.apply(add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     expect(added.document).toEqual({ ...initial, rowTransitions: [other, intentFor(add)], rowEditRevision: 1 });
@@ -280,10 +289,10 @@ describe("#677 ordinary row transitions", () => {
     b.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 108 } };
     const initial = documentWith([a, b]);
     const add = commandFor(a, b);
-    const added = applyRowEditV2(initial, 0, add);
+    const added = applyTransitionEdit(initial, 0, add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     expect(added.document.rowTransitions).toEqual([intentFor(add)]);
-    const removed = applyRowEditV2(added.document, 1, { ...add, kind: "remove_row_transition" });
+    const removed = applyTransitionEdit(added.document, 1, { ...add, kind: "remove_row_transition" });
     expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
     expect(removed.document).toEqual({ ...initial, rowEditRevision: 2 });
     expect(Object.hasOwn(removed.document, "rowTransitions")).toBe(false);
@@ -296,7 +305,7 @@ describe("#677 ordinary row transitions", () => {
     b.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 108 } };
     const initial = documentWith([a, b]);
     const add = commandFor(a, b);
-    const added = applyRowEditV2(initial, 0, add);
+    const added = applyTransitionEdit(initial, 0, add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     const replacement: VisualOnlyBlockV2 = {
       ...b,
@@ -306,9 +315,9 @@ describe("#677 ordinary row transitions", () => {
     };
     const command = { kind: "edit_row" as const, rowId: b.id, row: replacement };
     refuse(added.document, command, "WALL_OF_TEXT_NOT_EXCLUSIVE");
-    const removed = applyRowEditV2(added.document, 1, { ...add, kind: "remove_row_transition" });
+    const removed = applyTransitionEdit(added.document, 1, { ...add, kind: "remove_row_transition" });
     expect(removed.ok).toBe(true);
-    const edited = applyRowEditV2(removed.document, 2, command);
+    const edited = applyTransitionEdit(removed.document, 2, command);
     expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
     expect(validateScriptDocumentV2(edited.document).valid).toBe(true);
     expect(edited.document.activeDraft.blocks[1]).toMatchObject({ payload: replacement.payload });
@@ -334,7 +343,7 @@ describe("#677 ordinary row transitions", () => {
       refuse(documentWith(blocks), add, "ROW_TRANSITION_PAIR_INVALID");
     }
     refuse(initial, { ...add, toRowId: a.id }, "ROW_TRANSITION_PAIR_INVALID");
-    const session = createRowEditSessionV2(initial);
+    const session = transitionSession(initial);
     expect(session.apply({ ...add, expectedToVersion: 2 }).ok).toBe(false);
     expect(session.revision).toBe(0);
     expect(session.undoDepth).toBe(0);
@@ -343,7 +352,7 @@ describe("#677 ordinary row transitions", () => {
   it("authors a section-crossing transition and preserves it across an unrelated edit", () => {
     const a = clipRow(10000), b = clipRow(20000);
     const heading = section(99010, "Next");
-    const session = createRowEditSessionV2(documentWith([a, heading, b]));
+    const session = transitionSession(documentWith([a, heading, b]));
     const add = commandFor(a, b);
     const added = session.apply(add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
@@ -364,7 +373,7 @@ describe("#677 ordinary row transitions", () => {
     refuse(initial, { ...add, fromRowId: b.id }, "ROW_COMMAND_INVALID");
     refuse(initial, { ...add, toRowId: b.id }, "ROW_TRANSITION_PAIR_INVALID");
 
-    const session = createRowEditSessionV2(initial);
+    const session = transitionSession(initial);
     const added = session.apply(add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     const intent = { ...intentFor(add), settings: { durationFrames: 24, alignment: "right" } };
@@ -388,7 +397,7 @@ describe("#677 ordinary row transitions", () => {
     const opening = { kind: "add_row_transition" as const, transitionId: id(99001), toRowId: a.id, expectedToVersion: a.version };
     const crossing = commandFor(a, b, 99002);
     for (const commands of [[opening, crossing], [crossing, opening]]) {
-      const session = createRowEditSessionV2(initial);
+      const session = transitionSession(initial);
       for (const command of commands) expect(session.apply(command).ok).toBe(true);
       const saved = session.document;
       expect(saved.rowTransitions).toHaveLength(2);
@@ -409,7 +418,7 @@ describe("#677 ordinary row transitions", () => {
 
   it("keeps a saved transition active when both rows move through Stash together", () => {
     const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
-    const session = createRowEditSessionV2(documentWith([a, b, c]));
+    const session = transitionSession(documentWith([a, b, c]));
     const add = commandFor(a, b);
     expect(session.apply(add).ok).toBe(true);
     const saved = session.apply({ kind: "stash_rows", rowIds: [a.id, b.id], bundleId: id(99010) });
@@ -422,7 +431,7 @@ describe("#677 ordinary row transitions", () => {
 
   it("removes a reviewed opening fade from its exact Stash target", () => {
     const a = clipRow(10000), b = clipRow(20000);
-    const session = createRowEditSessionV2(documentWith([a, b]));
+    const session = transitionSession(documentWith([a, b]));
     const add = { kind: "add_row_transition" as const, transitionId: id(99001), toRowId: a.id, expectedToVersion: a.version };
     expect(session.apply(add).ok).toBe(true);
     const saved = session.apply({ kind: "stash_rows", rowIds: [a.id], bundleId: id(99010) });
@@ -475,7 +484,7 @@ describe("#677 ordinary row transitions", () => {
     const heading = section(99010, "Next");
     const add = commandFor(a, b);
     const other = intentFor(commandFor(c, d, 99002));
-    const session = createRowEditSessionV2(documentWith([a, b, heading, c, d], { rowTransitions: [other] }));
+    const session = transitionSession(documentWith([a, b, heading, c, d], { rowTransitions: [other] }));
     expect(session.apply(add).ok).toBe(true);
     const moved = session.apply({ kind: "move_rows", rowIds: [b.id], destination: gap(heading.id, d.id, null) });
     expect(moved.ok).toBe(true);
@@ -502,7 +511,7 @@ describe("#677 ordinary row transitions", () => {
   it("refuses removing a reviewed transition through a different current neighbor", () => {
     const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
     const add = commandFor(a, b);
-    const session = createRowEditSessionV2(documentWith([a, b, c]));
+    const session = transitionSession(documentWith([a, b, c]));
     expect(session.apply(add).ok).toBe(true);
     const moved = session.apply({ kind: "move_rows", rowIds: [b.id], destination: gap(null, c.id, null) });
     expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
@@ -514,6 +523,64 @@ describe("#677 ordinary row transitions", () => {
       fromRowId: a.id, toRowId: c.id, expectedFromVersion: version(a), expectedToVersion: version(c) });
     expect(refused).toMatchObject({ ok: false, document: moved.document, diagnostics: [{ code: "ROW_TRANSITION_NOT_FOUND" }] });
     expect(session.undoDepth).toBe(2);
+  });
+
+  it("edits one exact saved occurrence and restores legacy settings without touching its neighbors", () => {
+    const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000), d = clipRow(40000);
+    const add = commandFor(a, b);
+    const historical = { ...intentFor(add), settings: { durationFrames: 24 } };
+    const other = { ...intentFor(commandFor(c, d, 99002)), settings: { durationSeconds: { numerator: 1, denominator: 1 } } };
+    const initial = documentWith([a, b, c, d], {
+      rowTransitions: [historical, other], rowAudioSpans: [audioSpan(99004, a.id, d.id)],
+      supportingItems: [citation(a, 99005)],
+    });
+    const edit = { ...add, kind: "edit_row_transition" as const, settings: { durationFrames: 8, alignment: "left" as const } };
+    const session = transitionSession(initial);
+    const edited = session.apply(edit);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(edited.document).toEqual({ ...initial, rowTransitions: [{ ...historical, settings: edit.settings }, other], rowEditRevision: 1 });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(edited.document))).toEqual({ ok: true, document: edited.document });
+    expect(session.apply(edit).diagnostics[0]?.code).toBe("ROW_EDIT_NO_CHANGE");
+    expect(session.undoDepth).toBe(1);
+    expect(session.undo().document).toEqual({ ...initial, rowEditRevision: 2 });
+    expect(session.redo().document).toEqual({ ...edited.document, rowEditRevision: 3 });
+    expect(session.undoDepth).toBe(1);
+  });
+
+  it("rejects forged settings, stale or detached occurrences and unavailable evidence without creating history", () => {
+    const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
+    const add = commandFor(a, b);
+    const initial = documentWith([a, b, c], { rowTransitions: [intentFor(add)] });
+    const edit = { ...add, kind: "edit_row_transition" as const, settings: { durationFrames: 8, alignment: "center" as const } };
+    for (const malformed of [
+      { ...edit, geometry: {} }, { ...edit, settings: { ...edit.settings, durationSeconds: 1 } },
+      { ...edit, settings: { ...edit.settings, alignment: "middle" } },
+      { ...edit, settings: { ...edit.settings, durationFrames: 8.5 } },
+      { ...edit, settings: { durationFrames: 8 } }, { ...edit, expectedFromVersion: undefined },
+    ]) refuse(initial, malformed, "ROW_COMMAND_INVALID");
+    for (const durationFrames of [0, -2, 7]) refuse(initial, { ...edit, settings: { ...edit.settings, durationFrames } }, "ROW_TRANSITION_SETTINGS_INVALID");
+    refuse(initial, edit, "ROW_REVISION_STALE", 1);
+    refuse(initial, { ...edit, expectedToVersion: 2 }, "ROW_TRANSITION_STALE");
+    refuse(initial, { ...edit, transitionId: id(99999) }, "ROW_TRANSITION_NOT_FOUND");
+    refuse(initial, { ...edit, fromRowId: b.id, toRowId: c.id }, "ROW_TRANSITION_NOT_FOUND");
+    refuse(documentWith([a, b, c], { rowTransitions: [{ ...intentFor(add), state: "needs_review" }] }), edit, "ROW_TRANSITION_NOT_FOUND");
+    const absent = applyRowEditV2(initial, 0, edit);
+    expect(absent.document).toBe(initial);
+    expect(absent.diagnostics[0]?.code).toBe("ROW_TRANSITION_UNAVAILABLE");
+    const cut = documentWith([a, b, c]);
+    expect(applyRowEditV2(cut, 0, add).diagnostics[0]?.code).toBe("ROW_TRANSITION_UNAVAILABLE");
+    const session = createRowEditSessionV2(initial, undefined, [], () => ({ ok: false, reason: "No legal duration fits." }));
+    expect(session.apply(edit).document).toEqual(initial);
+    expect(session.undoDepth).toBe(0);
+    expect(session.revision).toBe(0);
+    const clamped = applyRowEditV2(initial, 0, edit, undefined, undefined, [], undefined,
+      () => ({ ok: true, settings: { durationFrames: 4, alignment: "center" } }));
+    expect(clamped.document).toBe(initial);
+    expect(clamped.diagnostics[0]?.code).toBe("ROW_TRANSITION_UNAVAILABLE");
+    const opening = { kind: "add_row_transition" as const, transitionId: id(99002), toRowId: a.id, expectedToVersion: a.version };
+    const openingSaved = applyTransitionEdit(initial, 0, opening).document;
+    refuse(openingSaved, { ...opening, kind: "edit_row_transition", settings: { durationFrames: 12, alignment: "right" } }, "ROW_TRANSITION_SETTINGS_INVALID");
+    refuse(openingSaved, { ...opening, kind: "edit_row_transition", settings: { durationFrames: 24, alignment: "center" } }, "ROW_TRANSITION_SETTINGS_INVALID");
   });
 
 });

@@ -197,7 +197,7 @@ export async function startQaServer(
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
         infrastructure.researchMedia, saveFootageReplacement);
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi,
+      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
