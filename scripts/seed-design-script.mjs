@@ -23,6 +23,8 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SEED_FILE = path.join(ROOT, "design/fidelity/seed/harbor-lights.json");
 
@@ -137,6 +139,34 @@ class ScriptWriter {
     return result;
   }
 
+  /** A visual command, sent as the card menus send it (app.js applyBrowserCommand with the sequence version). */
+  async visual(command) {
+    const row = this.row(command.blockId);
+    const result = await this.session.request("/authoring/command", "POST", {
+      document: this.document, command, expectedSequenceVersion: row.primaryVisualSequence.version,
+    });
+    this.document = result.document;
+    this.commands += 1;
+    await this.save();
+    return result;
+  }
+
+  /** A Library placement: the host reads Research, returns the new document, and the page saves it. */
+  async research(route, body) {
+    const result = await this.session.request(`/authoring/${route}`, "POST", {
+      timelineProjectId: this.projectId, document: this.document,
+      expectedDocumentRevision: this.document.rowEditRevision ?? 0, ...body,
+    });
+    if (!result.document && Array.isArray(result.rowCommands)) {
+      for (const command of result.rowCommands) await this.command(command);
+      return result;
+    }
+    this.document = result.document;
+    this.commands += 1;
+    await this.save();
+    return result;
+  }
+
   async save() {
     const receipt = await this.session.request(`/authoring/projects/${this.projectId}/document`, "PUT", {
       expectedRevision: this.revision, clientMutationId: seedId("save", this.projectId, String(this.revision)), document: this.document,
@@ -217,9 +247,97 @@ async function writeScriptLayer(writer, seed) {
   return { created, deleted };
 }
 
-async function startHost() {
+/** The words a visual covers: from its cue to the word before the next visual on the row. */
+function wordRange(row, visuals, index) {
+  const start = visuals[index].cue ?? 0;
+  const next = visuals.slice(index + 1).find((visual) => !visual.overlay && visual.level === visuals[index].level && visual.cue !== null && visual.cue !== undefined);
+  const end = (visuals[index].outAt ?? next?.cue ?? row.tokens.length) - 1;
+  invariant(row.tokens[start], `row has ${row.tokens.length} words; a visual starts at word ${start}`);
+  return { startTokenId: row.tokens[start].id, endTokenId: row.tokens[Math.min(end, row.tokens.length - 1)].id };
+}
+
+function placementOn(row, range) {
+  return { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
+    expectedSequenceVersion: row.primaryVisualSequence.version, ...range };
+}
+
+/** Place the Library in the script: stills on their words, footage rows, the row-1 cutaway. */
+async function writePlacementLayer(writer, seed, script, research) {
+  const placed = { stills: 0, clips: 0 };
+  const rowsByKey = new Map(script.created.map((entry) => [entry.key, entry.rowId]));
+  let previous = null;
+  for (const entry of planScript(seed)) {
+    if (entry.deletedBy) continue;
+    const words = typedWords(entry.row.words);
+    if (!words) {
+      const visual = entry.row.visuals[0];
+      if (visual.kind === "clip") {
+        const key = seed.library.footage.find((clip) => clip.title === visual.title || clip.key === entry.key)?.key;
+        const clip = research.clips[key];
+        invariant(clip, `no logged clip for wordless row ${entry.key}`);
+        await writer.research("research-insert", { researchProjectId: research.projectId, clipId: clip.id, clipVersion: clip.version,
+          placement: { kind: "gap", destination: previous ? writer.gapAfter(previous) : { sectionId: null, afterRowId: null, beforeRowId: null } } });
+        const added = writer.blocks().find((block) => block.type === "visual_only" && !rowsByKey.has(`id:${block.id}`) &&
+          ![...rowsByKey.values()].includes(block.id));
+        invariant(added, `footage row ${entry.key} was not added`);
+        rowsByKey.set(entry.key, added.id);
+        placed.clips += 1;
+      } else {
+        const row = blankNarrationRow(entry.key);
+        await writer.command({ kind: "create_row", row, destination: writer.gapAfter(previous) });
+        const still = research.stills[visual.customText];
+        invariant(still, `no still named ${visual.customText}`);
+        // A Library still needs a narrated row; the writer places it waiting on the row above and
+        // drags it onto the empty row, where it is simply that row's picture (D146).
+        const host = writer.row(previous);
+        invariant(host?.type === "narration" && host.tokens.length, `wordless still row ${entry.key} needs narration above it`);
+        const before = new Set((host.unattachedVisuals ?? []).map((visual) => visual.slotId));
+        await writer.research("research-still-insert", { researchProjectId: research.projectId, itemId: still.id, itemVersion: still.version,
+          placement: { kind: "unattached", rowId: host.id, expectedRowVersion: host.version, expectedSequenceVersion: host.primaryVisualSequence.version } });
+        const waiting = writer.row(host.id).unattachedVisuals.find((visual) => !before.has(visual.slotId));
+        await writer.visual({ kind: "move_visual_to_row", blockId: host.id, slotId: waiting.slotId, destinationBlockId: row.id });
+        rowsByKey.set(entry.key, row.id);
+        placed.stills += 1;
+      }
+      previous = rowsByKey.get(entry.key);
+      continue;
+    }
+    const rowId = rowsByKey.get(entry.key);
+    const visuals = entry.row.visuals;
+    for (const [index, visual] of visuals.entries()) {
+      const row = writer.row(rowId);
+      if (visual.kind === "still" && !research.stills[visual.customText]) {
+        // The design draws this card with no picture (no tile in SRT_TILE): a Still Image
+        // with nothing chosen yet.
+        const range = wordRange(row, visuals, index);
+        const slotId = seedId("slot", entry.key, String(index));
+        await writer.visual({ kind: "add_visual_on_selection", blockId: rowId, slotId, payloadId: seedId("payload", entry.key, String(index)),
+          ...range, visualType: "need_to_find" });
+        // The host does not yet take a media type with nothing picked ("waits for the media-picker
+        // issues"), so the card is a Need to Find named for the still it waits for.
+        await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "need_to_find", description: visual.customText } });
+        placed.wanted = (placed.wanted ?? 0) + 1;
+      } else if (visual.kind === "still") {
+        const still = research.stills[visual.customText];
+        await writer.research("research-still-insert", { researchProjectId: research.projectId, itemId: still.id, itemVersion: still.version,
+          placement: placementOn(row, wordRange(row, visuals, index)) });
+        placed.stills += 1;
+      } else if (visual.kind === "clip") {
+        const clip = research.clips[visual.img];
+        invariant(clip, `no logged clip ${visual.img}`);
+        await writer.research("research-insert", { researchProjectId: research.projectId, clipId: clip.id, clipVersion: clip.version,
+          placement: placementOn(row, wordRange(row, visuals, index)) });
+        placed.clips += 1;
+      }
+    }
+    previous = rowId;
+  }
+  return { placed, rows: Object.fromEntries(rowsByKey) };
+}
+
+async function startHost(env = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
-    cwd: ROOT, stdio: ["pipe", "pipe", "inherit"],
+    cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
   });
   const lines = readline.createInterface({ input: child.stdout });
   const ready = await new Promise((resolve, reject) => {
@@ -238,7 +356,12 @@ function option(argv, name) {
 
 async function main(argv) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
-  const host = argv.includes("--start-host") ? await startHost() : null;
+  const researchUrl = option(argv, "--research-url");
+  const mediaDirectory = option(argv, "--media");
+  invariant(!researchUrl || mediaDirectory, "--research-url needs --media <dir> (cut by design-seed-extract.mjs --media).");
+  const host = argv.includes("--start-host")
+    ? await startHost(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {})
+    : null;
   const origin = host?.origin ?? option(argv, "--origin");
   const launchCode = host?.launchCode ?? option(argv, "--launch-code");
   invariant(origin && launchCode, "Give --origin and --launch-code, or --start-host.");
@@ -259,10 +382,17 @@ async function main(argv) {
     const saved = await session.request(`/authoring/projects/${projectId}/document`);
     const writer = new ScriptWriter(session, projectId, saved);
     const script = await writeScriptLayer(writer, seed);
+    let library = null;
+    let placements = null;
+    if (researchUrl) {
+      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory);
+      placements = await writePlacementLayer(writer, seed, script, library);
+    }
     const report = {
       origin, projectId, revision: writer.revision, commands: writer.commands,
       rows: Object.fromEntries(script.created.map((entry) => [entry.key, entry.rowId])),
       deleted: script.deleted.map((entry) => entry.key),
+      ...(library ? { research: library, placed: placements.placed, allRows: placements.rows } : {}),
     };
     const out = option(argv, "--report");
     if (out) await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
