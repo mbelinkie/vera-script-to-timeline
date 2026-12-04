@@ -23,6 +23,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { inventory, inventoryMarkdown } from "./seed-design-inventory.mjs";
 import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -215,15 +216,12 @@ async function writeScriptLayer(writer, seed) {
     created.push({ ...entry, rowId: row.id });
     previous = row.id;
   }
-  // On Camera framing is the row's base passage choice; omitted means wide.
+  // On Camera framing is the row's base passage choice (the card's Wide/Tight menu); omitted means wide.
   for (const entry of created) {
     const first = entry.row.visuals?.[0];
     if (first?.kind !== "oc" || first.frame !== "tight") continue;
-    const current = writer.row(entry.rowId);
-    const slots = current.primaryVisualSequence.slots.map((slot, index) => index === 0
-      ? { ...slot, payload: { ...slot.payload, framing: "tight" } } : slot);
-    await writer.command({ kind: "edit_row", rowId: entry.rowId,
-      row: { ...current, primaryVisualSequence: { ...current.primaryVisualSequence, slots } } });
+    const base = writer.row(entry.rowId).primaryVisualSequence.slots[0];
+    await writer.visual({ kind: "set_on_camera_framing", blockId: entry.rowId, slotId: base.id, framing: "tight" });
   }
   // Sections open before their first row. A divider cannot sit at the very top, so the
   // first heading goes under row 1 and row 1 then moves below it, as a writer would.
@@ -394,6 +392,28 @@ async function main(argv) {
       deleted: script.deleted.map((entry) => entry.key),
       ...(library ? { research: library, placed: placements.placed, allRows: placements.rows } : {}),
     };
+    // The inventory check reads everything back: the saved document, Research, the page.
+    const savedBack = await session.request(`/authoring/projects/${projectId}/document`);
+    let researchCounts = null;
+    if (library) {
+      const api = new ResearchApi(researchUrl);
+      const base = `/api/projects/${library.projectId}`;
+      const count = async (kind) => (await api.call("alex", `${base}/items?kind=${kind}&limit=100`, { method: "GET" }));
+      const clipItems = await count("clip");
+      researchCounts = { clips: clipItems.length, videos: new Set(Object.values(library.clips).map((clip) => clip.videoId)).size,
+        quotes: (await count("quote")).length, stills: (await count("still")).length };
+    }
+    await page.goto(`${origin}/?project=${projectId}`);
+    await page.locator("[data-row-id]").first().waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(2_000);
+    const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page });
+    const shot = option(argv, "--screenshot");
+    if (shot) await page.screenshot({ path: shot, fullPage: false });
+    const inventoryOut = option(argv, "--inventory");
+    if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
+    report.inventory = lines;
+    const documentOut = option(argv, "--document");
+    if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);
     const out = option(argv, "--report");
     if (out) await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`Seeded "${seed.script.title}" as ${projectId}: ${script.created.length - script.deleted.length} narration rows, ${writer.commands} commands, revision ${writer.revision}.`);

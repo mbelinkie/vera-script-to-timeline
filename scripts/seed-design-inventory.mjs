@@ -1,0 +1,77 @@
+// DF-03 (#1111): the inventory check. Compares the seeded app with the design, item by
+// item, as DESIGN-FIDELITY-PLAN.md 8.1 lists it. Reads the saved document through the
+// app, the Library through Research, and the rendered page in the app itself.
+
+const spoken = (row) => (row.tokens ?? []).filter((token) => token.spoken !== false).length;
+
+/** The cards one saved row shows: its pictures (On Camera included) and its overlays. */
+export function rowCards(block) {
+  if (block.type === "visual_only") return [block.payload, ...(block.additionalVisuals ?? []).map((item) => item.payload ?? item)];
+  if (block.type !== "narration") return [];
+  const slots = block.primaryVisualSequence.slots.filter((slot) => slot.kind === "content").map((slot) => slot.payload);
+  return [...slots, ...block.overlayEvents.map((event) => event.payload)];
+}
+
+function cardKind(payload) {
+  if (payload.kind === "on_camera") return "oc";
+  if (payload.pictureKind === "clip" || payload.researchClip) return "clip";
+  // A footage row whose Research clip has no Timeline media yet (the fixtures have no video files).
+  if (/Research clip lacks/u.test(payload.source?.description ?? "")) return "clip (no media)";
+  if (payload.pictureKind === "image") return "still";
+  if (payload.pictureKind === "graphic") return "graphic";
+  if (payload.pictureKind === "unresolved_visual") return "still"; // the picture-less Still Image card
+  return payload.pictureKind ?? payload.kind;
+}
+
+/** Design and app side by side; `status` is match, differs or missing. */
+export async function inventory({ seed, document, research, page }) {
+  const lines = [];
+  const check = (item, design, app, note = "") => {
+    const same = JSON.stringify(design) === JSON.stringify(app);
+    lines.push({ item, design, app, status: app === null || app === undefined ? "missing" : same ? "match" : "differs", note });
+  };
+  const blocks = document.activeDraft.blocks;
+  const rows = blocks.filter((block) => block.type !== "section" && block.state !== "deleted");
+  const designRows = seed.script.rows;
+  check("Script title", seed.script.title, document.title);
+  check("Sections", seed.script.sections.map((section) => section.title),
+    blocks.filter((block) => block.type === "section").map((block) => block.title));
+  check("Rows", designRows.length, rows.length);
+  check("Spoken words", seed.script.spokenWords, rows.reduce((total, row) => total + spoken(row), 0));
+  check("Words per row", designRows.map((row) => row.words ? row.words.split(/\s+/u).filter(Boolean).length : 0),
+    rows.map((row) => row.tokens?.length ?? 0));
+  check("Visual cards", seed.script.rendered.cards, rows.reduce((total, row) => total + rowCards(row).length, 0));
+  check("Cards per row, by kind", designRows.map((row) => row.visuals.map((visual) => visual.kind).join(" ")),
+    rows.map((row) => rowCards(row).map(cardKind).join(" ")));
+  check("Row 1 On Camera framing", "tight", rows[0]?.primaryVisualSequence?.slots?.[0]?.payload?.framing ?? "wide");
+  check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length);
+  check("s07 deleted (Dana)", "absent", designRows.some((row) => row.id === "s07") ? "present" : "absent");
+  check("Lower third on c3", 1, rows.flatMap((row) => row.overlayEvents ?? []).filter((event) => event.lowerThird).length,
+    "Graphic layer not seeded yet");
+  check("Music beds", Object.keys(seed.script.music.beds).length, (document.rowAudioSpans ?? []).length || null,
+    "Needs a music track in Research; none in the fixtures (media list 8.3: to supply)");
+  if (research) {
+    check("Library clips", seed.library.footage.length, research.clips);
+    check("Library source videos", 9, research.videos);
+    check("Library quotes", seed.library.quotes.length, research.quotes);
+    check("Library stills", seed.stills.length, research.stills);
+  }
+  check("Stash items", seed.stash.items.length, (document.activeDraft.supportingItems ?? []).length || null, "Stash layer not seeded yet");
+  check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded yet");
+  check("People", Object.values(seed.people.members).sort(), null, "Accounts and memberships not seeded yet");
+  check("Contributions (timed path F11)", 6, null, "Test-only timed path not built yet");
+  if (page) {
+    check("Rendered rows", designRows.length, await page.locator("[data-row-id]").count());
+    const rendered = await page.locator("[data-row-id]").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("figure.visual-card").length));
+    check("Rendered cards", seed.script.rendered.cards, rendered.reduce((total, count) => total + count, 0));
+    check("Rendered cards per row", designRows.map((row) => row.visuals.length), rendered);
+    check("Rendered section headings", seed.script.sections.length, await page.locator(".script-section-heading[data-section-id]").count());
+  }
+  return lines;
+}
+
+export function inventoryMarkdown(lines) {
+  const cell = (value) => (typeof value === "string" ? value : JSON.stringify(value) ?? "—").replace(/\|/gu, "\\|").slice(0, 160);
+  return ["| Item | Design | App | Status | Note |", "| --- | --- | --- | --- | --- |",
+    ...lines.map((line) => `| ${line.item} | ${cell(line.design)} | ${cell(line.app)} | ${line.status} | ${line.note} |`)].join("\n");
+}
