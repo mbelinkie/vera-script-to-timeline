@@ -51,7 +51,8 @@ pins is opt-in, per placement.
   marker. Even a standalone revision requires each marker to name its own region in an earlier
   revision. A confirmation id cannot be reused for a different capture or different line boxes
   anywhere in the history, even after removal. A reviewed remap confirmation id cannot link to
-  distinct parent confirmation ids anywhere in the history. The active shape may change without changing that binding.
+  distinct parent confirmation ids anywhere in the history, and confirmation ancestry must be acyclic
+  even when a refresh returns to a previously used raster. The active shape may change without changing that binding.
   On an unchanged capture a marker must be one that region already carried on that capture **with the same
   line boxes and word range** (ordinary edits and same-capture Undo keep it; a geometry edit drops it), and
   `restore_group` refuses any region that carries a marker.

@@ -377,6 +377,13 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
         if (knownParent !== undefined && knownParent !== parentConfirmation) {
           fail("A reviewed remap confirmation cannot link to different parent confirmations.");
         }
+        // A new parent edge must not close a cycle in the history-wide confirmation ancestry.
+        // An existing identical edge has already been checked.
+        if (knownParent === undefined) {
+          for (let ancestor: string | undefined = parentConfirmation; ancestor !== undefined; ancestor = remapParents.get(ancestor)) {
+            if (ancestor === marker.evidenceId) fail("Reviewed remap confirmation ancestry cannot contain a cycle.");
+          }
+        }
         remapParents.set(marker.evidenceId, parentConfirmation);
       } else if (r.remap !== undefined) {
         fail("A drawn box on a new capture cannot carry a reviewed remap marker.");

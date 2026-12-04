@@ -513,7 +513,7 @@ it("A15-1 refuses a stored refresh sharing a new confirmation between distinct o
 });
 
 // Finding 1 and PAGE-REVISIONS.md, Reviewed refresh: each fresh confirmation is produced by accepting a remap of its parent confirmation.
-it.fails("A17-1 refuses cyclic confirmation ancestry when a refresh returns to an earlier raster", () => {
+it("A17-1 refuses cyclic confirmation ancestry when a refresh returns to an earlier raster", () => {
   const { history, review, commit } = refreshFixture();
   const refreshed = commitRefresh(history, review, commit, T);
   if (!refreshed.ok) throw new Error(refreshed.reason);
