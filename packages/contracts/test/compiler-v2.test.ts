@@ -247,6 +247,17 @@ describe("EV24 Table build guard", () => {
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
   });
 
+  it("returns the Table beside a track-role failure", () => {
+    const { doc, deps, overlay } = tableFixture();
+    const narration = deps.tracks.find((track) => track.id === deps.roles.narrationTrackId)!;
+    (narration as { kind: string }).kind = "video";
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) return;
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["TRACK_ROLE_COLLISION", "TABLE_BUILD_UNAVAILABLE"]));
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+  });
+
   it("does not treat a Table payload as a graphic revision for provenance", () => {
     const { doc, deps, overlay } = tableFixture();
     deps.occurrenceResolutions.push({ ...structuredClone(deps.occurrenceResolutions[0]!), payloadId: overlay.payload.payloadId, graphicContentClass: "manual" } as never);
