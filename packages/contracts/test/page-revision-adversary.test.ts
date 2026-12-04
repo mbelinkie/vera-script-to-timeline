@@ -571,7 +571,7 @@ it("A21-1 refuses a serialized new placement with null cues instead of silently 
 });
 
 // PAGE-REVISIONS.md, Versioning: revisionHash is SHA-256 of key-sorted JSON of all other fields.
-it.fails("A23-1 refuses a stored revision with an unbound extra field and its original hash", () => {
+it("A23-1 refuses a stored revision with an unbound extra field and its original hash", () => {
   const original = buildBaseHistory().revisions[0]!;
   expect(readPageRevision(original).revisionHash).toBe(original.revisionHash);
   const changed = { ...original, unexpected: "not in the original hash" };
@@ -580,7 +580,7 @@ it.fails("A23-1 refuses a stored revision with an unbound extra field and its or
 });
 
 // PAGE-REVISIONS.md, Versioning and Immutability: the hash binds the complete revision, including nested geometry.
-it.fails("A23-2 refuses a stored history with an unbound extra geometry field and its original hash", () => {
+it("A23-2 refuses a stored history with an unbound extra geometry field and its original hash", () => {
   const history = buildBaseHistory();
   const changed = structuredClone(history);
   const revision = changed.revisions.at(-1)!;

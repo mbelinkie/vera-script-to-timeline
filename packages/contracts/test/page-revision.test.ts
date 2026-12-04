@@ -417,6 +417,21 @@ describe("history validation guards (each rehashed so only the guard can fail it
     expect(() => readPageRevision({ ...rev, savedAt: "nope" })).toThrow(PageRevisionError);
     expect(rev.schema).toBe(PAGE_REVISION_SCHEMA);
   });
+
+  it("refuses unknown stored fields even when rehashed, but accepts reordered JSON keys", () => {
+    const rev = json(buildBaseHistory().revisions[7]!);
+    const reordered = { ...rev, capture: { height: rev.capture.height, width: rev.capture.width,
+      rasterDigest: rev.capture.rasterDigest, captureId: rev.capture.captureId } };
+    expect(readPageRevision(reordered)).toEqual(rev);
+    for (const changed of [
+      { ...rev, unexpected: true },
+      { ...rev, capture: { ...rev.capture, unexpected: true } },
+      { ...rev, groups: rev.groups.map((g) => ({ ...g, unexpected: true })) },
+    ]) {
+      expect(() => readPageRevision(changed)).toThrow(PageRevisionError);
+      expect(() => readPageRevision({ ...changed, revisionHash: pageRevisionHash(changed) })).toThrow(PageRevisionError);
+    }
+  });
 });
 
 describe("reviewed refresh failure modes", () => {

@@ -23,6 +23,8 @@ share only `sourceId`, which never changes across revisions.
 - `revisionHash` = SHA-256 of key-sorted JSON of all other fields. Revision *n* names revision *n−1*'s
   hash, so history is a chain; `readPageHistory` checks numbering, chain, one raster per capture id,
   and that an id leaves a revision only through a recorded removal.
+  The v1 reader refuses extra stored JSON fields at any revision depth rather than stripping them
+  and accepting a digest of only the recognized fields. Key order does not affect the digest.
 - An unknown `schema` is refused (`unsupported_schema`), never read as v1. A later v2 must be additive
   or add a new reader.
 - Rects are integer capture pixels inside the capture, as in `spotlight-evidence-v1`. A text region keeps

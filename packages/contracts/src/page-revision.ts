@@ -246,6 +246,12 @@ export function readPageRevision(value: unknown): PageRevision {
     parentHash: value.parentHash as string | null, capture, groups, removals, restores: [...value.restores],
     savedAt: value.savedAt, revisionHash: value.revisionHash };
   if (pageRevisionHash(revision) !== value.revisionHash) return fail("The revision hash does not match its content.");
+  // The v1 reader must not silently discard stored JSON fields, even if the projected
+  // revision hashes correctly. Unknown fields require a reader that preserves them.
+  let storedContent: string;
+  try { storedContent = canonical(value); }
+  catch { return fail("A stored Page revision must contain canonical JSON fields."); }
+  if (storedContent !== canonical(revision)) return fail("The revision contains unsupported stored fields.");
   return deepFreeze(revision);
 }
 
