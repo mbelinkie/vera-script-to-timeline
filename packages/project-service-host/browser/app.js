@@ -4591,13 +4591,15 @@ openForm.addEventListener("submit", (event) => {
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
 
-function setSaveStatus(message = "Saved") {
+function setSaveStatus(message = "Saved", { keepFailure = false } = {}) {
   // A failure belongs to its outstanding mutation, not the last UI event.
   // A conflict prevents either retry; otherwise document Retry takes priority.
   const failure = [extrasFailure, documentSaveFailure, nameSaveFailure].find((item) => item?.action === "conflict") ??
     documentSaveFailure ?? nameSaveFailure ?? extrasFailure;
   let action;
-  if (failure) ({ message, action } = failure);
+  // A Library action message shows beside, not instead of, a pending failure.
+  if (failure && keepFailure && message !== "Saved") ({ action } = failure), message = `${message} ${failure.message}`;
+  else if (failure) ({ message, action } = failure);
   else if (editRefused) message = refusedMessage;
   else if (message === "Saved") {
     if (pendingExtras || documentSaving || saving || commandsPending) message = "Saving…";
@@ -4825,8 +4827,14 @@ researchPanel = mountResearchPanel({
     const target = selectedNarrationTarget() ?? lastQuoteTarget;
     return target ? audioPlacementFromTarget(target) : null;
   },
-  insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
-    clipId: clip.id, clipVersion: clip.version, placement }),
+  insertAudio: async (clip, placement) => {
+    const result = await queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
+      clipId: clip.id, clipVersion: clip.version, placement });
+    // Do not hold the Library open for the document save. The success copy is
+    // published (see onStatus) only once the save settles and the script is
+    // still the one the insert produced, so an Undo cannot be contradicted.
+    return result.ok ? { ...result, inserted: scriptDocument } : result;
+  },
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
   onPlaceGraphic: (from) => {
@@ -4850,7 +4858,17 @@ researchPanel = mountResearchPanel({
   stashStill: (still) => addPickerResearch({ kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }),
   dragStill: (event, still) => startResearchStashDrag(event, { kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }, "footage-panel"),
   gapChoices: availableGaps, rowChoices: availableNarrationRows,
-  onStatus: (message) => setSaveStatus(message),
+  onStatus: (message, result) => {
+    const inserted = result?.inserted;
+    if (!inserted) return setSaveStatus(message, { keepFailure: true });
+    const publish = () => {
+      if (scriptDocument === inserted) setSaveStatus(message, { keepFailure: true });
+      else setSaveStatus();
+    };
+    // Save-status refreshes overwrite messages, so wait for the save to settle.
+    if (documentSaveTask) void documentSaveTask.finally(publish);
+    else publish();
+  },
   onClose: () => { stashPickerLocation = null; lastQuoteTarget = null; },
 });
 researchStillPanel = mountResearchStillPanel({

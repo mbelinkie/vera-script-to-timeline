@@ -3372,24 +3372,57 @@ describe("browser authoring over the local project service", () => {
           return page.getByRole("button", { name: /^Place audio only:/u });
         };
         const beforeClip = await read();
+        const actionStatus = page.locator("#save-status");
+        const assertRefusal = async (message: string) => {
+          await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+          await expect.poll(() => actionStatus.textContent()).toBe(message);
+          expect(await read()).toEqual(beforeClip);
+        };
+        const deniedMessage = "Logged clip audio acquisition was not authorized.";
         const cancelClip = await openClipAudio();
         page.once("dialog", dialog => void dialog.dismiss());
         await cancelClip.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        expect(await read()).toEqual(beforeClip);
+        await assertRefusal(deniedMessage);
+
+        await writeLoggedClipAudioWorker(worker, 5);
+        const denied = await openClipAudio();
+        const deniedResponse = page.waitForResponse(response =>
+          response.url().endsWith("/research-clip-audio-prepare") && response.status() === 403);
+        page.once("dialog", dialog => void dialog.accept());
+        await denied.press("Enter");
+        await deniedResponse;
+        await assertRefusal(deniedMessage);
+
         await writeLoggedClipAudioWorker(worker, 4);
         const unavailable = await openClipAudio();
         page.once("dialog", dialog => void dialog.accept());
         await unavailable.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
-        expect(await read()).toEqual(beforeClip);
+        await assertRefusal("Logged clip audio is unavailable. Choose another clip or try again.");
+
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        let staleRequests = 0;
+        await page.route(preparePath, async route => {
+          staleRequests++;
+          await route.fulfill({ status: 409, json: {
+            code: "stale-selection", error: "Synthetic selection revision mismatch.",
+          } });
+        });
+        try {
+          const staleClip = await openClipAudio();
+          page.once("dialog", dialog => void dialog.accept());
+          await staleClip.press("Enter");
+          await assertRefusal("The selected words changed. Choose the words again.");
+          expect(staleRequests).toBe(1);
+        } finally {
+          await page.unroute(preparePath);
+        }
         await writeLoggedClipAudioWorker(worker);
         const addClip = await openClipAudio();
         let message = "";
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
         await addClip.press("Enter");
         expect(message).toContain("over the selected narration");
+        await expect.poll(() => actionStatus.textContent()).toBe("Logged clip audio added without picture.");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
@@ -3401,6 +3434,120 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 120_000);
+
+  it("#963 keeps Library clip-audio feedback visible with a pending save failure and never reports an undone insert", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      audioEnabled = true;
+      const projectId = await createProject(page, origin, "Audio Library feedback");
+      const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-feedback-")));
+      const preparedInputs = join(mediaRoot, "prepared");
+      await mkdir(preparedInputs);
+      await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+        document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+      }));
+      const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+      wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+      wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+      wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+      wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+      audioPlacementWav = wav;
+      const worker = join(mediaRoot, "clip-audio-worker");
+      await writeLoggedClipAudioWorker(worker);
+      researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT, python: worker, exportRoot: mediaRoot };
+      await restartHostAndDatabase();
+      await page.goto(`${origin}/?project=${projectId}`);
+      const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      const openClipAudio = async () => {
+        await selectText(editor, 11, 22);
+        await page.keyboard.press("Control+Shift+F");
+        return page.getByRole("button", { name: /^Place audio only:/u });
+      };
+      const status = page.locator("#save-status");
+      const putPath = "**/authoring/projects/*/document";
+
+      // Finding 1: a pending document save failure must not hide the refusal.
+      await page.route(putPath, route => route.request().method() === "PUT"
+        ? route.fulfill({ status: 500, json: { error: "synthetic" } }) : route.fallback());
+      await editor.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type("!");
+      await expect.poll(() => status.textContent()).toContain("Couldn’t save the script.");
+      const refusals: [string, () => Promise<void>][] = [
+        ["Logged clip audio acquisition was not authorized.", async () => {
+          const place = await openClipAudio();
+          page.once("dialog", dialog => void dialog.dismiss());
+          await place.press("Enter");
+        }],
+        ["Logged clip audio is unavailable. Choose another clip or try again.", async () => {
+          await writeLoggedClipAudioWorker(worker, 4);
+          const place = await openClipAudio();
+          page.once("dialog", dialog => void dialog.accept());
+          await place.press("Enter");
+        }],
+        ["The selected words changed. Choose the words again.", async () => {
+          await page.route("**/authoring/research-clip-audio-prepare", route => route.fulfill({
+            status: 409, json: { code: "stale-selection", error: "Synthetic selection revision mismatch." } }));
+          const place = await openClipAudio();
+          page.once("dialog", dialog => void dialog.accept());
+          await place.press("Enter");
+        }],
+      ];
+      for (const [message, trigger] of refusals) {
+        await trigger();
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await expect.poll(() => status.textContent()).toContain(message);
+        expect(await status.textContent()).toContain("Couldn’t save the script.");
+      }
+      await page.unroute("**/authoring/research-clip-audio-prepare");
+      await page.unroute(putPath);
+      await writeLoggedClipAudioWorker(worker);
+      await page.reload();
+      await editor.waitFor();
+
+      // Finding 2: Undo while the document PUT is pending, then release it.
+      const base = (await read()).document.rowAudioSpans?.length ?? 0;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let held = 0;
+      await page.route(putPath, async route => {
+        if (route.request().method() !== "PUT") return route.fallback();
+        held++;
+        await gate;
+        await route.fallback();
+      });
+      await page.evaluate(() => {
+        const target = document.querySelector("#save-status")!;
+        const seen: string[] = [];
+        (window as unknown as { __statusSeen: string[] }).__statusSeen = seen;
+        new MutationObserver(() => seen.push(target.textContent ?? "")).observe(target, { childList: true, characterData: true, subtree: true });
+      });
+      const place = await openClipAudio();
+      page.once("dialog", dialog => void dialog.accept());
+      await place.press("Enter");
+      // The Library closes without waiting for the held save.
+      await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+      await expect.poll(() => held).toBeGreaterThan(0);
+      const undo = page.getByRole("button", { name: /^Undo Add logged clip audio/u });
+      await undo.click();
+      release();
+      await expect.poll(async () => (await read()).document.rowAudioSpans?.length ?? 0).toBe(base);
+      await expect.poll(() => status.textContent()).not.toContain("Saving");
+      expect(await status.textContent()).not.toContain("Logged clip audio added without picture.");
+      // Every status ever shown, not just the settled one.
+      const seen = await page.evaluate(() => (window as unknown as { __statusSeen: string[] }).__statusSeen);
+      expect(seen.join("|")).not.toContain("Logged clip audio added without picture.");
+    } finally {
+      audioEnabled = false; audioPlacementWav = undefined; researchMedia = undefined;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 120_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#760 Stash audio capture, owner, placement, refusal and Undo at $width x $height", async (viewport) => {
