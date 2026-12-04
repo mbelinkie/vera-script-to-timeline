@@ -86,6 +86,11 @@ it("#790 mounts paginated saved History and checkpoint controls for all three ac
     expect((await selected).status()).toBe(200);
     await expect.poll(() => history(viewer.page).getByRole("region", { name: "Selected checkpoint" }).innerText(), wait)
       .toContain("Saved revision 1");
+    // Refresh must invalidate the detail as well as the paginated summaries.
+    // Another Producer may have approved the selected checkpoint meanwhile.
+    await history(viewer.page).getByRole("button", { name: "Refresh history" }).click();
+    await expect.poll(() => list(viewer.page, "checkpoint-id").count(), wait).toBe(20);
+    expect(await history(viewer.page).getByRole("region", { name: "Selected checkpoint" }).count()).toBe(0);
     await viewer.page.keyboard.press("Escape");
     expect(await viewer.page.locator("#history-sidebar").isVisible()).toBe(false);
     expect(await viewer.page.locator("#open-history").evaluate(el => document.activeElement === el)).toBe(true);

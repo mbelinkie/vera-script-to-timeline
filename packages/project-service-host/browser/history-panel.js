@@ -121,6 +121,11 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
   let name = "", priorProject = null, comparisonEpoch = 0;
   let previouslyEditable = false;
   const controls = createHistoryControls({ api, makeId, pageSize, onChange: render });
+  function refresh() {
+    comparisonEpoch++;
+    compareMount.replaceChildren();
+    return controls.refresh();
+  }
   const chooseCheckpoint = async (state, checkpoint, compare = false) => {
     const current = controls.snapshot();
     if (current.context.projectId !== state.context.projectId || current.context.savedHead !== state.context.savedHead ||
@@ -162,7 +167,7 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     const sameProject = () => controls.snapshot().context.projectId === context.projectId;
     const mark = (el, key) => { el.dataset.historyFocus = key; return el; };
     body.append(node("p", context.savedHead === null ? "No acknowledged saved revision." : "Saved revision " + context.savedHead));
-    body.append(mark(button("Refresh history", () => { void controls.refresh(); }), "refresh"));
+    body.append(mark(button("Refresh history", () => { void refresh(); }), "refresh"));
     if (context.capabilities.includes("create_checkpoint")) {
       const form = node("form"), label = node("label", state.canCreate ? "Name a checkpoint of revision " + context.savedHead : "Save your edits before naming a checkpoint");
       const input = mark(node("input"), "name"); input.value = name; input.required = true; input.maxLength = 120; input.placeholder = "e.g. Cut for Dana";
@@ -229,7 +234,7 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
         state.checkpoints.cursor === undefined && !state.checkpoints.error && controls.loadCheckpoints(),
       ]);
     },
-    refresh() { comparisonEpoch++; compareMount.replaceChildren(); return controls.refresh(); },
+    refresh,
     destroy() { controls.setContext({ projectId: null, capabilities: [], savedHead: null }); root.replaceChildren(); },
   };
 }
