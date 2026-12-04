@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "capture-viewport-qualification/v1",
+  "profileId": "33333333-3333-4333-8333-333333333333",
+  "profileVersion": 3,
+  "profileDigest": "sha256:1a656f46ec8d58628fdb80c8098d05fb1b5b371746973fcf91dc97f078582157",
+  "adapterVersion": "playwright_v1",
+  "securityPolicyVersion": "egress_v1",
+  "browserVersion": "153.0.8010.12",
+  "capturedAt": "2026-12-04T03:09:04.998Z",
+  "requestedUrl": "https://youtu.be/[REDACTED]",
+  "finalUrl": "https://www.youtube.com/watch?feature=%5BREDACTED%5D&v=%5BREDACTED%5D",
+  "status": 200,
+  "responseCount": 28,
+  "durationMilliseconds": 8915,
+  "viewport": {
+    "width": 1920,
+    "height": 4320,
+    "deviceScaleFactor": 1
+  },
+  "capturedRegion": {
+    "x": 0,
+    "y": 0,
+    "width": 1920,
+    "height": 4320
+  },
+  "output": {
+    "width": 1920,
+    "height": 4320,
+    "encoding": "png",
+    "color": "srgb",
+    "alpha": "opaque",
+    "byteLength": 967836,
+    "digest": "sha256:4922cbc5995cca6e12870f79377c72523520bccb6ab4d3e91749b8c7f3aba8cd",
+    "verifierProfile": "png_strict",
+    "verifierVersion": 1
+  },
+  "warnings": [
+    "blocked_mutation_method",
+    "blocked_subresource",
+    "blocked_web_font"
+  ]
+}

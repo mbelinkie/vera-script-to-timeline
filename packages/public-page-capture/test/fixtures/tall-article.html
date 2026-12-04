@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Synthetic long article</title>
+  <style>
+    body { margin: 0; background: white; color: #111; font: 24px system-ui; }
+    main { position: relative; height: 5600px; margin-left: 160px; }
+    section { position: absolute; width: 800px; }
+    #start { top: 80px; }
+    #middle { top: 1600px; }
+    #lower { top: 3650px; }
+    #target { position: absolute; top: 3740px; width: 640px; height: 96px; background: #1864ab; }
+    #outside { top: 4450px; background: #d9480f; }
+    h1, p { margin: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <section id="start"><h1>Field notes from a tidal marsh</h1><p>Observations from a full day on the shore.</p></section>
+    <section id="middle"><p>By midmorning the water had passed the second marker.</p></section>
+    <section id="lower"><p>At dusk the final marker was visible again.</p></section>
+    <div id="target" aria-label="Known below-fold capture target"></div>
+    <section id="outside"><p>This passage is below the allowed capture extent.</p></section>
+  </main>
+</body>
+</html>
