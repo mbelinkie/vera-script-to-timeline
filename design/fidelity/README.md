@@ -148,7 +148,9 @@ There are no tolerances. An exception's rectangles are the only masks.
    accessibility snapshot.
 
 Every capture is deterministic: pinned Playwright 1.63.0 and Chromium 1243,
-sRGB, no LCD text or hinting, reduced motion, a fixed clock paused at
+software rendering (`--disable-gpu`; GPU raster drew rounded corners a
+colour level or two differently from one render to the next), sRGB, no LCD
+text or hinting, reduced motion, a fixed clock paused at
 2026-12-04 3:00 pm UTC, React from the locked copies, and no network beyond
 127.0.0.1. A request to anything else fails the run.
 
