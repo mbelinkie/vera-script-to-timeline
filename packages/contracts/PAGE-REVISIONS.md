@@ -57,7 +57,7 @@ pins is opt-in, per placement.
   distinct parent confirmation ids anywhere in the history, and confirmation ancestry must be acyclic
   even when a refresh returns to a previously used raster. The active shape may change without changing that binding.
   On an unchanged capture a marker must be one that region already carried on that capture **with the same
-  line boxes and word range** (ordinary edits and same-capture Undo keep it; a geometry edit drops it), and
+  line boxes and word range** (ordinary edits, identical geometry resaves and same-capture Undo keep it; a changed geometry edit drops it), and
   `restore_group` refuses any region that carries a marker.
 - **One box.** A text region's box must equal its line boxes plus 10 px padding, clamped to the capture, so the stored geometry is validated, not trusted.
 - **Autosave (Research).** `applyPageEdit` saves one complete revision per committed edit: add/rename/
@@ -75,6 +75,11 @@ pins is opt-in, per placement.
   proposal. Initial text selections carry `confirmationId`; a later refresh uses the parent region's
   `remap.evidenceId`. An edit changing text geometry drops the old binding, and may supply a newly
   verified confirmation id. Text without a binding cannot be accepted on a new capture.
+  Original v1 histories predating the original confirmation field can still be read and pinned
+  with their exact saved hashes: only a prefix with no original confirmationId may contain a
+  legacy remap whose parent had no confirmation binding. This compatibility read does not
+  authenticate legacy evidence or authorize new unbound refreshes. Once an original confirmation
+  appears, later stored refreshes require a parent binding. Identical geometry resaves retain provenance.
   Research must assemble `review.evidence` from its authorized, project-scoped evidence repository
   (old and new confirmations, proposal, decision), not accept those records or the original
   confirmation id from client JSON. The pure function checks both raster identities, old line boxes,
@@ -115,6 +120,10 @@ Persist the new revision and update the head in one transaction only if both sti
 an entire history unconditionally. A competing writer that loses the comparison must return
 `stale_head`, keep the winning history and all its pins intact, and reload before retrying. A successful
 pure-function result is only a candidate until that atomic conditional append commits.
-Timeline stores placements and pins and runs explicit apply. Per-placement capture
+Timeline stores placements and pins and runs explicit apply. A successful apply is only a candidate:
+Timeline must atomically compare and conditionally write the placement against the approved pin
+revision, revision hash, placementVersion and exact cue snapshot, scoped to that placement, in the
+same transaction. If another writer changes any of these, refuse with stale_pin and reload for
+fresh approval; never overwrite the newer cues with the earlier candidate. Per-placement capture
 switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.
 Callers supply ids and timestamps. Authorization of who may apply stays with the caller.

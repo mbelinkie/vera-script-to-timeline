@@ -195,7 +195,7 @@ function readRegion(value: unknown, capture: PageCaptureRef): PageRegion {
 export function readPageRevision(value: unknown): PageRevision {
   if (!record(value)) return fail("A Page revision must be an object.");
   if (value.schema !== PAGE_REVISION_SCHEMA) {
-    throw new PageRevisionError("unsupported_schema", `Unsupported Page revision schema: ${String(value.schema)}.`);
+    throw new PageRevisionError("unsupported_schema", `Unsupported Page revision schema: ${typeof value.schema === "string" ? value.schema : "(non-string)"}.`);
   }
   const cap = value.capture;
   if (!isId(value.pageId) || !isId(value.sourceId) || !posInt(value.revision) || !record(cap) ||
@@ -281,7 +281,11 @@ export function readPageHistory(value: unknown): PageHistory {
   const confirmationBindings = new Map<string, string>();
   // A remap confirmation comes from one proposal naming one old confirmation.
   const remapParents = new Map<string, string>();
+  // Original v1 histories had no original confirmationId field. Once one appears,
+  // the history is evidence-bound and must not fall back to the legacy reader.
+  let legacyPrefix = true;
   revisions.forEach((rev, i) => {
+    if (rev.groups.some((g) => g.regions.some((r) => r.confirmationId !== undefined))) legacyPrefix = false;
     const prev = revisions[i - 1];
     if (rev.revision !== i + 1) fail("Revisions must be numbered 1..n without gaps.");
     const known = captures.get(rev.capture.captureId);
@@ -322,7 +326,7 @@ export function readPageHistory(value: unknown): PageHistory {
       if (!covered) fail("A group or region may disappear only through an explicit removal.");
     }
     if (!rev.restores.every((id) => now.has(id) && !before.has(id))) fail("Only a previously removed id can be restored.");
-    checkRemapMarkers(rev, prev, before, markers, remapParents);
+    checkRemapMarkers(rev, prev, before, markers, remapParents, legacyPrefix);
     for (const region of rev.groups.flatMap((g) => g.regions)) {
       const confirmationId = region.remap?.evidenceId ?? region.confirmationId;
       if (confirmationId === undefined) continue;
@@ -351,7 +355,7 @@ const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBox
  * the same line boxes and word range, so a caller can never attach carried-over provenance to new pixels.
  */
 function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, before: Map<string, IdInfo>,
-  markers: Map<string, Set<string>>, remapParents: Map<string, string>): void {
+  markers: Map<string, Set<string>>, remapParents: Map<string, string>, legacyPrefix: boolean): void {
   const regions = rev.groups.flatMap((g) => g.regions);
   const key = (id: string) => `${rev.capture.captureId} ${id}`;
   if (prev && prev.capture.captureId !== rev.capture.captureId) {
@@ -383,9 +387,12 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
       if (r.kind === "text") {
         const marker = r.remap;
         if (marker === undefined || marker.fromRevision !== prev.revision || marker.fromRegionId !== r.id ||
-            old?.kind !== "text" || parentConfirmation === undefined || r.shape !== old.shape) {
+            old?.kind !== "text" || (!legacyPrefix && parentConfirmation === undefined) || r.shape !== old.shape) {
           return fail("Text geometry on a new capture needs a reviewed remap marker from the parent revision and the same active shape.");
         }
+        // Legacy v1 markers retain their original hashes; there is no old id to infer.
+        // New refresh commits still require linkedRefreshEvidence for every accepted region.
+        if (parentConfirmation === undefined) continue;
         const knownParent = remapParents.get(marker.evidenceId);
         if (knownParent !== undefined && knownParent !== parentConfirmation) {
           fail("A reviewed remap confirmation cannot link to different parent confirmations.");
@@ -526,14 +533,21 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
     case "set_region_geometry": {
       const region = group?.regions.find((r) => r.id === edit.regionId);
       if (!region) return refuse(history, "unknown_target");
-      delete region.remap;
-      delete region.confirmationId;
       if (region.kind === "box") {
         if (!record(edit.box) || edit.lineBoxes !== undefined || edit.wordRange !== undefined || edit.confirmationId !== undefined) return refuse(history, "invalid_edit");
         region.box = clone(edit.box);
       } else {
         if (!Array.isArray(edit.lineBoxes) || edit.box !== undefined ||
             (edit.wordRange !== undefined && !record(edit.wordRange))) return refuse(history, "invalid_edit");
+        let unchanged: boolean;
+        try {
+          unchanged = canonical(region.lineBoxes) === canonical(edit.lineBoxes) &&
+            canonical(region.wordRange) === canonical(edit.wordRange);
+        } catch { return refuse(history, "invalid_edit"); }
+        if (!unchanged || (edit.confirmationId !== undefined && edit.confirmationId !== region.confirmationId)) {
+          delete region.remap;
+          delete region.confirmationId;
+        }
         region.lineBoxes = clone(edit.lineBoxes);
         try { region.box = oneBoxFromLines(edit.lineBoxes, base.capture); } catch { return refuse(history, "invalid_edit"); }
         if (edit.wordRange !== undefined) region.wordRange = { ...edit.wordRange }; else delete region.wordRange;
@@ -686,7 +700,8 @@ export function pageLinesFromSpotlightConfirmation(value: unknown, capture: Page
     if (!record(g) || typeof g.id !== "string" || g.granularity !== granularity) return undefined;
     try { lineBoxes.push(readRect(g, capture, "Confirmed rectangle")); } catch { return undefined; }
   }
-  if (value.geometryDigest !== spotlightDigest(geometry)) return undefined;
+  try { if (value.geometryDigest !== spotlightDigest(geometry)) return undefined; }
+  catch { return undefined; }
   return { evidenceId: value.recordId, lineBoxes };
 }
 
@@ -798,7 +813,25 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
   }
   if (!DIGEST.test(review.capture.rasterDigest)) return refuse(history, "invalid_review");
   if (review.capture.captureId === base.capture.captureId) return refuse(history, "capture_unchanged");
-  if (commit.confirmationDigest !== refreshConfirmationDigest(review, commit.decisions)) return refuse(history, "review_changed");
+  // Check decision shape before hashing client-controlled nested values. The digest
+  // still binds the complete reviewed snapshot; malformed/deep/cyclic JSON refuses.
+  const validDecision = (d: unknown): boolean => {
+    if (!record(d) || !isId(d.regionId)) return false;
+    const keys = Object.keys(d);
+    if (d.decision === "accept" || d.decision === "remove") {
+      return keys.every((k) => k === "regionId" || k === "decision");
+    }
+    if (d.decision !== "redraw" || !record(d.box) ||
+        !keys.every((k) => k === "regionId" || k === "decision" || k === "box")) return false;
+    const box = d.box;
+    return Object.keys(box).every((k) => ["x", "y", "width", "height"].includes(k)) &&
+      [box.x, box.y, box.width, box.height].every(Number.isSafeInteger);
+  };
+  if (!commit.decisions.every(validDecision)) return refuse(history, "invalid_decision");
+  let digest: string;
+  try { digest = refreshConfirmationDigest(review, commit.decisions); }
+  catch { return refuse(history, "invalid_review"); }
+  if (commit.confirmationDigest !== digest) return refuse(history, "review_changed");
 
   const savedRegions = base.groups.flatMap((g) => g.regions);
   const outcomes = new Map(review.regions.map((o) => [o.regionId, o]));
@@ -961,7 +994,7 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
 export function readPagePlacementPin(value: unknown): PagePlacementPin {
   if (!record(value)) return fail("A placement pin must be an object.");
   if (value.schema !== PAGE_PLACEMENT_PIN_SCHEMA) {
-    throw new PageRevisionError("unsupported_schema", `Unsupported placement pin schema: ${String(value.schema)}.`);
+    throw new PageRevisionError("unsupported_schema", `Unsupported placement pin schema: ${typeof value.schema === "string" ? value.schema : "(non-string)"}.`);
   }
   if (!isId(value.placementId) || !isId(value.pageId) || !posInt(value.revision) || typeof value.revisionHash !== "string" ||
       !DIGEST.test(value.revisionHash) || !isId(value.captureId) || !Array.isArray(value.cuedGroupIds) ||

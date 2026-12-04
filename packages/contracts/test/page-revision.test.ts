@@ -666,7 +666,7 @@ describe("guards proven by mutation (round 4)", () => {
   it("a geometry edit drops the carried-over marker (the geometry is no longer the remap's)", () => {
     const { refreshed } = refreshedHistory();
     expect(refreshed.revisions[8]!.groups[1]!.regions[0]!.remap).toBeDefined();
-    const result = edit({ kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines }, refreshed);
+    const result = edit({ kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines.map((r) => ({ ...r, y: r.y + 1 })) }, refreshed);
     if (!result.ok) throw new Error(result.reason);
     expect(result.revision.groups[1]!.regions[0]!.remap).toBeUndefined();
   });
@@ -773,8 +773,9 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     if (!renamed.ok) throw new Error(renamed.reason);
     const marker = refreshed.revisions[8]!.groups[1]!.regions[0]!.remap;
     expect(renamed.revision.groups[1]!.regions[0]!.remap).toEqual(marker);
-    const geo = applyPageEdit(renamed.history, pageHead(renamed.history), { kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines }, T);
+    const geo = applyPageEdit(renamed.history, pageHead(renamed.history), { kind: "set_region_geometry", groupId: ids.qualification, regionId: ids.rQual, lineBoxes: qualLines.map((r) => ({ ...r, y: r.y + 1 })) }, T);
     if (!geo.ok) throw new Error(geo.reason);
+    expect(geo.revision.groups[1]!.regions[0]!.remap).toBeUndefined();
     const undo = applyPageEdit(geo.history, pageHead(geo.history), { kind: "restore_revision", revision: 9, revisionHash: refreshed.revisions[8]!.revisionHash }, T);
     if (!undo.ok) throw new Error(undo.reason);
     expect(undo.revision.groups[1]!.regions[0]!.remap).toEqual(marker);
@@ -1107,5 +1108,95 @@ describe("round 5: missing guard coverage (F7, F8)", () => {
     expect(resolvePinnedRevision(history, absent)).toBeUndefined();
     expect(applyRevisionToPlacement(history, absent, { kind: "explicit_apply", placementId: ids.placementA, authorized: true,
       expectedPin: { revision: 99, revisionHash: pin.revisionHash, placementVersion: 1, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: 7 })).toEqual({ ok: false, reason: "pinned_revision_missing" });
+  });
+});
+
+describe("PR #1094 independent review regressions", () => {
+  it("does not use the legacy read exception to authorize a new unbound refresh", () => {
+    const fixture = JSON.parse(readFileSync(file("legacy-pinned-refresh.json"), "utf8")) as { history: PageHistory };
+    const history = readPageHistory({ revisions: fixture.history.revisions.slice(0, 8) });
+    const review = reviewFor(history);
+    expect(commitRefresh(history, review, commitFor(review), T)).toEqual({ ok: false, reason: "invalid_review", history });
+  });
+
+  it("retains an original confirmation on identical text geometry resave and accepts its linked refresh", () => {
+    const base = buildBaseHistory();
+    const original = base.revisions.at(-1)!.groups[0]!.regions[0]!;
+    const edit = applyPageEdit(base, pageHead(base), { kind: "set_region_geometry", groupId: ids.revenue,
+      regionId: original.id, lineBoxes: original.lineBoxes!, ...(original.wordRange ? { wordRange: original.wordRange } : {}) }, T);
+    if (!edit.ok) throw new Error(edit.reason);
+    expect(edit.revision.groups[0]!.regions[0]!.confirmationId).toBe(original.confirmationId);
+    const review = reviewFor(edit.history);
+    expect(commitRefresh(edit.history, review, commitFor(review), T).ok).toBe(true);
+  });
+
+  it("retains a remap marker on identical geometry resave", () => {
+    const { refreshed } = refreshedHistory();
+    const original = refreshed.revisions.at(-1)!.groups[1]!.regions[0]!;
+    const edit = applyPageEdit(refreshed, pageHead(refreshed), { kind: "set_region_geometry", groupId: ids.qualification,
+      regionId: original.id, lineBoxes: original.lineBoxes!, ...(original.wordRange ? { wordRange: original.wordRange } : {}) }, T);
+    if (!edit.ok) throw new Error(edit.reason);
+    expect(edit.revision.groups[1]!.regions[0]!.remap).toEqual(original.remap);
+  });
+
+  it("requires an atomic conditional placement write against the approved cue snapshot", () => {
+    const history = buildBaseHistory();
+    const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
+    const approval: ExplicitApply = { kind: "explicit_apply", placementId: pin.placementId, authorized: true,
+      expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: 7 };
+    const candidate = applyRevisionToPlacement(history, pin, approval);
+    if (!candidate.ok) throw new Error(candidate.reason);
+    const stored = { ...pin, cuedGroupIds: [] };
+    expect(applyRevisionToPlacement(history, stored, approval)).toEqual({ ok: false, reason: "stale_pin" });
+    const conditionalWrite = (current: PagePlacementPin) => {
+      const fresh = applyRevisionToPlacement(history, current, approval);
+      return fresh.ok ? fresh.pin : current;
+    };
+    expect(conditionalWrite(stored)).toBe(stored);
+    expect(conditionalWrite(pin)).toEqual(candidate.pin);
+    const contract = readFileSync(new URL("../PAGE-REVISIONS.md", import.meta.url), "utf8");
+    expect(contract).toMatch(/Timeline must atomically compare and conditionally write[\s\S]{0,220}placementVersion and exact cue snapshot/u);
+  });
+
+  it("refuses a non-string stored schema without coercion", () => {
+    const history = buildBaseHistory();
+    const pin = pinNewPlacement(history, { placementId: ids.placementA });
+    const invalid = { ...pin, schema: { toString: null } } as unknown as PagePlacementPin;
+    expect(resolvePinnedRevision(history, invalid)).toBeUndefined();
+    expect(() => readPagePlacementPin(invalid)).toThrow(PageRevisionError);
+    expect(() => readPageRevision({ ...history.revisions[0], schema: { toString: null } })).toThrow(PageRevisionError);
+  });
+
+  it("refuses deeply nested decision extras and uncanonicalizable reviewed values without changing history", () => {
+    const history = buildBaseHistory();
+    const review = reviewFor(history);
+    const commit = commitFor(review);
+    let deep: unknown = null;
+    for (let i = 0; i < 6000; i++) deep = [deep];
+    const decisions = commit.decisions.map((d) => ({ ...d, extra: deep }));
+    expect(commitRefresh(history, review, { ...commit, decisions }, T)).toEqual({ ok: false, reason: "invalid_decision", history });
+    const malformed = { ...review, extra: deep };
+    expect(commitRefresh(history, malformed, commit, T)).toEqual({ ok: false, reason: "invalid_review", history });
+  });
+
+  it("checks the geometry digest independently of trusted evidence record equality", () => {
+    const capB = capture(ids.cap2, "b");
+    const moved = { ...conf41.revenue, geometry: conf41.revenue.geometry.map((g) => ({ ...g, y: g.y + 1 })) };
+    expect(pageLinesFromSpotlightConfirmation(conf41.revenue, capB)).toBeDefined();
+    expect(pageLinesFromSpotlightConfirmation(moved, capB)).toBeUndefined();
+    expect(pageLinesFromSpotlightConfirmation({ ...moved, geometryDigest: geometryDigest41(moved.geometry) }, capB)).toBeDefined();
+  });
+
+  it("refuses swapped confirmation linkage even when the source region is removed in the same refresh", () => {
+    const history = buildBaseHistory();
+    const review = reviewFor(history);
+    const decisions = goodDecisions.map((d): RefreshDecision => d.regionId === ids.rQual ? { regionId: ids.rQual, decision: "remove" } : d);
+    expect(commitRefresh(history, review, commitFor(review, decisions), T).ok).toBe(true);
+    for (const blank of [false, true]) {
+      const swapped: RefreshReview = { ...review, regions: review.regions.map((o) =>
+        o.regionId === ids.rRevenueText && "confirmation" in o ? { ...o, confirmation: { ...conf41.qualification,
+          remapDecisionId: blank ? "" : conf41.qualification.remapDecisionId } } : o) };
+      expect(commitRefresh(history, swapped, commitFor(swapped, decisions), T)).toEqual({ ok: false, reason: "invalid_review", history });
+    }
   });
 });

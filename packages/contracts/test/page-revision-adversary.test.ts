@@ -590,3 +590,13 @@ it("A23-2 refuses a stored history with an unbound extra geometry field and its 
   expect(pageRevisionHash(revision)).not.toBe(revision.revisionHash);
   expect(() => readPageHistory(changed)).toThrow();
 });
+
+// Independent review of PR #1094: a saved v1 pin must survive the stronger refresh rules.
+it("retains the original v1 normal-refresh history and revision 9 pin without rewriting hashes", () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/page-revision/legacy-pinned-refresh.json", import.meta.url), "utf8")) as {
+    history: PageHistory; pin: ReturnType<typeof pinNewPlacement>;
+  };
+  const history = readPageHistory(fixture.history);
+  expect(history).toEqual(fixture.history);
+  expect(resolvePinnedRevision(history, fixture.pin)).toEqual(fixture.history.revisions[8]);
+});
