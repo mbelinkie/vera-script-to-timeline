@@ -1660,3 +1660,39 @@ def test_verifier_refuses_clock_digest_under_another_producer_uuid(
     with pytest.raises(adapter.ResearchCutError, match="could not be verified"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("unverifiable", ["N/A", None])
+def test_logged_cut_refuses_unverifiable_audio_timestamp_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unverifiable: str | None
+) -> None:
+    # duration_ts becomes unavailable at the adapter boundary. Decoded
+    # samples (with padding) still cover the window, so falling back to
+    # decoded length would wrongly accept; the adapter must refuse instead.
+    import dataclasses
+
+    from vera_timeline_agent import media_preparation
+
+    snapshot, cut = _legacy_cut(tmp_path, 3.2)
+    real = media_preparation.inspect_logged_cut_audio
+
+    def unstamped(path: Path, *, tools: Any) -> Any:
+        media = real(path, tools=tools)
+        assert media.audio is not None
+        audio = dict(media.audio)
+        if unverifiable is None:
+            del audio["duration_ts"]
+        else:
+            audio["duration_ts"] = unverifiable
+        assert media.audio_samples >= 144000
+        return dataclasses.replace(media, audio=audio)
+
+    monkeypatch.setattr(media_preparation, "inspect_logged_cut_audio", unstamped)
+    output = tmp_path / "selection.wav"
+    with pytest.raises(
+        adapter.ResearchCutError,
+        match="timestamped audio end could not be verified",
+    ):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()
