@@ -2808,13 +2808,15 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   // A saved Table stays visible beside any input or planning precondition that stops the build first.
   if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
+  // Every later refusal keeps the saved Table's blocker beside its own cause.
+  const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableCompileDiagnostics(document));
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
-    if (invalidTopology) return fail({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) }, ...tableCompileDiagnostics(document));
+    if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();
     for (const map of [...dependencies.narrationTimingMaps, ...dependencies.narrationBoundaryEvidence ?? []]) if (map.audio) sourcesById.set(map.audio.narrationAssetId, { id: map.audio.narrationAssetId, narrationAudio: map.audio });
     for (const descriptor of dependencies.occurrenceResolutions) {
@@ -2931,12 +2933,12 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
               : "Compiled from frozen source bindings.";
       return { eventId: event.eventId, kind: event.kind, disposition, sourceId: event.provenance.sourceId, trackId: event.trackId, recordRange: event.recordRange, message };
     }), reportItemResults);
-    if (!validateManifest(manifest)) return fail(...schemaDiagnostics(validateManifest.errors, "MANIFEST"));
-    if (!validateReport(report)) return fail(...schemaDiagnostics(validateReport.errors, "REPORT"));
+    if (!validateManifest(manifest)) return refuse(...schemaDiagnostics(validateManifest.errors, "MANIFEST"));
+    if (!validateReport(report)) return refuse(...schemaDiagnostics(validateReport.errors, "REPORT"));
     const manifestJson = canonicalJson(manifest); const reportJson = canonicalJson(report);
     return { ok: true, manifest, report, manifestJson, reportJson };
   } catch (error) {
-    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) }, ...tableCompileDiagnostics(document));
+    return refuse({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
   }
 }
 

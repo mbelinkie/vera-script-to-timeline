@@ -256,6 +256,25 @@ describe("EV24 Table build guard", () => {
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
   });
 
+  it.each([
+    ["an unplaced note whose reason is too long for the manifest", "MANIFEST_SCHEMA_INVALID", (doc: ScriptDocumentV2) => {
+      doc.activeDraft.supportingItems.push({ id: id(9931), orderKey: "a2", version: 1, role: "editor_note", content: "Check this",
+        placement: { kind: "unplaced", reason: "r".repeat(4097) } });
+    }],
+    ["a section title too long for the report", "REPORT_SCHEMA_INVALID", (doc: ScriptDocumentV2) => {
+      doc.activeDraft.blocks.unshift({ type: "section", id: id(9932), orderKey: "a", title: "t".repeat(4097), version: 1 });
+    }],
+  ] as const)("returns the Table beside %s", (_name, code, change) => {
+    const { doc, deps, overlay } = tableFixture();
+    change(doc);
+    expect(validateScriptDocumentV2(doc).valid, JSON.stringify(validateScriptDocumentV2(doc).diagnostics)).toBe(true);
+    const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) return;
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([code, "TABLE_BUILD_UNAVAILABLE"]));
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+  });
+
   it("does not treat a Table payload as a graphic revision for provenance", () => {
     const { doc, deps, overlay } = tableFixture();
     deps.occurrenceResolutions.push({ ...structuredClone(deps.occurrenceResolutions[0]!), payloadId: overlay.payload.payloadId, graphicContentClass: "manual" } as never);
