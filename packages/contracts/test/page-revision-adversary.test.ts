@@ -428,3 +428,63 @@ it("A11-4 refuses a serialized add_group with a null region rather than saving a
   expect(result.ok).toBe(false);
   expect(result.history).toBe(history);
 });
+
+// PAGE-REVISIONS.md, Reviewed refresh: changing text geometry drops the old binding; a supplied confirmation must be newly verified.
+it.fails("A13-1 refuses reuse of a confirmation id for different line geometry on the same capture", () => {
+  const history = buildBaseHistory();
+  const old = history.revisions.at(-1)!.groups[0]!.regions[0]!;
+  expect(old.confirmationId).toBeDefined();
+  const lines = old.lineBoxes!.map((line) => ({ ...line, y: line.y + 10 }));
+  const result = applyPageEdit(history, pageHead(history), { kind: "set_region_geometry",
+    groupId: ids.revenue, regionId: old.id, lineBoxes: lines, confirmationId: old.confirmationId! }, T);
+  expect(result.ok).toBe(false);
+  expect(result.history).toBe(history);
+});
+
+// PAGE-REVISIONS.md, Carried-over markers: the marker names the same region id; later same-capture edits retain that marker.
+it.fails("A13-2 refuses a standalone revision with a remap marker naming a different region", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const next = structuredClone(refreshed.revision);
+  const region = next.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  expect(region.remap!.fromRegionId).toBe(region.id);
+  region.remap!.fromRegionId = ids.rQual;
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageRevision(next)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Versioning and Carried-over markers: a remap originates from an earlier revision, never its own or a future revision.
+it.fails("A13-3 refuses a standalone revision with a remap marker pointing at itself", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const next = structuredClone(refreshed.revision);
+  const region = next.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  expect(region.remap!.fromRevision).toBe(next.parentRevision);
+  region.remap!.fromRevision = next.revision;
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageRevision(next)).toThrow();
+});
+
+// page-revision.test.ts, "region edits refuse geometry that does not fit the region's kind" and "refuses malformed autosave envelopes".
+it.fails("A13-4 refuses a supplied null word range rather than silently clearing it in a geometry edit", () => {
+  const history = buildBaseHistory();
+  const old = history.revisions.at(-1)!.groups[0]!.regions[0]!;
+  expect(old.wordRange).toBeDefined();
+  const edit = JSON.parse(JSON.stringify({ kind: "set_region_geometry", groupId: ids.revenue,
+    regionId: old.id, lineBoxes: old.lineBoxes, wordRange: null })) as Parameters<typeof applyPageEdit>[2];
+  const result = applyPageEdit(history, pageHead(history), edit, T);
+  expect(result.ok).toBe(false);
+  expect(result.history).toBe(history);
+});
+
+// page-revision.test.ts, "move_region refuses an index outside the target group": a supplied index must be a valid integer.
+it.fails("A13-5 refuses a supplied null move index instead of silently appending the region", () => {
+  const history = buildBaseHistory();
+  const edit = JSON.parse(JSON.stringify({ kind: "move_region", groupId: ids.revenue,
+    regionId: ids.rRevenueBox, toGroupId: ids.qualification, index: null })) as Parameters<typeof applyPageEdit>[2];
+  const result = applyPageEdit(history, pageHead(history), edit, T);
+  expect(result.ok).toBe(false);
+  expect(result.history).toBe(history);
+});
