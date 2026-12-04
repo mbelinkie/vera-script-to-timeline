@@ -29,7 +29,7 @@
     "typecheck:typescript": "npm run typecheck --workspaces --if-present",
     "test:typescript:root": "npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
     "test:typescript:others": "node scripts/ci-workspace-tests.mjs --except @vera/project-service-host",
-    "test:typescript": "npm run test --workspaces --if-present && npm run test:typescript:root",
+    "test:typescript": "npm run test --workspaces --if-present && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
     "test:typescript:fast": "node scripts/verify-fast-workspaces.mjs && node scripts/fast-workspace-tests.mjs && npm run test:progress && npm run test:roadmap && npm run test:agent-safety && npm run test:visual-fidelity && npm run test:ci && node --test scripts/prep-board.test.mjs && node --test scripts/fast-workspace-tests.test.mjs && npm run test:conductor-sessions && node --test scripts/validate-fast.test.mjs",
     "check:typescript": "npm run lint:typescript && npm run typecheck:typescript && npm run test:typescript",
     "lint:python": "uv run --frozen ruff check . && uv run --frozen ruff format --check .",

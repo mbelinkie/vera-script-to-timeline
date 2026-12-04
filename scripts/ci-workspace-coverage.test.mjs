@@ -23,6 +23,9 @@ test("every workspace with a test script is covered by exactly one CI job group"
   const root_script = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
   assert.match(others, /npm run test:typescript:others/);
   const excluded = [...root_script["test:typescript:others"].matchAll(/--except (\S+)/g)].map((m) => m[1]);
+  assert.equal(root_script["test:typescript"],
+    `npm run test --workspaces --if-present && ${root_script["test:typescript:root"]}`,
+    "test:typescript:root must match the root tests in test:typescript");
   assert.deepEqual(excluded, [HOST], "only service-host may be excluded from the catch-all job");
   // service-host is covered by the sharded job, once per shard, and not by the catch-all.
   const sharded = job("service-host");
