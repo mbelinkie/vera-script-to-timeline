@@ -54,11 +54,12 @@ describe("saved text comparison", () => {
     const original = structuredClone(f.revisions);
     const first = await loadHistoryComparison({ ...f, projectId, checkpoint: f.checkpoint(0, true), savedHead: 2 });
     const second = await loadHistoryComparison({ ...f, projectId, checkpoint: f.checkpoint(1), savedHead: 2 });
-    expect(first.changes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ heading: "Modified Row 1 → 2", fields: expect.arrayContaining(["Relative row order", "Prose"]),
-        prose: { before: { text: "The original fox", truncated: false }, after: { text: "The edited fox", truncated: false } } }),
-      expect.objectContaining({ heading: "Reordered Row 2 → 1", prose: null }),
-    ]));
+    const modified = first.changes.find(change => change.heading === "Modified Row 1 → 2");
+    expect(modified?.fields).toContain("Relative row order");
+    expect(modified?.fields).toContain("Prose");
+    expect(modified?.prose).toEqual({ before: { text: "The original fox", truncated: false },
+      after: { text: "The edited fox", truncated: false } });
+    expect(first.changes.find(change => change.heading === "Reordered Row 2 → 1")?.prose).toBeNull();
     expect(second.changes[0]!.prose?.before.text).toBe("The middle fox");
     expect(await loadHistoryComparison({ ...f, projectId, checkpoint: f.checkpoint(2), savedHead: 2 }))
       .toEqual({ changes: [], totalChanges: 0, truncated: false });
@@ -73,10 +74,10 @@ describe("saved text comparison", () => {
     const result = await loadHistoryComparison({ ...f, projectId, checkpoint: f.checkpoint(0), savedHead: 1 });
     expect(result).toMatchObject({ totalChanges: 202, truncated: true });
     expect(result.changes).toHaveLength(200);
-    expect(result.changes[0]!.prose).toMatchObject({
-      before: { text: expect.stringContaining("original"), truncated: true },
-      after: { text: expect.stringContaining("replacement"), truncated: true },
-    });
+    expect(result.changes[0]!.prose?.before.text).toContain("original");
+    expect(result.changes[0]!.prose?.before.truncated).toBe(true);
+    expect(result.changes[0]!.prose?.after.text).toContain("replacement");
+    expect(result.changes[0]!.prose?.after.truncated).toBe(true);
     expect(result.changes[0]!.prose!.before.text!.length).toBeLessThanOrEqual(482);
     const old = { ...snapshot([a]), activeDraft: { blocks: [a], supportingItems: [
       { id: id(80), version: 1, orderKey: "a", role: "citation" as const, content: "old quote",
