@@ -6,7 +6,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler } from "./authoring.js";
+import { createAuthoringHandler, type TransitionEvidenceConfig } from "./authoring.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
  * The bearer is independently verified by SuiteIdentityPort on every request.
@@ -148,6 +148,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
 export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
+  transitionEvidence?: TransitionEvidenceConfig,
 ) {
   const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
@@ -254,7 +255,8 @@ export function createAccountAuthoringHandler(
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization,
-          handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true) };
+          handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true,
+            undefined, undefined, undefined, transitionEvidence) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);
