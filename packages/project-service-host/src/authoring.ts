@@ -12,7 +12,7 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -437,7 +437,7 @@ const VISUAL_KINDS = new Set([
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
-  "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -518,10 +518,18 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
           !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
       break;
     case "add_row_transition":
+    case "edit_row_transition":
     case "remove_row_transition": {
       const keys = ["kind", "transitionId", "toRowId", "expectedToVersion"];
       const hasFrom = Object.hasOwn(value, "fromRowId");
       if (hasFrom) keys.push("fromRowId", "expectedFromVersion");
+      if (value.kind === "edit_row_transition") {
+        keys.push("settings");
+        if (!record(value.settings) || !exact(value.settings, ["durationFrames", "alignment"]) ||
+            !Number.isSafeInteger(value.settings.durationFrames) ||
+            (value.settings.alignment !== "left" && value.settings.alignment !== "center" &&
+              value.settings.alignment !== "right")) return null;
+      }
       if (!exact(value, keys) || !uuid(value.transitionId) || !uuid(value.toRowId) ||
           !Number.isSafeInteger(value.expectedToVersion) || (value.expectedToVersion as number) <= 0 ||
           hasFrom && (!uuid(value.fromRowId) ||
@@ -718,6 +726,9 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
 }
 
 /** Same-origin access to only the single-writer project/document routes. */
+/** Read-only project scope; account sessions do not inherit Research media operations. */
+export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "preparedInputs">;
+
 export function createAuthoringHandler(
   origin: string,
   authorization: string,
@@ -729,6 +740,7 @@ export function createAuthoringHandler(
   researchMedia?: ResearchMediaConfig,
   saveFootageReplacement?: (projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
+  transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia,
 ) {
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
@@ -1963,7 +1975,41 @@ export function createAuthoringHandler(
             } catch { /* Without a verified ceiling, the model permits only the known saved window. */ }
           }
           const projectHoldMs = needsProjectHold ? await projectVisualHoldMs(document.projectId) : undefined;
-          const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs, undefined, undefined, verifiedSourceFrames);
+          // The client submits intent, not media geometry. Only the configured
+          // project's current saved head may use its trusted frozen inputs.
+          // No evidence is necessary to remove a saved or reviewed intent.
+          let transitionInputs: unknown;
+          if ((rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition") &&
+              body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&
+              transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
+            try {
+              await authorizeTimelineProject?.(document.projectId, "edit_document");
+              const readHead = () => projects(new Request(
+                `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+              const saved = await readHead();
+              if (saved.ok) {
+                const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+                if (isDeepStrictEqual(head.document, document)) {
+                  const frozen: unknown = JSON.parse(await readFile(
+                    join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
+                  // Local saved revisions need not advance the collaboration
+                  // sequence. Bind the evidence to the storage revision too.
+                  if (record(frozen) && record(frozen.document) && frozen.document.revision === head.revision) {
+                    const latest = await readHead();
+                    if (latest.ok) {
+                      const current = await latest.json() as typeof head;
+                      if (current.revision === head.revision && current.digest === head.digest &&
+                          isDeepStrictEqual(current.document, head.document)) transitionInputs = frozen;
+                    }
+                  }
+                }
+              }
+            } catch { /* Fail closed; the model returns the ordinary unavailable diagnostic. */ }
+          }
+          const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs,
+            undefined, undefined, verifiedSourceFrames,
+            transitionInputs === undefined ? undefined : (current, divider, settings) =>
+              resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings));
           if (result.ok) lastSplit = null;
           return Response.json(result);
         }
