@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/account-panel.css">
     <link rel="stylesheet" href="/collaboration-panel.css">
     <link rel="stylesheet" href="/comments-panel.css">
+    <link rel="stylesheet" href="/history-panel.css">
     <link rel="stylesheet" href="/rows-editor.css">
     <link rel="stylesheet" href="/narration-editor.css">
     <link rel="stylesheet" href="/stash-row-editor.css">
@@ -80,6 +81,7 @@
             <input id="thumbnail-size" type="range" min="0" max="100" step="1" value="22" aria-label="Thumbnail size">
             <output id="thumbnail-size-value" for="thumbnail-size">22%</output>
           </label>
+          <button id="open-history" type="button" aria-controls="history-sidebar" aria-expanded="false" hidden>History</button>
           <button id="open-comments" type="button" aria-controls="comments-sidebar" aria-expanded="false" hidden>Comments</button>
           <button id="open-sorting" type="button" aria-controls="sorting-view" aria-expanded="false" disabled>Sort rows</button>
         </div>
@@ -272,6 +274,11 @@
           aria-label="Saved Research stills"></div>
         <button type="button" data-research-still-load-more hidden>Load more saved stills</button>
         <p class="research-still-panel__hint">Only kept Research stills are shown. Choose one to add it to the selected spoken words.</p>
+      </aside>
+
+      <aside id="history-sidebar" role="dialog" aria-modal="false" aria-labelledby="history-panel-heading" hidden>
+        <button id="close-history" type="button" aria-label="Close History">Close</button>
+        <div id="history-panel"></div>
       </aside>
 
       <aside id="comments-sidebar" aria-label="Comments sidebar" hidden>

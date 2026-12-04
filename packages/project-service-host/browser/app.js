@@ -16,6 +16,7 @@ import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
 import { mountAuthoringComments } from "./comments-authoring.js";
+import { mountHistoryPanel } from "./history-panel.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -103,6 +104,9 @@ let researchStillPanel;
 let sortingTrial = null;
 let stashPanel;
 let comments;
+let historyControls;
+let historyContext;
+let historyDenied = false;
 let stashScriptDrag = null;
 let researchStashDrag = null;
 let stashPickerLocation = null;
@@ -234,6 +238,7 @@ function openResearchStashPicker(kind, location, from) {
   if (kind === "still") {
     researchPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
+    closeHistory(false);
     comments?.close();
     void researchStillPanel.open({ from, placement: null });
   } else {
@@ -442,6 +447,7 @@ function updateAccountAccess(access) {
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
   comments?.sync();
+  syncHistory();
 }
 element("account-discard").addEventListener("click", async () => {
   const button = element("account-discard");
@@ -717,6 +723,8 @@ async function showScript(projectId) {
     element("account-access-ended").hidden = true;
   }
   activeProjectId = projectId;
+  historyDenied = false;
+  syncHistory();
   comments?.sync();
   await accountPanel.setProject(projectId);
   lifetime.signal.throwIfAborted();
@@ -4424,9 +4432,8 @@ element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
   if (document.querySelector("dialog[open]") || pendingExtras) return;
-  // The comments sidebar is not the script: its composer keeps native text
-  // undo and never reaches script or Sorting history.
-  if (event.target?.closest?.("#comments-sidebar")) return;
+  // Sidebar inputs own native text undo, never script or Sorting history.
+  if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
   // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
   // not the script's history. The toolbar Undo still reverses a saved copy.
   if (event.target?.matches?.("[data-wall-copy-input]") &&
@@ -4526,6 +4533,7 @@ async function openScript(projectId) {
     if (openRequest === request) {
       openRequest = undefined;
       opening = false;
+      syncHistory();
       updatePrompterControls();
       occurrenceFootage?.update();
     }
@@ -4569,6 +4577,7 @@ newForm.addEventListener("submit", async (event) => {
   } finally {
     newTitle.readOnly = false;
     opening = false;
+    syncHistory();
     updatePrompterControls();
   }
 });
@@ -4616,6 +4625,7 @@ function setSaveStatus(message = "Saved") {
   openSaved.hidden = action !== "conflict";
   updatePrompterControls();
   occurrenceFootage?.update();
+  syncHistory();
 }
 
 element("discard-edit").addEventListener("click", () => {
@@ -4749,7 +4759,7 @@ stashPanel = mountStashPanel({
   },
   selectedDropTarget: (event) => selectedDropDrag?.target(event),
   getScriptDrag: () => stashScriptDrag, clearScriptDrag: () => { stashScriptDrag = null; },
-  onOpen: () => { comments?.close(); occurrenceFootage?.close(false); },
+  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage?.close(false); },
   pickResearch: openResearchStashPicker,
   startResearchDrag: (event, source, model) => {
     researchStashDrag = { source, model };
@@ -4789,12 +4799,13 @@ element("script-rows").addEventListener("click", event => {
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);
+  closeHistory(false);
   comments?.close();
   occurrenceFootage.show(card.closest("[data-row-id]").dataset.rowId, card.dataset.footagePlacement);
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => { comments?.close(); occurrenceFootage.close(false); },
+  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
@@ -4929,12 +4940,113 @@ comments = mountAuthoringComments({
     flushNavigation();
   },
   onOpen() {
+    closeHistory(false);
     if (!element("footage-panel").hidden) researchPanel?.close();
     if (!element("research-still-panel").hidden) researchStillPanel?.close();
     if (!element("stash-panel").hidden) stashPanel?.close(false);
     if (!element("occurrence-footage").hidden) occurrenceFootage?.close(false);
   },
 });
+// History owns only saved revision/checkpoint controls. It never reloads the
+// editor, flushes a live head, or adopts a response as an editable document.
+function historyCapabilities() {
+  if (opening || authoring.hidden || !activeProjectId || project?.projectId !== activeProjectId ||
+      scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
+  const role = accountPanel.accountMode() ? accountRole : "producer";
+  if (!["producer", "editor", "viewer"].includes(role)) return [];
+  return ["view_history", ...(role !== "viewer" ? ["edit_document", "create_checkpoint"] : []),
+    ...(role === "producer" ? ["approve_checkpoint"] : [])];
+}
+function closeHistory(returnFocus = true) {
+  const sidebar = element("history-sidebar"), toggle = element("open-history");
+  if (sidebar.hidden) return;
+  sidebar.hidden = true;
+  toggle.setAttribute("aria-expanded", "false");
+  if (returnFocus && !toggle.hidden) toggle.focus();
+}
+function syncHistory() {
+  if (!historyControls) return;
+  const capabilities = historyCapabilities();
+  const toggle = element("open-history");
+  toggle.hidden = !capabilities.includes("view_history");
+  if (toggle.hidden) closeHistory(false);
+  // Until first open, avoid fetching history during ordinary authoring.
+  if (!historyContext && element("history-sidebar").hidden) return;
+  const visibleCapabilities = historyDenied ? [] : capabilities;
+  const next = {
+    projectId: visibleCapabilities.length ? activeProjectId : null,
+    capabilities: visibleCapabilities,
+    savedHead: visibleCapabilities.length && prompterReady() && !liveAuthoring?.read().hasUnsyncedChanges ?
+      documentRevision : null,
+  };
+  if (historyContext?.projectId === next.projectId && historyContext.savedHead === next.savedHead &&
+      historyContext.capabilities.join() === next.capabilities.join()) return;
+  historyContext = next;
+  void historyControls.setContext(next);
+}
+async function historyRequest(projectId, suffix, method = "GET", body) {
+  const generation = accountGeneration;
+  if (projectId !== activeProjectId || historyDenied || !historyCapabilities().includes("view_history")) {
+    throw new ApiError(403, { error: "access_changed" });
+  }
+  try {
+    return await api(`/${projectId}/${suffix}`, method, body);
+  } catch (error) {
+    if (generation === accountGeneration && projectId === activeProjectId &&
+        [401, 403].includes(error.status)) {
+      // Immediately discard cached history, even before the membership poll.
+      // A later explicit open can retry; never remove the user's script draft.
+      historyDenied = true;
+      syncHistory();
+    }
+    throw error;
+  }
+}
+historyControls = mountHistoryPanel({
+  root: element("history-panel"),
+  showCheckpointDetails: true,
+  api: {
+    listDocumentRevisions: (id, query) => historyRequest(id, "history?" + new URLSearchParams(query)),
+    listCheckpoints: (id, query) => historyRequest(id, "checkpoints?" + new URLSearchParams(query)),
+    getCheckpoint: (id, checkpoint) => historyRequest(id, "checkpoints/" + checkpoint),
+    createCheckpoint: (id, input) => historyRequest(id, "checkpoints", "POST", input),
+    approveCheckpoint: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/approve", "POST", input),
+  },
+  // #777 supplies comparison and #792 supplies the guarded Restore callback.
+});
+element("open-history").addEventListener("click", () => {
+  if (!element("history-sidebar").hidden) { closeHistory(); return; }
+  if (!historyCapabilities().includes("view_history")) return;
+  comments?.close();
+  researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false);
+  occurrenceFootage?.close(false);
+  const alreadyLoaded = historyContext?.projectId === activeProjectId;
+  historyDenied = false;
+  element("history-sidebar").hidden = false;
+  positionAuthoringPanels();
+  element("open-history").setAttribute("aria-expanded", "true");
+  syncHistory();
+  if (alreadyLoaded) void historyControls.refresh();
+  element("close-history").focus();
+});
+const authoringBar = document.querySelector(".app-bar");
+function positionAuthoringPanels() {
+  if (authoring.hidden) return;
+  // Fixed sidebars must clear the actual sticky header, including account
+  // controls, wrapped action labels, and changes while a panel is open.
+  authoring.style.setProperty("--authoring-panel-top",
+    Math.max(8, authoringBar.getBoundingClientRect().bottom + 8) + "px");
+}
+const authoringBarObserver = new ResizeObserver(positionAuthoringPanels);
+authoringBarObserver.observe(authoringBar);
+authoringBarObserver.observe(element("account-panel"));
+window.addEventListener("resize", positionAuthoringPanels);
+window.addEventListener("scroll", positionAuthoringPanels, { passive: true });
+element("close-history").addEventListener("click", () => closeHistory());
+element("history-sidebar").addEventListener("keydown", event => {
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeHistory(); }
+});
+
 const initialProject = new URLSearchParams(location.search).get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;
