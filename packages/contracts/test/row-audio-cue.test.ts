@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
 import { applyRowEditV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
-  ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioSourceKindV2, validateRowAudioCueV2,
+  ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
   type PlaceDirectClipAudioV2,
 } from "../src/row-audio-cue.js";
 import { researchCandidate, researchId as id, researchNote, researchStashFixture } from "./issue-367-fixture.js";
@@ -144,6 +145,140 @@ describe("#1035 single audio cue contract", () => {
     ];
     // Exactly one problem each, so no other guard can hide a removed one.
     for (const [name, span, problem] of bad) expect(validateRowAudioCueV2(span), name).toEqual([problem]);
+  });
+
+  it("the provenance reader reports a conflict for every cue the validator rejects, not only bad overlap fields", () => {
+    const good = { id: id(5), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip, settings: { gainDb: -6 } };
+    const cases: [string, Parameters<typeof validateRowAudioCueV2>[0]][] = [
+      ["acknowledgment with gain above 0", { ...good, settings: { gainDb: 3, narrationOverlapAcknowledged: true } }],
+      ["policy with gain below -60", { ...good, settings: { gainDb: -61, overlapPolicy: "allow_overlap" } }],
+      ["acknowledgment with non-finite gain", { ...good, settings: { gainDb: Number.NaN, narrationOverlapAcknowledged: true } }],
+      ["acknowledgment with a fade-in", { ...good, settings: { narrationOverlapAcknowledged: true, fadeInMs: 100 } }],
+      ["acknowledgment with a Dialogue fade-out", { ...good, settings: { narrationOverlapAcknowledged: true, fadeOutMs: 100 } }],
+    ];
+    for (const [name, span] of cases) {
+      const problems = validateRowAudioCueV2(span);
+      expect(problems.length, name).toBeGreaterThan(0);
+      expect(rowAudioOverlapProvenanceV2(span), name).toEqual({ kind: "conflict", problems });
+    }
+    expect(rowAudioOverlapProvenanceV2({ ...good, settings: { gainDb: -6, narrationOverlapAcknowledged: true } })).toEqual({ kind: "writer_acknowledged" });
+  });
+
+  it("the doc's provenance section says a field is read only after cue validation succeeds, as the reader does", () => {
+    const acknowledgedLoud = { id: id(7), role: "dialogue" as const, startRowId: id(6), endRowId: id(6), source: clip,
+      settings: { gainDb: 3, narrationOverlapAcknowledged: true } };
+    expect(rowAudioOverlapProvenanceV2(acknowledgedLoud)).toMatchObject({ kind: "conflict" });
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const section = text.slice(text.indexOf("## Overlap and acknowledgment"), text.indexOf("## Not supported yet"));
+    expect(section).toMatch(/only\s+after\s+cue\s+validation\s+succeeds/i);
+    expect(section).toMatch(/otherwise the reader returns `conflict`/i);
+    expect(section).toMatch(/gainDb: 3/);
+    // The acknowledgment alone is never described as sufficient.
+    expect(section).not.toMatch(/`narrationOverlapAcknowledged: true` means the writer confirmed it/);
+  });
+
+  it("package 3 requires every refused three-pin Dialogue shape from the table, with one downstream fixture per shape", () => {
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const refused = text.split("\n").filter((line) => line.startsWith("| Dialogue |") && !/\| builds/.test(line))
+      .map((line) => line.split("|")[2]!.trim()).filter((pins) => pins !== "all four");
+    expect(refused).toHaveLength(4);
+    const pkg3 = text.slice(text.indexOf("3. **Compiler: `allow_overlap`"), text.indexOf("3b. **Signed")).replace(/\s+/g, " ");
+    for (const shape of refused) expect(pkg3, shape).toContain(shape);
+    expect(pkg3).toMatch(/all four three-pin Dialogue shapes/);
+    expect(pkg3).toMatch(/one (compiled )?fixture per shape/);
+    expect(pkg3).not.toMatch(/a missing Source Out for Dialogue/);
+  });
+
+  it("the doc names only levels and changes that exist: Footage audioPolicy is mute or quiet, and this PR touches the browser Place path", () => {
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    // The saved pictured-Footage policy has no Full: only mute (Off) and quiet (fixed -18 dB).
+    const schema = readFileSync(new URL("../src/generated/contracts-v2.ts", import.meta.url), "utf8");
+    const narrated = schema.slice(schema.indexOf("export type NarratedVisualPayloadV2"), schema.indexOf("export type", schema.indexOf("export type NarratedVisualPayloadV2") + 1));
+    expect(narrated).toMatch(/audioPolicy: "mute" \| "quiet";/);
+    expect(text).toMatch(/saved narrated-Footage `audioPolicy` has only `mute` \(Off\) and `quiet` \(the fixed -18 dB Quiet\)/);
+    expect(text).toMatch(/Full under narration[^.]*package 2b/);
+    const pkg2b = text.slice(text.indexOf("2b. **Footage"), text.indexOf("3. **Compiler"));
+    expect(pkg2b).toMatch(/Full/);
+    // The host is not untouched: browser Place for an unassigned file changed.
+    expect(text).not.toMatch(/no command, host or compiler change/);
+    expect(text).toMatch(/only host change is the browser Place path for an unassigned audio file/);
+  });
+
+  it("refuses an unsafe-integer source bound, each bound on its own", () => {
+    const { request } = setup();
+    const { sourceOutFrame: _out, ...base } = request({ kind: "allow_overlap" });
+    void _out;
+    const unsafe = Number.MAX_SAFE_INTEGER + 1;
+    expect(Number.isInteger(unsafe)).toBe(true);
+    for (const change of [{ sourceInFrame: unsafe } as Partial<PlaceDirectClipAudioV2>, { sourceInFrame: 0, sourceOutFrame: unsafe }, { sourceInFrame: Number.MAX_SAFE_INTEGER, sourceOutFrame: unsafe }]) {
+      expect(planDirectClipAudioV2(clip, { ...base, ...change }), JSON.stringify(change)).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
+    }
+    expect(planDirectClipAudioV2(clip, { ...base, sourceInFrame: 0, sourceOutFrame: Number.MAX_SAFE_INTEGER }).ok).toBe(true);
+  });
+
+  // The command shape only. The real Place entry point (browser app.js, no
+  // role chooser for a role-less file) is pinned by authoring.browser.test.ts.
+  it("create_row_audio_span saves a role-less file as a Music cue", () => {
+    const { doc } = setup();
+    const row = doc.activeDraft.blocks[0]!;
+    const placed = applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920901), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const [cue] = placed.document.rowAudioSpans!;
+    expect(Object.hasOwn(cue!, "role")).toBe(false);
+    expect(rowAudioRoleV2(cue!)).toBe("music");
+    expect(validateRowAudioCueV2(cue!)).toEqual([]);
+  });
+
+  it("place_row_audio refuses Music, so the host must route Music and unassigned files through create_row_audio_span (doc package 1)", () => {
+    const { doc } = setup();
+    const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number; tokens: { id: string; value: string }[] };
+    const point = { kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[0]!.id, quotedWord: row.tokens[0]!.value, anchorVersion: row.version, affinity: "before" as const } };
+    const music = { kind: "place_row_audio", role: "music", cueId: id(920902), expectedRevision: 0, point, sourceInFrame: 0, sourceOutFrame: 24 } as never;
+    const refused = applyRowEditV2(doc, 0, music, undefined, file, [file]);
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics.map((item) => item.code)).toContain("ROW_COMMAND_INVALID");
+    expect(refused.document.rowAudioSpans ?? []).toEqual([]);
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    const pkg1 = text.slice(text.indexOf("1. **Browser: one"), text.indexOf("2. **Browser: level"));
+    expect(pkg1).toMatch(/Music[^.]*create_row_audio_span/);
+    expect(pkg1).toMatch(/unassigned[^.]*create_row_audio_span/i);
+    expect(pkg1).toMatch(/Effects, Ambience[^.]*place_row_audio/);
+    expect(pkg1).toMatch(/never[^.]*place_row_audio[^.]*Music|place_row_audio[^.]*refuses Music/i);
+    // The unassigned-file claim is backed by the real Place entry point, and
+    // the doc names the one chooser that remains (Add to Stash).
+    expect(pkg1).toMatch(/unassigned Library file opens no role chooser[^.]*one Music cue/);
+    expect(pkg1).toMatch(/#804 places named and per-use audio/);
+    expect(pkg1).toMatch(/Add to Stash still asks\s+for a role/);
+    const browser = readFileSync(new URL("../../project-service-host/browser/app.js", import.meta.url), "utf8");
+    const place = browser.slice(browser.indexOf("async function queueResearchAudioInsert"), browser.indexOf("export function queueResearchStillInsert"));
+    expect(place).not.toMatch(/chooseAudioRole/);
+  });
+
+  it("the contract doc matches the accepted S17 workflow and the shipped timing table", () => {
+    const text = readFileSync(new URL("../docs/row-audio-single-cue.md", import.meta.url), "utf8");
+    expect(text).not.toMatch(/role chooser only/i);
+    expect(text).toMatch(/no role chooser/i);
+    // Footage is source-only: Source In and Source Out, zero Script pins, in the timing section and in package 5.
+    const timing = text.slice(text.indexOf("**Source-only**"), text.indexOf("Shipped today, per role"));
+    const pkg5 = text.slice(text.indexOf("5. **Resolve proof"));
+    for (const [name, part] of [["timing section", timing], ["package 5", pkg5]] as const) {
+      expect(part, name).toMatch(/source-only/i);
+      expect(part, name).toMatch(/Source In/);
+      expect(part, name).toMatch(/Source Out/);
+      expect(part, name).toMatch(/no Script pin|never\s+needs a Script pin/i);
+      expect(part, name).not.toMatch(/requires? (a )?Script In/i);
+    }
+    expect(timing).toMatch(/only Source In and Source Out/);
+    // Both Footage modes are named in the timing section: the script-lane mode
+    // uses the three-of-four rule, the source-only mode does not.
+    const modes = text.slice(text.indexOf("Footage has two modes"), text.indexOf("Shipped today, per role"));
+    expect(modes).toMatch(/- \*\*With a script lane\*\*[^\n]*\n?[^-]*three-of-four rule/);
+    expect(modes).toMatch(/- \*\*Source-only\*\*/);
+    expect(modes.match(/^- \*\*/gm)).toHaveLength(2);
+    const rows = Object.fromEntries(["Music", "Effects", "Ambience", "Dialogue"].map((role) => [role, text.split("\n").filter((line) => line.startsWith(`| ${role} |`))]));
+    // One table row per three-pin combination and one for all four pins, per role.
+    for (const [role, lines] of Object.entries(rows)) expect(lines.length, role).toBe(5);
+    for (const line of Object.values(rows).flat()) expect(line).toMatch(/\| (builds|schema|compiler)/);
   });
 
   it("refuses malformed endpoints and trims instead of throwing", () => {

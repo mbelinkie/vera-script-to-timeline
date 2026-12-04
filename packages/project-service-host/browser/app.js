@@ -3,7 +3,7 @@ import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
-import { mountVisualCardMenus, renderRows } from "./view.js";
+import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
   normalizedTextEdit, setNarrationSelection } from "./narration-editor.js";
@@ -16,6 +16,8 @@ import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
 import { mountAuthoringComments } from "./comments-authoring.js";
+import { mountHistoryPanel } from "./history-panel.js";
+import { mountHistoryCompare } from "./history-compare.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -38,8 +40,8 @@ const visualCommandKinds = new Set([
   "set_visual_range", "set_on_camera_framing", "set_research_still_credit",
   "move_visual_to_row", "attach_visual_to_words",
 ]);
-const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -103,6 +105,9 @@ let researchStillPanel;
 let sortingTrial = null;
 let stashPanel;
 let comments;
+let historyControls;
+let historyContext;
+let historyDenied = false;
 let stashScriptDrag = null;
 let researchStashDrag = null;
 let stashPickerLocation = null;
@@ -234,6 +239,7 @@ function openResearchStashPicker(kind, location, from) {
   if (kind === "still") {
     researchPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
+    closeHistory(false);
     comments?.close();
     void researchStillPanel.open({ from, placement: null });
   } else {
@@ -442,6 +448,7 @@ function updateAccountAccess(access) {
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
   comments?.sync();
+  syncHistory();
 }
 element("account-discard").addEventListener("click", async () => {
   const button = element("account-discard");
@@ -717,6 +724,8 @@ async function showScript(projectId) {
     element("account-access-ended").hidden = true;
   }
   activeProjectId = projectId;
+  historyDenied = false;
+  syncHistory();
   comments?.sync();
   await accountPanel.setProject(projectId);
   lifetime.signal.throwIfAborted();
@@ -929,6 +938,7 @@ function renderEditor() {
     projection: editorProjection(), visualCommand: queueVisualCommand, reselect: beginReselect,
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
+    wallCopyEdit: editWallCopy, wallCopyScope: sortingTrial ?? accountGeneration,
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
     lowerThird: { pinned: pinnedLowerThird, edit: sortingTrial ? undefined : editLowerThird },
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
@@ -1114,14 +1124,33 @@ function addWordlessVisual(rowId, visualType) {
   const payloadId = crypto.randomUUID();
   const slotId = crypto.randomUUID();
   void queueCommand((latest) => {
-    if (projectId !== activeProjectId) throw new Error("The project changed before adding the picture.");
+    if (projectId !== activeProjectId || latest.projectId !== projectId) throw new Error("The project changed before adding the picture.");
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (visualType === "wall_of_text" && !canAddWallOfText(row, latest.rowTransitions)) {
+      throw new Error("Add Wall of Text only to an empty row without a transition.");
+    }
     if (row?.type !== "visual_only" &&
         !(row?.type === "narration" && row.text === "" && row.tokens.length === 0 && !row.plainDirection)) {
       throw new Error("Add pictures only to rows without narration.");
     }
     return { kind: "add_visual_to_wordless_row", rowId, payloadId, slotId, visualType };
   }, "Add visual", { structural: true });
+}
+
+function editWallCopy({ rowId, payloadId, previousText, text }) {
+  if (text === previousText) return Promise.resolve(false);
+  const projectId = activeProjectId;
+  return queueCommand((latest) => {
+    if (activeProjectId !== projectId || latest.projectId !== projectId) {
+      throw new Error("The project changed before saving the Wall of Text.");
+    }
+    const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (row?.type !== "visual_only" || !isWallOfText(row.payload) ||
+        row.payload.payloadId !== payloadId || row.payload.source.text !== previousText) {
+      throw new Error("The Wall of Text changed. Open the current copy before editing again.");
+    }
+    return { kind: "set_wall_of_text_copy", rowId, payloadId, text };
+  }, "Edit Wall of Text copy", { structural: true });
 }
 
 function matchVisualAudio(rowId, payloadId, cueId, previousCueId) {
@@ -1221,7 +1250,8 @@ function mountVisualCardDragging(root) {
     const card = event.target.closest("[data-visual-drag]");
     const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
     const row = rowFor(rowId);
-    if (!card || !event.dataTransfer || !row || row.type !== "narration" && row.type !== "visual_only") return;
+    if (!card || !event.dataTransfer || !row || isWallOfText(row.payload) ||
+        row.type !== "narration" && row.type !== "visual_only") return;
     const slotId = card.dataset.slotId;
     const payloadId = card.dataset.payloadId;
     const content = row.type === "narration" && (row.primaryVisualSequence?.slots.some((slot) =>
@@ -1246,7 +1276,7 @@ function mountVisualCardDragging(root) {
     const id = row?.dataset.rowId;
     const model = rowFor(id);
     return dragging && id && (id !== dragging.rowId || dragging.sourceType === "visual_only") &&
-      (model?.type === "narration" || model?.type === "visual_only") ? row : null;
+      (model?.type === "narration" || model?.type === "visual_only" && !isWallOfText(model.payload)) ? row : null;
   };
   const reorderBefore = (event, row) => {
     const card = event.target.closest(".visual-card[data-payload-id]");
@@ -1295,7 +1325,7 @@ function mountVisualCardDragging(root) {
       void queueCommand((latest) => {
         if (activeProjectId !== projectId) throw new Error("The project changed during the reorder.");
         const source = rowFor(from.rowId, latest);
-        const plan = planVisualOnlyReorder(source, from.payloadId, before);
+        const plan = !isWallOfText(source?.payload) && planVisualOnlyReorder(source, from.payloadId, before);
         if (!plan) throw new Error("The visual order was unchanged or is no longer available.");
         return plan;
       }, "Reorder visuals", { structural: true });
@@ -1307,7 +1337,7 @@ function mountVisualCardDragging(root) {
       if (activeProjectId !== from.projectId) throw new Error("The script changed while dragging the visual.");
       const source = rowFor(from.rowId, latest);
       const dest = rowFor(destinationId, latest);
-      if (source?.type !== from.sourceType || !dest ||
+      if (source?.type !== from.sourceType || !dest || isWallOfText(source.payload) || isWallOfText(dest.payload) ||
           dest.type !== "narration" && dest.type !== "visual_only") {
         throw new Error("The source or destination row changed during the drag.");
       }
@@ -1989,8 +2019,9 @@ async function queueResearchAudioInsert(item, placement) {
     clearAudioTarget();
     return false;
   }
-  const role = item.role ? libraryAudioRole(item.role) :
-    await chooseAudioRole();
+  // A role-less file is placed at once as Music (row-audio-single-cue.md,
+  // package 1): no role chooser on Place.
+  const role = item.role ? libraryAudioRole(item.role) : "music";
   clearAudioTarget();
   if (!role || activeProjectId !== projectId) return false;
   if (placement.pointOnly && (role === "ambience" || role === "dialogue")) {
@@ -4175,6 +4206,10 @@ function queueCommand(command, label, options = {}) {
       scriptDocument.activeDraft.blocks.findIndex((item) => item.id === resolved.rowId) - 1
     ] : null;
     const prior = scriptDocument;
+    if (["add_row_transition", "edit_row_transition"].includes(resolved.kind) &&
+        (!await waitForDocumentSave() || scriptDocument !== prior)) {
+      throw new Error("Save the current script and refresh timing before choosing a transition.");
+    }
     if (["set_music_cue_source_trim", "set_music_cue_fade_out"].includes(resolved.kind) &&
         (!await waitForDocumentSave() || scriptDocument !== prior)) {
       throw new Error("Save the current script before adjusting this music cue.");
@@ -4399,9 +4434,12 @@ element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
   if (document.querySelector("dialog[open]") || pendingExtras) return;
-  // The comments sidebar is not the script: its composer keeps native text
-  // undo and never reaches script or Sorting history.
-  if (event.target?.closest?.("#comments-sidebar")) return;
+  // Sidebar inputs own native text undo, never script or Sorting history.
+  if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
+  // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
+  // not the script's history. The toolbar Undo still reverses a saved copy.
+  if (event.target?.matches?.("[data-wall-copy-input]") &&
+      (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") return;
   if (sortingTrial) {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
         event.key.toLowerCase() === "z" && !event.defaultPrevented) {
@@ -4497,6 +4535,7 @@ async function openScript(projectId) {
     if (openRequest === request) {
       openRequest = undefined;
       opening = false;
+      syncHistory();
       updatePrompterControls();
       occurrenceFootage?.update();
     }
@@ -4540,6 +4579,7 @@ newForm.addEventListener("submit", async (event) => {
   } finally {
     newTitle.readOnly = false;
     opening = false;
+    syncHistory();
     updatePrompterControls();
   }
 });
@@ -4587,6 +4627,7 @@ function setSaveStatus(message = "Saved") {
   openSaved.hidden = action !== "conflict";
   updatePrompterControls();
   occurrenceFootage?.update();
+  syncHistory();
 }
 
 element("discard-edit").addEventListener("click", () => {
@@ -4720,7 +4761,7 @@ stashPanel = mountStashPanel({
   },
   selectedDropTarget: (event) => selectedDropDrag?.target(event),
   getScriptDrag: () => stashScriptDrag, clearScriptDrag: () => { stashScriptDrag = null; },
-  onOpen: () => { comments?.close(); occurrenceFootage?.close(false); },
+  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage?.close(false); },
   pickResearch: openResearchStashPicker,
   startResearchDrag: (event, source, model) => {
     researchStashDrag = { source, model };
@@ -4760,12 +4801,13 @@ element("script-rows").addEventListener("click", event => {
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);
+  closeHistory(false);
   comments?.close();
   occurrenceFootage.show(card.closest("[data-row-id]").dataset.rowId, card.dataset.footagePlacement);
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => { comments?.close(); occurrenceFootage.close(false); },
+  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
@@ -4900,12 +4942,124 @@ comments = mountAuthoringComments({
     flushNavigation();
   },
   onOpen() {
+    closeHistory(false);
     if (!element("footage-panel").hidden) researchPanel?.close();
     if (!element("research-still-panel").hidden) researchStillPanel?.close();
     if (!element("stash-panel").hidden) stashPanel?.close(false);
     if (!element("occurrence-footage").hidden) occurrenceFootage?.close(false);
   },
 });
+// History owns only saved revision/checkpoint controls. It never reloads the
+// editor, flushes a live head, or adopts a response as an editable document.
+function historyCapabilities() {
+  if (opening || authoring.hidden || !activeProjectId || project?.projectId !== activeProjectId ||
+      scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
+  const role = accountPanel.accountMode() ? accountRole : "producer";
+  if (!["producer", "editor", "viewer"].includes(role)) return [];
+  return ["view_history", ...(role !== "viewer" ? ["edit_document", "create_checkpoint"] : []),
+    ...(role === "producer" ? ["approve_checkpoint"] : [])];
+}
+function closeHistory(returnFocus = true) {
+  const sidebar = element("history-sidebar"), toggle = element("open-history");
+  if (sidebar.hidden) return;
+  sidebar.hidden = true;
+  historyControls?.clearComparison();
+  toggle.setAttribute("aria-expanded", "false");
+  if (returnFocus && !toggle.hidden) toggle.focus();
+}
+function syncHistory() {
+  if (!historyControls) return;
+  const capabilities = historyCapabilities();
+  const toggle = element("open-history");
+  toggle.hidden = !capabilities.includes("view_history");
+  if (toggle.hidden) closeHistory(false);
+  // Until first open, avoid fetching history during ordinary authoring.
+  if (!historyContext && element("history-sidebar").hidden) return;
+  const visibleCapabilities = historyDenied ? [] : capabilities;
+  const next = {
+    projectId: visibleCapabilities.length ? activeProjectId : null,
+    capabilities: visibleCapabilities,
+    savedHead: visibleCapabilities.length && prompterReady() && !liveAuthoring?.read().hasUnsyncedChanges ?
+      documentRevision : null,
+  };
+  if (historyContext?.projectId === next.projectId && historyContext.savedHead === next.savedHead &&
+      historyContext.capabilities.join() === next.capabilities.join()) return;
+  historyContext = next;
+  void historyControls.setContext(next);
+}
+async function historyRequest(projectId, suffix, method = "GET", body) {
+  const generation = accountGeneration;
+  if (projectId !== activeProjectId || historyDenied || !historyCapabilities().includes("view_history")) {
+    throw new ApiError(403, { error: "access_changed" });
+  }
+  try {
+    return await api(`/${projectId}/${suffix}`, method, body);
+  } catch (error) {
+    if (generation === accountGeneration && projectId === activeProjectId &&
+        [401, 403].includes(error.status)) {
+      // Immediately discard cached history, even before the membership poll.
+      // A later explicit open can retry; never remove the user's script draft.
+      historyDenied = true;
+      syncHistory();
+    }
+    throw error;
+  }
+}
+historyControls = mountHistoryPanel({
+  root: element("history-panel"),
+  showCheckpointDetails: true,
+  api: {
+    listDocumentRevisions: (id, query) => historyRequest(id, "history?" + new URLSearchParams(query)),
+    listCheckpoints: (id, query) => historyRequest(id, "checkpoints?" + new URLSearchParams(query)),
+    getCheckpoint: (id, checkpoint) => historyRequest(id, "checkpoints/" + checkpoint),
+    createCheckpoint: (id, input) => historyRequest(id, "checkpoints", "POST", input),
+    approveCheckpoint: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/approve", "POST", input),
+  },
+  onCompare: ({ mount, checkpoint, checkpoints, toRevision }) => {
+    const child = mountHistoryCompare({
+      root: mount, projectId: checkpoint.projectId, checkpoint, checkpoints, savedHead: toRevision,
+      getRevision: (id, revision) => historyRequest(id, "history/" + revision),
+      compareRevisions: (id, fromRevision, toRevision) => historyRequest(id, "history/compare?" +
+        new URLSearchParams({ fromRevision, toRevision })),
+    });
+    mount.querySelector("select")?.focus();
+    return child;
+  },
+  // #792 supplies the guarded Restore callback.
+});
+element("open-history").addEventListener("click", () => {
+  if (!element("history-sidebar").hidden) { closeHistory(); return; }
+  if (!historyCapabilities().includes("view_history")) return;
+  comments?.close();
+  researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false);
+  occurrenceFootage?.close(false);
+  const alreadyLoaded = historyContext?.projectId === activeProjectId;
+  historyDenied = false;
+  element("history-sidebar").hidden = false;
+  positionAuthoringPanels();
+  element("open-history").setAttribute("aria-expanded", "true");
+  syncHistory();
+  if (alreadyLoaded) void historyControls.refresh();
+  element("close-history").focus();
+});
+const authoringBar = document.querySelector(".app-bar");
+function positionAuthoringPanels() {
+  if (authoring.hidden) return;
+  // Fixed sidebars must clear the actual sticky header, including account
+  // controls, wrapped action labels, and changes while a panel is open.
+  authoring.style.setProperty("--authoring-panel-top",
+    Math.max(8, authoringBar.getBoundingClientRect().bottom + 8) + "px");
+}
+const authoringBarObserver = new ResizeObserver(positionAuthoringPanels);
+authoringBarObserver.observe(authoringBar);
+authoringBarObserver.observe(element("account-panel"));
+window.addEventListener("resize", positionAuthoringPanels);
+window.addEventListener("scroll", positionAuthoringPanels, { passive: true });
+element("close-history").addEventListener("click", () => closeHistory());
+element("history-sidebar").addEventListener("keydown", event => {
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeHistory(); }
+});
+
 const initialProject = new URLSearchParams(location.search).get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;
