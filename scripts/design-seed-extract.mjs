@@ -1,4 +1,4 @@
-/* global document */
+/* global document, URLSearchParams, atob, Buffer, Image */
 
 // DF-03 (#1111): read the Harbor Lights script out of the locked S03 r36
 // design, so the seed enters exactly what the design shows.

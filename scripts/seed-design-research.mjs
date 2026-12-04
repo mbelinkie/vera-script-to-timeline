@@ -1,3 +1,4 @@
+/* global fetch, FormData, Blob */
 // DF-03 (#1111): enter the design's Library into Research through Research's own API,
 // as the local UAT seed (seed-research.mjs) does: footage clips, quotes and stills.
 //

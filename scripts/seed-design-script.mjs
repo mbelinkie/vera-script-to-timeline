@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global fetch, localStorage */
 // DF-03 (#1111): enter the S03 r36 design's "Harbor Lights Explainer" into a running
 // Authoring app as a real script, through the app's normal document commands.
 //

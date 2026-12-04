@@ -1,3 +1,4 @@
+/* global URL */
 // DF-03 (#1111): the committed seed data still says what the S03 r36 design shows
 // (DESIGN-FIDELITY-PLAN.md section 8.1). `node scripts/design-seed-extract.mjs --check`
 // re-reads the design itself; this test needs no browser.
@@ -64,4 +65,35 @@ test("every fixture file is cut from the locked design", () => {
   assert.equal(names.filter((name) => name.startsWith("footage/")).length, 7);
   assert.ok(names.includes("stills/atlas.jpg") && names.includes("quotes/q30art.png"));
   for (const still of seed.stills) assert.ok(names.includes(`stills/tile-${String(still.tile).padStart(2, "0")}.png`), still.title);
+});
+
+test("the seed script writes rows in design order, with s07 back in place to delete", async () => {
+  const { planScript, typedWords, seedId, blankNarrationRow } = await import("./seed-design-script.mjs");
+  const plan = planScript(seed);
+  assert.equal(plan.length, 29);
+  const k2 = plan.findIndex((entry) => entry.key === "k2");
+  assert.deepEqual([plan[k2 + 1].key, plan[k2 + 1].deletedBy], ["s07", "dana"]);
+  assert.deepEqual(plan.filter((entry) => entry.opensSection).map((entry) => entry.key).length, 5);
+  assert.equal(typedWords("**On camera** line"), "On camera line");
+  assert.equal(seedId("row", "s01"), seedId("row", "s01"));
+  assert.notEqual(seedId("row", "s01"), seedId("row", "s02"));
+  assert.match(seedId("row", "s01"), /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  assert.equal(blankNarrationRow("s01").id, seedId("row", "s01"));
+});
+
+test("Library fixtures use fixed 11-character video ids, one per source file", async () => {
+  const { footageEntries, fixtureVideoId } = await import("./seed-design-research.mjs");
+  const entries = footageEntries(seed);
+  assert.ok(entries.every((entry) => /^[A-Za-z0-9_-]{11}$/u.test(entry.videoId)));
+  assert.equal(new Set(entries.map((entry) => entry.videoId)).size, 9);
+  assert.equal(fixtureVideoId("a.mov"), fixtureVideoId("a.mov"));
+});
+
+test("the inventory marks a missing layer as missing, not as a match", async () => {
+  const { inventory, inventoryMarkdown } = await import("./seed-design-inventory.mjs");
+  const lines = await inventory({ seed, document: { title: seed.script.title, activeDraft: { blocks: [] } } });
+  assert.equal(lines.find((line) => line.item === "Script title").status, "match");
+  assert.equal(lines.find((line) => line.item === "Rows").status, "differs");
+  assert.equal(lines.find((line) => line.item === "Comment threads").status, "missing");
+  assert.match(inventoryMarkdown(lines), /^\| Item \| Design \| App \| Status \| Note \|/u);
 });

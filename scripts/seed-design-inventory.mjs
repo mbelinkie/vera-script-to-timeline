@@ -44,7 +44,8 @@ export async function inventory({ seed, document, research, page, comments, memb
   check("Cards per row, by kind", designRows.map((row) => row.visuals.map((visual) => visual.kind).join(" ")),
     rows.map((row) => rowCards(row).map(cardKind).join(" ")));
   check("Row 1 On Camera framing", "tight", rows[0]?.primaryVisualSequence?.slots?.[0]?.payload?.framing ?? "wide");
-  check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length);
+  check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length,
+    "The fixture clips have no video files (media list: to supply), so these rows show an unresolved clip");
   check("s07 deleted (Dana)", "absent", designRows.some((row) => row.id === "s07") ? "present" : "absent");
   check("Lower third on c3", 1, rows.flatMap((row) => row.overlayEvents ?? []).filter((event) => event.lowerThird).length,
     "The app's one lower third is the EV24 template");
@@ -75,7 +76,7 @@ export async function inventory({ seed, document, research, page, comments, memb
       comments.threads.reduce((total, thread) => total + (thread.messages?.length ?? 0), 0));
   } else check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded");
   check("People (members)", 4, members ? members.length : null, "Plus the signed-in owner");
-  check("Contributions (timed path F11)", 6, null, "Test-only timed path not built yet");
+  check("Contributions (timed path F11)", 6, null, "Not in this PR: edits by Mira, Dana and Jonah at fixed times (F11)");
   if (page) {
     check("Rendered rows", designRows.length, await page.locator("[data-row-id]").count());
     const rendered = await page.locator("[data-row-id]").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("figure.visual-card").length));
