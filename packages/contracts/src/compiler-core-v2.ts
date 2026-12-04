@@ -1774,7 +1774,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           } else if (point.kind === "event_edge" && !visiting.has(point.eventId)) {
             const target = block.overlayEvents.find((item) => item.id === point.eventId);
             if (target) {
-              const resolved = resolveOverlay(target, new Set([...visiting, overlay.id]));
+              const resolved = overlayPlacements.get(target.id) ?? resolveOverlay(target, new Set([...visiting, overlay.id]));
               if (resolved.interval) anchorTimes[placementAnchorKeyV2(point)] = resolved.interval[point.edge];
             }
           }
@@ -1789,8 +1789,32 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
     const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird && !overlay.table);
     const titleOverlays = block.overlayEvents.filter((overlay) => overlay.quoteBox || overlay.lowerThird);
     const overlays = [...pictureOverlays, ...titleOverlays];
+    // Resolve an overlay's event-edge dependencies first, depth first in resolveOverlay's own order and with the same
+    // visiting set, so its recursion meets only cached results and a long chain cannot overflow the stack.
+    const overlaysById = new Map(block.overlayEvents.map((overlay) => [overlay.id, overlay]));
+    const resolveWithDependencies = (root: NarrationBlockV2["overlayEvents"][number]): ReturnType<typeof resolveTimedPlacementV2> => {
+      const path = new Set([root.id]);
+      const stack = [{ overlay: root, edge: 0 }];
+      while (stack.length) {
+        const frame = stack[stack.length - 1]!;
+        const point = frame.edge < 2 ? frame.overlay.timing[frame.edge === 0 ? "start" : "end"] : undefined;
+        if (frame.edge < 2) {
+          frame.edge += 1;
+          const target = evidenceHash && point?.kind === "event_edge" && !path.has(point.eventId) ? overlaysById.get(point.eventId) : undefined;
+          if (target && !overlayPlacements.has(target.id)) {
+            path.add(target.id);
+            stack.push({ overlay: target, edge: 0 });
+          }
+          continue;
+        }
+        stack.pop();
+        if (stack.length) path.delete(frame.overlay.id);
+        resolveOverlay(frame.overlay, path);
+      }
+      return overlayPlacements.get(root.id)!;
+    };
     for (const overlay of overlays) {
-      const placement = resolveOverlay(overlay, new Set([overlay.id]));
+      const placement = resolveWithDependencies(overlay);
       if (placement.status !== "resolved" || !placement.interval) {
         diagnostics.push(diagnostic("STALE_ANCHOR", placement.diagnostics[0]?.message ?? "Overlay has no exact interval.", entity("overlay_event", overlay.id, "overlayEvents"), { kind: "anchor_issue", anchorId: overlay.id, reason: "stale" }, ["repair_document", "refresh_timing"]));
         continue;
