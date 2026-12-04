@@ -1540,3 +1540,46 @@ def test_logged_cut_refuses_when_decoded_samples_fall_short(
     with pytest.raises(adapter.ResearchCutError, match="does not cover"):
         adapter.prepare_logged_clip_audio(snapshot, cut, output)
     assert not output.exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("zero_length_edit", [False, True])
+def test_logged_cut_refuses_window_crossing_real_trailing_empty_edit(
+    tmp_path: Path, zero_length_edit: bool
+) -> None:
+    # 3.008 s of playable AAC (141 whole packets, so FFmpeg decodes it without
+    # a split) then 10 ms of trailing empty edit, optionally preceded by a
+    # zero-length empty edit. The saved window is 3.010 s: FFmpeg's timestamps
+    # and decoded samples both cover it, so only the real edit-list cap on the
+    # probed audio track (stream index 1, not video index 0) can refuse it.
+    from fractions import Fraction
+
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        audio_track_playable_end,
+        inspect_logged_cut_audio,
+        logged_audio_timestamp_end,
+    )
+
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportEndMs"] = 15010
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, audio_seconds=3.008, committed_clock=False
+    )
+    _drop_manifest_clock(cut)
+    video = cut / f"{CLIP_ID}.mp4"
+    if zero_length_edit:
+        _add_empty_audio_edit(video, leading=False, milliseconds=0)
+    _add_empty_audio_edit(video, leading=False, milliseconds=10)
+    _recommit_media(cut)
+    media = inspect_logged_cut_audio(video, tools=MediaTools())
+    assert media.audio is not None and int(media.audio["index"]) == 1
+    rate = int(media.audio["sample_rate"])
+    wanted = Fraction(301, 100)
+    assert logged_audio_timestamp_end(media.audio, media.audio_frames) >= wanted
+    assert Fraction(media.audio_samples, rate) >= wanted
+    assert audio_track_playable_end(video, 1) == Fraction(376, 125)  # 3.008 s
+    output = tmp_path / "selection.wav"
+    with pytest.raises(adapter.ResearchCutError, match="does not cover"):
+        adapter.prepare_logged_clip_audio(snapshot, cut, output)
+    assert not output.exists()

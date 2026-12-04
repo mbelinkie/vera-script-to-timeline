@@ -452,14 +452,19 @@ def _mp4_children(buf: bytes, start: int, end: int) -> list[tuple[bytes, int, in
 
 
 def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
-    """Best-effort exclusive presentation end of the probed audio track's media edit.
+    """Upper bound on the probed audio track's playable presentation end.
 
-    An additional upper bound only: it can never make an otherwise valid cut
-    fail. Returns None (no extra cap) when the track has no usable edit list,
-    for fragmented or unusual structures, and for any shape other than an
-    optional leading empty edit, one media edit and an optional trailing empty
-    edit at normal rate. The track is the stream_index-th trak, the same order
-    ffprobe uses for MP4, and must be a sound track.
+    Invariant: a returned value is the presentation time at which the track's
+    last media (non-empty) edit ends, i.e. the sum of every edit duration up to
+    and including it. Edits after that point are empty by definition, so no
+    audio can present later. The caller only ever takes min() with the
+    timestamped end, so this cap can tighten coverage but never loosen it.
+
+    Returns None (no extra cap) only when that end cannot be determined: no
+    readable moov/elst, a non-sound track at stream_index (the same order
+    ffprobe uses for MP4), a non-unit rate, or a media edit with zero duration
+    (in a fragmented file that means "the rest of the media", whose end the
+    edit list does not state). Zero-length empty edits are just zero.
     """
     try:
         with path.open("rb") as stream:
@@ -510,7 +515,7 @@ def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
         version = edits[0]
         count = int.from_bytes(edits[4:8], "big")
         width = {0: 12, 1: 20}[version]
-        if not 1 <= count <= 16 or len(edits) != 8 + count * width:
+        if count < 1 or len(edits) != 8 + count * width:
             return None
         entries: list[tuple[int, int]] = []
         for index in range(count):
@@ -523,33 +528,20 @@ def audio_track_playable_end(path: Path, stream_index: int) -> Fraction | None:
                 duration = int.from_bytes(raw[0:8], "big")
                 media_time = int.from_bytes(raw[8:16], "big", signed=True)
                 rate = raw[16:20]
-            if rate != b"\x00\x01\x00\x00" or duration <= 0:
+            if rate != b"\x00\x01\x00\x00":
                 return None
             entries.append((duration, media_time))
-        # Optional leading empty edit, one or more media edits, optional
-        # trailing empty edit. The playable end is the end of the last media edit.
-        # Adjacent empty edits are one stretch of silence.
-        merged: list[tuple[int, int]] = []
-        for duration, media_time in entries:
-            if merged and media_time == -1 and merged[-1][1] == -1:
-                merged[-1] = (merged[-1][0] + duration, -1)
-            else:
-                merged.append((duration, media_time))
-        entries = merged
-        empties = [media_time == -1 for _, media_time in entries]
         last_media = max(
-            (index for index, empty in enumerate(empties) if not empty), default=-1
+            (i for i, (_, media_time) in enumerate(entries) if media_time != -1),
+            default=-1,
         )
-        first_media = empties.index(False) if False in empties else -1
-        if (
-            last_media < 0
-            or any(empties[first_media : last_media + 1])
-            or first_media > 1
-            or len(entries) - 1 - last_media > 1
+        if last_media < 0 or any(
+            duration == 0 and media_time != -1 for duration, media_time in entries
         ):
             return None
-        total = sum(duration for duration, _ in entries[: last_media + 1])
-        return Fraction(total, timescale)
+        return Fraction(
+            sum(duration for duration, _ in entries[: last_media + 1]), timescale
+        )
     except (ValueError, KeyError, IndexError):
         return None
 

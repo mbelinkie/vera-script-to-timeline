@@ -268,13 +268,19 @@ def _synthetic_audio_mp4(
         # Several trailing (or leading) empty edits are one stretch of silence.
         ([(3000, 0), (7, -1), (3, -1)], Fraction(3000, 1000)),
         ([(4, -1), (6, -1), (3000, 0)], Fraction(3010, 1000)),
-        # Unsupported shapes add no cap.
-        ([(3000, 0), (7, -1), (5, 3000)], None),
+        # Any shape: the cap is the end of the last media edit (it can only
+        # tighten). Interior empty edits count as presentation time before it.
+        ([(3000, 0), (7, -1), (5, 3000)], Fraction(3012, 1000)),
         ([(7, -1), (7, -1), (3000, 0)], Fraction(3014, 1000)),
-        # An interior empty edit (a gap in the audio) adds no cap.
-        ([(1000, 0), (7, -1), (2000, 1000)], None),
+        ([(1000, 0), (7, -1), (2000, 1000)], Fraction(3007, 1000)),
         ([(7, -1)], None),
-        ([(0, -1), (3000, 0)], None),
+        # Zero-length empty edits are zero; they never discard the cap.
+        ([(0, -1), (3000, 0)], Fraction(3000, 1000)),
+        ([(3000, 0), (0, -1), (5, -1)], Fraction(3000, 1000)),
+        ([(3008, 0), (0, -1), (0, -1)], Fraction(3008, 1000)),
+        # A zero-duration media edit ("rest of the media" in a fragmented
+        # file) states no end, so no cap is added.
+        ([(3000, 0), (0, 3000)], None),
     ],
 )
 def test_audio_track_playable_end_shapes(
