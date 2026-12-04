@@ -338,7 +338,7 @@ const markerKey = (r: PageRegion): string => canonical({ remap: r.remap, lineBox
 
 /**
  * A capture change is a reviewed refresh: it adds and restores nothing, keeps every group's name
- * and order and each surviving region's parent group, and every text region on the new capture
+ * and order and each surviving region's parent group and relative order. Every text region on the new capture
  * carries a fresh marker from a bound text region in the parent revision (its old lines belong to
  * the old raster), keeping its active shape.
  * On an unchanged capture a marker can only be one this region already carried on this capture with
@@ -362,6 +362,13 @@ function checkRemapMarkers(rev: PageRevision, prev: PageRevision | undefined, be
     }
     if (prev.groups.some((g, i) => rev.groups[i]?.id !== g.id || rev.groups[i]?.name !== g.name)) {
       fail("A refresh revision cannot rename or reorder groups.");
+    }
+    for (const [i, group] of prev.groups.entries()) {
+      const surviving = group.regions.filter((r) => after.has(r.id));
+      const current = rev.groups[i]!.regions;
+      if (surviving.length !== current.length || surviving.some((r, j) => r.id !== current[j]?.id)) {
+        fail("A refresh revision cannot reorder surviving regions within a group.");
+      }
     }
     const prevRegions = new Map(prev.groups.flatMap((g) => g.regions).map((r) => [r.id, r]));
     for (const r of regions) {

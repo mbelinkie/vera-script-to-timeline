@@ -788,6 +788,29 @@ describe("own adversarial pass (round 4): unvalidated enums and caller-trusted p
     expect(() => readPageHistory(base)).toThrow(/reviewed remap/u);
   });
 
+  it("refresh preserves the last authored region order, including after removals", () => {
+    const base = buildBaseHistory();
+    const moved = applyPageEdit(base, pageHead(base), { kind: "move_region", groupId: ids.revenue,
+      regionId: ids.rRevenueBox, toGroupId: ids.revenue, index: 0 }, T);
+    if (!moved.ok) throw new Error(moved.reason);
+    const review = reviewFor(moved.history);
+    const refreshed = commitRefresh(moved.history, review, commitFor(review), T);
+    if (!refreshed.ok) throw new Error(refreshed.reason);
+    expect(readPageHistory(refreshed.history).revisions.at(-1)!.groups[0]!.regions.map((r) => r.id))
+      .toEqual([ids.rRevenueBox, ids.rRevenueText]);
+    const decisions: RefreshDecision[] = goodDecisions.map((d) => d.regionId === ids.rRevenueBox
+      ? { regionId: d.regionId, decision: "remove" } : d);
+    const removed = commitRefresh(moved.history, review, commitFor(review, decisions), T);
+    if (!removed.ok) throw new Error(removed.reason);
+    expect(readPageHistory(removed.history).revisions.at(-1)!.groups[0]!.regions.map((r) => r.id))
+      .toEqual([ids.rRevenueText]);
+    const reordered = applyPageEdit(refreshed.history, pageHead(refreshed.history), { kind: "move_region", groupId: ids.revenue,
+      regionId: ids.rRevenueText, toGroupId: ids.revenue, index: 0 }, T);
+    if (!reordered.ok) throw new Error(reordered.reason);
+    expect(readPageHistory(reordered.history).revisions.at(-1)!.groups[0]!.regions.map((r) => r.id))
+      .toEqual([ids.rRevenueText, ids.rRevenueBox]);
+  });
+
   it("keeps accepted text shape through refresh and allows a subsequent explicit shape edit", () => {
     const base = buildBaseHistory();
     const shaped = applyPageEdit(base, pageHead(base), { kind: "set_region_shape", groupId: ids.revenue,

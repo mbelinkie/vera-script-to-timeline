@@ -45,7 +45,8 @@ pins is opt-in, per placement.
   id is reserved for the whole history: it can return only in a revision that lists it in `restores`
   (explicit Undo) as the same kind of thing, so a deleted group id cannot be reused by an unrelated group.
 - **Carried-over markers are never caller-supplied.** A revision that changes capture is a reviewed refresh:
-  it adds and restores no ids, preserves group names and order, and every text region carries a fresh
+  it adds and restores no ids, preserves group names and order and the parent group and relative order
+  of surviving regions, and every text region carries a fresh
   `remap` from the parent revision for the same region id with a saved confirmation binding (so old-capture
   lines can never be stored on a new capture). Accepted text keeps its active shape; drawn boxes carry no
   marker. Even a standalone revision requires each marker to name its own region in an earlier
