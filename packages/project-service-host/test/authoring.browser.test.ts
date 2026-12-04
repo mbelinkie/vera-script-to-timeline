@@ -5483,6 +5483,31 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(() => row(empty.id).getAttribute("data-row-kind")).toBe("visual_only");
       expect(await row(empty.id).locator("[data-wordless-add]").count()).toBe(0);
       expect(await row(empty.id).locator("[data-visual-hold]").inputValue()).toBe("4.0");
+
+      // Queue a normal picture first while the old blank-row menu is still
+      // mounted. The wall choice must recheck eligibility when dequeued.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let adds = 0;
+      await page.route("**/authoring/command", async (route) => {
+        if (route.request().postDataJSON()?.command?.kind === "add_visual_to_wordless_row") {
+          adds++;
+          if (adds === 1) await held;
+        }
+        await route.continue();
+      });
+      try {
+        const target = row(undefinedBase.id);
+        await target.getByRole("button", { name: "+ Visual" }).click();
+        await target.getByRole("menuitem", { name: "Onscreen Placeholder" }).click();
+        await expect.poll(() => adds).toBe(1);
+        await target.getByRole("menuitem", { name: "Wall of Text" }).click();
+        release();
+        await expect.poll(() => target.getAttribute("data-row-kind")).toBe("visual_only");
+        expect(await target.locator("[data-kind=wall-of-text]").count()).toBe(0);
+        expect(adds).toBe(1);
+        expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Add visual", "Add visual"]);
+      } finally { release(); }
     } finally {
       await page.close();
     }
@@ -5540,6 +5565,211 @@ describe("browser authoring over the local project service", () => {
       expect(await input.inputValue()).toBe(copy);
       expect(await hold.inputValue()).toBe("5.5");
     } finally {
+      await page.close();
+    }
+  }, 150_000);
+
+  it("#970 saves exact copy, retains refused drafts and moves the whole row", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      await exposeVisualTestApi(page);
+      const projectId = await createProject(page, origin, "Revisioned Wall of Text");
+      const { document } = documentFixture(projectId);
+      const narrated = document.activeDraft.blocks.find((row) => row.type === "narration")!;
+      const ordinary = document.activeDraft.blocks.find((row) => row.type === "visual_only")!;
+      const rowId = randomUUID(), payloadId = randomUUID();
+      const previous = "Original copy";
+      const copy = "  First paragraph <b>literal</b> — 世界\n\nSecond paragraph  ";
+      document.activeDraft.blocks.push({
+        type: "visual_only", id: rowId, orderKey: "za", version: 1,
+        payload: { kind: "visual", payloadId, pictureKind: "wall_of_text",
+          source: { kind: "wall_of_text", text: previous }, audioPolicy: "mute" },
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 5500 },
+      });
+      await saveDocumentFixture(page, projectId, document);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      const expected = (text: string) => ({
+        id: rowId, type: "visual_only", payload: { payloadId, pictureKind: "wall_of_text",
+          source: { kind: "wall_of_text", text } }, visualOnlyTiming: { durationOverrideMs: 5500 },
+      });
+      const savedRow = async () => (await read()).document.activeDraft.blocks.find((item) => item.id === rowId);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const row = page.locator(`[data-row-id="${rowId}"]`);
+      const details = row.locator("[data-wall-copy]");
+      const input = details.locator("[data-wall-copy-input]");
+      const save = details.getByRole("button", { name: "Save", exact: true });
+      await row.waitFor();
+      await details.locator("summary").click();
+      const before = await read();
+      const history = () => page.locator("#undo-history li").allTextContents();
+      const initialHistory = await history();
+      let writes = 0;
+      let moves = 0;
+      let deny = true;
+      await page.route("**/authoring/command", async (route) => {
+        const body = route.request().postDataJSON();
+        if (["move_wordless_visual", "move_visual_to_row"].includes(body?.command?.kind)) moves++;
+        if (body?.command?.kind !== "set_wall_of_text_copy") return await route.continue();
+        writes++;
+        expect(body.expectedRowEditRevision).toBe(body.document.rowEditRevision ?? 0);
+        if (deny) {
+          // Exercise the actual revision check, not a fabricated response.
+          return await route.continue({ postData: JSON.stringify({
+            ...body, expectedRowEditRevision: body.expectedRowEditRevision + 1,
+          }) });
+        }
+        await route.continue();
+      });
+      expect(await save.isDisabled()).toBe(true);
+      await input.fill(copy);
+      await input.fill(previous);
+      expect(await save.isDisabled()).toBe(true);
+      expect(writes).toBe(0);
+      expect(await read()).toEqual(before);
+      expect(await history()).toEqual(initialHistory);
+
+      await input.fill(copy);
+      await page.evaluate(() => window.__veraVisualTest!.renderEditor());
+      expect(await input.isVisible()).toBe(true);
+      expect(await input.inputValue()).toBe(copy);
+      await save.click();
+      await expect.poll(() => writes).toBe(1);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      expect(await input.inputValue()).toBe(copy);
+      expect(await read()).toEqual(before);
+      expect(await history()).toEqual(initialHistory);
+
+      deny = false;
+      await save.click();
+      await expect.poll(savedRow).toMatchObject(expected(copy));
+      await expect.poll(history).toEqual(["Edit Wall of Text copy"]);
+      expect((await read()).revision).toBe(before.revision + 1);
+      await expect.poll(() => details.getAttribute("open")).toBeNull();
+      await details.locator("summary").click();
+      await input.press("End");
+      await input.pressSequentially("x");
+      expect(await input.inputValue()).not.toBe(copy);
+      await input.press("Control+z");
+      expect(await savedRow()).toMatchObject(expected(copy));
+      expect(await history()).toEqual(["Edit Wall of Text copy"]);
+      expect(await input.inputValue()).toBe(copy);
+      await page.getByRole("button", { name: "Undo Edit Wall of Text copy", exact: true }).click();
+      await expect.poll(savedRow).toMatchObject(expected(previous));
+      await expect.poll(() => details.getAttribute("open")).toBeNull();
+      await details.locator("summary").click();
+      await input.fill(copy);
+      await save.click();
+      await expect.poll(savedRow).toMatchObject(expected(copy));
+      await page.reload();
+      await row.waitFor();
+      expect(await details.getAttribute("open")).toBeNull();
+      await details.locator("summary").click();
+      expect(await input.inputValue()).toBe(copy);
+      expect(await row.locator("[data-visual-hold]").inputValue()).toBe("5.5");
+      await details.locator("summary").click();
+
+      const beforeDrop = await read();
+      const ordinaryCard = page.locator(`[data-row-id="${ordinary.id}"] [data-visual-drag]`).first();
+      await ordinaryCard.dragTo(row.locator(".visuals-cell"));
+      expect(await read()).toEqual(beforeDrop);
+      expect(moves).toBe(0);
+      await row.hover();
+      await row.locator("[data-row-action-trigger]").dragTo(page.locator(`[data-row-id="${narrated.id}"]`),
+        { targetPosition: { x: 20, y: 2 } });
+      await expect.poll(async () => {
+        const ids = (await read()).document.activeDraft.blocks.map((item) => item.id);
+        return ids.indexOf(rowId) < ids.indexOf(narrated.id);
+      }).toBe(true);
+      expect(await savedRow()).toMatchObject(expected(copy));
+      await row.hover();
+      await row.locator("[data-row-action-trigger]").click();
+      await row.getByRole("menuitem", { name: "Stash row" }).click();
+      await expect.poll(() => row.count()).toBe(0);
+      const parked = await read();
+      expect(parked.document.stash?.flatMap((bundle) => bundle.rows).find((item) => item.id === rowId))
+        .toMatchObject(expected(copy));
+      await page.reload();
+      await page.locator("#script-rows").waitFor();
+      await page.locator("#open-stash").click();
+      const entry = page.locator(`[data-stash-row-id="${rowId}"]`);
+      await entry.getByRole("button", { name: /^Restore/ }).click();
+      const chooser = page.locator("#stash-saved-destination");
+      if (await chooser.inputValue() === "") await chooser.selectOption({ index: 1 });
+      await page.getByRole("button", { name: "Restore", exact: true }).click();
+      await expect.poll(savedRow).toMatchObject(expected(copy));
+      expect((await read()).document.stash?.some((bundle) => bundle.rows.some((item) => item.id === rowId))).toBeFalsy();
+      await page.reload();
+      await row.waitFor();
+      await details.locator("summary").click();
+      expect(await input.inputValue()).toBe(copy);
+      expect(await row.locator("[data-visual-hold]").inputValue()).toBe("5.5");
+    } finally {
+      await page.close();
+    }
+  }, 150_000);
+
+  it("#970 rejects a queued copy from an older card baseline without a second command or Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await exposeVisualTestApi(page);
+      const projectId = await createProject(page, origin, "Stale Wall of Text");
+      const { document } = documentFixture(projectId);
+      const rowId = randomUUID(), payloadId = randomUUID();
+      document.activeDraft.blocks.push({
+        type: "visual_only", id: rowId, orderKey: "za", version: 1,
+        payload: { kind: "visual", payloadId, pictureKind: "wall_of_text",
+          source: { kind: "wall_of_text", text: "Original" }, audioPolicy: "mute" },
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      });
+      await saveDocumentFixture(page, projectId, document);
+      await page.goto(`${origin}/?project=${projectId}`);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      const before = await read();
+      const details = page.locator(`[data-row-id="${rowId}"] [data-wall-copy]`);
+      const input = details.locator("[data-wall-copy-input]");
+      const save = details.getByRole("button", { name: "Save", exact: true });
+      await details.locator("summary").click();
+      await input.fill("Stale unsaved draft");
+      let writes = 0;
+      await page.route("**/authoring/command", async (route) => {
+        if (route.request().postDataJSON()?.command?.kind === "set_wall_of_text_copy") {
+          writes++;
+          if (writes === 1) await held;
+        }
+        await route.continue();
+      });
+      // Queue a prior edit while the card is still mounted with the old
+      // baseline. The stale Save itself must go through the real UI.
+      await page.evaluate(({ rowId, payloadId }) => {
+        void window.__veraVisualTest!.queueCommand({
+          kind: "set_wall_of_text_copy", rowId, payloadId, text: "Newer accepted copy",
+        }, "Earlier copy edit", { structural: true });
+      }, { rowId, payloadId });
+      await expect.poll(() => writes).toBe(1);
+      await save.click();
+      expect(await save.isDisabled()).toBe(true);
+      expect(await input.getAttribute("readonly")).not.toBeNull();
+      await page.evaluate(() => window.__veraVisualTest!.renderEditor());
+      expect(await input.inputValue()).toBe("Stale unsaved draft");
+      expect(await save.isDisabled()).toBe(true);
+      release();
+      await expect.poll(async () => {
+        const current = (await read()).document.activeDraft.blocks.find((item) => item.id === rowId);
+        return current?.type === "visual_only" && current.payload.kind === "visual" ? current.payload.source : null;
+      }).toMatchObject({ kind: "wall_of_text", text: "Newer accepted copy" });
+      await expect.poll(() => details.getAttribute("open")).toBeNull();
+      expect(writes).toBe(1);
+      expect((await read()).revision).toBe(before.revision + 1);
+      expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Earlier copy edit"]);
+      await details.locator("summary").click();
+      expect(await input.inputValue()).toBe("Newer accepted copy");
+      expect(await save.isDisabled()).toBe(true);
+    } finally {
+      release();
       await page.close();
     }
   }, 150_000);

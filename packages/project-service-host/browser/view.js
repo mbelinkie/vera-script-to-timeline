@@ -36,7 +36,7 @@ function visualKind(payload) {
   return visualKinds[payload.pictureKind] ? payload.pictureKind : "unresolved_visual";
 }
 
-function isWallOfText(payload) {
+export function isWallOfText(payload) {
   return payload?.kind === "visual" && payload.pictureKind === "wall_of_text" &&
     payload.source?.kind === "wall_of_text";
 }
@@ -162,9 +162,19 @@ function fixedHoldControl(document, options, label) {
   return hold;
 }
 
-function wallCopyEditor(document, payload, { rowId, wallCopyEdit }) {
+// Retain only editors from the same editable project/session and exact saved
+// copy. Moving the existing DOM node preserves its unsaved value and pending
+// Save handler across structural redraws, without resurrecting stale copy.
+const wallEditorState = new WeakMap();
+const wallRenderScope = new WeakMap();
+
+function wallCopyEditor(document, payload, { rowId, wallCopyEdit, previousWallEditors }) {
+  const key = `${rowId}:${payload.payloadId}`;
+  const previous = wallCopyEdit && previousWallEditors?.get(key);
+  if (previous && wallEditorState.get(previous)?.text === payload.source.text) return previous;
   const details = makeElement(document, "details", "visual-card__wall-editor");
   details.dataset.wallCopy = "";
+  wallEditorState.set(details, { key, text: payload.source.text });
   details.append(makeElement(document, "summary", "", "Copy"));
   const label = makeElement(document, "label", "", "Wall of Text copy");
   const input = makeElement(document, "textarea", "visual-card__wall-input");
@@ -183,22 +193,30 @@ function wallCopyEditor(document, payload, { rowId, wallCopyEdit }) {
   save.type = "button";
   save.dataset.wallCopySave = "";
   save.disabled = true;
+  const status = makeElement(document, "span", "");
+  status.setAttribute("role", "status");
   let pending = false;
   const update = () => { save.disabled = pending || input.value === initialValue; };
   input.addEventListener("input", update);
   save.addEventListener("click", async () => {
-    if (pending || input.value === initialValue) return;
+    if (!details.isConnected || pending || input.value === initialValue) return;
+    status.textContent = "";
     pending = true;
     input.readOnly = true;
     update();
     const ok = await wallCopyEdit({ rowId, payloadId: payload.payloadId, previousText, text: input.value });
-    if (details.isConnected && !ok) {
+    if (ok) {
+      // Even if a subsequent Undo restores the old baseline before redraw,
+      // the completed editor must not be reused in its pending state.
+      wallEditorState.delete(details);
+    } else if (details.isConnected) {
       pending = false;
       input.readOnly = false;
+      status.textContent = "Copy was not applied. Your unsaved text is still here.";
       update();
     }
   });
-  details.append(save);
+  details.append(save, status);
   return details;
 }
 
@@ -744,6 +762,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
       if (isWallOfText(visual.payload)) {
         list.append(renderVisualCard(document, visual.payload, null, {
           rowId: block.id, payloadId: visual.payload.payloadId, wallCopyEdit: wallOptions.wallCopyEdit,
+          previousWallEditors: wallOptions.previousWallEditors,
           holdSeconds: visualCommand && timing ? (timing.durationOverrideMs ?? implicitHoldMs) / 1000 : undefined,
         }));
         continue;
@@ -866,7 +885,7 @@ function renderRow(document, block, projectedRow, flashIds, visualCommand, resel
   return row;
 }
 
-export function renderRows(root, document, { projection, flashIds = new Set(), visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs = 3000, allowStash = false, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, matchAudio, lowerThird, wallCopyEdit } = {}) {
+export function renderRows(root, document, { projection, flashIds = new Set(), visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs = 3000, allowStash = false, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, matchAudio, lowerThird, wallCopyEdit, wallCopyScope } = {}) {
   if (!root || !root.ownerDocument) return;
   const ownerDocument = root.ownerDocument;
   const blocks = document && document.activeDraft && Array.isArray(document.activeDraft.blocks)
@@ -874,6 +893,17 @@ export function renderRows(root, document, { projection, flashIds = new Set(), v
     : [];
   const projectedRows = new Map((projection?.rows ?? []).map((row) => [row.blockId, row]));
 
+  const previousWallEditors = new Map();
+  const scope = wallRenderScope.get(root);
+  const focusedWall = ownerDocument.activeElement?.closest?.("[data-wall-copy]");
+  const focusedWallInput = focusedWall && ownerDocument.activeElement;
+  if (wallCopyEdit && scope?.projectId === document?.projectId && scope?.session === wallCopyScope) {
+    for (const editor of root.querySelectorAll("[data-wall-copy]")) {
+      const state = wallEditorState.get(editor);
+      if (state) previousWallEditors.set(state.key, editor);
+    }
+  }
+  wallRenderScope.set(root, wallCopyEdit ? { projectId: document?.projectId, session: wallCopyScope } : null);
   releaseQuotePictures(root);
   root.replaceChildren();
   let rowCount = 0;
@@ -889,12 +919,13 @@ export function renderRows(root, document, { projection, flashIds = new Set(), v
     }
     if (block.type === "narration" || block.type === "direction" || block.type === "note_draft" || block.type === "visual_only") {
       root.append(renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, projection?.visualAudioMatches, matchAudio, lowerThird,
-        { wallCopyEdit, rowTransitions: document.rowTransitions ?? [] }));
+        { wallCopyEdit, previousWallEditors, rowTransitions: document.rowTransitions ?? [] }));
       rowCount += 1;
     }
   }
 
   if (rowCount === 0) root.append(makeElement(ownerDocument, "p", "script-empty", "This script has no rows yet."));
+  if (focusedWallInput && root.contains(focusedWallInput)) focusedWallInput.focus({ preventScroll: true });
 }
 
 /** The card DOM is ephemeral; one delegated menu handler survives rerenders. */

@@ -3,7 +3,7 @@ import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
-import { mountVisualCardMenus, renderRows } from "./view.js";
+import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
   normalizedTextEdit, setNarrationSelection } from "./narration-editor.js";
@@ -38,7 +38,7 @@ const visualCommandKinds = new Set([
   "set_visual_range", "set_on_camera_framing", "set_research_still_credit",
   "move_visual_to_row", "attach_visual_to_words",
 ]);
-const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
+const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
   "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
@@ -929,6 +929,7 @@ function renderEditor() {
     projection: editorProjection(), visualCommand: queueVisualCommand, reselect: beginReselect,
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
+    wallCopyEdit: editWallCopy, wallCopyScope: sortingTrial ?? accountGeneration,
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
     lowerThird: { pinned: pinnedLowerThird, edit: sortingTrial ? undefined : editLowerThird },
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
@@ -1114,14 +1115,33 @@ function addWordlessVisual(rowId, visualType) {
   const payloadId = crypto.randomUUID();
   const slotId = crypto.randomUUID();
   void queueCommand((latest) => {
-    if (projectId !== activeProjectId) throw new Error("The project changed before adding the picture.");
+    if (projectId !== activeProjectId || latest.projectId !== projectId) throw new Error("The project changed before adding the picture.");
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (visualType === "wall_of_text" && !canAddWallOfText(row, latest.rowTransitions)) {
+      throw new Error("Add Wall of Text only to an empty row without a transition.");
+    }
     if (row?.type !== "visual_only" &&
         !(row?.type === "narration" && row.text === "" && row.tokens.length === 0 && !row.plainDirection)) {
       throw new Error("Add pictures only to rows without narration.");
     }
     return { kind: "add_visual_to_wordless_row", rowId, payloadId, slotId, visualType };
   }, "Add visual", { structural: true });
+}
+
+function editWallCopy({ rowId, payloadId, previousText, text }) {
+  if (text === previousText) return Promise.resolve(false);
+  const projectId = activeProjectId;
+  return queueCommand((latest) => {
+    if (activeProjectId !== projectId || latest.projectId !== projectId) {
+      throw new Error("The project changed before saving the Wall of Text.");
+    }
+    const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (row?.type !== "visual_only" || !isWallOfText(row.payload) ||
+        row.payload.payloadId !== payloadId || row.payload.source.text !== previousText) {
+      throw new Error("The Wall of Text changed. Open the current copy before editing again.");
+    }
+    return { kind: "set_wall_of_text_copy", rowId, payloadId, text };
+  }, "Edit Wall of Text copy", { structural: true });
 }
 
 function matchVisualAudio(rowId, payloadId, cueId, previousCueId) {
@@ -1221,7 +1241,8 @@ function mountVisualCardDragging(root) {
     const card = event.target.closest("[data-visual-drag]");
     const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
     const row = rowFor(rowId);
-    if (!card || !event.dataTransfer || !row || row.type !== "narration" && row.type !== "visual_only") return;
+    if (!card || !event.dataTransfer || !row || isWallOfText(row.payload) ||
+        row.type !== "narration" && row.type !== "visual_only") return;
     const slotId = card.dataset.slotId;
     const payloadId = card.dataset.payloadId;
     const content = row.type === "narration" && (row.primaryVisualSequence?.slots.some((slot) =>
@@ -1246,7 +1267,7 @@ function mountVisualCardDragging(root) {
     const id = row?.dataset.rowId;
     const model = rowFor(id);
     return dragging && id && (id !== dragging.rowId || dragging.sourceType === "visual_only") &&
-      (model?.type === "narration" || model?.type === "visual_only") ? row : null;
+      (model?.type === "narration" || model?.type === "visual_only" && !isWallOfText(model.payload)) ? row : null;
   };
   const reorderBefore = (event, row) => {
     const card = event.target.closest(".visual-card[data-payload-id]");
@@ -1295,7 +1316,7 @@ function mountVisualCardDragging(root) {
       void queueCommand((latest) => {
         if (activeProjectId !== projectId) throw new Error("The project changed during the reorder.");
         const source = rowFor(from.rowId, latest);
-        const plan = planVisualOnlyReorder(source, from.payloadId, before);
+        const plan = !isWallOfText(source?.payload) && planVisualOnlyReorder(source, from.payloadId, before);
         if (!plan) throw new Error("The visual order was unchanged or is no longer available.");
         return plan;
       }, "Reorder visuals", { structural: true });
@@ -1307,7 +1328,7 @@ function mountVisualCardDragging(root) {
       if (activeProjectId !== from.projectId) throw new Error("The script changed while dragging the visual.");
       const source = rowFor(from.rowId, latest);
       const dest = rowFor(destinationId, latest);
-      if (source?.type !== from.sourceType || !dest ||
+      if (source?.type !== from.sourceType || !dest || isWallOfText(source.payload) || isWallOfText(dest.payload) ||
           dest.type !== "narration" && dest.type !== "visual_only") {
         throw new Error("The source or destination row changed during the drag.");
       }
@@ -4406,6 +4427,10 @@ document.addEventListener("keydown", (event) => {
   // The comments sidebar is not the script: its composer keeps native text
   // undo and never reaches script or Sorting history.
   if (event.target?.closest?.("#comments-sidebar")) return;
+  // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
+  // not the script's history. The toolbar Undo still reverses a saved copy.
+  if (event.target?.matches?.("[data-wall-copy-input]") &&
+      (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") return;
   if (sortingTrial) {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
         event.key.toLowerCase() === "z" && !event.defaultPrevented) {
