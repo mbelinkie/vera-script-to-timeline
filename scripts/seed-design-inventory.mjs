@@ -19,7 +19,8 @@ function cardKind(payload) {
   if (/Research clip lacks/u.test(payload.source?.description ?? "")) return "clip (no media)";
   if (payload.pictureKind === "image") return "still";
   if (payload.pictureKind === "graphic") return "graphic";
-  if (payload.pictureKind === "unresolved_visual") return "still"; // the picture-less Still Image card
+  // The picture-less Still Image is seeded as a Need to Find, so it must show as a difference.
+  if (payload.pictureKind === "unresolved_visual") return "need to find";
   return payload.pictureKind ?? payload.kind;
 }
 
@@ -46,7 +47,9 @@ export async function inventory({ seed, document, research, page, comments, memb
   check("Row 1 On Camera framing", "tight", rows[0]?.primaryVisualSequence?.slots?.[0]?.payload?.framing ?? "wide");
   check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length,
     "The fixture clips have no video files (media list: to supply), so these rows show an unresolved clip");
-  check("s07 deleted (Dana)", "absent", designRows.some((row) => row.id === "s07") ? "present" : "absent");
+  // Read the saved document: s07's text must not be on any active row (it was written, then deleted).
+  const s07Text = String(seed.script.notShown.s07.words).replace(/\*\*/gu, "");
+  check("s07 deleted (Dana)", "absent", rows.some((row) => row.text === s07Text) ? "present" : "absent");
   check("Lower third on c3", 1, rows.flatMap((row) => row.overlayEvents ?? []).filter((event) => event.lowerThird).length,
     "The app's one lower third is the EV24 template");
   check("Music beds", Object.keys(seed.script.music.beds).length, (document.rowAudioSpans ?? []).length || null,

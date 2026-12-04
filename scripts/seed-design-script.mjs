@@ -551,7 +551,10 @@ async function main(argv) {
       const base = `/api/projects/${library.projectId}`;
       const count = async (kind) => (await api.call("alex", `${base}/items?kind=${kind}&limit=100`, { method: "GET" }));
       const clipItems = await count("clip");
-      researchCounts = { clips: clipItems.length, videos: new Set(Object.values(library.clips).map((clip) => clip.videoId)).size,
+      // Source videos as Research reports them, not as the seed sent them.
+      const videoOf = (item) => item.sourceId ?? null; // Research keeps one source per logged video
+      const videos = clipItems.map(videoOf);
+      researchCounts = { clips: clipItems.length, videos: videos.every(Boolean) ? new Set(videos).size : null,
         quotes: (await count("quote")).length, stills: (await count("still")).length };
     }
     await page.goto(`${origin}/?project=${projectId}`);
@@ -561,6 +564,7 @@ async function main(argv) {
     let members = null;
     if (host?.people && placements?.comments) {
       const response = await fetch(`${origin}/v1/projects/${projectId}/comments`, { headers: { Authorization: host.people.mira.bearer } });
+      invariant(response.ok, `the comments readback failed (${response.status})`);
       comments = await response.json();
       const actors = new Set(Object.values(host.people).map((person) => person.actorId));
       members = (await session.request(`/authoring/projects/${projectId}/members`)).members.filter((member) => actors.has(member.actorId));
