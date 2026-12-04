@@ -326,3 +326,50 @@ it("A7-3 refuses a null serialized capture at the confirmation adapter", () => {
   const malformed = JSON.parse("null") as typeof review.capture;
   expect(pageLinesFromSpotlightConfirmation(found.confirmation, malformed)).toBeUndefined();
 });
+
+// PAGE-REVISIONS.md, Reviewed refresh: text without a saved confirmation binding cannot be accepted on a new capture.
+it.fails("A9-1 refuses stored refresh provenance when the parent text lost its confirmation binding", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const original = history.revisions.at(-1)!.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === ids.rRevenueText)!;
+  const edited = applyPageEdit(history, pageHead(history), { kind: "set_region_geometry", groupId: ids.revenue,
+    regionId: original.id, lineBoxes: original.lineBoxes! }, T);
+  if (!edited.ok) throw new Error(edited.reason);
+  const unbound = edited.revision.groups.find((g) => g.id === ids.revenue)!.regions.find((r) => r.id === original.id)!;
+  expect(unbound.confirmationId).toBeUndefined();
+  expect(unbound.remap).toBeUndefined();
+  const next = structuredClone(refreshed.revision);
+  next.revision = edited.revision.revision + 1;
+  next.parentRevision = edited.revision.revision;
+  next.parentHash = edited.revision.revisionHash;
+  for (const region of next.groups.flatMap((g) => g.regions)) {
+    if (region.remap) region.remap.fromRevision = edited.revision.revision;
+  }
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory({ revisions: [...edited.history.revisions, next] })).toThrow();
+});
+
+// PAGE-REVISIONS.md, Autosave and Reviewed refresh: rename is a separate committed edit, not an accept/remove/redraw decision.
+it.fails("A9-2 refuses a stored capture change that silently renames a group", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions.at(-1)!;
+  next.groups.find((g) => g.id === ids.revenue)!.name = "Unapproved group name";
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
+
+// PAGE-REVISIONS.md, Autosave and Reviewed refresh: reorder is a separate committed edit; refresh decisions concern regions.
+it.fails("A9-3 refuses a stored capture change that silently reorders groups", () => {
+  const { history, review, commit } = refreshFixture();
+  const refreshed = commitRefresh(history, review, commit, T);
+  if (!refreshed.ok) throw new Error(refreshed.reason);
+  const forged = structuredClone(refreshed.history);
+  const next = forged.revisions.at(-1)!;
+  next.groups.reverse();
+  next.revisionHash = pageRevisionHash(next);
+  expect(() => readPageHistory(forged)).toThrow();
+});
