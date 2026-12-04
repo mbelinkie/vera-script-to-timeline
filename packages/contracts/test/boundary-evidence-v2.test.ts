@@ -6,7 +6,7 @@ import { compileTimelineV2, resolveMediaRequirementsV2 } from "../src/compiler-c
 import { canonicalJson, sha256CanonicalJson } from "../src/compiler-core.js";
 import { applyVisualSequenceEditV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import type { WordBoundaryAnchorV2, VisualSequenceEditCommandV2 } from "../src/authoring-v2.js";
-import type { CompilerDependenciesV2, NarrationBlockV2, NarrationBoundaryEvidenceV1, ReviewedBoundaryVerificationV1, ContentSlot, ReturnSlot, ScriptDocumentV2, PointPlacement } from "../src/generated/contracts-v2.js";
+import type { CompilerDependenciesV2, NarrationBlockV2, NarrationBoundaryEvidenceV1, ReviewedBoundaryVerificationV1, ContentSlot, ReturnSlot, ScriptDocumentV2, PointPlacement, OverlayEventV2 } from "../src/generated/contracts-v2.js";
 
 import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
 
@@ -407,7 +407,7 @@ test("an overlay whose start follows 12,000 Table starts resolves without overfl
   const baseline = compiled(overlayInput()).report.diagnostics.map((item) => item.code);
   const first = row(input).overlayEvents[0]!;
   const links = Number(process.env.LINKS ?? 12000);
-  const tables = Array.from({ length: links }, (_, i) => ({
+  const tables = Array.from({ length: links }, (_, i): OverlayEventV2 => ({
     ...structuredClone(first), id: id(0x500000 + i),
     payload: { kind: "visual" as const, payloadId: id(0x600000 + i), pictureKind: "graphic" as const,
       source: { kind: "graphic_revision" as const, graphicId: id(0x700000), revisionId: id(0x700001) },
