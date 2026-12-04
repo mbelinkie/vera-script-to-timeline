@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
+  applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, projectPrimarySequenceV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
-import type { NarrationBlockV2, ScriptDocumentV2, TableValuesV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, NarrationTokenTimingMapV2, ScriptDocumentV2, TableValuesV2 } from "@vera/contracts/v2";
 import {
   EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH, resolveEv24TableLayout,
 } from "@vera/contracts/ev24-table";
@@ -275,6 +276,32 @@ describe("Table highlight word range through event edges and parked rows", () =>
     (overlayOf(doc).timing as { end: unknown }).end = { kind: "event_edge", eventId: chain[0]!.id, edge: "end" };
     expect(() => validateScriptDocumentV2(doc)).not.toThrow();
     expect(diagnosticsOf(doc).filter((item) => item.code === "TABLE_HIGHLIGHT_WORD_INVALID")).toEqual([]);
+  });
+
+  const timingMap = (row: NarrationBlockV2): NarrationTokenTimingMapV2 => ({
+    blockId: row.id, blockRevision: row.version, textHash: `sha256:${createHash("sha256").update(row.text).digest("hex")}`,
+    tokenizationVersion: "tokenizer/v1", narrationAssetId: uid(0x7000), audioHash: `sha256:${"b".repeat(64)}`,
+    timingHash: `sha256:${"c".repeat(64)}`, alignmentVersion: "align/v1", precision: "audible_word_marks",
+    tokens: row.tokens.map((token, index) => ({ tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset,
+      quotedText: token.value, startTime: { numerator: index * 2, denominator: 5 }, audibleEnd: { numerator: (index + 1) * 2, denominator: 5 },
+      endBasis: "evidenced_audible_end" as const })) as NarrationTokenTimingMapV2["tokens"],
+  });
+  it.each([["without", false], ["with", true]])("projects a Table whose start follows 12,000 overlay starts to beta %s narration timing", (_name, timed) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const links = 12000;
+    const chain = Array.from({ length: links }, (_, i) => ({ ...second({}), id: uid(0x10000 + i), payload: { ...second({}).payload, payloadId: uid(0x40000 + i) } }));
+    chain.forEach((link, i) => {
+      link.timing = { kind: "timed", start: i === links - 1
+        ? { kind: "word", anchor: wordAnchor(1) }
+        : { kind: "event_edge", eventId: chain[i + 1]!.id, edge: "start" }, end: { kind: "word", anchor: wordAnchor(4) } } as never;
+    });
+    row.overlayEvents.push(...chain as never[]);
+    (overlayOf(doc).timing as { start: unknown }).start = { kind: "event_edge", eventId: chain[0]!.id, edge: "start" };
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const projected = projectPrimarySequenceV2(doc, timed ? { narrationTimingMaps: [timingMap(row)] } : {});
+    const table = projected.rows[0]!.overlays.find((item) => item.overlayEventId === tableIds.overlay);
+    expect(table?.humanOrdinal).not.toBeNull();
   });
 
   it("refuses a bound whose word became a stage direction, and a parked edit that would leave it stale", () => {
