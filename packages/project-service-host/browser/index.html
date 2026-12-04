@@ -83,6 +83,7 @@
           </label>
           <button id="open-history" type="button" aria-controls="history-sidebar" aria-expanded="false" hidden>History</button>
           <button id="open-comments" type="button" aria-controls="comments-sidebar" aria-expanded="false" hidden>Comments</button>
+          <button id="open-transition-menu" type="button" aria-label="Project transition settings" aria-haspopup="dialog" title="Edit this project’s menu…">⚙</button>
           <button id="open-sorting" type="button" aria-controls="sorting-view" aria-expanded="false" disabled>Sort rows</button>
         </div>
       </header>
@@ -355,5 +356,10 @@
         </div>
       </dialog>
     </div>
-  </body>
+    <dialog id="transition-menu-dialog" class="transition-menu-dialog" aria-labelledby="transition-menu-heading">
+    <div class="transition-menu-actions"><h2 id="transition-menu-heading"></h2><button type="button" data-transition-close aria-label="Close transition dialog">Close</button></div>
+    <div data-transition-content></div>
+    <p role="status" data-transition-status></p>
+  </dialog>
+</body>
 </html>

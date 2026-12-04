@@ -12,7 +12,7 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
-import { projectTransitionMenuV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
@@ -73,6 +73,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
   ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
+  ["/transition-menu.js", ["transition-menu.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
   ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
@@ -1837,7 +1838,21 @@ export function createAuthoringHandler(
             }
           } catch { /* Missing or stale head is unavailable. */ }
         }
-        return Response.json({ projection, transitionMenu: projectTransitionMenuV2(document.scriptSettings, target),
+        const menu = projectTransitionMenuV2(document.scriptSettings, target);
+        // Display explicit supported settings, without implying that the
+        // current divider has enough handles (the command checks geometry).
+        const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
+          ...entry,
+          choices: (["opening", "adjacent"] as const).flatMap(placement =>
+            (placement === "opening" ? [24] : [12, 24]).map(durationFrames => {
+              const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
+                ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
+              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
+                { placement, ...settings }, []) };
+            })),
+        });
+        return Response.json({ projection, transitionMenu: { inMenu: menu.inMenu.map(withChoices),
+          outsideMenu: menu.outsideMenu.map(withChoices) },
           transitionMenuEditable: editable,
           ...(editable ? {} : { transitionMenuUnavailableReason: trustedAccountBrowser ?
             "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });

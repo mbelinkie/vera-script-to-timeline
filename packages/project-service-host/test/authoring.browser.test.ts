@@ -33,7 +33,7 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
-import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
+import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { makeResearchBindingProofMedia, writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 import { pasteParagraphBlocks } from "../browser/narration-editor.js";
@@ -618,6 +618,7 @@ describe("browser authoring over the local project service", () => {
   let researchProjects = [{ id: loggedClip.projectId, name: "Browser test catalog" }];
   let researchClips = [loggedClip];
   let researchMedia: ResearchMediaConfig | undefined;
+  let transitionEvidence: QaHostInfrastructure["transitionEvidence"];
   let musicFixture: { selection: ResearchMusicSelectionV2; wav: Buffer<ArrayBuffer>; stale: boolean } | undefined;
   let transcriptWorkspace: unknown;
   let directory: string;
@@ -635,6 +636,7 @@ describe("browser authoring over the local project service", () => {
     const pool = pglitePool(database);
     host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite,
       ...(researchMedia ? { researchMedia } : {}),
+      ...(transitionEvidence ? { transitionEvidence } : {}),
       researchCatalog: {
         projects: () => Promise.resolve(researchVisible ? researchProjects : []),
         clips: (projectId) => Promise.resolve(researchVisible ? researchClips.filter((clip) =>
@@ -8895,7 +8897,7 @@ describe("browser authoring over the local project service", () => {
 
   // The generated source/timing facts are supplied through the real host
   // configuration, never through the command payload or a browser mock.
-  async function installTransitionEvidence(saved: SavedDocument) {
+  async function installTransitionEvidence(saved: SavedDocument, build = "21.1.1.10") {
     const mediaRoot = await realpath(await mkdtemp(join(directory, "transition-evidence-")));
     const evidencePath = join(mediaRoot, "compiler-dependencies.json");
     const refresh = async (head: SavedDocument) =>
@@ -8903,9 +8905,171 @@ describe("browser authoring over the local project service", () => {
     await refresh(saved);
     researchMedia = { projectId: saved.document.projectId, mediaRoot, preparedInputs: mediaRoot,
       cwd: REPOSITORY_ROOT, python: "unused" };
+    transitionEvidence = { projectId: saved.document.projectId, preparedInputs: mediaRoot,
+      resolveTarget: () => ({ ...transitionTargetFixture(), build }) };
     await restartHostAndDatabase();
     return refresh;
   }
+
+  async function chooseCrossDissolve(page: Page, trigger: Locator) {
+    await trigger.click();
+    await page.getByRole("dialog", { name: "Choose transition" }).getByRole("button", { name: "Cross Dissolve", exact: true }).click();
+  }
+
+  it.each([{ width: 1024, height: 768 }, { width: 1280, height: 800 }])(
+    "#1033 curates the saved verified menu and confirms exact selected changes at $width × $height", async viewport => {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const projectId = await createProject(page, origin, "Curated transitions");
+      const { document, rowIds } = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip", "Third clip", "Fourth clip", "Fifth clip", "Sixth clip"]);
+      prepareTransitionFixture(document);
+      const cross = "resolve/native/simple/cross-dissolve", wipe = "resolve/native/simple/13";
+      document.scriptSettings = { ...document.scriptSettings, transitionMenu: [cross, wipe] };
+      const uses = [0, 2].map(index => ({
+        id: randomUUID(), fromRowId: rowIds[index]!, toRowId: rowIds[index + 1]!,
+        effect: "Cross Dissolve", state: "active" as const, settings: { durationFrames: 24, alignment: "center" as const },
+      }));
+      document.rowTransitions = uses;
+      await saveDocumentFixture(page, projectId, document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const before = await read();
+      const gear = page.getByRole("button", { name: "Project transition settings" });
+      const dialog = page.locator("#transition-menu-dialog");
+      const search = dialog.getByRole("searchbox");
+      const open = async () => { await gear.click(); await search.waitFor({ state: "visible" }); };
+      const saved = async (delta: number, menu: string[], transitions: NonNullable<ScriptDocumentV2["rowTransitions"]>) => {
+        await expect.poll(async () => (await read()).revision).toBe(before.revision + delta);
+        const head = await read();
+        expect(head.document.scriptSettings?.transitionMenu).toEqual(menu);
+        expect(head.document.rowTransitions ?? []).toEqual(transitions);
+        expect(head.document.activeDraft).toEqual(before.document.activeDraft);
+        expect(head.document.rowAudioSpans).toEqual(before.document.rowAudioSpans);
+        return head;
+      };
+      try {
+        const refreshEvidence = await installTransitionEvidence(before, "21.2.0.6");
+        await page.goto(`${origin}/?project=${projectId}`);
+        await gear.focus();
+        await gear.press("Enter");
+        await search.waitFor({ state: "visible" });
+        expect(await search.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        await search.fill("edge");
+        expect(await dialog.locator("[data-transition-menu-id]").count()).toBe(1);
+        await dialog.getByRole("button", { name: "Move up Edge Wipe" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await saved(1, [wipe, cross], uses);
+        expect(await gear.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        await page.reload();
+        const divider = page.locator(`[data-row-gap][data-before-row-id="${rowIds[5]}"]`);
+        const add = divider.getByRole("button", { name: /^Add transition /u });
+        await add.click();
+        await dialog.getByRole("button", { name: "Edge Wipe", exact: true }).waitFor({ state: "visible" });
+        expect(await dialog.locator("[data-transition-choice]").evaluateAll(items => items.map(item => item.getAttribute("data-transition-choice")))).toEqual([wipe, cross]);
+        // The 12-frame logical default is not qualified on this target.
+        expect(await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).isEnabled()).toBe(false);
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        expect(await add.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+
+        await open();
+        const remove = dialog.getByRole("button", { name: "Remove Cross Dissolve from menu" });
+        await remove.click();
+        await dialog.getByRole("button", { name: "Keep existing and remove" }).waitFor({ state: "visible" });
+        await page.keyboard.press("Escape");
+        expect(await remove.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        await remove.click();
+        await dialog.getByRole("button", { name: "Keep existing and remove" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await saved(2, [wipe], uses);
+        await expect.poll(() => page.locator("[data-row-transition-id]").first().textContent()).toContain("retained (not in menu)");
+        // Retained chips still expose the original settings and removal.
+        const chip = page.locator(`[data-row-transition-id="${uses[0]!.id}"]`);
+        await chip.getByRole("button", { name: /^Edit transition /u }).click();
+        await dialog.getByRole("spinbutton", { name: "Duration in frames" }).waitFor({ state: "visible" });
+        expect(await dialog.getByRole("spinbutton", { name: "Duration in frames" }).inputValue()).toBe("24");
+        await page.keyboard.press("Escape");
+        expect(await chip.getByRole("button", { name: /^Remove transition /u }).isVisible()).toBe(true);
+        await open();
+        await dialog.getByRole("button", { name: "Add Cross Dissolve to menu" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await saved(3, [wipe, cross], uses);
+        await page.getByRole("button", { name: "Undo Add transition to menu", exact: true }).click();
+        await saved(4, [wipe], uses);
+        await page.getByRole("button", { name: "Undo Remove transition from menu", exact: true }).click();
+        await saved(5, [wipe, cross], uses);
+
+        await open();
+        await remove.click();
+        await dialog.locator(`[data-transition-use="${uses[0]!.id}"]`).selectOption("cut");
+        await dialog.getByRole("button", { name: "Confirm selected changes" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await saved(6, [wipe], uses.slice(1));
+        await page.getByRole("button", { name: "Undo Remove transition from menu", exact: true }).click();
+        await saved(7, [wipe, cross], uses);
+
+        // All selected occurrences can be replaced in one atomic command;
+        // mixing the old and new effect on this route must refuse instead.
+        await refreshEvidence(await read());
+        await open();
+        await remove.click();
+        await dialog.locator(`[data-transition-use="${uses[0]!.id}"]`).selectOption(wipe);
+        await dialog.getByRole("button", { name: "Confirm selected changes" }).click();
+        await expect.poll(() => dialog.locator("[data-transition-status]").textContent()).toMatch(/mixed/i);
+        await saved(7, [wipe, cross], uses);
+        await dialog.locator(`[data-transition-use="${uses[1]!.id}"]`).selectOption(wipe);
+        await dialog.getByRole("button", { name: "Confirm selected changes" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await saved(8, [wipe], uses.map(intent => ({ ...intent, effect: "Edge Wipe",
+          settings: { durationFrames: 24, alignment: "center", angle: 180 } })));
+        await page.getByRole("button", { name: "Undo Remove transition from menu", exact: true }).click();
+        await saved(9, [wipe, cross], uses);
+
+        // Keep the captured confirmation open while another writer saves.
+        await open();
+        await remove.click();
+        const current = await read();
+        const external = structuredClone(current.document);
+        external.scriptSettings = { ...external.scriptSettings, transitionMenu: [cross, wipe] };
+        const incoming = external.activeDraft.blocks.find(row => row.id === rowIds[5]);
+        if (incoming?.type !== "narration") throw new Error("Missing incoming clip");
+        const slot = incoming.primaryVisualSequence?.slots[0];
+        if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing incoming visual");
+        slot.payload.sourceUsage = { sourceInFrame: 2 };
+        await saveDocumentFixture(page, projectId, external);
+        const changed = await read();
+        await dialog.getByRole("button", { name: "Keep existing and remove" }).click();
+        await expect.poll(() => dialog.locator("[data-transition-status]").textContent()).toMatch(/saved script changed|review/i);
+        expect(await read()).toEqual(changed);
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Escape");
+        await refreshEvidence(changed);
+        await page.reload();
+        await add.click();
+        await dialog.getByRole("combobox", { name: "Cross Dissolve duration" }).selectOption("24");
+        await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
+        await expect.poll(() => dialog.locator("[data-transition-status]").textContent()).toMatch(/range|handle|geometry/i);
+        expect(await read()).toEqual(changed);
+        await page.keyboard.press("Escape");
+        // Without trusted runtime facts, catalog effects remain visible but unavailable.
+        transitionEvidence = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.reload();
+        await add.click();
+        await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).waitFor({ state: "visible" });
+        expect(await dialog.getByRole("button", { name: "Cross Dissolve", exact: true }).isEnabled()).toBe(false);
+        expect(await dialog.getByRole("button", { name: "Edge Wipe", exact: true }).isEnabled()).toBe(false);
+        expect(await dialog.textContent()).toContain("Qualified Resolve Build target is not known.");
+        expect(await read()).toEqual(changed);
+      } finally {
+        transitionEvidence = undefined;
+        researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 150_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -8951,6 +9115,7 @@ describe("browser authoring over the local project service", () => {
       };
       await add.focus();
       await add.press("Enter");
+      await page.getByRole("dialog", { name: "Choose transition" }).getByRole("button", { name: "Cross Dissolve", exact: true }).click();
       const first = await waitRevision(before.revision + 1);
       const intent = first.document.rowTransitions?.[0];
       expect(intent?.id).toEqual(expect.any(String));
@@ -8962,7 +9127,7 @@ describe("browser authoring over the local project service", () => {
       await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
       expect((await waitRevision(before.revision + 2)).document.rowTransitions ?? []).toEqual([]);
       await refreshEvidence(await read());
-      await add.click();
+      await chooseCrossDissolve(page, add);
       const again = await waitRevision(before.revision + 3);
       const savedIntent = again.document.rowTransitions?.[0];
       expect(savedIntent?.id).toEqual(expect.any(String));
@@ -8994,7 +9159,12 @@ describe("browser authoring over the local project service", () => {
       expect(await read()).toEqual(current);
       expect(puts).toBe(5);
       expect(await page.locator("#undo").isEnabled()).toBe(false);
-      expect(await queueEdit(settingsEdit)).toBe(true);
+      await chosen.getByRole("button", { name: /^Edit transition /u }).click();
+      const editDialog = page.getByRole("dialog", { name: "Edit Cross Dissolve" });
+      await editDialog.getByRole("spinbutton", { name: "Duration in frames" }).fill("20");
+      await editDialog.getByRole("combobox", { name: "Alignment" }).selectOption("left");
+      await editDialog.getByRole("button", { name: "Apply settings" }).click();
+      await editDialog.waitFor({ state: "hidden" });
       const edited = await waitRevision(before.revision + 6);
       expect(edited.document.rowTransitions).toEqual([{ ...savedIntent, settings: settingsEdit.settings }]);
       await page.getByRole("button", { name: "Undo Edit transition", exact: true }).click();
@@ -9021,6 +9191,7 @@ describe("browser authoring over the local project service", () => {
       expect(await page.locator("#undo").isEnabled()).toBe(false);
     } finally {
       researchMedia = undefined;
+      transitionEvidence = undefined;
       await restartHostAndDatabase();
       await page.close();
     }
@@ -9074,6 +9245,7 @@ describe("browser authoring over the local project service", () => {
         };
         await add(opening).focus();
         await add(opening).press("Enter");
+        await page.getByRole("dialog", { name: "Choose transition" }).getByRole("button", { name: "Cross Dissolve", exact: true }).click();
         const [openIntent] = await revision(1);
         expect(typeof openIntent?.id).toBe("string");
         expect(openIntent).toEqual({ id: openIntent?.id, toRowId: a, effect: "Cross Dissolve",
@@ -9082,10 +9254,10 @@ describe("browser authoring over the local project service", () => {
         await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
         expect(await revision(2)).toEqual([]);
         await refreshEvidence(await read());
-        await add(opening).click();
+        await chooseCrossDissolve(page, add(opening));
         const [openingSaved] = await revision(3);
         await refreshEvidence(await read());
-        await add(cross).click();
+        await chooseCrossDissolve(page, add(cross));
         const [openingAgain, crossSaved] = await revision(4);
         expect(openingAgain).toEqual(openingSaved);
         expect(typeof crossSaved?.id).toBe("string");
@@ -9096,7 +9268,7 @@ describe("browser authoring over the local project service", () => {
         await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
         expect(await revision(5)).toEqual([openingSaved]);
         await refreshEvidence(await read());
-        await add(cross).click();
+        await chooseCrossDissolve(page, add(cross));
         const both = await revision(6);
         await page.reload();
         await remove(opening).waitFor({ state: "visible" });
@@ -9144,6 +9316,7 @@ describe("browser authoring over the local project service", () => {
         expect(await revision(12)).toEqual(both);
       } finally {
         researchMedia = undefined;
+        transitionEvidence = undefined;
         await restartHostAndDatabase();
         await page.close();
       }
@@ -9175,11 +9348,12 @@ describe("browser authoring over the local project service", () => {
       const changed = await read();
       // Typing invalidates the prior timing observations. The same divider
       // must refuse rather than saving a guessed default or stale geometry.
-      await add.click();
+      await chooseCrossDissolve(page, add);
       await expect.poll(async () => await page.locator("#save-status").textContent()).toMatch(/timing/i);
       expect(await read()).toEqual(changed);
+      await page.keyboard.press("Escape");
       await refreshEvidence(changed);
-      await add.click();
+      await chooseCrossDissolve(page, add);
       await expect.poll(async () => (await read()).document.rowTransitions?.length ?? 0).toBe(1);
       await editor.click();
       await editor.press("End");
@@ -9188,7 +9362,7 @@ describe("browser authoring over the local project service", () => {
       await remove.click();
       await expect.poll(async () => (await read()).document.rowTransitions?.length ?? 0).toBe(0);
       await refreshEvidence(await read());
-      await add.click();
+      await chooseCrossDissolve(page, add);
       await expect.poll(async () => (await read()).document.rowTransitions?.length ?? 0).toBe(1);
       const savedIntent = (await read()).document.rowTransitions?.[0];
       await page.locator("#open-sorting").click();
@@ -9216,6 +9390,7 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(async () => (await narrationRowsFromApi(page, projectId)).map((item) => item.id)).toEqual([c, b]);
     } finally {
       researchMedia = undefined;
+      transitionEvidence = undefined;
       await restartHostAndDatabase();
       await page.close();
     }

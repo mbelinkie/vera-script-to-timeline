@@ -4,6 +4,7 @@ import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
+import { createTransitionControls } from "./transition-menu.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
   normalizedTextEdit, setNarrationSelection } from "./narration-editor.js";
@@ -40,7 +41,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "reorder_visual_only", "set_visual_only_hold", "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -75,6 +76,29 @@ let forceRender = false;
 let renderTimer;
 const composingRows = new Set();
 const undoStack = [];
+const transitionControls = createTransitionControls({
+  dialog: element("transition-menu-dialog"),
+  async read() {
+    const basis = scriptDocument;
+    if (!basis || sortingTrial || !canEditAccount() || !await waitForDocumentSave() || scriptDocument !== basis) {
+      throw new Error("Save the current script before choosing a transition.");
+    }
+    const projection = await authoringVisualPost("projection", { document: basis, includeTransitionMenu: true });
+    if (scriptDocument !== basis) throw new Error("The script changed. Choose again.");
+    return { document: basis, projection };
+  },
+  async submit(basis, command, label) {
+    const ok = await queueCommand(latest => {
+      if (latest !== basis) throw new Error("The script changed. Review the saved transition menu again.");
+      return command;
+    }, label, { structural: true });
+    if (!ok || !await waitForDocumentSave()) throw new Error(element("save-status").textContent || "Transition change refused.");
+    return true;
+  },
+});
+element("open-transition-menu").addEventListener("click", event => {
+  if (!sortingTrial && canEditAccount()) void transitionControls.openMenu(event.currentTarget);
+});
 // A snapshot belongs to the first keystroke of a continuous, adjacent run.
 // Boundaries are captured at input time, not after the network response.
 let typingGroup = null;
@@ -276,6 +300,7 @@ let applyingLiveChange = false;
 let liveReadReady = false;
 
 function closeLiveAuthoring() {
+  transitionControls.close();
   collaborationPanel?.destroy();
   collaborationPanel = undefined;
   projectLifetime?.abort();
@@ -443,7 +468,7 @@ function updateAccountAccess(access) {
     researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false, true);
   } else if (previous !== accountRole && scriptDocument?.projectId === activeProjectId) renderEditor();
   projectTitle.readOnly = accountRole !== "producer" || accountHold;
-  for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
+  for (const id of ["undo", "open-sorting", "open-stash", "open-footage", "open-transition-menu"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
   comments?.sync();
@@ -917,8 +942,9 @@ function renderEditor() {
     slotId: active.closest("[data-slot-id]")?.dataset.slotId,
     opener: active.dataset.reselectOpen,
   } : null;
-  const transitionFocus = active?.matches("[data-row-transition]")
+  const transitionFocus = active?.matches("[data-row-transition], [data-row-transition-edit]")
     ? active.closest("[data-row-gap]")?.dataset.rowGap : null;
+  const transitionEditFocus = active?.matches("[data-row-transition-edit]");
   let caret = null;
   let liveSelection = null;
   if (rowId && liveAuthoring && !sortingTrial) {
@@ -960,6 +986,8 @@ function renderEditor() {
   rowsCleanup = mountRowsEditor(root, model, {
     createBlankRow: createBlankNarrationRow,
     allowMusic: !sortingTrial,
+    chooseTransition: sortingTrial ? null : transitionControls.openChooser,
+    editTransition: sortingTrial ? undefined : transitionControls.openEdit,
     musicProjects: () => researchCatalogGet(),
     musicChoices: researchMusicCatalogGet,
     musicSettings: async (basis, cueId) => {
@@ -1060,7 +1088,8 @@ function renderEditor() {
   if (transitionFocus) {
     const divider = [...root.querySelectorAll("[data-row-gap]")]
       .find((item) => item.dataset.rowGap === transitionFocus);
-    (divider?.querySelector("[data-row-transition]") ?? divider?.querySelector("[data-row-add]"))?.focus();
+    (divider?.querySelector(transitionEditFocus ? "[data-row-transition-edit]" : "[data-row-transition]") ??
+      divider?.querySelector("[data-row-transition]") ?? divider?.querySelector("[data-row-add]"))?.focus();
   }
   selectedDropDrag?.afterRedraw();
   collaborationPanel?.resamplePresence();
@@ -3528,7 +3557,7 @@ function setSortingMode(active) {
     stashScriptDrag = null;
     element("script-rows").inert = false;
   }
-  for (const id of ["undo", "open-footage", "open-prompter"]) element(id).hidden = active;
+  for (const id of ["undo", "open-footage", "open-prompter", "open-transition-menu"]) element(id).hidden = active;
   element("undo").parentElement.querySelector(".undo-menu").hidden = active;
   const toggle = element("open-sorting");
   toggle.textContent = preview ? "Return to Sorting" : active ? "← Back to script" : "Sort rows";
@@ -4204,7 +4233,7 @@ function queueCommand(command, label, options = {}) {
       scriptDocument.activeDraft.blocks.findIndex((item) => item.id === resolved.rowId) - 1
     ] : null;
     const prior = scriptDocument;
-    if (["add_row_transition", "edit_row_transition"].includes(resolved.kind) &&
+    if (["set_transition_menu", "add_row_transition", "edit_row_transition"].includes(resolved.kind) &&
         (!await waitForDocumentSave() || scriptDocument !== prior)) {
       throw new Error("Save the current script and refresh timing before choosing a transition.");
     }
