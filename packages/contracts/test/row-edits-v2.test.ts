@@ -352,6 +352,31 @@ describe("#677 ordinary row transitions", () => {
       refuse(split.document, { ...remove, expectedFromVersion: from.version + 1 }, "ROW_TRANSITION_STALE");
     });
 
+    it("refuses effects outside the saved or proposed menu even with valid target and geometry", () => {
+      const sole = fixture();
+      sole.scriptSettings = { transitionMenu: [cross] };
+      const pair = sole.rowTransitions![0]!;
+      // Removing the sole entry leaves Cut only; a replacement must be in the proposed menu.
+      refuse(sole, { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(sole, cross), actions: [replace(pair.id)] }] },
+      "ROW_TRANSITION_UNAVAILABLE");
+      const trusted = (document: ScriptDocumentV2, command: RowEditCommandV2) =>
+        applyRowEditV2(document, document.rowEditRevision ?? 0, command, undefined, undefined, undefined, undefined, undefined, trustedMenu);
+      const replacing = trusted(sole, { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(sole, cross), actions: [replace(pair.id)] }] });
+      expect(replacing).toMatchObject({ ok: false, document: sole, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      // A direct Add from a Cut-only menu refuses a qualified effect at a free divider.
+      const cutOnly = fixture();
+      cutOnly.scriptSettings = { transitionMenu: [] };
+      delete cutOnly.rowTransitions;
+      const [, b, c] = cutOnly.activeDraft.blocks as NarrationBlockV2[];
+      const add = { ...commandFor(b!, c!, 99020), choice: { menuId: wipe, settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } } };
+      expect(trusted(cutOnly, add)).toMatchObject({ ok: false, document: cutOnly, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      // Positive control: the same Add succeeds once the effect is in the saved menu.
+      const listed = { ...cutOnly, scriptSettings: { transitionMenu: [wipe] } };
+      expect(trusted(listed, add).ok).toBe(true);
+    });
+
     it("replaces exact IDs and validates both targets against one final candidate, atomically", () => {
       const original = fixture();
       const actions = original.rowTransitions!.map(item => replace(item.id));
