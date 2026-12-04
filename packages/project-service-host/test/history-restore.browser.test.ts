@@ -1,0 +1,252 @@
+import { randomUUID } from "node:crypto";
+import { chromium, type Browser, type Page } from "playwright";
+import { expect, it } from "vitest";
+import type { MutationReceipt } from "@vera/project-documents";
+import { accountFixture } from "./account-fixture.js";
+
+type Fixture = Awaited<ReturnType<typeof accountFixture>>;
+const wait = { timeout: 15_000 };
+const first = (page: Page) => page.locator("[data-narration-editor]").first();
+const panel = (page: Page) => page.locator("#history-panel");
+const restore = (page: Page, id: string) =>
+  panel(page).locator(`[data-checkpoint-id="${id}"]`).getByRole("button", { name: "Restore", exact: true });
+const ready = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(), wait).toBe(true);
+const head = (page: Page) => page.evaluate<{ revision: number; digest: string; liveSequence: number } | null>(
+  "import('/app.js').then(app => app.acknowledgedSavedHead().head)");
+
+async function actor(browser: Browser, h: Fixture, who: string, width = 1280) {
+  const context = await browser.newContext({ viewport: { width, height: width === 1024 ? 768 : 800 } });
+  await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+    url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  await context.addInitScript(() => {
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        window.addEventListener("test-network-disconnect", () => { this.close(); }, { once: true });
+      }
+    };
+  });
+  const page = await context.newPage();
+  await page.goto(h.origin + "/?project=" + h.projectId);
+  await ready(page);
+  return page;
+}
+async function checkpoint(h: Fixture) {
+  const source = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  const checkpointId = randomUUID();
+  await h.documents.createCheckpoint(h.projectId, h.actors.owner!, {
+    checkpointId, clientMutationId: randomUUID(), sourceRevision: source.revision, name: "Frozen fixture",
+  });
+  return { source, checkpointId };
+}
+async function edit(page: Page, text: string) {
+  await first(page).fill(text);
+  await first(page).blur();
+  await ready(page);
+}
+async function openHistory(page: Page, id: string) {
+  await page.locator("#open-history").click();
+  await expect.poll(() => restore(page, id).isEnabled(), wait).toBe(true);
+}
+const endpoint = (h: Fixture, id: string) => `/authoring/projects/${h.projectId}/checkpoints/${id}/restore`;
+
+it.each([1024, 1280])("#792 guarded account Restore retries an interrupted receipt and advances the peer once (%i)", async width => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const editor = await actor(browser, h, "editor", width);
+    const owner = await actor(browser, h, "owner");
+    const { source, checkpointId } = await checkpoint(h);
+    const original = await first(editor).innerText();
+    const later = original + " Intervening fixture.";
+    await edit(editor, later);
+    await expect.poll(() => first(owner).innerText(), wait).toBe(later);
+    await ready(owner);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const basis = await head(editor);
+    expect(basis).toMatchObject({ revision: before.revision, digest: before.digest });
+    const frozen = await h.documents.getCheckpoint(h.projectId, h.actors.owner!, checkpointId);
+    await openHistory(editor, checkpointId);
+    const bodies: unknown[] = [];
+    const path = endpoint(h, checkpointId);
+    await editor.route("**" + path, async route => {
+      bodies.push(route.request().postDataJSON() as unknown);
+      if (bodies.length === 1) {
+        const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+        expect(response.status()).toBe(200);
+        await route.abort();
+      } else await route.continue();
+    });
+    await restore(editor, checkpointId).click();
+    const retry = panel(editor).getByRole("button", { name: "Retry restore" });
+    await expect.poll(() => retry.isEnabled(), wait).toBe(true);
+    await expect.poll(() => first(owner).innerText(), wait).toBe(original);
+    const reply = editor.waitForResponse(r => r.url().endsWith(path) && r.request().method() === "POST");
+    await retry.click();
+    const response = await reply;
+    expect(response.status()).toBe(200);
+    const receipt = await response.json() as MutationReceipt;
+    expect(receipt).toMatchObject({ projectId: h.projectId, revision: before.revision + 1,
+      digest: source.digest, duplicateDelivery: true });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual(bodies[1]);
+    expect(bodies[0]).toMatchObject({ expectedRevision: before.revision, clientMutationId: receipt.clientMutationId,
+      writeSessionId: expect.any(String) as unknown, liveHead: { digest: basis!.digest, liveSequence: basis!.liveSequence } });
+    for (const page of [editor, owner]) {
+      await expect.poll(() => first(page).innerText(), wait).toBe(original);
+      await expect.poll(() => head(page), wait).toMatchObject({ revision: receipt.revision, digest: source.digest });
+    }
+    const restored = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(restored).toMatchObject({ revision: receipt.revision, digest: source.digest, document: source.document });
+    expect(await h.documents.getCheckpoint(h.projectId, h.actors.owner!, checkpointId)).toEqual(frozen);
+    expect((await h.documents.getDocumentRevision(h.projectId, h.actors.owner!, before.revision)).document).toEqual(before.document);
+    expect((await h.documents.getDocumentRevision(h.projectId, h.actors.owner!, receipt.revision)).attribution.restoreOrigin)
+      .toMatchObject({ checkpointId, sourceRevision: source.revision, sourceDigest: source.digest });
+    await expect.poll(() => panel(editor).innerText(), wait).toContain("Checkpoint restored as revision " + receipt.revision);
+    expect(await editor.locator("#history-sidebar").evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
+    })).toBe(true);
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#792 refuses a concurrent saved peer edit at the guarded account route", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const editor = await actor(browser, h, "editor");
+    const owner = await actor(browser, h, "owner");
+    const { checkpointId } = await checkpoint(h);
+    const original = await first(owner).innerText();
+    await openHistory(editor, checkpointId);
+    const path = endpoint(h, checkpointId);
+    const later = original + " Concurrent peer edit.";
+    await editor.route("**" + path, async route => {
+      await edit(owner, later);
+      await route.continue();
+    });
+    const reply = editor.waitForResponse(r => r.url().endsWith(path));
+    await restore(editor, checkpointId).click();
+    expect((await reply).status()).toBe(409);
+    await expect.poll(() => panel(editor).innerText(), wait).toContain("The saved script changed");
+    await expect.poll(() => first(editor).innerText(), wait).toBe(later);
+    const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(current.document.activeDraft.blocks[0]).toMatchObject({ text: later });
+    const revisions = await h.documents.listDocumentRevisions(h.projectId, h.actors.owner!);
+    expect(revisions.revisions.some(revision => revision.restoreOrigin !== null)).toBe(false);
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#792 keeps a returning peer's pre-restore offline draft out of the restored head until explicit reconciliation", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const editor = await actor(browser, h, "editor");
+    const owner = await actor(browser, h, "owner");
+    const { source, checkpointId } = await checkpoint(h);
+    const original = await first(owner).innerText();
+    await edit(owner, original + " Intervening saved edit.");
+    await expect.poll(() => first(editor).innerText(), wait).toContain("Intervening saved edit.");
+    await ready(editor);
+    await editor.context().setOffline(true);
+    await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+    await expect.poll(() => editor.locator("#save-status").innerText(), wait).toBe("offline");
+    await first(editor).fill(original + " Intervening saved edit. Retain my offline draft.");
+    await first(editor).blur();
+    await expect.poll(() => first(editor).innerText(), wait).toContain("Retain my offline draft.");
+    await openHistory(owner, checkpointId);
+    const reply = owner.waitForResponse(r => r.url().endsWith(endpoint(h, checkpointId)));
+    await restore(owner, checkpointId).click();
+    const response = await reply;
+    expect(response.status()).toBe(200);
+    const receipt = await response.json() as MutationReceipt;
+    await expect.poll(() => head(owner), wait).toMatchObject({ revision: receipt.revision, digest: source.digest });
+    await editor.context().setOffline(false);
+    // A real reconnect must occur. The peer must still retain its unsent
+    // draft, rather than silently sending that pre-restore Yjs update.
+    // Wait beyond the initial syncing state: a transient unsent queue is
+    // not proof that reconciliation is required.
+    await expect.poll(() => editor.evaluate<boolean>(`import('/app.js').then(app => {
+      const live = app.currentLiveAuthoring().read();
+      return live.state === "synced" || live.state === "sync failed" || live.held;
+    })`), wait).toBe(true);
+    expect(await editor.evaluate<boolean>(
+      "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)")).toBe(true);
+    await expect.poll(() => first(editor).innerText(), wait).toContain("Retain my offline draft.");
+    const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(current).toMatchObject({ revision: receipt.revision, digest: source.digest, document: source.document });
+    expect(await first(owner).innerText()).toBe(original);
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#792 disables Restore for an unsaved draft and retains the exact request during unavailability", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await actor(browser, h, "owner");
+    const { checkpointId, source } = await checkpoint(h);
+    const original = await first(owner).innerText();
+    await edit(owner, original + " Later saved edit.");
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await openHistory(owner, checkpointId);
+    const title = owner.locator("#project-title");
+    const savedTitle = await title.inputValue();
+    await title.fill("");
+    await expect.poll(() => restore(owner, checkpointId).isDisabled(), wait).toBe(true);
+    expect(await title.inputValue()).toBe("");
+    await title.fill(savedTitle);
+    await title.blur();
+    await ready(owner);
+    await expect.poll(() => restore(owner, checkpointId).isEnabled(), wait).toBe(true);
+
+    const bodies: unknown[] = [];
+    const path = endpoint(h, checkpointId);
+    await owner.route("**" + path, async route => {
+      bodies.push(route.request().postDataJSON() as unknown);
+      if (bodies.length === 1) await route.fulfill({ status: 503, json: { error: "service_unavailable", liveHead: "unavailable" } });
+      else await route.continue();
+    });
+    await restore(owner, checkpointId).click();
+    await expect.poll(() => panel(owner).innerText(), wait).toContain("Restore is unavailable");
+    expect(await first(owner).innerText()).toContain("Later saved edit.");
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    const reply = owner.waitForResponse(r => r.url().endsWith(path));
+    await panel(owner).getByRole("button", { name: "Retry restore" }).click();
+    expect((await reply).status()).toBe(200);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual(bodies[1]);
+    await expect.poll(() => head(owner), wait).toMatchObject({ revision: before.revision + 1, digest: source.digest });
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#792 the real account route refuses a role change before Restore commits", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await actor(browser, h, "owner");
+    const editor = await actor(browser, h, "editor");
+    const { checkpointId } = await checkpoint(h);
+    const original = await first(owner).innerText();
+    await edit(owner, original + " Retained newer edit.");
+    await expect.poll(() => first(editor).innerText(), wait).toContain("Retained newer edit.");
+    await ready(editor);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await openHistory(editor, checkpointId);
+    const path = endpoint(h, checkpointId);
+    await editor.route("**" + path, async route => {
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+      await route.continue();
+    });
+    const reply = editor.waitForResponse(r => r.url().endsWith(path));
+    await restore(editor, checkpointId).click();
+    expect((await reply).status()).toBe(403);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    expect(await first(owner).innerText()).toContain("Retained newer edit.");
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);

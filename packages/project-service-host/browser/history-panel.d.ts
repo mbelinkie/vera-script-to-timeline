@@ -40,7 +40,7 @@ export function mountHistoryPanel(options: Options & {
   root: HTMLElement;
   showCheckpointDetails?: boolean;
   onCompare?: (selection: {mount: HTMLElement; checkpoint: CheckpointView; toRevision: number}) => void;
-  onRestore?: (selection: {projectId: string; checkpointId: string}) => void;
+  onRestore?: (selection: {projectId: string; checkpointId: string; sourceDigest: string; expectedRevision: number}) => void;
 }): {
   comparisonMount: HTMLElement;
   setContext(context: HistoryContext): Promise<void>;

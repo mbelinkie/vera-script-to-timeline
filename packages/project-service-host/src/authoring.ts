@@ -52,6 +52,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
+  ["/history-restore.js", ["history-restore.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],

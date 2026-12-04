@@ -114,10 +114,11 @@ describe("history controls using stored, attributed HTTP fixtures", () => {
       await set("editor", null);
       expect(await page.locator(".history-panel__comparison").innerText()).toBe("");
       expect(await page.getByRole("button", { name: "Save checkpoint" }).isDisabled()).toBe(true);
+      expect(await checkpoint.getByRole("button", { name: "Restore" }).isDisabled()).toBe(true);
       await set("editor", 2);
       await checkpoint.getByRole("button", { name: "Restore" }).click();
       await expect.poll(() => restores.length).toBe(1);
-      expect(restores[0]).toEqual({ projectId, checkpointId: id(40) });
+      expect(restores[0]).toEqual({ projectId, checkpointId: id(40), sourceDigest: f.first.digest, expectedRevision: 2 });
       expect((await f.service.getDocument(projectId, f.editor)).revision).toBe(2);
       await page.getByRole("textbox").fill("Second cut");
       await page.getByRole("button", { name: "Save checkpoint" }).click();

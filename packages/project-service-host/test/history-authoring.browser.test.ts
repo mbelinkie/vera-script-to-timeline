@@ -66,7 +66,7 @@ it("#790 mounts paginated saved History and checkpoint controls for all three ac
       await expect.poll(() => list(page, "revision").count(), wait).toBe(20);
       await assertFits(page);
       expect(await history(page).getByRole("button", { name: "Compare with now" }).count()).toBe(0);
-      expect(await history(page).getByRole("button", { name: "Restore", exact: true }).count()).toBe(0);
+      expect(await history(page).getByRole("button", { name: "Restore", exact: true }).count()).toBe(page === viewer.page ? 0 : 20);
     }
     expect(await history(viewer.page).getByRole("textbox").count()).toBe(0);
     expect(await history(viewer.page).getByRole("button", { name: "Approve", exact: true }).count()).toBe(0);
