@@ -61,7 +61,15 @@ pins is opt-in, per placement.
   `packages/spotlight-evidence` record passed unchanged), read by `pageLinesFromSpotlightConfirmation`: an
   `ocr_proposal` confirmation of the exact new raster (capture id = `raster.captureRevisionId`, digest and
   size), rectangles of one granularity that are integer pixels inside the capture, and a matching
-  `geometryDigest`; a `remapped` outcome also needs `remapDecisionId` (the author accepted the remap). The
+  `geometryDigest`. Both found outcomes require a trusted #41 `accept_remap` decision linking the
+  old region's saved confirmation to the exact new confirmation through its unique-candidate remap
+  proposal. Initial text selections carry `confirmationId`; a later refresh uses the parent region's
+  `remap.evidenceId`. An edit changing text geometry drops the old binding, and may supply a newly
+  verified confirmation id. Text without a binding cannot be accepted on a new capture.
+  Research must assemble `review.evidence` from its authorized, project-scoped evidence repository
+  (old and new confirmations, proposal, decision), not accept those records or the original
+  confirmation id from client JSON. The pure function checks both raster identities, old line boxes,
+  the stored old id, decision/proposal links and equality to the trusted new confirmation. The
   marker's `evidenceId` is that confirmation's `recordId` and is required on every stored marker. Anything
   else, including malformed rectangles, is `invalid_review` with the previous history (never a throw).
   Conformance fixture: `test/fixtures/page-revision/spotlight-confirmations.json` (real #41 records).
@@ -78,17 +86,25 @@ pins is opt-in, per placement.
   history. OCR/remap never auto-confirms.
 - **New placements** (`pinNewPlacement`) pin the latest revision; cued groups must be distinct and exist in it.
 - **Existing placements** change only via `applyRevisionToPlacement` with an authorized `explicit_apply`
-  that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion`;
-  otherwise `stale_pin`). `placementVersion` starts at 1 and increases on every applied change, so an
+  that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion`
+  and a copied `cuedGroupIds` snapshot; otherwise `stale_pin`). Stored pins resolve only if all distinct
+  cues exist in the pinned revision. `placementVersion` starts at 1 and increases on every applied change
+  (refuse at the safe-integer limit), so an
   approval cannot be replayed after the placement moves away and back to the same revision. A different
   capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
   target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
-  Research, which saves a newer revision). No other function changes a pin, so a refresh cannot alter
+  Research, which saves a newer revision; obtain a fresh approval after cue removal). No other function changes a pin, so a refresh cannot alter
   other placements or earlier Builds.
 
 ## Ownership
 
 Research stores Pages and revisions, assigns group/region ids and decides what a save is (#245
-persistence). Timeline stores placements and pins and runs explicit apply. Per-placement capture
+persistence). Every save, including Undo and refresh, requires an atomic compare-and-swap
+(conditional append) against the stored head's revision number AND hash, scoped to the Page.
+Persist the new revision and update the head in one transaction only if both still match; never replace
+an entire history unconditionally. A competing writer that loses the comparison must return
+`stale_head`, keep the winning history and all its pins intact, and reload before retrying. A successful
+pure-function result is only a candidate until that atomic conditional append commits.
+Timeline stores placements and pins and runs explicit apply. Per-placement capture
 switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.
 Callers supply ids and timestamps. Authorization of who may apply stays with the caller.

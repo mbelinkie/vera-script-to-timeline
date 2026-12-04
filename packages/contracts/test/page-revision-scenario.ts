@@ -18,12 +18,12 @@ export const revenueLines = [r(100, 200, 600, 30), r(100, 232, 420, 30)];
 
 export const revenueText: PageRegion = {
   id: ids.rRevenueText, kind: "text", shape: "lines", box: oneBoxFromLines(revenueLines, capture(ids.cap1, "a")),
-  lineBoxes: revenueLines, wordRange: { start: 12, end: 31 },
+  lineBoxes: revenueLines, confirmationId: id(4104), wordRange: { start: 12, end: 31 },
 };
 export const revenueBox: PageRegion = { id: ids.rRevenueBox, kind: "box", shape: "box", box: r(800, 200, 300, 200) };
 export const qualText: PageRegion = {
   id: ids.rQual, kind: "text", shape: "lines", box: r(90, 500, 640, 73), lineBoxes: [r(100, 510, 620, 25), r(100, 538, 400, 25)],
-  wordRange: { start: 70, end: 88 },
+  confirmationId: id(4106), wordRange: { start: 70, end: 88 },
 };
 export const topCommentBox: PageRegion = { id: ids.rTop, kind: "box", shape: "box", box: r(100, 900, 700, 120) };
 

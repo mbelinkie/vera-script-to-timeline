@@ -23,6 +23,8 @@ export interface PageRegion {
   box: PageRect;
   lineBoxes?: PageRect[];
   wordRange?: { start: number; end: number };
+  /** Trusted #41 confirmation of the original text selection, before any reviewed refresh. */
+  confirmationId?: string;
   /**
    * Present only when this revision carried the region over from an earlier revision. `evidenceId` is
    * the #41 author confirmation (`recordId`) whose rectangles became this region's line boxes.
@@ -169,6 +171,11 @@ function readRegion(value: unknown, capture: PageCaptureRef): PageRegion {
           (w.start as number) < 0 || (w.end as number) < (w.start as number)) return fail("Invalid word range.");
       region.wordRange = { start: w.start as number, end: w.end as number };
     }
+  }
+  if (value.confirmationId !== undefined) {
+    if (region.kind !== "text" || !isId(value.confirmationId)) return fail("Invalid original text confirmation id.");
+    if (value.remap !== undefined) return fail("An original confirmation cannot coexist with a reviewed remap.");
+    region.confirmationId = value.confirmationId;
   }
   if (value.remap !== undefined) {
     const m = value.remap;
@@ -369,7 +376,7 @@ export type PageEdit =
   | { kind: "add_region"; groupId: string; region: PageRegion }
   | { kind: "set_region_shape"; groupId: string; regionId: string; shape: "lines" | "box" }
   /** Keeps the region id. Text regions give new line boxes (the one box is derived); drawn boxes give `box`. */
-  | { kind: "set_region_geometry"; groupId: string; regionId: string; box?: PageRect; lineBoxes?: PageRect[]; wordRange?: { start: number; end: number } }
+  | { kind: "set_region_geometry"; groupId: string; regionId: string; box?: PageRect; lineBoxes?: PageRect[]; wordRange?: { start: number; end: number }; confirmationId?: string }
   /** Move to an existing group, or create `newGroup` and move into it, as one edit (one Undo step). */
   | { kind: "move_region"; groupId: string; regionId: string; toGroupId?: string; newGroup?: { groupId: string; name: string }; index?: number }
   | { kind: "remove_region"; groupId: string; regionId: string }
@@ -454,14 +461,16 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
       const region = group?.regions.find((r) => r.id === edit.regionId);
       if (!region) return refuse(history, "unknown_target");
       delete region.remap;
+      delete region.confirmationId;
       if (region.kind === "box") {
-        if (!edit.box || edit.lineBoxes || edit.wordRange) return refuse(history, "invalid_edit");
+        if (!edit.box || edit.lineBoxes || edit.wordRange || edit.confirmationId !== undefined) return refuse(history, "invalid_edit");
         region.box = clone(edit.box);
       } else {
         if (!edit.lineBoxes || edit.box) return refuse(history, "invalid_edit");
         region.lineBoxes = clone(edit.lineBoxes);
         try { region.box = oneBoxFromLines(edit.lineBoxes, base.capture); } catch { return refuse(history, "invalid_edit"); }
         if (edit.wordRange) region.wordRange = { ...edit.wordRange }; else delete region.wordRange;
+        if (edit.confirmationId !== undefined) region.confirmationId = edit.confirmationId;
       }
       break;
     }
@@ -531,17 +540,43 @@ export function applyPageEdit(history: PageHistory, expected: PageHead, edit: Pa
  * the only reader. Conformance: `test/fixtures/page-revision/spotlight-confirmations.json` holds real
  * confirmations produced by that service.
  */
+export type SpotlightOcrGeometry = readonly ({ readonly id: string; readonly granularity: "word" | "line" } & PageRect)[];
 export interface SpotlightConfirmation {
-  recordId: string;
-  recordType: "author_confirmation";
-  source: "ocr_proposal" | "manual_geometry";
-  raster: { captureRevisionId: string; rasterDigest: string; width: number; height: number; [key: string]: unknown };
-  geometry: ({ id: string; granularity: "word" | "line" } & PageRect)[];
+  readonly recordId: string;
+  readonly recordType: "author_confirmation";
+  readonly projectId: string;
+  readonly source: "ocr_proposal" | "manual_geometry";
+  readonly raster: SpotlightRasterRef;
+  readonly geometry: SpotlightOcrGeometry | PageRect;
   /** `sha256:` of #41's key-sorted JSON of `geometry` plus a newline. */
-  geometryDigest: string;
-  /** Non-null when the author accepted a #41 remap (`decideRemap` → `accept_remap`). */
-  remapDecisionId: string | null;
-  [key: string]: unknown;
+  readonly geometryDigest: string;
+  readonly remapProposalId: string | null;
+  readonly remapDecisionId: string | null;
+}
+
+interface SpotlightRasterRef {
+  readonly projectId: string;
+  readonly captureRevisionId: string;
+  readonly rasterArtifactId: string;
+  readonly rasterDigest: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Records obtained from the trusted #41 repository, not from the author's commit request. */
+export interface RefreshRemapEvidence {
+  readonly regionId: string;
+  readonly oldConfirmation: SpotlightConfirmation;
+  readonly confirmation: SpotlightConfirmation;
+  readonly proposal: {
+    readonly recordId: string; readonly recordType: "remap_proposal"; readonly projectId: string;
+    readonly oldConfirmationId: string; readonly newRaster: SpotlightRasterRef; readonly outcome: string;
+  };
+  readonly decision: {
+    readonly recordId: string; readonly recordType: "remap_decision"; readonly projectId: string;
+    readonly remapProposalId: string; readonly decision: "keep_old" | "accept_remap" | "redraw";
+    readonly newConfirmationId: string | null;
+  };
 }
 
 function spotlightDigest(value: unknown): string {
@@ -588,7 +623,11 @@ export type RegionOutcome =
 type FoundOutcome = Extract<RegionOutcome, { outcome: "carried_over" | "remapped" }>;
 const isFound = (o: RegionOutcome): o is FoundOutcome => o.outcome === "carried_over" || o.outcome === "remapped";
 /** What the review pane showed: a new capture and how every saved region fared on it. */
-export interface RefreshReview { baseHead: PageHead; capture: PageCaptureRef; regions: RegionOutcome[] }
+export interface RefreshReview {
+  baseHead: PageHead; capture: PageCaptureRef; regions: RegionOutcome[];
+  /** The service assembles this snapshot from its trusted evidence repository, never client JSON. */
+  evidence?: readonly RefreshRemapEvidence[];
+}
 /** `accept` takes a found text region's new line geometry; every region needs exactly one decision. */
 export type RefreshDecision =
   | { regionId: string; decision: "accept" }
@@ -612,18 +651,61 @@ export function refreshConfirmationDigest(review: RefreshReview, decisions: read
 }
 
 
+function validCapture(value: unknown): value is PageCaptureRef {
+  return record(value) && isId(value.captureId) && typeof value.rasterDigest === "string" &&
+    posInt(value.width) && posInt(value.height);
+}
+
+function validHead(value: unknown): value is PageHead {
+  return record(value) && posInt(value.revision) && typeof value.revisionHash === "string" && DIGEST.test(value.revisionHash);
+}
+
+function linkedRefreshEvidence(
+  outcome: FoundOutcome, old: PageRegion, oldCapture: PageCaptureRef, newCapture: PageCaptureRef, evidence: unknown,
+): boolean {
+  if (old.kind !== "text" || !record(evidence) || !record(evidence.oldConfirmation) ||
+      !record(evidence.confirmation) || !record(evidence.proposal) || !record(evidence.decision)) return false;
+  const { oldConfirmation, confirmation, proposal, decision } = evidence;
+  const oldLines = pageLinesFromSpotlightConfirmation(oldConfirmation, oldCapture);
+  const oldId = old.remap?.evidenceId ?? old.confirmationId;
+  if (!oldLines || !oldId || oldLines.evidenceId !== oldId || canonical(oldLines.lineBoxes) !== canonical(old.lineBoxes)) return false;
+  if (!record(oldConfirmation.raster) || !record(confirmation.raster) || !record(proposal.newRaster)) return false;
+  const projectId = oldConfirmation.raster.projectId;
+  return evidence.regionId === old.id && typeof projectId === "string" && projectId.length > 0 &&
+    oldConfirmation.projectId === projectId && confirmation.projectId === projectId &&
+    confirmation.raster.projectId === projectId && proposal.projectId === projectId && decision.projectId === projectId &&
+    canonical(confirmation) === canonical(outcome.confirmation) &&
+    proposal.recordType === "remap_proposal" && isId(proposal.recordId) &&
+    proposal.oldConfirmationId === oldId && proposal.outcome === "unique_candidate" &&
+    proposal.newRaster.captureRevisionId === newCapture.captureId &&
+    proposal.newRaster.rasterDigest === newCapture.rasterDigest &&
+    proposal.newRaster.width === newCapture.width && proposal.newRaster.height === newCapture.height &&
+    canonical(proposal.newRaster) === canonical(confirmation.raster) &&
+    confirmation.remapProposalId === proposal.recordId &&
+    decision.recordType === "remap_decision" && isId(decision.recordId) && decision.decision === "accept_remap" &&
+    decision.remapProposalId === proposal.recordId && decision.newConfirmationId === confirmation.recordId &&
+    confirmation.remapDecisionId === decision.recordId;
+}
+
 /**
- * Commit a reviewed refresh atomically: new capture reference, new geometry and version land in one
+ * Build a candidate reviewed refresh from a service-owned review and an author commit. Consumers
+ * must conditionally append it against the persisted head. New capture, geometry and version land in one
  * revision or not at all. Cancel, a moved head, a conflicting capture, a changed review, an undecided
  * region or a decision not allowed for the region's kind and outcome all return the previous history.
  * Remap never auto-confirms: every region needs an explicit accept, remove or redraw.
  */
 export function commitRefresh(history: PageHistory, review: RefreshReview, commit: RefreshCommit, savedAt: string): PageSaveResult {
   const base = latest(history);
+  if (!record(commit)) return refuse(history, "invalid_decision");
   if (commit.action === "cancel") return refuse(history, "cancelled");
   if (commit.action !== "save") return refuse(history, "invalid_decision");
-  if (!Array.isArray(review.regions) || !review.regions.every(record)) return refuse(history, "invalid_review");
-  if (!Array.isArray(commit.decisions) || !commit.decisions.every(record)) return refuse(history, "invalid_decision");
+  if (!record(review) || !validHead(review.baseHead) || !validCapture(review.capture) ||
+      !Array.isArray(review.regions) || !review.regions.every((o) => record(o) && isId(o.regionId)) ||
+      (review.evidence !== undefined && (!Array.isArray(review.evidence) || !review.evidence.every((e) => record(e) && isId(e.regionId))))) {
+    return refuse(history, "invalid_review");
+  }
+  if (!validHead(commit.expected) || !validCapture(commit.capture) || !Array.isArray(commit.decisions) ||
+      !commit.decisions.every((d) => record(d) && isId(d.regionId))) return refuse(history, "invalid_decision");
   if (commit.expected.revision !== base.revision || commit.expected.revisionHash !== base.revisionHash ||
       review.baseHead.revision !== base.revision || review.baseHead.revisionHash !== base.revisionHash) {
     return refuse(history, "stale_head");
@@ -632,6 +714,7 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
   if (!sameCapture(commit.capture, review.capture) || (prior !== undefined && !sameCapture(prior, review.capture))) {
     return refuse(history, "capture_conflict");
   }
+  if (!DIGEST.test(review.capture.rasterDigest)) return refuse(history, "invalid_review");
   if (review.capture.captureId === base.capture.captureId) return refuse(history, "capture_unchanged");
   if (commit.confirmationDigest !== refreshConfirmationDigest(review, commit.decisions)) return refuse(history, "review_changed");
 
@@ -641,6 +724,9 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
       !savedRegions.every((r) => outcomes.has(r.id))) return refuse(history, "invalid_review");
   // Every found outcome's geometry comes only from its #41 confirmation, validated before any use.
   const confirmed = new Map<string, { evidenceId: string; lineBoxes: PageRect[] }>();
+  const evidence = new Map((review.evidence ?? []).map((e) => [e.regionId, e]));
+  if (evidence.size !== (review.evidence?.length ?? 0)) return refuse(history, "invalid_review");
+  const oldById = new Map(savedRegions.map((r) => [r.id, r]));
   for (const o of review.regions) {
     if (!isFound(o)) {
       if ((o.outcome !== "missing" && o.outcome !== "ambiguous") || "confirmation" in o || "lineBoxes" in o || "wordRange" in o) {
@@ -652,7 +738,7 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
     const w: unknown = o.wordRange;
     const badWords = w !== undefined && (!record(w) || !Number.isSafeInteger(w.start) || !Number.isSafeInteger(w.end) ||
       (w.start as number) < 0 || (w.end as number) < (w.start as number));
-    if (!lines || badWords || "lineBoxes" in o || (o.outcome === "remapped" && typeof o.confirmation.remapDecisionId !== "string")) {
+    if (!lines || badWords || "lineBoxes" in o || !linkedRefreshEvidence(o, oldById.get(o.regionId)!, base.capture, review.capture, evidence.get(o.regionId))) {
       return refuse(history, "invalid_review");
     }
     confirmed.set(o.regionId, lines);
@@ -687,6 +773,7 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
           if (!isFound(o) || !lines) throw new Error("unreachable: decisions and outcomes are validated above");
           const next: PageRegion = { ...clone(r), lineBoxes: lines.lineBoxes, box: oneBoxFromLines(lines.lineBoxes, review.capture),
             remap: { fromRevision: base.revision, fromRegionId: r.id, outcome: o.outcome, evidenceId: lines.evidenceId } };
+          delete next.confirmationId;
           // Old word offsets and line pixels belong to the previous capture: replace or clear.
           if (o.wordRange) next.wordRange = { ...o.wordRange }; else delete next.wordRange;
           regions.push(next);
@@ -713,11 +800,12 @@ export function commitRefresh(history: PageHistory, review: RefreshReview, commi
 
 // ---------------------------------------------------------------- Timeline placement pins
 
-/** The pinned revision (a frozen snapshot), or undefined if the page, number or hash do not match. */
+/** The pinned revision (a frozen snapshot), or undefined if its identity or cue membership does not match. */
 export function resolvePinnedRevision(history: PageHistory, pin: PagePlacementPin): PageRevision | undefined {
   const rev = history.revisions[pin.revision - 1];
   return rev && rev.pageId === pin.pageId && rev.revisionHash === pin.revisionHash &&
-    rev.capture.captureId === pin.captureId ? rev : undefined;
+    rev.capture.captureId === pin.captureId && Array.isArray(pin.cuedGroupIds) &&
+    new Set(pin.cuedGroupIds).size === pin.cuedGroupIds.length && pin.cuedGroupIds.every((id) => rev.groups.some((g) => g.id === id)) ? rev : undefined;
 }
 
 /** A new placement pins the latest revision. Cued groups must exist in it. */
@@ -736,17 +824,17 @@ export interface ExplicitApply {
   /** Must name exactly the placement being changed. */
   placementId: string;
   /**
-   * The pin the author saw, including its `placementVersion`: an approval for an old state cannot apply to
-   * a placement that moved on, even after it moved back to the same revision.
+   * The pin the author saw, including its `placementVersion` and a copied cue snapshot: an approval
+   * for an old state cannot apply to a placement that moved on, even after it moved back to the same revision.
    */
-  expectedPin: { revision: number; revisionHash: string; placementVersion: number };
+  expectedPin: { revision: number; revisionHash: string; placementVersion: number; cuedGroupIds: readonly string[] };
   toRevision: number;
   authorized: boolean;
   /** Required when the target revision belongs to a different capture: the exact pair reviewed. */
   comparison?: { fromCaptureId: string; toCaptureId: string } | undefined;
 }
 export type ApplyFailure = "not_authorized" | "placement_mismatch" | "stale_pin" | "unknown_revision" | "pinned_revision_missing"
-  | "already_pinned" | "comparison_required" | "cued_group_missing";
+  | "already_pinned" | "comparison_required" | "cued_group_missing" | "version_limit";
 export type ApplyResult = { ok: true; pin: PagePlacementPin } | { ok: false; reason: ApplyFailure; missingGroupIds?: string[] };
 
 /**
@@ -758,8 +846,9 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
   if (apply.placementId !== pin.placementId) return { ok: false, reason: "placement_mismatch" };
   const current = resolvePinnedRevision(history, pin);
   if (!current) return { ok: false, reason: "pinned_revision_missing" };
-  if (apply.expectedPin.revision !== pin.revision || apply.expectedPin.revisionHash !== pin.revisionHash ||
-      apply.expectedPin.placementVersion !== pin.placementVersion) {
+  if (!record(apply.expectedPin) || apply.expectedPin.revision !== pin.revision || apply.expectedPin.revisionHash !== pin.revisionHash ||
+      apply.expectedPin.placementVersion !== pin.placementVersion || !Array.isArray(apply.expectedPin.cuedGroupIds) ||
+      canonical(apply.expectedPin.cuedGroupIds) !== canonical(pin.cuedGroupIds)) {
     return { ok: false, reason: "stale_pin" };
   }
   const target = history.revisions[apply.toRevision - 1];
@@ -771,6 +860,7 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
   }
   const missingGroupIds = pin.cuedGroupIds.filter((id) => !target.groups.some((g) => g.id === id));
   if (missingGroupIds.length > 0) return { ok: false, reason: "cued_group_missing", missingGroupIds };
+  if (!posInt(pin.placementVersion) || pin.placementVersion === Number.MAX_SAFE_INTEGER) return { ok: false, reason: "version_limit" };
   return { ok: true, pin: { ...pin, revision: target.revision, revisionHash: target.revisionHash,
     captureId: target.capture.captureId, cuedGroupIds: [...pin.cuedGroupIds], placementVersion: pin.placementVersion + 1 } };
 }

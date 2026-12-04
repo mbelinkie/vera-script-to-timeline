@@ -38,19 +38,19 @@ function swappedConfirmation(blankDecision: boolean) {
 }
 
 // Finding 1: a trusted accept_remap must link this old region to this new confirmation.
-it.fails("S-1 refuses Qualification's confirmation under Revenue's ID with a blank decision", () => {
+it("S-1 refuses Qualification's confirmation under Revenue's ID with a blank decision", () => {
   swappedConfirmation(true);
 });
 
 // Finding 1: a nonempty decision for a different region is still not this region's decision.
-it.fails("A1-1 refuses Qualification's actual confirmation and decision under Revenue's ID", () => {
+it("A1-1 refuses Qualification's actual confirmation and decision under Revenue's ID", () => {
   swappedConfirmation(false);
 });
 
 // Finding 2: the typed boundary accepts the real SpotlightEvidenceService.confirm return without a cast.
 // Compile a virtual consumer so the deliberately red type assertion does not break the package's
 // own typecheck. The compiler resolves both real source modules, not a reconstructed interface.
-it.fails("S-2 assigns the service's actual confirm result to a found refresh outcome without a cast", () => {
+it("S-2 assigns the service's actual confirm result to a found refresh outcome without a cast", () => {
   const virtual = fileURLToPath(new URL("./page-revision-adversary-conformance.mts", import.meta.url));
   const source = `
     import { SpotlightEvidenceService } from "../../spotlight-evidence/src/index.js";
@@ -84,7 +84,7 @@ it.fails("S-2 assigns the service's actual confirm result to a found refresh out
 }, 30_000);
 
 // Finding 3: Research persistence must atomically condition the append on its stored head.
-it.fails("S-3 requires atomic conditional persistence and preserves the first writer's revision 9 pin", () => {
+it("S-3 requires atomic conditional persistence and preserves the first writer's revision 9 pin", () => {
   const base = buildBaseHistory();
   const expected = pageHead(base);
   const first = applyPageEdit(base, expected, { kind: "rename_group", groupId: ids.revenue, name: "First writer" }, T);
@@ -119,7 +119,7 @@ it.fails("S-3 requires atomic conditional persistence and preserves the first wr
 });
 
 // Finding 4: approval must cover the cues the author saw, not just revision and version.
-it.fails("S-4 rejects an old approval after the missing cue is removed without advancing its version", () => {
+it("S-4 rejects an old approval after the missing cue is removed without advancing its version", () => {
   const base = buildBaseHistory();
   const dropped = applyPageEdit(base, pageHead(base), { kind: "remove_group", groupId: ids.topComment }, T);
   if (!dropped.ok) throw new Error(dropped.reason);
@@ -132,7 +132,7 @@ it.fails("S-4 rejects an old approval after the missing cue is removed without a
 });
 
 // Finding 4: cue addition at the same placement version also invalidates the old approval.
-it.fails("A1-2 rejects an old approval after adding a cue that exists in the target", () => {
+it("A1-2 rejects an old approval after adding a cue that exists in the target", () => {
   const history = buildBaseHistory();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
   const approval = { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true,
@@ -142,35 +142,35 @@ it.fails("A1-2 rejects an old approval after adding a cue that exists in the tar
 });
 
 // Finding 5: malformed serialized expected head must refuse, preserving the identical history.
-it.fails("S-5 refuses a serialized commit with expected null without throwing", () => {
+it("S-5 refuses a serialized commit with expected null without throwing", () => {
   const { history, review, commit } = refreshFixture();
   const malformed = JSON.parse(JSON.stringify({ ...commit, expected: null })) as RefreshCommit;
   expectRefreshRefused(history, review, malformed);
 });
 
 // Finding 5: the other nested head must be checked before dereferencing.
-it.fails("A1-3 refuses a serialized review with baseHead null without throwing", () => {
+it("A1-3 refuses a serialized review with baseHead null without throwing", () => {
   const { history, review, commit } = refreshFixture();
   const malformed = JSON.parse(JSON.stringify({ ...review, baseHead: null })) as RefreshReview;
   expectRefreshRefused(history, malformed, commit);
 });
 
 // Finding 5: a malformed reviewed capture must not throw.
-it.fails("A1-4 refuses a serialized review with capture null without throwing", () => {
+it("A1-4 refuses a serialized review with capture null without throwing", () => {
   const { history, review, commit } = refreshFixture();
   const malformed = JSON.parse(JSON.stringify({ ...review, capture: null })) as RefreshReview;
   expectRefreshRefused(history, malformed, commit);
 });
 
 // Finding 5: the corresponding confirmed capture must be validated before comparison.
-it.fails("A1-5 refuses a serialized commit with capture null without throwing", () => {
+it("A1-5 refuses a serialized commit with capture null without throwing", () => {
   const { history, review, commit } = refreshFixture();
   const malformed = JSON.parse(JSON.stringify({ ...commit, capture: null })) as RefreshCommit;
   expectRefreshRefused(history, review, malformed);
 });
 
 // Finding 6: a stored cue must name a group in the exact revision the pin resolves.
-it.fails("S-6 refuses a stored pin cue naming the capture UUID rather than a group", () => {
+it("S-6 refuses a stored pin cue naming the capture UUID rather than a group", () => {
   const history = buildBaseHistory();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
   const stored = readPagePlacementPin({ ...pin, cuedGroupIds: [pin.captureId] });
@@ -178,7 +178,7 @@ it.fails("S-6 refuses a stored pin cue naming the capture UUID rather than a gro
 });
 
 // Finding 7: the safe-integer limit is readable but cannot be incremented.
-it.fails("S-7 refuses apply at Number.MAX_SAFE_INTEGER instead of producing an unreadable pin", () => {
+it("S-7 refuses apply at Number.MAX_SAFE_INTEGER instead of producing an unreadable pin", () => {
   const history = buildBaseHistory();
   const pin = readPagePlacementPin({ ...pinNewPlacement(history, { placementId: ids.placementA }),
     placementVersion: Number.MAX_SAFE_INTEGER });

@@ -66,7 +66,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               }
             ]
           }
@@ -74,7 +75,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:01:00.000Z",
-        "revisionHash": "sha256:5fae77e1a742cab59595de046d72105c797c58434aa171c834dcc5ae05bb8964"
+        "revisionHash": "sha256:a9510651f80408954cf263a0eeafb70393cfccf17d5dbdc99dac7dbd61ccf501"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -82,7 +83,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 3,
         "parentRevision": 2,
-        "parentHash": "sha256:5fae77e1a742cab59595de046d72105c797c58434aa171c834dcc5ae05bb8964",
+        "parentHash": "sha256:a9510651f80408954cf263a0eeafb70393cfccf17d5dbdc99dac7dbd61ccf501",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -121,7 +122,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -140,7 +142,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:02:00.000Z",
-        "revisionHash": "sha256:15dea6712ce1e4eddf51c79567d979e06f8d3d5968da6477cd9b9fd6fd7770f8"
+        "revisionHash": "sha256:7fdec835f304984f66183b3da4a9512e9dff5af3c13a2bfc28188389feda61c1"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -148,7 +150,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 4,
         "parentRevision": 3,
-        "parentHash": "sha256:15dea6712ce1e4eddf51c79567d979e06f8d3d5968da6477cd9b9fd6fd7770f8",
+        "parentHash": "sha256:7fdec835f304984f66183b3da4a9512e9dff5af3c13a2bfc28188389feda61c1",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -187,7 +189,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -233,7 +236,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           }
@@ -241,7 +245,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:03:00.000Z",
-        "revisionHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8"
+        "revisionHash": "sha256:58f5e718c89fa2e627050d665c9991030b3213ff0f31b15706a3fed7ca944c45"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -249,7 +253,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 5,
         "parentRevision": 4,
-        "parentHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8",
+        "parentHash": "sha256:58f5e718c89fa2e627050d665c9991030b3213ff0f31b15706a3fed7ca944c45",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -288,7 +292,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -334,7 +339,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           },
@@ -359,7 +365,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:04:00.000Z",
-        "revisionHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0"
+        "revisionHash": "sha256:253f407b2aaf2a6e0ae41aebdac877a992b8493313daf2da938a82843d837aff"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -367,7 +373,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 6,
         "parentRevision": 5,
-        "parentHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0",
+        "parentHash": "sha256:253f407b2aaf2a6e0ae41aebdac877a992b8493313daf2da938a82843d837aff",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -406,7 +412,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -452,7 +459,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           },
@@ -477,7 +485,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:05:00.000Z",
-        "revisionHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833"
+        "revisionHash": "sha256:5fadd17821409aa43b3d8c252e932aac0fbd7d809b50e74b7fffa8b46d3fb290"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -485,7 +493,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 7,
         "parentRevision": 6,
-        "parentHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833",
+        "parentHash": "sha256:5fadd17821409aa43b3d8c252e932aac0fbd7d809b50e74b7fffa8b46d3fb290",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -541,7 +549,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -587,7 +596,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           }
@@ -595,7 +605,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:06:00.000Z",
-        "revisionHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60"
+        "revisionHash": "sha256:6065afa8c2749094e8db0cb5461078255ccab9e8e6df6f4af05513cfa804634d"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -603,7 +613,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 8,
         "parentRevision": 7,
-        "parentHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60",
+        "parentHash": "sha256:6065afa8c2749094e8db0cb5461078255ccab9e8e6df6f4af05513cfa804634d",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -642,7 +652,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -688,7 +699,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           },
@@ -713,14 +725,14 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:07:00.000Z",
-        "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
+        "revisionHash": "sha256:1cf73f625d98e9655ab53d5a1f812b542c0fa44f85bbdabb5a2aff6dbe6dc23b"
       }
     ]
   },
   "review": {
     "baseHead": {
       "revision": 8,
-      "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
+      "revisionHash": "sha256:1cf73f625d98e9655ab53d5a1f812b542c0fa44f85bbdabb5a2aff6dbe6dc23b"
     },
     "capture": {
       "captureId": "00000000-0000-4000-8000-000000000011",
@@ -728,16 +740,110 @@
       "width": 1920,
       "height": 1200
     },
-    "regions": [
+    "evidence": [
       {
         "regionId": "00000000-0000-4000-8000-000000000200",
-        "outcome": "remapped",
+        "oldConfirmation": {
+          "recordId": "00000000-0000-4000-8000-000000004104",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:579690321677d849bf2b221e9c685a00849c7dec6be89c3889da3c3ce4671406",
+          "recordType": "author_confirmation",
+          "proposalId": "00000000-0000-4000-8000-000000004103",
+          "raster": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "captureRevisionId": "00000000-0000-4000-8000-000000000010",
+            "rasterArtifactId": "artifact-a",
+            "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "width": 1920,
+            "height": 1200
+          },
+          "source": "ocr_proposal",
+          "actorId": "editor-1",
+          "authorizationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "expectedBindingSequence": 0,
+          "geometry": [
+            {
+              "id": "sha256:bc2295bb2988e6ecaf2472291d2308dc03c7261879f24cad105d25f3be3e949d",
+              "granularity": "line",
+              "x": 100,
+              "y": 200,
+              "width": 600,
+              "height": 30
+            },
+            {
+              "id": "sha256:36136e5d34b0f936abbe89c16dbac857b863ca80408cbe34b36c360fef566bba",
+              "granularity": "line",
+              "x": 100,
+              "y": 232,
+              "width": 420,
+              "height": 30
+            }
+          ],
+          "geometryDigest": "sha256:482de786be75eff563e3643ff3846a01558d7b771d83d1c882043c6f996c0624",
+          "selectedText": [
+            "Revenue grew 12%",
+            "to $4.1M in Q3"
+          ],
+          "context": {
+            "before": [
+              "Quarterly report"
+            ],
+            "after": [
+              "Qualified leads"
+            ],
+            "atStart": false,
+            "atEnd": false
+          },
+          "batchId": "00000000-0000-4000-8000-000000004102",
+          "remapProposalId": null,
+          "remapDecisionId": null
+        },
+        "proposal": {
+          "recordId": "00000000-0000-4000-8000-000000004109",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:e05d4460dc895d798737de9f6df25914947bb485ca04f8681b7eeac5000c9b13",
+          "recordType": "remap_proposal",
+          "oldConfirmationId": "00000000-0000-4000-8000-000000004104",
+          "newRaster": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "captureRevisionId": "00000000-0000-4000-8000-000000000011",
+            "rasterArtifactId": "artifact-b",
+            "rasterDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "width": 1920,
+            "height": 1200
+          },
+          "newBatchId": "00000000-0000-4000-8000-000000004108",
+          "outcome": "unique_candidate",
+          "candidateElementIds": [
+            [
+              "sha256:9e41cb5099e694b66ad390e11fd0abf9ecfabde38a2ca98d1c104e01fec23b80",
+              "sha256:62fcab93d85e73e1b6700cfe064e2c34baee9499162eebf0c557b616770eeb26"
+            ]
+          ]
+        },
+        "decision": {
+          "recordId": "00000000-0000-4000-8000-000000004110",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:68e501a447cf987d768964f882df1a7fdead602fe0dae87ce12e0e9e391ed128",
+          "recordType": "remap_decision",
+          "remapProposalId": "00000000-0000-4000-8000-000000004109",
+          "decision": "accept_remap",
+          "actorId": "editor-1",
+          "expectedBindingSequence": 2,
+          "newConfirmationId": "00000000-0000-4000-8000-000000004112"
+        },
         "confirmation": {
           "recordId": "00000000-0000-4000-8000-000000004112",
           "schemaVersion": "spotlight-evidence/v1",
           "projectId": "11111111-1111-4111-8111-111111111111",
           "createdAt": "2026-12-02T08:00:00.000Z",
-          "payloadDigest": "sha256:5fe96dd0bc661bdaf07d0786385ea6d1b71d6e0a3ec4b6384fb2c83e307c39df",
+          "payloadDigest": "sha256:980baa9e5623353394c4f301f1f21ece79966b7681262067ec2aecb98164c305",
           "recordType": "author_confirmation",
           "proposalId": "00000000-0000-4000-8000-000000004111",
           "raster": {
@@ -754,7 +860,7 @@
           "expectedBindingSequence": 2,
           "geometry": [
             {
-              "id": "sha256:0a3b47c4865f906d87ea9c7f3324262e826c628fa25eaabe3bfca62df843e9f3",
+              "id": "sha256:9e41cb5099e694b66ad390e11fd0abf9ecfabde38a2ca98d1c104e01fec23b80",
               "granularity": "line",
               "x": 100,
               "y": 190,
@@ -762,7 +868,7 @@
               "height": 30
             },
             {
-              "id": "sha256:24cab598e8b738e198523312f87c58d4b11feca0eafabe57112915f47d9ccd1b",
+              "id": "sha256:62fcab93d85e73e1b6700cfe064e2c34baee9499162eebf0c557b616770eeb26",
               "granularity": "line",
               "x": 100,
               "y": 222,
@@ -770,7 +876,225 @@
               "height": 30
             }
           ],
-          "geometryDigest": "sha256:f4edbf076ae4f3b7904b4d1248b4d54addb213ae69184b1b435cf583dfdcf794",
+          "geometryDigest": "sha256:007a8214ee52b636f0e99e0f2dc06d4b94f36ce2f1d0be73a10f6a608a9d993c",
+          "selectedText": [
+            "Revenue grew 12%",
+            "to $4.1M in Q3"
+          ],
+          "context": {
+            "before": [
+              "Quarterly report"
+            ],
+            "after": [
+              "Qualified leads"
+            ],
+            "atStart": false,
+            "atEnd": false
+          },
+          "batchId": "00000000-0000-4000-8000-000000004108",
+          "remapProposalId": "00000000-0000-4000-8000-000000004109",
+          "remapDecisionId": "00000000-0000-4000-8000-000000004110"
+        }
+      },
+      {
+        "regionId": "00000000-0000-4000-8000-000000000202",
+        "oldConfirmation": {
+          "recordId": "00000000-0000-4000-8000-000000004106",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:e8242c941663df7f89b3a55f3ec301a81c96d128bc27ed22f9564de5fcc7ddb6",
+          "recordType": "author_confirmation",
+          "proposalId": "00000000-0000-4000-8000-000000004105",
+          "raster": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "captureRevisionId": "00000000-0000-4000-8000-000000000010",
+            "rasterArtifactId": "artifact-a",
+            "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "width": 1920,
+            "height": 1200
+          },
+          "source": "ocr_proposal",
+          "actorId": "editor-1",
+          "authorizationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "expectedBindingSequence": 1,
+          "geometry": [
+            {
+              "id": "sha256:64e4db1e9b22a3f9862d3b92cff6a85981515f9abc0bc61d1a8efa1aef3988d3",
+              "granularity": "line",
+              "x": 100,
+              "y": 510,
+              "width": 620,
+              "height": 25
+            },
+            {
+              "id": "sha256:b11881d444be3bde6b3b0f1b13938c5fe65da54eab4f5815888e9b0e1f729c1d",
+              "granularity": "line",
+              "x": 100,
+              "y": 538,
+              "width": 400,
+              "height": 25
+            }
+          ],
+          "geometryDigest": "sha256:45ee4342ed4487e4592c4915b217a6cefd92543a377e5d7439ab49b7c562ed5e",
+          "selectedText": [
+            "Qualified leads",
+            "rose to 900"
+          ],
+          "context": {
+            "before": [
+              "to $4.1M in Q3"
+            ],
+            "after": [
+              "Footer"
+            ],
+            "atStart": false,
+            "atEnd": false
+          },
+          "batchId": "00000000-0000-4000-8000-000000004102",
+          "remapProposalId": null,
+          "remapDecisionId": null
+        },
+        "proposal": {
+          "recordId": "00000000-0000-4000-8000-000000004113",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:799a8a10e7f226584be434a6b7ac7e7df66ba3dba18d5566958867ed5bbf0cec",
+          "recordType": "remap_proposal",
+          "oldConfirmationId": "00000000-0000-4000-8000-000000004106",
+          "newRaster": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "captureRevisionId": "00000000-0000-4000-8000-000000000011",
+            "rasterArtifactId": "artifact-b",
+            "rasterDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "width": 1920,
+            "height": 1200
+          },
+          "newBatchId": "00000000-0000-4000-8000-000000004108",
+          "outcome": "unique_candidate",
+          "candidateElementIds": [
+            [
+              "sha256:767d971ed39efa2127eb90ca5503056be7b936d73c487cee290ab3556c31bf54",
+              "sha256:3c14b3a70e08db210717e948cb420a6d05faa4e08df2d14be664d7496d2b6d97"
+            ]
+          ]
+        },
+        "decision": {
+          "recordId": "00000000-0000-4000-8000-000000004114",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:5934fa70fa8a0410a771877dc1e911329c2c6af8ad697a4fc856661a70a9794c",
+          "recordType": "remap_decision",
+          "remapProposalId": "00000000-0000-4000-8000-000000004113",
+          "decision": "accept_remap",
+          "actorId": "editor-1",
+          "expectedBindingSequence": 3,
+          "newConfirmationId": "00000000-0000-4000-8000-000000004116"
+        },
+        "confirmation": {
+          "recordId": "00000000-0000-4000-8000-000000004116",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:d20bb8f111e9fceeccc2dfe6b7fde5c4597da6052c0a4bc974455bdd7d285ee7",
+          "recordType": "author_confirmation",
+          "proposalId": "00000000-0000-4000-8000-000000004115",
+          "raster": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "captureRevisionId": "00000000-0000-4000-8000-000000000011",
+            "rasterArtifactId": "artifact-b",
+            "rasterDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "width": 1920,
+            "height": 1200
+          },
+          "source": "ocr_proposal",
+          "actorId": "editor-1",
+          "authorizationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "expectedBindingSequence": 3,
+          "geometry": [
+            {
+              "id": "sha256:767d971ed39efa2127eb90ca5503056be7b936d73c487cee290ab3556c31bf54",
+              "granularity": "line",
+              "x": 100,
+              "y": 510,
+              "width": 620,
+              "height": 25
+            },
+            {
+              "id": "sha256:3c14b3a70e08db210717e948cb420a6d05faa4e08df2d14be664d7496d2b6d97",
+              "granularity": "line",
+              "x": 100,
+              "y": 538,
+              "width": 400,
+              "height": 25
+            }
+          ],
+          "geometryDigest": "sha256:63d03510dfb7d81530359163049aa057981f4b271d0ded06bdf3d954ab5c8313",
+          "selectedText": [
+            "Qualified leads",
+            "rose to 900"
+          ],
+          "context": {
+            "before": [
+              "to $4.1M in Q3"
+            ],
+            "after": [
+              "Footer"
+            ],
+            "atStart": false,
+            "atEnd": false
+          },
+          "batchId": "00000000-0000-4000-8000-000000004108",
+          "remapProposalId": "00000000-0000-4000-8000-000000004113",
+          "remapDecisionId": "00000000-0000-4000-8000-000000004114"
+        }
+      }
+    ],
+    "regions": [
+      {
+        "regionId": "00000000-0000-4000-8000-000000000200",
+        "outcome": "remapped",
+        "confirmation": {
+          "recordId": "00000000-0000-4000-8000-000000004112",
+          "schemaVersion": "spotlight-evidence/v1",
+          "projectId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-12-02T08:00:00.000Z",
+          "payloadDigest": "sha256:980baa9e5623353394c4f301f1f21ece79966b7681262067ec2aecb98164c305",
+          "recordType": "author_confirmation",
+          "proposalId": "00000000-0000-4000-8000-000000004111",
+          "raster": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "captureRevisionId": "00000000-0000-4000-8000-000000000011",
+            "rasterArtifactId": "artifact-b",
+            "rasterDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "width": 1920,
+            "height": 1200
+          },
+          "source": "ocr_proposal",
+          "actorId": "editor-1",
+          "authorizationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "expectedBindingSequence": 2,
+          "geometry": [
+            {
+              "id": "sha256:9e41cb5099e694b66ad390e11fd0abf9ecfabde38a2ca98d1c104e01fec23b80",
+              "granularity": "line",
+              "x": 100,
+              "y": 190,
+              "width": 600,
+              "height": 30
+            },
+            {
+              "id": "sha256:62fcab93d85e73e1b6700cfe064e2c34baee9499162eebf0c557b616770eeb26",
+              "granularity": "line",
+              "x": 100,
+              "y": 222,
+              "width": 420,
+              "height": 30
+            }
+          ],
+          "geometryDigest": "sha256:007a8214ee52b636f0e99e0f2dc06d4b94f36ce2f1d0be73a10f6a608a9d993c",
           "selectedText": [
             "Revenue grew 12%",
             "to $4.1M in Q3"
@@ -806,7 +1130,7 @@
           "schemaVersion": "spotlight-evidence/v1",
           "projectId": "11111111-1111-4111-8111-111111111111",
           "createdAt": "2026-12-02T08:00:00.000Z",
-          "payloadDigest": "sha256:734f098b3f960f29e00030407b1d078f5072e227e92f692539759eb6f878b7df",
+          "payloadDigest": "sha256:d20bb8f111e9fceeccc2dfe6b7fde5c4597da6052c0a4bc974455bdd7d285ee7",
           "recordType": "author_confirmation",
           "proposalId": "00000000-0000-4000-8000-000000004115",
           "raster": {
@@ -823,7 +1147,7 @@
           "expectedBindingSequence": 3,
           "geometry": [
             {
-              "id": "sha256:5ea9bf140fe6b775be586be0dd26ef97831c136cad9ad7fe5362cfc056984683",
+              "id": "sha256:767d971ed39efa2127eb90ca5503056be7b936d73c487cee290ab3556c31bf54",
               "granularity": "line",
               "x": 100,
               "y": 510,
@@ -831,7 +1155,7 @@
               "height": 25
             },
             {
-              "id": "sha256:ecb42a031c57a88ac85c2022d974885c607f1b8322f54a3f320cdb7abbc6c748",
+              "id": "sha256:3c14b3a70e08db210717e948cb420a6d05faa4e08df2d14be664d7496d2b6d97",
               "granularity": "line",
               "x": 100,
               "y": 538,
@@ -839,7 +1163,7 @@
               "height": 25
             }
           ],
-          "geometryDigest": "sha256:b3dac014c169536d1ccf059d35c8fee2f83ee1d9477c493b9d0ccd5c28721b44",
+          "geometryDigest": "sha256:63d03510dfb7d81530359163049aa057981f4b271d0ded06bdf3d954ab5c8313",
           "selectedText": [
             "Qualified leads",
             "rose to 900"
@@ -869,7 +1193,7 @@
     "action": "save",
     "expected": {
       "revision": 8,
-      "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
+      "revisionHash": "sha256:1cf73f625d98e9655ab53d5a1f812b542c0fa44f85bbdabb5a2aff6dbe6dc23b"
     },
     "capture": {
       "captureId": "00000000-0000-4000-8000-000000000011",
@@ -877,7 +1201,7 @@
       "width": 1920,
       "height": 1200
     },
-    "confirmationDigest": "sha256:7597feabe1bd1487b584abaa472e7ee6e481cf787c7541692cf4014a6cbe3f2a",
+    "confirmationDigest": "sha256:8c44843612e1b4ac8fb137828a99db6909fc81100bdcf92ecece6f3afe337276",
     "decisions": [
       {
         "regionId": "00000000-0000-4000-8000-000000000200",

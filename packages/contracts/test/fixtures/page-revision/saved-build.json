@@ -67,7 +67,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               }
             ]
           }
@@ -75,7 +76,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:01:00.000Z",
-        "revisionHash": "sha256:5fae77e1a742cab59595de046d72105c797c58434aa171c834dcc5ae05bb8964"
+        "revisionHash": "sha256:a9510651f80408954cf263a0eeafb70393cfccf17d5dbdc99dac7dbd61ccf501"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -83,7 +84,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 3,
         "parentRevision": 2,
-        "parentHash": "sha256:5fae77e1a742cab59595de046d72105c797c58434aa171c834dcc5ae05bb8964",
+        "parentHash": "sha256:a9510651f80408954cf263a0eeafb70393cfccf17d5dbdc99dac7dbd61ccf501",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -122,7 +123,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -141,7 +143,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:02:00.000Z",
-        "revisionHash": "sha256:15dea6712ce1e4eddf51c79567d979e06f8d3d5968da6477cd9b9fd6fd7770f8"
+        "revisionHash": "sha256:7fdec835f304984f66183b3da4a9512e9dff5af3c13a2bfc28188389feda61c1"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -149,7 +151,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 4,
         "parentRevision": 3,
-        "parentHash": "sha256:15dea6712ce1e4eddf51c79567d979e06f8d3d5968da6477cd9b9fd6fd7770f8",
+        "parentHash": "sha256:7fdec835f304984f66183b3da4a9512e9dff5af3c13a2bfc28188389feda61c1",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -188,7 +190,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -234,7 +237,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           }
@@ -242,7 +246,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:03:00.000Z",
-        "revisionHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8"
+        "revisionHash": "sha256:58f5e718c89fa2e627050d665c9991030b3213ff0f31b15706a3fed7ca944c45"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -250,7 +254,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 5,
         "parentRevision": 4,
-        "parentHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8",
+        "parentHash": "sha256:58f5e718c89fa2e627050d665c9991030b3213ff0f31b15706a3fed7ca944c45",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -289,7 +293,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -335,7 +340,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           },
@@ -360,7 +366,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:04:00.000Z",
-        "revisionHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0"
+        "revisionHash": "sha256:253f407b2aaf2a6e0ae41aebdac877a992b8493313daf2da938a82843d837aff"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -368,7 +374,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 6,
         "parentRevision": 5,
-        "parentHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0",
+        "parentHash": "sha256:253f407b2aaf2a6e0ae41aebdac877a992b8493313daf2da938a82843d837aff",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -407,7 +413,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -453,7 +460,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           },
@@ -478,7 +486,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:05:00.000Z",
-        "revisionHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833"
+        "revisionHash": "sha256:5fadd17821409aa43b3d8c252e932aac0fbd7d809b50e74b7fffa8b46d3fb290"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -486,7 +494,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 7,
         "parentRevision": 6,
-        "parentHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833",
+        "parentHash": "sha256:5fadd17821409aa43b3d8c252e932aac0fbd7d809b50e74b7fffa8b46d3fb290",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -542,7 +550,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -588,7 +597,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           }
@@ -596,7 +606,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:06:00.000Z",
-        "revisionHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60"
+        "revisionHash": "sha256:6065afa8c2749094e8db0cb5461078255ccab9e8e6df6f4af05513cfa804634d"
       },
       {
         "schema": "vera.page-revision.v1",
@@ -604,7 +614,7 @@
         "sourceId": "00000000-0000-4000-8000-000000000002",
         "revision": 8,
         "parentRevision": 7,
-        "parentHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60",
+        "parentHash": "sha256:6065afa8c2749094e8db0cb5461078255ccab9e8e6df6f4af05513cfa804634d",
         "capture": {
           "captureId": "00000000-0000-4000-8000-000000000010",
           "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -643,7 +653,8 @@
                 "wordRange": {
                   "start": 12,
                   "end": 31
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004104"
               },
               {
                 "id": "00000000-0000-4000-8000-000000000201",
@@ -689,7 +700,8 @@
                 "wordRange": {
                   "start": 70,
                   "end": 88
-                }
+                },
+                "confirmationId": "00000000-0000-4000-8000-000000004106"
               }
             ]
           },
@@ -714,7 +726,7 @@
         "removals": [],
         "restores": [],
         "savedAt": "2026-12-01T10:07:00.000Z",
-        "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
+        "revisionHash": "sha256:1cf73f625d98e9655ab53d5a1f812b542c0fa44f85bbdabb5a2aff6dbe6dc23b"
       }
     ]
   },
@@ -725,7 +737,7 @@
       "placementId": "00000000-0000-4000-8000-000000000300",
       "pageId": "00000000-0000-4000-8000-000000000001",
       "revision": 8,
-      "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082",
+      "revisionHash": "sha256:1cf73f625d98e9655ab53d5a1f812b542c0fa44f85bbdabb5a2aff6dbe6dc23b",
       "captureId": "00000000-0000-4000-8000-000000000010",
       "cuedGroupIds": [
         "00000000-0000-4000-8000-000000000102"
