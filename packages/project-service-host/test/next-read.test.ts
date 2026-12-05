@@ -154,17 +154,17 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
     Response.json(access, { status: 403 }),
     Response.json(null),
   ]) {
-    const request = vi.fn<typeof fetch>(async (path) => {
+    const request = vi.fn<typeof fetch>((path) => {
       if (typeof path !== "string") throw new Error("Expected a relative URL string");
-      if (path === "/authoring/account") return Response.json({ mode: "account", actorId, csrfToken: "synthetic" });
-      if (path.endsWith("/access")) return reply;
+      if (path === "/authoring/account") return Promise.resolve(Response.json({ mode: "account", actorId, csrfToken: "synthetic" }));
+      if (path.endsWith("/access")) return Promise.resolve(reply);
       if (path.endsWith("/members")) throw new Error("Must not read roster");
-      return path.endsWith("/document") ? Response.json(head) : Response.json({ project });
+      return Promise.resolve(path.endsWith("/document") ? Response.json(head) : Response.json({ project }));
     });
     const loaded = await readProject(projectId, "", request, { includeHeaderContext: true });
     expect(loaded.headerContext).toEqual({ mode: "account", role: null, memberCount: null });
     expect(loaded.head).toEqual(head);
-    expect(request.mock.calls.some(([path]) => String(path).endsWith("/members"))).toBe(false);
+    expect(request.mock.calls.some(([path]) => typeof path === "string" && path.endsWith("/members"))).toBe(false);
   }
   for (const reply of [
     Response.json({ projectId: randomUUID(), members: [access] }),
@@ -173,12 +173,12 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
     Response.json({ projectId, members: [access, null] }),
     Response.json({}, { status: 403 }),
   ]) {
-    const request = vi.fn<typeof fetch>(async (path) => {
+    const request = vi.fn<typeof fetch>((path) => {
       if (typeof path !== "string") throw new Error("Expected a relative URL string");
-      if (path === "/authoring/account") return Response.json({ mode: "account", actorId, csrfToken: "synthetic" });
-      if (path.endsWith("/access")) return Response.json(access);
-      if (path.endsWith("/members")) return reply;
-      return path.endsWith("/document") ? Response.json(head) : Response.json({ project });
+      if (path === "/authoring/account") return Promise.resolve(Response.json({ mode: "account", actorId, csrfToken: "synthetic" }));
+      if (path.endsWith("/access")) return Promise.resolve(Response.json(access));
+      if (path.endsWith("/members")) return Promise.resolve(reply);
+      return Promise.resolve(path.endsWith("/document") ? Response.json(head) : Response.json({ project }));
     });
     expect((await readProject(projectId, "", request, { includeHeaderContext: true })).headerContext)
       .toEqual({ mode: "account", role: "producer", memberCount: null });
