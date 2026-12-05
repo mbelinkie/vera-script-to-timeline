@@ -30,8 +30,14 @@ test("Z11 Stash derives totals from saved items including attached footage and l
   assert.equal(savedStashCount(base), 0);
   assert.equal(savedStashCount({ ...base, stash: [{ rows: [{ id: "legacy" }] }] }), 1);
   assert.equal(savedStashCount(undefined), null);
+  assert.equal(savedStashCount({ ...saved, schemaVersion: "script-document/v1" }), null);
+  assert.equal(savedStashCount({ ...saved, stash: [{ rows: [...saved.stash[0].rows, { id: "row" }] }] }), null);
   assert.equal(savedStashCount({ ...saved, stashOutline: [] }), null);
-  assert.equal(savedStashCount({ ...saved, stashOutline: [{ rowId: "missing", kind: "note" }] }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: [...saved.stashOutline, saved.stashOutline[0]] }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: saved.stashOutline.map((entry, index) =>
+    index === 0 ? { ...entry, rowId: "missing" } : entry) }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: saved.stashOutline.map((entry, index) =>
+    index === 0 ? saved.stashOutline[1] : entry) }), null);
   const original = structuredClone(saved);
   row2Bindings("default", saved);
   assert.deepEqual(saved, original);

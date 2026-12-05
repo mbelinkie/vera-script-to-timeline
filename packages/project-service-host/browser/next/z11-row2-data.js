@@ -12,7 +12,7 @@ export function savedStashCount(document) {
   const rows = (document.stash ?? []).flatMap((bundle) => bundle.rows);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const outline = document.stashOutline ?? rows.map((row) => ({ rowId: row.id, kind: "row" }));
-  if (outline.length !== byId.size || new Set(outline.map((entry) => entry.rowId)).size !== byId.size ||
+  if (rows.length !== byId.size || outline.length !== byId.size || new Set(outline.map((entry) => entry.rowId)).size !== byId.size ||
       outline.some((entry) => !byId.has(entry.rowId))) return null;
   return outline.length + outline.filter((entry) =>
     entry.kind === "note" && byId.get(entry.rowId)?.attachedFootage?.clip).length +
