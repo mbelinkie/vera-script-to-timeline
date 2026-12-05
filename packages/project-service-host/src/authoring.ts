@@ -33,6 +33,7 @@ import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedRe
 import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
+import { serveNextAsset } from "./next-assets.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -880,6 +881,7 @@ export function createAuthoringHandler(
         "Referrer-Policy": "no-referrer",
       } });
     }
+    if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
     if (!url.pathname.startsWith("/authoring/")) return undefined;
     const path = url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {

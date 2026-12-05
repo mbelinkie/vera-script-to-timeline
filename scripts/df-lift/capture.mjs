@@ -1,0 +1,126 @@
+// Read-only capture of locked references, using the gate's renderer and clock.
+/* global document, getComputedStyle */
+import { styling } from "./normalize.mjs";
+import { loadFidelityInputs, verifyReferences, stageDesign, designSideOf, VIEWPORTS, REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+
+export function resolveInput({ references, states }, { design: requested, entry = "default", state = "default" }) {
+  const matches = references.designs.filter((d) => d.id === requested || Object.values(d.entries ?? {}).includes(requested));
+  if (matches.length !== 1) throw Error("Expected a unique locked design ID or entry path");
+  const design = matches[0];
+  if (requested !== design.id) {
+    const actual = Object.keys(design.entries).find((key) => design.entries[key] === requested);
+    if (entry !== "default" && entry !== actual) throw Error("Entry path and entry flag disagree");
+    entry = actual;
+  }
+  if (!Object.hasOwn(design.entries, entry)) throw Error("Unknown locked entry");
+  if (state !== "default" && !states.states.some((s) => s.id === state && s.design === design.id && s.entry === entry)) {
+    throw Error("State does not belong to the locked entry");
+  }
+  const region = { id: "df-lift", reference: { design: design.id, entry }, design: {}, ...(state === "default" ? {} : { state }) };
+  return { design, entry, state, side: designSideOf(region, states) };
+}
+
+// Keep the trial's typed layout values rather than freezing used track sizes.
+export const layoutProperties = ["width", "height", "inline-size", "block-size", "grid-template-columns", "grid-template-rows",
+  "left", "right", "top", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "line-height"];
+export const rowSelector = "[data-occ][data-logical], [data-orow]";
+
+export function captureDocument({ selector, allRows, frame, layout, rowSelector, propertyPattern, expectedSize }) {
+  const accepted = new RegExp(propertyPattern, "u");
+  const styleFor = (element, pseudo, typed = false, custom = false) => {
+    const computed = getComputedStyle(element, pseudo);
+    const values = {};
+    for (const key of computed) {
+      const value = computed.getPropertyValue(key);
+      // Keep the fact of an external image, not megabytes of fixture bytes.
+      if (/(?:url\s*\(|image-set\s*\(|(?:data|blob|https?|javascript):)/iu.test(value)) {
+        values[key] = "url([omitted])";
+      } else if (accepted.test(key) || key === "content" || (custom && key.startsWith("--"))) {
+        values[key] = value;
+      }
+    }
+    if (typed) for (const property of layout) {
+      const value = element.computedStyleMap().get(property);
+      if (value) values[property] = String(value);
+    }
+    return values;
+  };
+  const walk = (element, shallow = false, root = true) => {
+    const box = element.getBoundingClientRect();
+    const pseudo = {};
+    for (const name of ["::before", "::after"]) {
+      const content = getComputedStyle(element, name).content;
+      if (content && !["none", "normal"].includes(content)) pseudo[name] = styleFor(element, name);
+    }
+    return {
+      tag: element.localName, namespace: element.namespaceURI,
+      attrs: Object.fromEntries([...element.attributes].map((a) => [a.name, a.value])),
+      styles: styleFor(element, null, true, root), pseudo,
+      box: { x: box.x, y: box.y, width: box.width, height: box.height },
+      children: shallow ? [] : [...element.childNodes].flatMap((child) =>
+        child.nodeType === 1 ? [walk(child, false, false)] : child.nodeType === 3 ? [{ text: child.textContent }] : []),
+    };
+  };
+  const screen = allRows || frame ? document.querySelector('[data-frame="1"]') : null;
+  if (screen) {
+    const { width, height } = screen.getBoundingClientRect();
+    if (Math.abs(width - expectedSize.width) > 0.01 || Math.abs(height - expectedSize.height) > 0.01) {
+      throw Error("Locked outer frame size does not match requested viewport: " + width + " × " + height);
+    }
+  }
+  if (allRows) {
+    if (!screen) throw Error("Missing locked outer frame");
+    const roots = [...screen.querySelectorAll(rowSelector)].filter((e) => !e.parentElement.closest(rowSelector));
+    if (!roots.length) throw Error("No top-level row occurrences found");
+    const bands = [...screen.querySelectorAll("[data-rowband]")].filter((e) => !e.parentElement.closest("[data-rowband]"));
+    const orphanBands = bands.filter((e) => !roots.some((r) => r.contains(e)));
+    if (orphanBands.length) throw Error("Row bands outside the occurrence inventory: " + orphanBands.length);
+    return { occurrenceCount: roots.length, bandCount: bands.length, rows: roots.map((root, index) => ({
+      index, kind: root.hasAttribute("data-occ") ? "occurrence" : "omission-summary",
+      occurrence: root.getAttribute("data-occ") ?? root.getAttribute("data-orow"),
+      logical: root.getAttribute("data-logical") ?? root.getAttribute("data-orow"),
+      bands: bands.filter((band) => root.contains(band)).length,
+      root: walk(root),
+    })) };
+  }
+  const roots = document.querySelectorAll(selector);
+  if (roots.length !== 1) throw Error("Selector must match exactly one element; got " + roots.length);
+  return { root: walk(roots[0], frame), ...(frame ? { body: walk(document.body, true) } : {}) };
+}
+
+export async function capture(options) {
+  const inputs = await loadFidelityInputs();
+  const resolved = resolveInput(inputs, options);
+  const verification = await verifyReferences(inputs.references);
+  if (!verification.pass) throw Error("Locked reference verification failed");
+  const { chromium } = await import("playwright");
+  const { LAUNCH_ARGS, STAGING_ROOT, startStaticServer, openDesign, pauseClock, settle } = await import("../visual-fidelity-capture.mjs");
+  const staged = new Map([[resolved.design.id, await stageDesign(resolved.design, { stagingRoot: STAGING_ROOT })]]);
+  const server = await startStaticServer(REPOSITORY_ROOT);
+  try {
+    const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+    try {
+      const snapshots = [];
+      for (const viewport of Object.keys(VIEWPORTS)) {
+        const side = resolved.side;
+        // r29 has no named state book entry; its original prototype has the same
+        // explicit size switch as r36, not an outer browser resize.
+        const legacyS03 = resolved.design.id === "s03-r29" && resolved.state === "default";
+        const opened = await openDesign(browser, server, inputs.references, staged, legacyS03 ? {
+          ...side, window: { width: 1600, height: 1000 },
+          viewportSetup: { "1024x768": [{ action: "click", target: { role: "button", name: "1024 × 768", nth: 0 } }] },
+        } : side, viewport, options.allRows || options.frame ? '[data-frame="1"]' : options.selector);
+        try {
+          await pauseClock(opened.page);
+          const settled = await settle(opened.page, options.allRows || options.frame ? '[data-frame="1"]' : options.selector);
+          if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
+          const snapshot = await opened.page.evaluate(captureDocument, {
+            selector: options.selector, allRows: options.allRows, frame: options.frame, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport],
+          });
+          snapshots.push({ viewport, ...snapshot });
+        } finally { await opened.context.close(); }
+      }
+      return snapshots;
+    } finally { await browser.close(); }
+  } finally { await server.close(); }
+}

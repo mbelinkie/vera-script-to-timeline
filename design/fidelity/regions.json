@@ -2404,6 +2404,30 @@
       },
       "app": null,
       "state": "clip-breaker.timeline-ready"
+    },
+    {
+      "id": "s03.dfz-next-frame.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-frame=\"1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame"
+      },
+      "note": "Whole locked outer frame. DFZ F is intentionally empty; child regions are later drafts. The existing gate has no seeded /next/ launcher; use independent real-app capture until that launcher is authorized."
     }
   ]
 }

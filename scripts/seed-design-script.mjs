@@ -305,10 +305,11 @@ async function writeScriptLayer(writer, seed, timed = null) {
 }
 
 /** The words a visual covers: from its cue to the word before the next visual on the row. */
-function wordRange(row, visuals, index) {
+export function wordRange(row, visuals, index) {
   const start = visuals[index].cue ?? 0;
   const next = visuals.slice(index + 1).find((visual) => !visual.overlay && visual.level === visuals[index].level && visual.cue !== null && visual.cue !== undefined);
-  const end = (visuals[index].outAt ?? next?.cue ?? row.tokens.length) - 1;
+  // outAt is inclusive; a following cue or row length is exclusive.
+  const end = visuals[index].outAt ?? ((next?.cue ?? row.tokens.length) - 1);
   invariant(row.tokens[start], `row has ${row.tokens.length} words; a visual starts at word ${start}`);
   return { startTokenId: row.tokens[start].id, endTokenId: row.tokens[Math.min(end, row.tokens.length - 1)].id };
 }
@@ -779,7 +780,7 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-export async function main(argv) {
+export async function main(argv, { afterSeed } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
   let researchUrl = option(argv, "--research-url");
@@ -928,6 +929,8 @@ export async function main(argv) {
     const inventoryOut = option(argv, "--inventory");
     if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
     report.inventory = lines;
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report,
+      readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);
     const out = option(argv, "--report");
