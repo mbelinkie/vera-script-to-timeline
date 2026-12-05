@@ -308,17 +308,21 @@ async function writeScriptLayer(writer, seed, timed = null) {
 function wordRange(row, visuals, index) {
   const start = visuals[index].cue ?? 0;
   const next = visuals.slice(index + 1).find((visual) => !visual.overlay && visual.level === visuals[index].level && visual.cue !== null && visual.cue !== undefined);
-  const end = (visuals[index].outAt ?? next?.cue ?? row.tokens.length) - 1;
+  // `outAt` is the design's inclusive last-word index. A following cue (or
+  // the row end) is already an exclusive boundary, so only that fallback
+  // needs subtracting one before it becomes an inclusive token ID.
+  const end = visuals[index].outAt ?? ((next?.cue ?? row.tokens.length) - 1);
   invariant(row.tokens[start], `row has ${row.tokens.length} words; a visual starts at word ${start}`);
   return { startTokenId: row.tokens[start].id, endTokenId: row.tokens[Math.min(end, row.tokens.length - 1)].id };
 }
+
+
 
 function placementOn(row, range) {
   return { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
     expectedSequenceVersion: row.primaryVisualSequence.version, ...range };
 }
 
-/** Place the Library in the script: stills on their words, footage rows, the row-1 cutaway. */
 async function writePlacementLayer(writer, seed, script, research, skip = () => false) {
   const placed = { stills: 0, clips: 0 };
   const rowsByKey = new Map(script.created.map((entry) => [entry.key, entry.rowId]));
