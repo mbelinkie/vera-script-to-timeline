@@ -1796,8 +1796,9 @@ process.stdin.on("end", () => {
       client.end(JSON.stringify({ timelineProjectId: TIMELINE_PROJECT, clipRowId: row.id, action: "bind",
         expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: 0 }));
       await vi.waitFor(async () => {
-        pid = Number(await readFile(marker, "utf8"));
-        expect(pid).toBeGreaterThan(0);
+        const startedPid = Number(await readFile(marker, "utf8"));
+        expect(Number.isSafeInteger(startedPid) && startedPid > 0).toBe(true);
+        pid = startedPid;
       }, { timeout: 4000 });
       client.destroy();
       await vi.waitFor(() => {

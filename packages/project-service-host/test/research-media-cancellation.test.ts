@@ -31,8 +31,9 @@ process.stdin.on("end", () => {
     const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
     try {
       await vi.waitFor(async () => {
-        pid = Number(await readFile(marker, "utf8"));
-        expect(pid).toBeGreaterThan(0);
+        const startedPid = Number(await readFile(marker, "utf8"));
+        expect(Number.isSafeInteger(startedPid) && startedPid > 0).toBe(true);
+        pid = startedPid;
       }, { timeout: 2000 });
       controller.abort();
       await rejected;
