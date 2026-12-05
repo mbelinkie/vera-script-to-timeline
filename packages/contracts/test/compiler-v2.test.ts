@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
 import { deserializeAuthoringDocumentV2, editMusicCueV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
 
@@ -128,6 +129,64 @@ function lowerThirdFixture(values: LowerThirdValuesV2) {
   deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 3, denominator: 1 };
   return { doc, deps };
 }
+
+describe("#1117 word-timed graphics after a narration edit", () => {
+  it.each(["quote_box", "lower_third"] as const)("retains the older-version %s word onset", (kind) => {
+    const { doc, deps } = kind === "quote_box" ? quoteBoxFixture() : lowerThirdFixture({
+      country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+    });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const map = deps.narrationTimingMaps[0]!;
+    map.tokens[0].startTime = { numerator: 1, denominator: 4 };
+    if (kind === "lower_third") map.tokens[0].audibleEnd = { numerator: 13, denominator: 4 };
+    const expectedRange = { startFrame: 6, endFrame: kind === "quote_box" ? 12 : 78 };
+    const before = compileTimelineV2(doc, deps);
+    if (!before.ok) throw new Error(JSON.stringify(before.diagnostics));
+    expect(before.report.status, JSON.stringify(before.report.diagnostics)).toBe("ready");
+    expect(before.manifest.events.find((event) => event.kind === kind)?.recordRange).toEqual(expectedRange);
+
+    const edited = applyRowEditV2(doc, 0, { kind: "edit_narration_text", rowId: row.id,
+      startOffset: 5, endOffset: 5, insertedText: " world", editId: id(303) });
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    const changed = edited.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(changed.version).toBe(2);
+    expect(changed.tokens[0]).toEqual(row.tokens[0]);
+    expect(changed.overlayEvents[0]!.timing).toEqual(row.overlayEvents[0]!.timing);
+    expect(validateScriptDocumentV2(edited.document).valid).toBe(true);
+    map.blockRevision = changed.version;
+    deps.document.textHash = map.textHash = digest(changed.text);
+    map.timingHash = digest("#1117 refreshed timing");
+    map.audio!.timingHash = map.timingHash;
+    map.tokens.push({ tokenId: changed.tokens[1]!.id, startOffset: 6, endOffset: 11, quotedText: "world",
+      startTime: { numerator: 7, denominator: 2 }, audibleEnd: { numerator: 4, denominator: 1 }, endBasis: "evidenced_audible_end" });
+
+    const compiled = compileTimelineV2(edited.document, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.manifest.events.find((event) => event.kind === kind)?.recordRange).toEqual(expectedRange);
+  });
+
+  it.each(["changed", "deleted"] as const)("stale word control: %s", (edit) => {
+    const { doc, deps, overlayId } = quoteBoxFixture();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const tokenId = edit === "changed" ? id(7) : id(40);
+    const text = edit === "changed" ? "hullo" : "world";
+    row.version++;
+    row.text = text;
+    row.tokens = [{ id: tokenId, value: text, startOffset: 0, endOffset: 5 }];
+    const map = deps.narrationTimingMaps[0]!;
+    map.blockRevision = row.version;
+    deps.document.textHash = map.textHash = digest(text);
+    Object.assign(map.tokens[0], { tokenId, quotedText: text });
+    // The frozen-input validator refuses a genuinely stale word before overlay planning.
+    const compiled = compileTimelineV2(doc, deps);
+    expect(compiled.ok).toBe(false);
+    if (compiled.ok) throw new Error("Expected stale word refusal");
+    expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "STALE_PLACEMENT_ANCHOR" &&
+      diagnostic.entityId === overlayId && /\/timing\/start$/.test(diagnostic.jsonPath ?? "")),
+    JSON.stringify(compiled.diagnostics)).toBe(true);
+  });
+});
 
 describe("EV24 Lower Third", () => {
   const withoutYear: LowerThirdValuesV2 = { country: "switzerland", topLineOverride: null,
@@ -2088,6 +2147,105 @@ describe("#1029 trusted transition authoring geometry", () => {
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, { ...divider, transitionId: id(211) }, { durationFrames: 12, alignment: "center" }).ok).toBe(false);
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 24, alignment: "center" }))
       .toMatchObject({ ok: true, mediaQualification: "verified_delivered" });
+  });
+});
+
+describe("#1033 qualified menu candidate geometry", () => {
+  const target: TransitionBuildTargetV2 = {
+    edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+    scripting: "Local", route: "qualified_external_cli", freshProject: true,
+    frameRate: { numerator: 24, denominator: 1 }, directCompositionQualified: true, edgeWipeCompositionQualified: true,
+  };
+  const choice = { menuId: wipe, settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } };
+  const candidateFor = (original: ScriptDocumentV2) => {
+    const candidate = structuredClone(original);
+    candidate.rowTransitions![0]!.effect = "Edge Wipe";
+    candidate.rowTransitions![0]!.settings = { ...choice.settings };
+    return candidate;
+  };
+  it("validates exact Edge Wipe against current frozen geometry and leaves picture and narration unchanged", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    const candidate = candidateFor(doc);
+    const choices = [{ transitionId: doc.rowTransitions![0]!.id, choice }];
+    const snapshot = structuredClone([doc, candidate, deps]);
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target, choices)).toEqual({ ok: true });
+    expect([doc, candidate, deps]).toEqual(snapshot);
+    expect(candidate.activeDraft).toEqual(doc.activeDraft);
+    for (const invalid of [undefined, { ...target, build: "21.1.1.10" }, { ...target, selectedIdentityVerified: false },
+      { ...target, edgeWipeCompositionQualified: false }]) {
+      expect(validateTransitionMenuCandidateV2(doc, candidate, deps, invalid, choices).ok).toBe(false);
+    }
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target,
+      [{ transitionId: choices[0]!.transitionId, choice: { ...choice, menuId: "resolve/native/simple/unknown" } }]).ok).toBe(false);
+    const stale = structuredClone(deps);
+    stale.document.liveHeadSequence++;
+    expect(validateTransitionMenuCandidateV2(doc, candidate, stale, target, choices).ok).toBe(false);
+  });
+
+  it("qualifies every applied occurrence, including a disjoint saved dissolve", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    doc.rowTransitions![0]!.settings = { durationFrames: 12, alignment: "center" };
+    const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
+    slot.payload.sourceUsage = { sourceInFrame: 24 };
+    const descriptor = deps.occurrenceResolutions[0]!;
+    descriptor.occurrenceSourceInFrame = 24;
+    descriptor.logicalSourceBounds.frameRate = deps.timeline.frameRate;
+    descriptor.sourceFrameMap.decodedPackageFrameRate = deps.timeline.frameRate;
+    const candidate = structuredClone(doc);
+    const opening = { id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
+      effect: "Cross Dissolve", state: "active" as const, settings: { durationFrames: 24, alignment: "right" as const } };
+    candidate.rowTransitions!.push(opening);
+    const choices = [{ transitionId: opening.id, choice: { menuId: cross, settings: opening.settings } }];
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, { ...target, build: "21.1.1.10" }, choices)).toEqual({ ok: true });
+    const denied = validateTransitionMenuCandidateV2(doc, candidate, deps, target, choices);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.reason).toMatch(/24-frame/);
+    expect(doc.rowTransitions![0]!.settings.durationFrames).toBe(12);
+  });
+
+  it("checks Build runtime for a retained Edge Wipe that falls back to Cut", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    const wipePair = doc.rowTransitions![0]!;
+    wipePair.effect = "Edge Wipe";
+    wipePair.settings = { durationFrames: 24, alignment: "center", angle: 180 };
+    const slot = (doc.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture requires video");
+    slot.payload.sourceUsage = { sourceInFrame: 24 };
+    const descriptor = deps.occurrenceResolutions[0]!;
+    descriptor.occurrenceSourceInFrame = 24;
+    descriptor.logicalSourceBounds.frameRate = deps.timeline.frameRate;
+    descriptor.sourceFrameMap.decodedPackageFrameRate = deps.timeline.frameRate;
+    const candidate = structuredClone(doc);
+    const opening = { id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
+      effect: "Cross Dissolve", state: "active" as const, settings: { durationFrames: 24, alignment: "right" as const } };
+    candidate.rowTransitions!.push(opening);
+    const choices = [{ transitionId: opening.id, choice: { menuId: cross, settings: opening.settings } }];
+    // Native Build checks every emitted Edge Wipe plan, including a Cut fallback.
+    const denied = validateTransitionMenuCandidateV2(doc, candidate, deps, { ...target, build: "21.1.1.10" }, choices);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.reason).toMatch(/Edge Wipe/);
+    // Only applied plans participate in mixing; a Cut-fallback wipe does not mix with the dissolve.
+    expect(validateTransitionMenuCandidateV2(doc, candidate, deps, target, choices)).toEqual({ ok: true });
+  });
+
+  it("refuses short handles, mixed applied effects, and unqualified 12-frame 21.2 selection", () => {
+    const short = transitionRowsFixture("short");
+    const selected = [{ transitionId: short.doc.rowTransitions![0]!.id, choice }];
+    expect(validateTransitionMenuCandidateV2(short.doc, candidateFor(short.doc), short.deps, target, selected).ok).toBe(false);
+    const { doc, deps } = transitionRowsFixture("apply");
+    const candidate = candidateFor(doc);
+    candidate.rowTransitions!.push({ id: id(201), toRowId: doc.activeDraft.blocks[0]!.id,
+      effect: "Cross Dissolve", state: "active", settings: { durationFrames: 24, alignment: "right" } });
+    const mixed = validateTransitionMenuCandidateV2(doc, candidate, deps, target, selected);
+    expect(mixed.ok).toBe(false);
+    if (!mixed.ok) expect(mixed.reason).toMatch(/Mixed/);
+    const crossCandidate = structuredClone(doc);
+    const settings = { durationFrames: 12, alignment: "center" as const };
+    crossCandidate.rowTransitions![0]!.settings = settings;
+    const crossChoices = [{ transitionId: selected[0]!.transitionId, choice: { menuId: cross, settings } }];
+    expect(validateTransitionMenuCandidateV2(doc, crossCandidate, deps, target, crossChoices).ok).toBe(false);
+    expect(validateTransitionMenuCandidateV2(doc, crossCandidate, deps, { ...target, build: "21.1.1.10" }, crossChoices)).toEqual({ ok: true });
   });
 });
 

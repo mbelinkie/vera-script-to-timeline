@@ -682,9 +682,14 @@ describe("browser authoring over the local project service", () => {
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
           if (audioStale || !choice) return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
-          if (choice.status === "unassigned" && options?.verifyUnassignedPlayback && audioPlacementWav) {
-            return Promise.resolve({ ...choice, selection: { ...choice.selection,
-              playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") } });
+          const verifiedHash = options?.verifyUnassignedPlayback && audioPlacementWav
+            ? "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex") : undefined;
+          if (choice.status === "unassigned" && verifiedHash) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection, playbackHash: verifiedHash } });
+          }
+          // Named candidates verify the same way on the edit path.
+          if (choice.status === "candidate" && verifiedHash) {
+            return Promise.resolve({ ...choice, selection: { ...choice.selection, playbackHash: verifiedHash } });
           }
           return Promise.resolve(structuredClone(choice));
         },
@@ -3338,7 +3343,13 @@ describe("browser authoring over the local project service", () => {
         const stale = await open("Unsorted audio");
         await stale.waitFor();
         audioStale = true;
+        // The stale request must reach the host and be refused there; a Place
+        // that exits before enqueueing cannot satisfy this.
+        const staleResponse = page.waitForResponse(response =>
+          response.url().includes("research-audio-insert") && response.request().method() === "POST");
         await stale.click();
+        const staleReply = await staleResponse;
+        expect(staleReply.status()).toBe(409);
         await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
         expect(await read()).toEqual(prior);
         audioStale = false;
@@ -3358,9 +3369,43 @@ describe("browser authoring over the local project service", () => {
         await (await open("Unsorted audio", true)).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
         const restored = (await read()).document.rowAudioSpans!.at(-1)!;
-        expect(restored).toMatchObject({ source: removed.source });
+        // Pointer and keyboard placement save the same row endpoints.
+        expect(removed.startRowId).toBe(seeded.rowId);
+        expect(restored).toMatchObject({ source: removed.source,
+          startRowId: removed.startRowId, endRowId: removed.endRowId });
         expect(Object.hasOwn(restored, "role")).toBe(false);
         expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
+        // #1100: the same role-less file on a row that now has a Music bed is
+        // an Effects cue on that row (no refusal); the file itself stays role-less.
+        await (await open("Unsorted audio", true)).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        const onBed = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(onBed).toMatchObject({ role: "effects", startRowId: restored.startRowId });
+        expect(onBed.source).toMatchObject({ researchSelection: { title: "Unsorted audio" } });
+        await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+        // A freshly placed NAMED Effects cue keeps its gain edit after reload.
+        await (await open("Door closing", true)).press("Enter");
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        const effects = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect(effects.role).toBe("effects");
+        await page.locator(`[data-audio-cue="${effects.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const gain = page.locator(`[data-audio-occurrence="${effects.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await gain.getByRole("spinbutton").fill("-24");
+        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
+        // #1100 review: edit the named cue AFTER the reload, then reload again.
+        await page.locator(`[data-audio-cue="${effects.id}"][data-audio-endpoint="timelineIn"]`).focus();
+        const reGain = page.locator(`[data-audio-occurrence="${effects.id}"]`).getByRole("form", { name: "Sound effect gain" });
+        await reGain.getByRole("spinbutton").fill("-9");
+        await reGain.getByRole("button", { name: "Save Sound effect gain" }).click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-9);
+        await page.reload();
+        await editor.waitFor();
+        expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-9);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
@@ -3390,7 +3435,7 @@ describe("browser authoring over the local project service", () => {
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
         await addClip.press("Enter");
         expect(message).toContain("over the selected narration");
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(6);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
         });
@@ -8932,7 +8977,7 @@ describe("browser authoring over the local project service", () => {
     };
     const before = await read();
     try {
-      const refreshEvidence = await installTransitionEvidence(before);
+      await installTransitionEvidence(before);
       await exposeVisualTestApi(page);
       await page.goto(`${origin}/?project=${projectId}`);
       await page.locator("#script-rows").waitFor({ state: "visible" });
@@ -8968,7 +9013,6 @@ describe("browser authoring over the local project service", () => {
       expect(await divider(1).locator("[data-row-transition]").count()).toBe(0);
       await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
       expect((await waitRevision(before.revision + 2)).document.rowTransitions ?? []).toEqual([]);
-      await refreshEvidence(await read());
       await add.click();
       const again = await waitRevision(before.revision + 3);
       const savedIntent = again.document.rowTransitions?.[0];
@@ -8988,7 +9032,6 @@ describe("browser authoring over the local project service", () => {
       expect(await other.locator("[data-row-transition-id]").count()).toBe(0);
       expect(await divider(3).locator("[data-row-transition]").count()).toBe(0);
       const current = await read();
-      await refreshEvidence(current);
       const pairRows = current.document.activeDraft.blocks.filter(row =>
         row.id === seeded.rowIds[0] || row.id === seeded.rowIds[1]);
       const settingsEdit = { kind: "edit_row_transition", transitionId: savedIntent!.id,
@@ -9006,7 +9049,6 @@ describe("browser authoring over the local project service", () => {
       expect(edited.document.rowTransitions).toEqual([{ ...savedIntent, settings: settingsEdit.settings }]);
       await page.getByRole("button", { name: "Undo Edit transition", exact: true }).click();
       expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([savedIntent]);
-      await refreshEvidence(await read());
       expect(await queueEdit(settingsEdit)).toBe(true);
       const persisted = await waitRevision(before.revision + 8);
       await page.reload();
@@ -9051,7 +9093,7 @@ describe("browser authoring over the local project service", () => {
       const read = async () => (await appRequest(page, path)).body as SavedDocument;
       const before = await read();
       try {
-        const refreshEvidence = await installTransitionEvidence(before);
+        await installTransitionEvidence(before);
         await page.goto(`${origin}/?project=${projectId}`);
         const opening = page.locator(`[data-row-gap][data-before-row-id="${a}"]`);
         const cross = page.locator(`[data-row-gap][data-before-row-id="${c}"]`);
@@ -9088,10 +9130,8 @@ describe("browser authoring over the local project service", () => {
         expect(await add(ordinary).count()).toBe(1);
         await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
         expect(await revision(2)).toEqual([]);
-        await refreshEvidence(await read());
         await add(opening).click();
         const [openingSaved] = await revision(3);
-        await refreshEvidence(await read());
         await add(cross).click();
         const [openingAgain, crossSaved] = await revision(4);
         expect(openingAgain).toEqual(openingSaved);
@@ -9102,7 +9142,6 @@ describe("browser authoring over the local project service", () => {
         expect(await add(next).count()).toBe(0);
         await page.getByRole("button", { name: "Undo Add transition", exact: true }).click();
         expect(await revision(5)).toEqual([openingSaved]);
-        await refreshEvidence(await read());
         await add(cross).click();
         const both = await revision(6);
         await page.reload();

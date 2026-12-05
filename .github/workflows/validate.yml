@@ -193,6 +193,10 @@ jobs:
           VIEWPORT: ${{ matrix.viewport }}
           SHARD: ${{ matrix.shard }}
         run: npm run fidelity:gate -- --viewport "$VIEWPORT" --shard "$SHARD/3" --workers 3
+      - name: Seed the design's script and check the inventory (DF-03)
+        # Viewport-independent, so it runs once, in the first 1280x800 shard.
+        if: ${{ matrix.viewport == '1280x800' && matrix.shard == 1 }}
+        run: npm run fidelity:seed
       - name: Summary
         if: ${{ always() }}
         run: |

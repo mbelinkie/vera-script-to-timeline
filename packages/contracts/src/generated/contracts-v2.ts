@@ -865,6 +865,10 @@ export interface ScriptDocumentV2 {
 }
 export interface ScriptSettings {
   presenterStillOverride?: PresenterStillReference;
+  /**
+   * Ordered project chooser identities, not applied transition policy. Absence uses the legacy menu; an empty array offers only Cut.
+   */
+  transitionMenu?: string[];
 }
 export interface PresenterStillReference {
   mediaReferenceId: string;
