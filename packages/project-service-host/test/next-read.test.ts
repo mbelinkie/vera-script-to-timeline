@@ -99,6 +99,10 @@ it("rejects invalid links without requests, malformed receipts and account error
   await expect(readProject(projectId, "a".repeat(64), request)).rejects.toThrow();
   expect(request.mock.calls.map(([path]) => path)).toEqual(["/authoring/account"]);
 
+  const localWithoutProof = vi.fn<typeof fetch>(() => Promise.resolve(Response.json({ mode: "local" }, { status: 404 })));
+  await expect(readProject(projectId, "", localWithoutProof)).rejects.toThrow("enrolled browser");
+  expect(localWithoutProof.mock.calls.map(([path]) => path)).toEqual(["/authoring/account"]);
+
   const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
     document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
   const project = { projectId, title: "Synthetic" };

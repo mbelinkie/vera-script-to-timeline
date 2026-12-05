@@ -780,7 +780,7 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-export async function main(argv) {
+export async function main(argv, { afterSeed } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
   let researchUrl = option(argv, "--research-url");
@@ -929,6 +929,8 @@ export async function main(argv) {
     const inventoryOut = option(argv, "--inventory");
     if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
     report.inventory = lines;
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report,
+      readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);
     const out = option(argv, "--report");

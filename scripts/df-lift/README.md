@@ -59,3 +59,16 @@ Run pure tests with `npm run test:visual-fidelity`. Regenerate and use
 pending region at both sizes. The existing gate cannot launch seeded /next/
 yet; record the real-app comparison independently. Do not alter the gate,
 locked references, prior regions, exceptions or dependencies.
+
+## Seeded foundation acceptance
+
+`npm run df:next-acceptance` uses the full synthetic, timed Harbor Lights seed
+and a fresh enrolled browser at both approved viewport sizes. It checks
+the saved cutaway boundary, the old application's real rows, exact saved
+metadata/document on initial navigation and reload, actual Inter glyph fonts,
+and that no write or external request is made by the new front end. The
+full-frame unmasked structure and RGBA report is printed to stdout and written
+under `out/df-lift/next-seeded/`. Run `npm run fidelity:seed` for the existing
+inventory assertions plus the new browser test in sequence. The unchanged
+gate must also be run at both sizes; its pending app-state diagnostic is not
+a substitute for the seeded browser test.
