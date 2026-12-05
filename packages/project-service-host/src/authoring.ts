@@ -958,6 +958,7 @@ export function createAuthoringHandler(
       try {
         return await handleResearchMedia(request, researchMedia, research, projects, authorization);
       } catch (error) {
+        request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         if (error instanceof ResearchReadError && [401, 403, 404].includes(error.status)) {
           return researchResponse(403, { error: "research_project_forbidden" });

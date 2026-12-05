@@ -77,12 +77,13 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       const request = await received;
       expect(request.signal.aborted).toBe(false);
       expect(await request.text()).toBe("{}");
-      const aborted = new Promise<void>(resolve => {
-        request.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
+      const aborted = vi.fn();
+      request.signal.addEventListener("abort", aborted, { once: true });
       client.destroy();
-      await aborted;
-      expect(request.signal.aborted).toBe(true);
+      await vi.waitFor(() => {
+        expect(request.signal.aborted).toBe(true);
+        expect(aborted).toHaveBeenCalledTimes(1);
+      });
       release();
       await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));
       expect(handler).toHaveBeenCalledTimes(1);

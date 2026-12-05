@@ -32,12 +32,15 @@ const maximumPreviewBytes = 64 * 1024 * 1024;
 const response = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-export function runResearchMediaWorker(config: ResearchMediaConfig, command: object, bytes?: Uint8Array) {
+export function runResearchMediaWorker(
+  config: ResearchMediaConfig, command: object, bytes?: Uint8Array, signal?: AbortSignal,
+) {
   return new Promise<Buffer>((resolve, reject) => {
+    signal?.throwIfAborted();
     const child = execFile(config.python,
       ["-m", "vera_timeline_agent.research_authoring_media", config.mediaRoot,
         ...(config.exportRoot ? [config.exportRoot] : [])],
-      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer" },
+      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer", signal },
       (error, stdout) => {
         if (error instanceof Error) reject(error);
         else if (error) reject(new Error("Verified Research media worker failed"));
@@ -98,11 +101,11 @@ export async function resolveResearchClipAudioSource(
 
 export async function resolveResearchMedia(
   config: ResearchMediaConfig, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
-  materialize: boolean, includeTranscriptClock = false,
+  materialize: boolean, includeTranscriptClock = false, signal?: AbortSignal,
 ) {
   return JSON.parse((await runResearchMediaWorker(config, {
     action: "resolve", pin, rowId, payloadId, materialize, includeTranscriptClock,
-  })).toString()) as {
+  }, undefined, signal)).toString()) as {
     binding: ResearchFrameBindingV2;
     sourceFrameMap: SourceFrameMapV1;
     descriptor: OccurrenceMediaResolutionV2;
@@ -227,7 +230,8 @@ export async function handleResearchMedia(
   const descriptorInput = { pin: owner.pin, rowId: owner.rowId, payloadId: owner.payloadId };
   try {
     const verified = await resolveResearchMedia(config, owner.pin, owner.rowId, owner.payloadId,
-      action === "bind" && !owner.binding, action === "describe");
+      action === "bind" && !owner.binding, action === "describe", request.signal);
+    request.signal.throwIfAborted();
     if (owner.binding && !isDeepStrictEqual(owner.binding, verified.binding)) {
       return response(409, { error: "research_media_changed" });
     }
@@ -248,6 +252,7 @@ export async function handleResearchMedia(
     const latest = await read();
     if (!latest.ok) return latest;
     if (!matches(await latest.json() as SavedHead)) return stale();
+    request.signal.throwIfAborted();
     if (bytes) return new Response(new Uint8Array(bytes), { headers: {
       "Content-Type": action === "frame" ? "image/png" : "video/mp4", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     } });
@@ -265,6 +270,7 @@ export async function handleResearchMedia(
       body: JSON.stringify({ expectedRevision: head.revision, clientMutationId: randomUUID(), document: head.document }),
     }));
   } catch (error) {
+    request.signal.throwIfAborted();
     if (error instanceof ResearchReadError || error instanceof ProjectAuthError) throw error;
     if (typeof error === "object" && error && "code" in error && error.code === 3) {
       return response(404, { error: "research_media_missing", bindable: owner.bindable });
