@@ -9,7 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { main } from "../seed-design-script.mjs";
+import { main, seedId } from "../seed-design-script.mjs";
 import { compareRgba, compareStructure, designSideOf, loadFidelityInputs, stageDesign,
   REPOSITORY_ROOT, VIEWPORTS } from "../visual-fidelity.mjs";
 import { collectStructure, LAUNCH_ARGS, openDesign, pauseClock, screenshotRegion, settle,
@@ -17,6 +17,53 @@ import { collectStructure, LAUNCH_ARGS, openDesign, pauseClock, screenshotRegion
 
 const frame = "#next-frame";
 const selector = '[data-frame="1"]';
+const z21States = [["default", ""], ["text-small", "&text=small"], ["thumbs-off", "&thumbs=0"]];
+
+// Canonical projection runs in Node with the same locked TS loader as the
+// synthetic host, never in the browser or through a write-capable endpoint.
+function canonicalCamera(saved) {
+  const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
+    import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+    const projection = projectPrimarySequenceV2(JSON.parse(readFileSync(0, "utf8")));
+    console.log(JSON.stringify(Object.fromEntries(projection.rows.map(row => [
+      row.blockId, row.tokens.filter(token => token.hostState === "on_camera").map(token => token.tokenId)
+    ]))));
+  `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(saved.document), encoding: "utf8" });
+  return JSON.parse(output);
+}
+
+async function assertSavedProse(next, saved, camera, state, viewport) {
+  const rows = saved.document.activeDraft.blocks.filter(block =>
+    block.type === "narration" || block.type === "direction");
+  const actual = await next.locator("#next-narration [data-prose]").evaluateAll(elements =>
+    elements.map(el => ({
+      id: el.getAttribute("data-prose"), text: el.textContent,
+      readOnly: el.getAttribute("aria-readonly"),
+      variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
+      editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
+      words: [...el.querySelectorAll("[data-w]")].map(word => ({
+        id: word.getAttribute("data-w"), text: word.textContent,
+        weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
+      })),
+    })));
+  assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
+  for (const [index, row] of rows.entries()) {
+    const observed = actual[index];
+    assert.equal(observed.readOnly, "true");
+    assert.equal(observed.editable, false);
+    assert.equal(observed.variant, viewport);
+    assert.equal(observed.template, "z21-prose-" + state);
+    const tokens = row.type === "direction" || row.plainDirection ? [] : row.tokens;
+    assert.deepEqual(observed.words.map(word => [word.id, word.text]), tokens.map(token => [token.id, token.value]));
+    const expectedCamera = new Set(camera[row.id] ?? []);
+    for (const [i, token] of tokens.entries()) {
+      assert.equal(observed.words[i].style, token.spoken === false ? "italic" : "normal", token.id);
+      assert.equal(observed.words[i].weight, token.spoken !== false && expectedCamera.has(token.id) ? "700" : "400", token.id);
+    }
+  }
+}
+
 
 function assertCutaway(saved, report) {
   const row = saved.document.activeDraft.blocks.find((block) => block.id === report.allRows.nrq30);
@@ -93,6 +140,9 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
       afterSeed: async ({ page, origin, projectId, saved, report, readSaved }) => {
         assert.equal(saved.document.title, "Harbor Lights Explainer");
         assertCutaway(saved, report);
+        const camera = canonicalCamera(saved);
+        assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
+        assert.ok(camera[report.allRows.nrq30]?.length > 0, "seed has camera words");
         assert.equal(new URL(page.url()).pathname, "/");
         assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script");
         const inputs = await loadFidelityInputs();
@@ -160,6 +210,42 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 await writeFile(path.join(evidence, viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
                 console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
               } finally { await opened.context.close(); }
+              // Compare complete, unedited reference prose in each named state;
+              // no synthetic insertion, masking, ignored properties or resizing.
+              for (const [state, query] of z21States) {
+                const prose = inputs.regions.regions.find(item => item.id === "s03.dfz-z21-prose." + state);
+                assert.ok(prose);
+                assert.equal(prose.status, "pending");
+                requests.length = 0;
+                for (const reload of [false, true]) {
+                  if (reload) await next.reload();
+                  else await next.goto(url + query);
+                  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+                  await next.evaluate(() => document.fonts.ready);
+                  await assertSavedProse(next, saved, camera, state, viewport);
+                  const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+                  assert.deepEqual(receipt.head, saved);
+                }
+                assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
+                const reference = await openDesign(browser, server, inputs.references, staged,
+                  designSideOf(prose, inputs.states), viewport, prose.design.selector);
+                try {
+                  await pauseClock(reference.page);
+                  assert.equal(await reference.page.locator(prose.design.selector).count(), 1);
+                  assert.equal(await next.locator(prose.app.selector).count(), 1);
+                  assert.ok((await settle(reference.page, prose.design.selector)).stable, "locked prose settles");
+                  assert.ok(await next.locator(prose.app.selector).isVisible(), "saved prose renders");
+                  const structure = compareStructure(
+                    await collectStructure(reference.page, prose.design.selector),
+                    await collectStructure(next, prose.app.selector), { limit: 10 });
+                  const pixels = compareRgba(
+                    PNG.sync.read(await screenshotRegion(reference.page, prose.design.selector)),
+                    PNG.sync.read(await screenshotRegion(next, prose.app.selector)));
+                  const result = { region: prose.id, viewport, structure, pixels };
+                  await writeFile(path.join(evidence, prose.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+                  console.log("Z21 independent seeded regional measurement:", JSON.stringify(result));
+                } finally { await reference.context.close(); }
+              }
             }
             assert.deepEqual(errors, []);
             await next.goto(origin + "/next/?project=" + randomUUID());
