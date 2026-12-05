@@ -305,10 +305,11 @@ async function writeScriptLayer(writer, seed, timed = null) {
 }
 
 /** The words a visual covers: from its cue to the word before the next visual on the row. */
-function wordRange(row, visuals, index) {
+export function wordRange(row, visuals, index) {
   const start = visuals[index].cue ?? 0;
   const next = visuals.slice(index + 1).find((visual) => !visual.overlay && visual.level === visuals[index].level && visual.cue !== null && visual.cue !== undefined);
-  const end = (visuals[index].outAt ?? next?.cue ?? row.tokens.length) - 1;
+  // outAt is inclusive; a following cue or row length is exclusive.
+  const end = visuals[index].outAt ?? ((next?.cue ?? row.tokens.length) - 1);
   invariant(row.tokens[start], `row has ${row.tokens.length} words; a visual starts at word ${start}`);
   return { startTokenId: row.tokens[start].id, endTokenId: row.tokens[Math.min(end, row.tokens.length - 1)].id };
 }
