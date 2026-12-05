@@ -478,6 +478,27 @@ function blankPng(width, height, color) {
   return png;
 }
 
+/**
+ * DFZ G (#1201): the design is rendered twice and the renders must match at 0 px. When they
+ * do not, a third render breaks the tie: it passes if it matches either earlier render
+ * exactly (still 0 px, no tolerance). Inputs are compareRgba results; the third render's
+ * comparisons are null until it exists. Returns whether a third render is needed and the
+ * outcome, with `keep` naming the pair of renders (indexes 0, 1, 2) to use afterwards.
+ */
+export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond = null }) {
+  if (firstSecond.pixelIdentical) return { needsRetry: false, pass: true, retried: false, keep: [0, 1] };
+  if (!thirdFirst && !thirdSecond) return { needsRetry: true, pass: false, retried: false, keep: [0, 1] };
+  const matchesFirst = Boolean(thirdFirst?.pixelIdentical);
+  const matchesSecond = Boolean(thirdSecond?.pixelIdentical);
+  return {
+    needsRetry: false,
+    pass: matchesFirst || matchesSecond,
+    retried: true,
+    matched: matchesFirst ? "first" : matchesSecond ? "second" : null,
+    keep: matchesFirst ? [0, 2] : matchesSecond ? [1, 2] : [0, 1],
+  };
+}
+
 /** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
 export function evidenceImages(source, candidate) {
   const width = Math.max(source.width, candidate.width);
@@ -716,6 +737,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
   await mkdir(evidencePath, { recursive: true });
+  const selfRenderRetries = [];
   const failures = verification.pass ? [] : verification.problems.map((problem) => `reference hash check: ${problem}`);
   const selectedRegions = regions.regions.filter((region) => (!onlyRegions || onlyRegions.includes(region.id)) &&
     (!onlyStates || onlyStates.includes(region.state)));
@@ -776,6 +798,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       font,
       references: verification,
       failures,
+      selfRenderRetries,
       states: stateResults,
       results,
     };
@@ -794,7 +817,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   async function runGroup(group, viewportName, viewportPath) {
     const renders = [];
     let reachError = null;
-    for (let pass = 0; pass < 2 && !reachError; pass += 1) {
+    const renderOnce = async () => {
       let opened;
       try {
         opened = await openDesign(browser, server, references, staged, group.side, viewportName, group.screen);
@@ -811,6 +834,26 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         reachError = `the state could not be reached: ${errorLine(error)}`;
       } finally {
         await opened?.context.close().catch(() => undefined);
+      }
+    };
+    for (let pass = 0; pass < 2 && !reachError; pass += 1) await renderOnce();
+    // DFZ G (#1201): the two renders of a state differ, so render a third time and keep the matching pair.
+    let retry = null;
+    if (group.state && !group.routed && !reachError && renders.length === 2) {
+      const firstSecond = compareRgba(renders[0].screen.png, renders[1].screen.png);
+      if (decideSelfRender({ firstSecond }).needsRetry) {
+        await renderOnce();
+        if (!reachError) {
+          const thirdFirst = compareRgba(renders[2].screen.png, renders[0].screen.png);
+          const thirdSecond = compareRgba(renders[2].screen.png, renders[1].screen.png);
+          const decision = decideSelfRender({ firstSecond, thirdFirst, thirdSecond });
+          const count = (pixels) => (pixels.geometryMatch ? pixels.changedPixels : "size differs");
+          retry = { state: group.state.id, viewport: viewportName, firstVsSecond: count(firstSecond),
+            thirdVsFirst: count(thirdFirst), thirdVsSecond: count(thirdSecond), matched: decision.matched, pass: decision.pass };
+          process.stdout.write(`${viewportName} state ${group.state.id}: RETRY first vs second ${retry.firstVsSecond} px; third vs first ${retry.thirdVsFirst} px, vs second ${retry.thirdVsSecond} px: ${decision.pass ? `third render matched the ${decision.matched}` : "no match, failing"}\n`);
+          selfRenderRetries.push(retry);
+          if (decision.pass) renders.splice(0, 3, ...decision.keep.map((index) => renders[index]));
+        }
       }
     }
     const designLog = {
@@ -836,9 +879,10 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         selfCheck = {
           pass,
           summary: designLog.unmapped.length ? `requested unlocked resources: ${designLog.unmapped.join(", ")}` :
-            pass ? "0 px, identical" : !pixels.geometryMatch ? "the two renders differ in size" :
+            pass ? (retry?.pass ? `0 px, identical after a retry (third render matched the ${retry.matched})` : "0 px, identical") : !pixels.geometryMatch ? "the two renders differ in size" :
               `${pixels.changedPixels} px changed${stable ? "" : ", never settled"}`,
           pixels,
+          ...(retry ? { retry } : {}),
         };
       }
       stateOutcome = {

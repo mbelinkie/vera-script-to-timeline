@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { REGIONS_PATH, checkDiff, linkedIssues } from "./df-draft-guard.mjs";
+
+const region = (id, extra = {}) => ({ id, kind: "region", status: "pending", viewports: ["1280x800"], design: { selector: "#a" }, ...extra });
+const book = (...regions) => ({ schemaVersion: 1, regions });
+const draft = { labels: ["df-draft"] };
+const check = (input) => checkDiff({ ...draft, ...input });
+
+test("a PR without df-draft is a no-op, however much it changes", () => {
+  assert.deepEqual(checkDiff({ files: ["design/x.html", ".github/workflows/validate.yml", "scripts/visual-fidelity.mjs"], labels: ["type:implementation"] }), []);
+  assert.deepEqual(checkDiff({ files: [REGIONS_PATH], regionsBefore: book(region("a")), regionsAfter: book(), labels: [] }), []);
+});
+
+test("a draft that only adds pending regions passes", () => {
+  assert.deepEqual(check({ files: [REGIONS_PATH, "packages/project-service-host/browser/next/a.js"], regionsBefore: book(region("a")), regionsAfter: book(region("a"), region("b")) }), []);
+});
+
+test("design/: only regions.json may change", () => {
+  assert.deepEqual(check({ files: ["design/fidelity/states.json"] }).length, 1);
+  assert.equal(check({ files: ["design/s03-r36/index.html"] }).length, 1);
+  assert.deepEqual(check({ files: [REGIONS_PATH], regionsBefore: book(), regionsAfter: book() }), []);
+});
+
+test("existing regions may not change or be removed", () => {
+  const before = book(region("a"), region("b"));
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a", { note: "x" }), region("b")) })[0], /existing region a was changed/);
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a")) })[0], /existing region b was removed/);
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: { ...before, schemaVersion: 2 } })[0], /top-level/);
+  assert.deepEqual(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("b"), region("a")) }), []);
+});
+
+test("new regions must be pending with no masks, tolerance or ignored properties", () => {
+  const before = book(region("a"));
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a"), region("n", { status: "locked" })) })[0], /must be "pending"/);
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a"), region("n", { tolerance: 2 })) })[0], /tolerance/);
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a"), region("n", { masks: [] })) })[0], /masks/);
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a"), region("n", { design: { selector: "#a", structure: { ignoreProperties: ["box.width"] } } })) })[0], /design\.structure\.ignoreProperties/);
+  assert.match(check({ files: [REGIONS_PATH], regionsBefore: before, regionsAfter: book(region("a"), region("a")) }).join("\n"), /appears twice/);
+});
+
+test("the gate, exceptions, .github/ and lockfiles are off limits", () => {
+  for (const file of ["scripts/visual-fidelity.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/visual-fidelity.test.mjs", "design/fidelity/exceptions.json", "x/exceptions.json", ".github/workflows/validate.yml", "package-lock.json", "uv.lock", "scripts/df-draft-guard.mjs"]) {
+    assert.equal(check({ files: [file] }).length, 1, file);
+  }
+  assert.deepEqual(check({ files: ["scripts/visual-fidelity-notes.md", "docs/a.md"] }), []);
+});
+
+test("package.json: dependency sections may not change, other fields may", () => {
+  const files = ["packages/a/package.json"];
+  const pkg = (extra) => ({ "packages/a/package.json": { name: "a", scripts: { test: "x" }, dependencies: { b: "1" }, ...extra } });
+  assert.deepEqual(check({ files, packagesBefore: pkg(), packagesAfter: pkg({ scripts: { test: "y" } }) }), []);
+  assert.match(check({ files, packagesBefore: pkg(), packagesAfter: pkg({ dependencies: { b: "2" } }) })[0], /dependencies section changed/);
+  assert.match(check({ files, packagesBefore: pkg(), packagesAfter: pkg({ devDependencies: { c: "1" } }) })[0], /devDependencies/);
+  assert.equal(check({ files }).length, 1, "without contents to compare, a package.json change fails");
+});
+
+test("browser/: only browser/next/ may change", () => {
+  assert.equal(check({ files: ["packages/project-service-host/browser/app.js"] }).length, 1);
+  assert.deepEqual(check({ files: ["packages/project-service-host/browser/next/app.js"] }), []);
+});
+
+test("src/ and the seed script need df-draft-foundation", () => {
+  const files = ["packages/project-service-host/src/server.ts", "scripts/seed-design-script.mjs"];
+  assert.equal(check({ files }).length, 2);
+  assert.deepEqual(checkDiff({ files, labels: ["df-draft-foundation"] }), []);
+  // The foundation label does not open the other rules.
+  assert.equal(checkDiff({ files: ["packages/project-service-host/browser/app.js", ".github/a.yml"], labels: ["df-draft-foundation"] }).length, 2);
+});
+
+test("linked issues come from closing references and Closes keywords, de-duplicated", () => {
+  const gh = () => JSON.stringify({ closingIssuesReferences: [{ number: 5, repository: { nameWithOwner: "o/r" } }], title: "t", body: "Closes #5\nFixes o/other#9" });
+  assert.deepEqual(linkedIssues({ number: 1 }, "o/r", { gh }), [{ repo: "o/r", number: 5 }, { repo: "o/other", number: 9 }]);
+});

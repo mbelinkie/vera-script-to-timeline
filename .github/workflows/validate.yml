@@ -281,10 +281,47 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+  df-draft-guard:
+    # DFZ G (#1201): a PR linked to a `df-draft` issue may only add pending
+    # regions (and, for the foundation ticket, the /next/ server pieces). Any
+    # other PR passes with "not a df-draft PR". Skipped on push; `result`
+    # requires it on pull requests.
+    name: Zodex DF draft guard
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      # The guard comes from the base branch, so a draft cannot edit the rule
+      # that checks it. Until the base has the script (first PR), use the PR's.
+      - name: Check out base (trusted guard)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: [REDACTED]
+      - name: Check out PR history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: [REDACTED]
+      - name: Check the draft's diff
+        env:
+          GH_TOKEN: [REDACTED] secrets.GITHUB_TOKEN }}
+        run: |
+          guard="$PWD/trusted/scripts/df-draft-guard.mjs"
+          [ -f "$guard" ] || guard="$PWD/candidate/scripts/df-draft-guard.mjs"
+          cd candidate && node "$guard"
+
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0]
+    needs: [classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -299,9 +336,16 @@ jobs:
           FIDELITY: ${{ needs.fidelity.result }}
           REVISIONS: ${{ needs.fidelity-r30-r36.result }}
           C0: ${{ needs.c0.result }}
+          DF_GUARD: ${{ needs.df-draft-guard.result }}
         run: |
-          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0"
+          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD"
           [ "$CLASSIFY" = success ] || exit 1
+          # The draft guard runs on pull requests only: skipped on push is fine.
+          case "$DF_GUARD" in
+            success) ;;
+            skipped) [ "$GITHUB_EVENT_NAME" != pull_request ] || exit 1 ;;
+            *) exit 1 ;;
+          esac
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
             full) [ "$CHECKS" = success ] && [ "$SERVICE_HOST" = success ] && [ "$PYTHON" = success ] && [ "$FIDELITY" = success ] && [ "$REVISIONS" = success ] && [ "$C0" = success ] ;;
