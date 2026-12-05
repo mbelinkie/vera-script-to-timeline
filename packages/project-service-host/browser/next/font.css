@@ -5,6 +5,6 @@
   src: local("Inter Regular"), local("Inter-Regular"), url("./Inter.ttc");
 }
 
-body {
+body, #next-frame {
   font-family: Inter, "Next bundled Inter", sans-serif;
 }

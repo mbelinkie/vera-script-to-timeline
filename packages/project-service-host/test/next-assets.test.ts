@@ -27,7 +27,8 @@ it("serves the independent shell, module, CSS and exact bundled font without cha
   const html = await shell?.text();
   expect(html).toContain('src="./app.js"');
   expect(html).toContain('id="next-frame"');
-  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"]]) {
+  expect(html).toContain('href="./foundation-frame.generated.css"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"], ["foundation-frame.generated.css", "text/css"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
