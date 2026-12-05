@@ -1682,6 +1682,12 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
   });
 }
 
+/** #1100: a role-less Library sound is a Music cue, except on a row that
+ * already has a Music bed, where it is placed as an Effects cue instead. */
+export function roleLessRowAudioRoleV2(document: ScriptDocumentV2, rowId: string): "music" | "effects" {
+  return audioSpanTouchesRows(document, new Set([rowId]), true) ? "effects" : "music";
+}
+
 function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: { attachedClipIds: string[] }): { rows: Row[] } | AuthoringDiagnosticV2 {
   const activeRows = working.activeDraft.blocks.filter((block): block is Row => block.type !== "section");
   const stashedRows = (working.stash ?? []).flatMap((bundle) => bundle.rows);

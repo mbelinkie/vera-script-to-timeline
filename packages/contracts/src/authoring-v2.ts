@@ -537,6 +537,7 @@ export {
 } from "./authoring-v2-stash-groups.js";
 export {
   applyRowEditV2,
+  roleLessRowAudioRoleV2,
   selectRowRangeV2,
   createRowEditSessionV2,
   serializeAuthoringDocumentV2,

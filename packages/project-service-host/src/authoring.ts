@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
-  applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
+  applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
@@ -366,6 +366,8 @@ function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevisi
   prepared: PreparedResearchMusic, rate: Awaited<ReturnType<typeof researchAudioFrameRate>>,
   overlapPolicy?: "allow_overlap"): RowEditResultV2 {
   const { row, tokens, first, last } = destination;
+  // #1100: a role-less file on a row that already has a Music bed is an Effects cue.
+  if (prepared.roleLess && role === "music") role = roleLessRowAudioRoleV2(document, row.id);
   const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000, rate);
   const anchor = (index: number, affinity: "before" | "after") => ({
     kind: "word" as const, anchor: { blockId: row.id, tokenId: tokens[index]!.id,

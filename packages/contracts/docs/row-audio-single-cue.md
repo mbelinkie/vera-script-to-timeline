@@ -146,7 +146,10 @@ writer-acknowledged plan uses the legacy `place_row_audio` command.
    with explicit `overlapPolicy: "allow_overlap"` in both prepare and insert.
    Music and unassigned audio still use `create_row_audio_span`.
    Effects, Ambience and Dialogue files use `place_row_audio`, which refuses Music.
-   Place on an unassigned Library file opens no role chooser and saves one Music cue.
+   Place on an unassigned Library file opens no role chooser and saves one Music cue (#1100: if that row already has a Music bed, the host saves an
+    Effects cue instead; a row counts as occupied when it lies in the bed's saved
+    row range; rows reached only by moving the bed's end bracket are not covered
+    yet, tracked separately).
    The browser test "#804 places named and per-use audio" covers this route.
    Add to Stash still asks for a role for
    an unassigned file. The revisioned
