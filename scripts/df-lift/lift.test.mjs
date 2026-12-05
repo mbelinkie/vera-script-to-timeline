@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
 import { resolveInput } from "./capture.mjs";
 import { normalize, auditSnapshots } from "./normalize.mjs";
 import { emitFrame, emitTemplate } from "./emit.mjs";
+import { loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const html = "http://www.w3.org/1999/xhtml";
 const svg = "http://www.w3.org/2000/svg";
@@ -92,4 +94,73 @@ test("empty frame emits only locked governing styles, not sampled child structur
   assert.match(css, /@media \(max-width: 1024px\)/);
   assert.match(css, /width: 1024px/);
   assert.doesNotMatch(css, /sample|data:image|data-slot|SAMPLE/);
+});
+
+test("lifted elements can be composed repeatedly without binding the sample's unused children", async () => {
+  const root = node("p", { "data-prose": "sample-row" }, [
+    node("span", { "data-w": "sample:0" }, [{ text: sample }], { "font-weight": "400" }),
+    node("span", { "data-w": "sample:1" }, [{ text: sample }], { "font-weight": "700" }),
+  ]);
+  const result = emitTemplate("prose", [{ viewport: "1280x800", root }]);
+  const module = await import("data:text/javascript," + encodeURIComponent(result.js));
+  const document = {
+    createTextNode: (value) => ({ text: value }),
+    createElementNS: (namespace, tag) => ({ namespace, tag, attrs: {}, children: [],
+      setAttribute(key, value) { this.attrs[key] = value; }, append(value) { this.children.push(value); } }),
+  };
+  const region = module.instantiate(document, "1280x800", { "0:data-prose": "saved" }, { shallow: true });
+  assert.equal(region.attrs["data-df-lift"], "prose");
+  for (const [i, text] of ["First ", "second ", "third."].entries()) {
+    const path = i === 1 ? "0.1" : "0.0";
+    const word = module.instantiate(document, "1280x800", {
+      [path + ":data-w"]: "saved:" + i, [path + ".0:text"]: text,
+    }, { path });
+    region.append(word);
+  }
+  assert.deepEqual(region.children.map((c) => c.children[0].text), ["First ", "second ", "third."]);
+  assert.deepEqual(region.children.map((c) => c.attrs["data-df-node"]), ["0.0", "0.1", "0.0"]);
+  assert.ok(region.children.every(c => !Object.hasOwn(c.attrs, "data-df-lift")));
+  assert.match(result.css, /\[data-df-node="0\.1"\] \{\n  font-weight: 700;/);
+  assert.throws(() => module.instantiate(document, "1280x800", {}, { path: "0.1" }), /Missing/);
+  assert.throws(() => module.instantiate(document, "1280x800", {}, { path: "0.9" }), /Unknown template element/);
+});
+
+
+test("synthetic template setup appends validated UI steps without altering the locked state book", async () => {
+  const inputs = await loadFidelityInputs();
+  const options = { design: "s03-r36", state: "s03.default" };
+  const base = structuredClone(inputs.states);
+  const step = { action: "focus", target: { selector: "[data-r33view-btn]" } };
+  const resolved = resolveInput(inputs, { ...options, setup: [step] });
+  assert.deepEqual(resolved.side.setup, [step]);
+  assert.deepEqual(inputs.states, base);
+  assert.throws(() => resolveInput(inputs, { ...options, setup: [{ action: "evaluate", code: "alert(1)" }] }), /unknown action/);
+  assert.throws(() => resolveInput(inputs, { ...options, setup: [] }), /nonempty/);
+  assert.throws(() => resolveInput(inputs, { design: "s03-r36", setup: [step] }), /named state/);
+});
+
+
+test("Z21 generated captures contain repeatable normal, on-camera and direction text at both sizes", async () => {
+  const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+  for (const state of ["default", "text-small", "thumbs-off"]) {
+    const filename = "z21-prose-" + state + ".generated";
+    const module = await import(new URL(filename + ".js", base).href);
+    const css = await readFile(new URL(filename + ".css", base), "utf8");
+    assert.deepEqual(Object.keys(module.variants), ["1280x800", "1024x768"]);
+    for (const [viewport, { tree, slots }] of Object.entries(module.variants)) {
+      assert.equal(tree.tag, "p");
+      assert.deepEqual(tree.attrs["data-prose"], { slot: "0:data-prose" });
+      assert.ok(!Object.hasOwn(tree.attrs, "contenteditable"));
+      for (const [path, weight, style] of [["0.1.1.0", "400", "normal"], ["0.0.1.0", "700", "normal"], ["0.0.0.0", "400", "italic"]]) {
+        assert.ok(slots.some(s => s.key === path + ":data-w"));
+        assert.ok(slots.some(s => s.key === path + ".0.0:text"));
+        const selector = `[data-df-lift="${module.name}"][data-df-variant="${viewport}"] [data-df-node="${path}"] {`;
+        const start = css.indexOf(selector);
+        assert.notEqual(start, -1, selector);
+        const declarations = css.slice(start + selector.length, css.indexOf("}", start));
+        assert.ok(declarations.includes(`font-weight: ${weight};`), selector);
+        assert.ok(declarations.includes(`font-style: ${style};`), selector);
+      }
+    }
+  }
 });

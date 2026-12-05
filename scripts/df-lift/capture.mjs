@@ -1,9 +1,9 @@
 // Read-only capture of locked references, using the gate's renderer and clock.
 /* global document, getComputedStyle */
 import { styling } from "./normalize.mjs";
-import { loadFidelityInputs, verifyReferences, stageDesign, designSideOf, VIEWPORTS, REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { loadFidelityInputs, verifyReferences, stageDesign, designSideOf, validateStateBook, VIEWPORTS, REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
-export function resolveInput({ references, states }, { design: requested, entry = "default", state = "default" }) {
+export function resolveInput({ references, states }, { design: requested, entry = "default", state = "default", setup }) {
   const matches = references.designs.filter((d) => d.id === requested || Object.values(d.entries ?? {}).includes(requested));
   if (matches.length !== 1) throw Error("Expected a unique locked design ID or entry path");
   const design = matches[0];
@@ -17,7 +17,18 @@ export function resolveInput({ references, states }, { design: requested, entry 
     throw Error("State does not belong to the locked entry");
   }
   const region = { id: "df-lift", reference: { design: design.id, entry }, design: {}, ...(state === "default" ? {} : { state }) };
-  return { design, entry, state, side: designSideOf(region, states) };
+  const side = designSideOf(region, states);
+  // Optional extra synthetic UI steps for a template not present in the state
+  // book fixture. Use the same supported actions and validation as a locked
+  // state, without changing the book or the reference. Never used by the gate.
+  if (setup !== undefined) {
+    const base = states.states.find((candidate) => candidate.id === state);
+    if (!base || !Array.isArray(setup) || !setup.length) throw Error("Extra setup requires a named state and nonempty steps");
+    const extended = { ...base, setup: [...(base.setup ?? []), ...setup] };
+    validateStateBook({ schemaVersion: 1, states: [extended] }, references);
+    side.setup = extended.setup;
+  }
+  return { design, entry, state, side };
 }
 
 // Keep the trial's typed layout values rather than freezing used track sizes.
@@ -25,7 +36,7 @@ export const layoutProperties = ["width", "height", "inline-size", "block-size",
   "left", "right", "top", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "line-height"];
 export const rowSelector = "[data-occ][data-logical], [data-orow]";
 
-export function captureDocument({ selector, allRows, frame, layout, rowSelector, propertyPattern, expectedSize }) {
+export function captureDocument({ selector, allRows, frame, layout, rowSelector, propertyPattern, expectedSize, verifyFrame = false }) {
   const accepted = new RegExp(propertyPattern, "u");
   const styleFor = (element, pseudo, typed = false, custom = false) => {
     const computed = getComputedStyle(element, pseudo);
@@ -61,7 +72,8 @@ export function captureDocument({ selector, allRows, frame, layout, rowSelector,
         child.nodeType === 1 ? [walk(child, false, false)] : child.nodeType === 3 ? [{ text: child.textContent }] : []),
     };
   };
-  const screen = allRows || frame ? document.querySelector('[data-frame="1"]') : null;
+  const screen = allRows || frame || verifyFrame ? document.querySelector('[data-frame="1"]') : null;
+  if (verifyFrame && !screen) throw Error("Missing locked outer frame");
   if (screen) {
     const { width, height } = screen.getBoundingClientRect();
     if (Math.abs(width - expectedSize.width) > 0.01 || Math.abs(height - expectedSize.height) > 0.01) {
@@ -109,13 +121,13 @@ export async function capture(options) {
         const opened = await openDesign(browser, server, inputs.references, staged, legacyS03 ? {
           ...side, window: { width: 1600, height: 1000 },
           viewportSetup: { "1024x768": [{ action: "click", target: { role: "button", name: "1024 × 768", nth: 0 } }] },
-        } : side, viewport, options.allRows || options.frame ? '[data-frame="1"]' : options.selector);
+        } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
         try {
           await pauseClock(opened.page);
-          const settled = await settle(opened.page, options.allRows || options.frame ? '[data-frame="1"]' : options.selector);
+          const settled = await settle(opened.page, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
           if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
           const snapshot = await opened.page.evaluate(captureDocument, {
-            selector: options.selector, allRows: options.allRows, frame: options.frame, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport],
+            selector: options.selector, allRows: options.allRows, frame: options.frame, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport], verifyFrame: options.setup !== undefined,
           });
           snapshots.push({ viewport, ...snapshot });
         } finally { await opened.context.close(); }
