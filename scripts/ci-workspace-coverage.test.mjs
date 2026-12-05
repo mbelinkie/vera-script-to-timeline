@@ -36,6 +36,13 @@ test("every workspace with a test script is covered by exactly one CI job group"
 
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity\]/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard\]/);
   assert.match(job("result"), /\[ "\$SERVICE_HOST" = success \]/);
+  assert.match(job("result"), /\[ "\$REVISIONS" = success \] && \[ "\$C0" = success \]/);
+});
+
+test("the draft guard runs on pull requests only, and result fails if it fails or is skipped on a PR", () => {
+  assert.match(job("df-draft-guard"), /if: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.match(job("df-draft-guard"), /issues: read/);
+  assert.match(job("result"), /skipped\) \[ "\$GITHUB_EVENT_NAME" != pull_request \] \|\| exit 1/);
 });

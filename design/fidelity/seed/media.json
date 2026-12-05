@@ -1,0 +1,147 @@
+{
+  "about": "Fixture media cut from the locked S03 r36 design by scripts/design-seed-extract.mjs --media (DF-03, #1111). Test fixtures only (plan F20); never shipped.",
+  "design": {
+    "id": "s03-r36",
+    "sha256": "e9325b315e35c285a2c7ca3355572f52f0f7fe01f4bd4c1a9d893ead444c489f"
+  },
+  "atlas": {
+    "columns": 4,
+    "rows": 6,
+    "inset": 1.06,
+    "rule": "Each still is the visible middle of its tile-sheet cell: the cell shrunk by the design's 6% zoom (SRT_INSET 1.06), rounded to whole pixels."
+  },
+  "files": {
+    "footage/blink.png": {
+      "size": 329828,
+      "sha256": "63356ff4a0bd0e576ecede3455981ba1feafb4e451f4d762f000a25876f12f4c"
+    },
+    "footage/ferry.png": {
+      "size": 345923,
+      "sha256": "75d311e223ff1c75a2464be6e859e38e3aa1ff02803dc169e733bf2b082b8774"
+    },
+    "footage/fog.png": {
+      "size": 319652,
+      "sha256": "99c779560ce884a36348eec852af538e6717cbf6fd77b431197ada4ef4aa71c9"
+    },
+    "footage/gulls.png": {
+      "size": 389730,
+      "sha256": "93e6ecee2507d871120eb372333e9b7f3c8cbc1dd4752f90c603e39b2d65d5f1"
+    },
+    "footage/harbor.png": {
+      "size": 354849,
+      "sha256": "32e0eb2ff25a3fe6eef089a3ceb2f3e874db318d8318fd1276c771c923aaad10"
+    },
+    "footage/horizon.png": {
+      "size": 303611,
+      "sha256": "ef8feed12abb0d5704b372b921a4e0bcf3b189cd8048506589187a7003c0bbad"
+    },
+    "footage/sensor.png": {
+      "size": 375832,
+      "sha256": "3326cd822a1c726b85154470a1ec00297114bc5967395fc68c046dc8caac036f"
+    },
+    "quotes/q30art.png": {
+      "size": 92241,
+      "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+    },
+    "stills/atlas.jpg": {
+      "size": 357858,
+      "sha256": "837ab8ae647a884aa2dd20516a58dd23a031bfc74ad491749570d91e8d5339b5"
+    },
+    "stills/tile-01.png": {
+      "size": 110830,
+      "sha256": "7acecbdd73eeb6f3781989a8243736dd8dedb952ecf703c3076b3ee4073c9881"
+    },
+    "stills/tile-02.png": {
+      "size": 107555,
+      "sha256": "a6cd9b1ebbb1f446abc83cfdef704dc7e2abfa8cf59a5b2afe507d80aeeb7139"
+    },
+    "stills/tile-03.png": {
+      "size": 120364,
+      "sha256": "a1e061b030f324be48057b1d5e7ff7566d19be4f898822b46a7d5e32df2b054c"
+    },
+    "stills/tile-04.png": {
+      "size": 117583,
+      "sha256": "8d60bcd18c3228062ed1f73060c67bf65a991596068ef01771843ded56deeaa2"
+    },
+    "stills/tile-05.png": {
+      "size": 111732,
+      "sha256": "fba8376c0bac23411c0db4c7c042df392361f86497f2001c0c08d82b9e905047"
+    },
+    "stills/tile-06.png": {
+      "size": 115210,
+      "sha256": "7ae8c4f3531f7226a63f20320b27e934dd1fc59c70766bef020397dd11ab7345"
+    },
+    "stills/tile-07.png": {
+      "size": 75600,
+      "sha256": "ce1cacffb64c9ca0ac631af58a203762c2de9858a54b5cfd4e2cd769ae10e6c5"
+    },
+    "stills/tile-08.png": {
+      "size": 84737,
+      "sha256": "e1718d5158763ce540172eb27af36d24dbf1802dc5f5e9306959293253987b69"
+    },
+    "stills/tile-09.png": {
+      "size": 132003,
+      "sha256": "9b387ad78baa437e0ac3652281a19a9bba972760a0013b1892bf87a9c80fe605"
+    },
+    "stills/tile-10.png": {
+      "size": 130088,
+      "sha256": "25040ee81af81864334c0282489f3fcc039491271cd553d339ba37d02d2ba684"
+    },
+    "stills/tile-11.png": {
+      "size": 143920,
+      "sha256": "b3e1dc75a024dca8a9b533f72ea7fa26b959754d9de9927d943de320473930eb"
+    },
+    "stills/tile-12.png": {
+      "size": 131154,
+      "sha256": "8a9d86e8ba65ae29e66a449e726e4a0a9af799c15632511505e2dc1082c30754"
+    },
+    "stills/tile-13.png": {
+      "size": 119938,
+      "sha256": "7f72b491260a563e14e1fb3009d6a0ef32530881cc7813b8d9b1306766418e27"
+    },
+    "stills/tile-14.png": {
+      "size": 124239,
+      "sha256": "288162a3c8d4077ab5708fee1752cd155c3884d2e25bcb250281edd1f41911b7"
+    },
+    "stills/tile-15.png": {
+      "size": 125065,
+      "sha256": "2d4a044509a15c125eb6460a6ca44bc879392c0eb3f39989f7886507fb140b85"
+    },
+    "stills/tile-16.png": {
+      "size": 122978,
+      "sha256": "4dc11680c162ee6de321b1c674e1aaa7529785050e88bd416011b014176c7807"
+    },
+    "stills/tile-17.png": {
+      "size": 142740,
+      "sha256": "bf1f3c1971c41263f868f36d409afb43cd318436fbb5fba60fd7ab762f225f49"
+    },
+    "stills/tile-18.png": {
+      "size": 90644,
+      "sha256": "df5123abbfbc2618d8d8a772c03f39e1b2670189fe4a6bd731aedd238574ffbb"
+    },
+    "stills/tile-19.png": {
+      "size": 140965,
+      "sha256": "7a4051701966b1117864636ed6d9bd2651b876d4a42280efcd58e9fb783d66ed"
+    },
+    "stills/tile-20.png": {
+      "size": 141483,
+      "sha256": "1982dc6e4d29c1b362c692aac7aa6b0e37a620d87f11b4baf12e94b475a3f292"
+    },
+    "stills/tile-21.png": {
+      "size": 95678,
+      "sha256": "c60252ad07a2ae5e2196971ecc9eb4c9e4c276fa9efad2ef6765a4965da3e026"
+    },
+    "stills/tile-22.png": {
+      "size": 107269,
+      "sha256": "d9459c8cad766a872c957218d43e4bb1f7a70d3b5ae898324d9756b8d4fec6d2"
+    },
+    "stills/tile-23.png": {
+      "size": 106404,
+      "sha256": "c6ac3d4b1fcfcc9439ad33290cf776601b72445e1bb0e4cbc619c4715e317f15"
+    },
+    "stills/tile-24.png": {
+      "size": 93578,
+      "sha256": "12e3ddd58754e4c539f8bfae94549f10a1d45e843955547176570ecabbc9251a"
+    }
+  }
+}

@@ -693,6 +693,68 @@ describe("browser transition commands (#677)", () => {
 });
 
 describe("browser transition menu commands (#1033)", () => {
+  it.each(["keep-existing removal", "reorder"] as const)("#1196 edits a retained Cross Dissolve after %s without a Build adapter", async (curation) => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(),
+      payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const reorder = curation === "reorder";
+    if (reorder) document.scriptSettings = { transitionMenu: [cross, wipe] };
+    const dir = await mkdtemp(join(tmpdir(), "retained-transition-edit-"));
+    dirs.push(dir);
+    const saved = new Map<number, ScriptDocumentV2>([[7, document]]);
+    let revision = 7;
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const projects = vi.fn((request: Request) => {
+      const history = /\/history\/([0-9]+)$/u.exec(new URL(request.url).pathname);
+      const at = history ? Number(history[1]) : revision;
+      const head = saved.get(at);
+      return Promise.resolve(head ? Response.json({ document: head, revision: at, digest: head.liveContentHash })
+        : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const evidence = { projectId: document.projectId, preparedInputs: dir };
+    const qualified = await authoringRequests(projects, undefined, { ...evidence, resolveTarget: transitionTargetFixture });
+    const { authorized } = await authoringRequests(projects, undefined, evidence);
+    const pair = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id,
+      expectedFromVersion: source.version, expectedToVersion: narrated.version };
+    const added = await commandResult(await qualified.authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { ...pair, kind: "add_row_transition", choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } } }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    saved.set(++revision, added.document);
+    const menu: TransitionMenuCommandV2 = reorder
+      ? { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] }
+      : { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(added.document, cross), actions: [] }] };
+    const curated = await commandResult(await authorized("command", { document: added.document,
+      expectedRowEditRevision: added.document.rowEditRevision, command: menu }));
+    expect(curated.ok, JSON.stringify(curated.diagnostics)).toBe(true);
+    expect(curated.document.scriptSettings?.transitionMenu).toEqual(menu.menu);
+    expect(curated.document.rowTransitions).toEqual(added.document.rowTransitions);
+    saved.set(++revision, curated.document);
+    const settings = { durationFrames: 12, alignment: "center" };
+    const envelope = { document: curated.document, expectedRowEditRevision: curated.document.rowEditRevision,
+      command: { ...pair, kind: "edit_row_transition", settings } };
+    const overlong = await commandResult(await authorized("command", { ...envelope,
+      command: { ...envelope.command, settings: { ...settings, durationFrames: 200 } } }));
+    expect(overlong).toMatchObject({ ok: false, document: curated.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    const edited = await commandResult(await authorized("command", envelope));
+    expect.soft(edited.ok, "retained edit: " + JSON.stringify(edited.diagnostics)).toBe(true);
+    expect.soft(edited.document.rowTransitions).toEqual([{ ...added.document.rowTransitions![0]!, settings }]);
+    const projection = await authorized("projection", { document: curated.document, includeTransitionMenu: true,
+      transitionDivider: { transitionId: pair.transitionId, fromRowId: source.id, toRowId: narrated.id } });
+    expect(projection.status).toBe(200);
+    const { transitionMenu } = await projection.json() as { transitionMenu: {
+      inMenu: Array<{ id: string; recoveries?: unknown[] }>; outsideMenu: Array<{ id: string; recoveries?: unknown[] }>;
+    } };
+    expect([...transitionMenu.inMenu, ...transitionMenu.outsideMenu].find(entry => entry.id === cross)?.recoveries,
+      "retained edit recoveries").toContainEqual(settings);
+  });
+
   it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
     const { document, source, narrated, blank } = pictureMoveFixture();
     const root = source.primaryVisualSequence!.slots[0]!;
