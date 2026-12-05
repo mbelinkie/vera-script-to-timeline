@@ -9,7 +9,7 @@ const fixture = new URL("../../../tests/data/authoring_v2/issue_173/compiler/roo
 function savedFixture() {
   const { document } = JSON.parse(readFileSync(fixture, "utf8")) as { document: ScriptDocumentV2 };
   const row = document.activeDraft.blocks[0];
-  if (row.type !== "narration" || !row.primaryVisualSequence) throw new Error("Expected saved narration sequence");
+  if (!row || row.type !== "narration" || !row.primaryVisualSequence) throw new Error("Expected saved narration sequence");
   const [root, child, returned] = row.primaryVisualSequence.slots;
   if (root?.kind !== "content" || child?.kind !== "content" || returned?.kind !== "return" || !returned.inpoint) {
     throw new Error("Expected saved root, cutaway and return");
