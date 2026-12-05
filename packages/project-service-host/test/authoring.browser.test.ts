@@ -2239,22 +2239,32 @@ describe("browser authoring over the local project service", () => {
       // whether the host itself dropped or skipped frames (a late decoder on a loaded Mac does
       // that, independently of the media). A dropped frame says nothing about the generated
       // frames, so a run with host drops is replayed; a run without drops must be exact.
-      const playOnce = async (): Promise<{ frames: number[]; hostDrops: number }> => {
+      const playOnce = async (): Promise<{ frames: number[]; hostDrops: number; mediaFrames: number[] }> => {
         const video = panel.locator("video");
         await panel.locator("[data-occurrence-player-mount]").evaluate(mount => {
           const observer = new MutationObserver(() => {
             const video = mount.querySelector("video");
             if (!video) return;
             observer.disconnect();
-            video.playbackRate = 0.125;
+            // Keep the slow test clock across media initialization as well as
+            // playback; setting playbackRate alone can be reset on load.
+            video.defaultPlaybackRate = 0.0625;
+            video.playbackRate = video.defaultPlaybackRate;
             const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
             const frames: number[] = [];
+            const mediaFrames: number[] = [];
             let lastPresented = 0;
             let skipped = 0;
-            const sample = (_now?: number, metadata?: { presentedFrames: number }) => {
+            const sample = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
               if (metadata) {
                 if (lastPresented && metadata.presentedFrames - lastPresented > 1) skipped++;
                 lastPresented = metadata.presentedFrames;
+                // presentedFrames counts compositor submissions, not all
+                // source timestamps. A skipped source picture can leave that
+                // counter consecutive (and droppedVideoFrames at zero).
+                const mediaFrame = Math.round(metadata.mediaTime * 24000 / 1001);
+                if (mediaFrame > (mediaFrames.at(-1) ?? -1) + 1) skipped++;
+                mediaFrames.push(mediaFrame);
               }
               context.drawImage(video, 0, 0);
               const frame = [4, 12, 20].reduce((value, x, bit) =>
@@ -2266,7 +2276,7 @@ describe("browser authoring over the local project service", () => {
             video.addEventListener("ended", () => {
               sample();
               const dropped = video.getVideoPlaybackQuality().droppedVideoFrames;
-              video.dataset.frames = JSON.stringify({ frames, hostDrops: dropped + skipped });
+              video.dataset.frames = JSON.stringify({ frames, hostDrops: dropped + skipped, mediaFrames });
             }, { once: true });
           });
           observer.observe(mount, { childList: true });
@@ -2276,15 +2286,22 @@ describe("browser authoring over the local project service", () => {
           captured: Boolean(await video.getAttribute("data-frames", { timeout: 1500 }).catch(() => null)),
           status: await panel.locator("[data-occurrence-player-status]").textContent(),
         }), { timeout: 45_000 }).toEqual({ captured: true, status: "Playback finished." });
-        return JSON.parse((await video.getAttribute("data-frames"))!) as { frames: number[]; hostDrops: number };
+        return JSON.parse((await video.getAttribute("data-frames"))!) as { frames: number[]; hostDrops: number; mediaFrames: number[] };
       };
       const expectPlayedFrames = async (expected: number[]) => {
-        let last: { frames: number[]; hostDrops: number } | undefined;
+        const attempts: Awaited<ReturnType<typeof playOnce>>[] = [];
         for (let attempt = 0; attempt < 6; attempt++) {
-          last = await playOnce();
-          if (last.hostDrops === 0 || JSON.stringify(last.frames) === JSON.stringify(expected)) break;
+          const last = await playOnce();
+          attempts.push(last);
+          if (JSON.stringify(last.frames) === JSON.stringify(expected)) break;
+          // Replay only an independently observed missed presentation whose
+          // pictures were in the expected order. Never retry wrong pictures,
+          // reversals or a mismatch without evidence of a presentation gap.
+          const indices = last.frames.map(frame => expected.indexOf(frame));
+          if (last.hostDrops === 0 || !indices.every((index, position) =>
+            index >= 0 && (position === 0 || index > indices[position - 1]!))) break;
         }
-        expect(last?.frames).toEqual(expected);
+        expect(attempts.at(-1)?.frames, JSON.stringify(attempts)).toEqual(expected);
       };
       await expectPlayedFrames([2, 3, 4]);
       await toggle.click();

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import test from "node:test";
 
 import { decideSelfRender } from "./visual-fidelity-capture.mjs";
@@ -27,4 +28,42 @@ test("a third render that differs from both fails: still 0 px, no tolerance", ()
   assert.equal(outcome.pass, false);
   assert.equal(outcome.retried, true);
   assert.equal(outcome.matched, null);
+});
+
+test("a whole-screen region uses each independently settled screen, not an extra raster", async () => {
+  const { captureState } = await import("./visual-fidelity-capture.mjs");
+  const { compareRgba } = await import("./visual-fidelity.mjs");
+  const { PNG } = await import("pngjs");
+  const pixel = (red) => PNG.sync.write({ width: 1, height: 1, data: Buffer.from([red, 0, 0, 255]) });
+  const render = async (settledRed, laterRed) => {
+    const screenshots = [pixel(settledRed), pixel(settledRed), pixel(laterRed)];
+    const calls = [];
+    const structure = [{ tag: "div" }];
+    const page = {
+      clock: { pauseAt: async () => {}, runFor: async () => {} },
+      evaluate: async (_fn, args) => args ? structure : 0,
+      waitForTimeout: async () => {},
+      locator: (selector) => ({ first: () => ({ evaluate: async () => ({ x: selector === "#screen" ? 0 : 1, y: 0, width: 1, height: 1 }) }) }),
+      screenshot: async (options) => {
+        calls.push(options.clip.x);
+        assert.ok(screenshots.length, "unexpected duplicate capture");
+        return screenshots.shift();
+      },
+    };
+    const result = await captureState(page, "#screen", [
+      { id: "overview", design: { selector: "#screen" } },
+      { id: "other", design: { selector: "#other" } },
+    ]);
+    assert.deepEqual(calls, [0, 0, 1], "only the separate region needs another screenshot");
+    assert.equal(result.captures.get("overview").base.bytes, result.screen.bytes);
+    assert.deepEqual(result.captures.get("overview").base.structure, structure);
+    assert.equal(result.captures.get("other").base.png.data[0], laterRed);
+    assert.equal(result.captures.get("overview").base.stable, true);
+    return result.captures.get("overview").base.png;
+  };
+  const first = await render(10, 20);
+  const repeat = await render(10, 30);
+  const changed = await render(11, 30);
+  assert.equal(compareRgba(first, repeat).changedPixels, 0);
+  assert.equal(compareRgba(first, changed).changedPixels, 1, "actual differences across independent renders still fail exact comparison");
 });

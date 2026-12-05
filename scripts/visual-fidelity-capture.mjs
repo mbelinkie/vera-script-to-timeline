@@ -409,16 +409,19 @@ export async function openDesign(browser, server, references, staged, side, view
  * One render of a state: settle once on the state's screen, then capture the
  * screen and every region of the state from that same render.
  */
-async function captureState(page, screenSelector, regions) {
+export async function captureState(page, screenSelector, regions) {
   await pauseClock(page);
   const settled = await settle(page, screenSelector);
   const screen = { stable: settled.stable, bytes: settled.bytes, png: PNG.sync.read(settled.bytes), structure: null };
   const captures = new Map();
   for (const region of regions) {
     try {
-      const bytes = await screenshotRegion(page, region.design.selector ?? null);
+      const selector = region.design.selector ?? null;
+      // The full-screen region is the settled state itself, not another raster
+      // of the same box. Independently rendered states still compare exactly.
+      const bytes = selector === screenSelector ? screen.bytes : await screenshotRegion(page, selector);
       captures.set(region.id, {
-        base: { stable: settled.stable, bytes, png: PNG.sync.read(bytes), structure: await collectStructure(page, region.design.selector ?? null) },
+        base: { stable: settled.stable, bytes, png: selector === screenSelector ? screen.png : PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
         routes: [],
       });
     } catch (error) {
