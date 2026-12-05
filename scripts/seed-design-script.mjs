@@ -779,6 +779,30 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+/** Seed the real Harbor Lights narration and its first row's logged cutaway on an existing
+ * disposable fidelity host. Other media placements are outside this row-only trial. */
+export async function seedFirstRowForFidelity(page, origin, researchUrl) {
+  const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
+  const first = seed.script.rows[0];
+  const footageKey = first.visuals.find((visual) => visual.kind === "clip")?.img;
+  invariant(footageKey, "the first row must have a logged cutaway");
+  const researchSeed = { ...seed, library: { ...seed.library, footage: seed.library.footage.filter((clip) => clip.key === footageKey), quotes: [] },
+    stills: [], stash: { ...seed.stash, clips: [] } };
+  const projectId = seedId("project", seed.design.id, "fidelity-first-row");
+  const session = new AppSession(page, origin);
+  const document = { schemaVersion: "script-document/v2", id: seedId("document", projectId), projectId, title: seed.script.title,
+    activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
+    liveHeadSequence: 0, liveStateVector: "", liveContentHash: `sha256:${"0".repeat(64)}` };
+  await session.request("/authoring/projects", "POST", { projectId, title: seed.script.title, clientRequestId: seedId("create", projectId), document });
+  const writer = new ScriptWriter(session, projectId, await session.request(`/authoring/projects/${projectId}/document`));
+  const script = await writeScriptLayer(writer, seed);
+  const rowId = script.created.find((entry) => entry.key === first.id)?.rowId;
+  invariant(rowId, "the first row was not created");
+  const library = await seedResearch(new ResearchApi(researchUrl), researchSeed);
+  for (const index of first.visuals.keys()) await placeNarratedVisual(writer, first.id, rowId, first.visuals, index, library);
+  return projectId;
+}
+
 export async function main(argv) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");

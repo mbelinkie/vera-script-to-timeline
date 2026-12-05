@@ -118,10 +118,11 @@ function repositoryUrl(baseUrl, file) {
 }
 
 /** Start the real app; resolves once it prints its origin and launch code. */
-async function startAppHost() {
+async function startAppHost(env = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
     cwd: REPOSITORY_ROOT,
     stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, ...env },
   });
   const stderr = [];
   child.stderr.on("data", (chunk) => stderr.push(chunk.toString()));
@@ -450,6 +451,9 @@ async function openAppState(page, app, region, viewport, viewportName) {
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
+  } else if (region.app.state === "harbor-lights-first-row") {
+    await page.goto(`${app.origin}/?project=${app.harborLightsProjectId}`, { waitUntil: "load" });
+    await page.locator(region.app.selector).waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "home") {
     await page.goto(app.origin, { waitUntil: "load" });
     await page.locator("#home-view").waitFor({ state: "visible", timeout: 30_000 });
@@ -737,6 +741,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appContext;
+  let trialResearch;
   const results = [];
   const stateResults = [];
   try {
@@ -744,8 +749,22 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
     const wantsApp = !skipApp && selectedRegions.some((region) => region.app !== null);
     if (verification.pass && wantsApp) {
-      app = await startAppHost();
+      const seedFirstRow = selectedRegions.some((region) => region.app?.state === "harbor-lights-first-row");
+      if (seedFirstRow) {
+        const { ResearchStandin } = await import("./design-research-standin.mjs");
+        const { researchBearer } = await import("./seed-design-research.mjs");
+        trialResearch = await new ResearchStandin().listen();
+        app = await startAppHost({ VERA_RESEARCH_URL: trialResearch.url, VERA_RESEARCH_BEARER: researchBearer("alex") });
+      } else app = await startAppHost();
       appContext = await newAppContext(browser, app);
+      if (seedFirstRow) {
+        const { seedFirstRowForFidelity } = await import("./seed-design-script.mjs");
+        const page = await appContext.newPage();
+        try {
+          await page.goto(app.origin);
+          app.harborLightsProjectId = await seedFirstRowForFidelity(page, app.origin, trialResearch.url);
+        } finally { await page.close(); }
+      }
     }
     const viewportNames = Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name));
     for (const viewportName of viewportNames) {
@@ -787,6 +806,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await appContext?.close();
     await browser.close();
     await app?.stop();
+    await trialResearch?.close();
     await server.close();
   }
 

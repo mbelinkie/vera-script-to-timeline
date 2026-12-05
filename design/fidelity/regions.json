@@ -112,6 +112,29 @@
       }
     },
     {
+      "id": "s03.first-script-row.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] > [data-rowband]"
+      },
+      "app": {
+        "state": "harbor-lights-first-row",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-row-id=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      }
+    },
+    {
       "id": "s03.library.default",
       "kind": "region",
       "status": "pending",
