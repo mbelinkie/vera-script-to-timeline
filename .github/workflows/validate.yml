@@ -183,6 +183,8 @@ jobs:
         run: npm run fidelity:verify
       - name: Compare the app with the designs
         run: npm run fidelity:gate
+      - name: Seed the design's script and check the inventory (DF-03)
+        run: npm run fidelity:seed
       - name: Summary
         if: ${{ always() }}
         run: |
