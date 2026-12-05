@@ -94,7 +94,7 @@ describe("restricted Node HTTP to Web Request bridge", () => {
   });
 
   it("does not abort a completed response when its connection closes", async () => {
-    const handler = vi.fn((_request: Request) => Promise.resolve(new Response("ok")));
+    const handler = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(new Response("ok")));
     const { port } = await listener(handler);
     const result = await rawRequest(port, "/v1/projects", [], { Connection: "close" });
     expect(result.text).toBe("ok");
