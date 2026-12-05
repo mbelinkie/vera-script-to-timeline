@@ -1,5 +1,6 @@
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
+import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
 import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -832,6 +833,34 @@ export function createAuthoringHandler(
       try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
       const schema = { revision: EV24_SETTING_HASH, minimumFrames: EV24_MINIMUM_FRAMES,
         values: scriptDocumentSchema.$defs.LowerThirdValuesV2, automatic: ev24AutomaticText };
+      return new Response(`export default ${JSON.stringify(schema)};\n`, {
+        headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+      });
+    }
+    if (request.method === "GET" && url.pathname === "/ev24-table-schema.js") {
+      const defs = scriptDocumentSchema.$defs;
+      const schema = {
+        revision: EV24_TABLE_SETTING_HASH,
+        values: {
+          ...defs.TableValuesV2,
+          // Keep the value schema independently compilable, including highlightWord.
+          $defs: {
+            WordInpointAnchor: defs.WordInpointAnchor,
+            EntityId: defs.EntityId,
+            EntityVersion: defs.EntityVersion,
+            PositiveSafeInteger: defs.PositiveSafeInteger,
+          },
+        },
+        defaults: EV24_TABLE_DEFAULTS,
+        limits: {
+          single: { maxColumns: EV24_TABLE_LIMITS.single.maxColumns, maxRows: EV24_TABLE_LIMITS.single.maxBodyRows },
+          twoGroups: {
+            minColumns: EV24_TABLE_LIMITS.two_groups.minColumns,
+            maxColumns: EV24_TABLE_LIMITS.two_groups.maxColumns,
+            maxRows: EV24_TABLE_LIMITS.two_groups.maxBodyRows,
+          },
+        },
+      };
       return new Response(`export default ${JSON.stringify(schema)};\n`, {
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
