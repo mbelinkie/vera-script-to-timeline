@@ -131,7 +131,8 @@
       "app": {
         "state": "harbor-lights-first-row",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-row-id=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+        "selector": "[data-row-id=\"6935a008-6127-5892-81f6-f49e614efb86\"]",
+        "row": "nrq30"
       }
     },
     {
@@ -1153,7 +1154,7 @@
         "entry": "default"
       },
       "state": "s15.1b",
-      "note": "1b Capturing page…. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
+      "note": "1b Capturing page\u2026. Whole screen for the reference book; S15 page capture is measured only on its own feature.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -1813,7 +1814,7 @@
         "entry": "default"
       },
       "state": "s18.2b",
-      "note": "2b Edge Wipe · 180°. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "note": "2b Edge Wipe \u00b7 180\u00b0. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -1833,7 +1834,7 @@
         "entry": "default"
       },
       "state": "s18.3a",
-      "note": "3a Doesn’t fit the footage. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
+      "note": "3a Doesn\u2019t fit the footage. Whole screen for the reference book; S18 transitions is measured only on its own feature.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2152,7 +2153,7 @@
         "design": "table-card",
         "entry": "Main"
       },
-      "note": "1 · Add a Table on selected words",
+      "note": "1 \u00b7 Add a Table on selected words",
       "viewports": [
         "1280x800"
       ],
@@ -2171,7 +2172,7 @@
         "design": "table-card",
         "entry": "Paste"
       },
-      "note": "2 · Paste from Google Sheets, set title and highlights",
+      "note": "2 \u00b7 Paste from Google Sheets, set title and highlights",
       "viewports": [
         "1280x800"
       ],
@@ -2190,7 +2191,7 @@
         "design": "table-card",
         "entry": "Saved"
       },
-      "note": "3 · Saved Table card in the script",
+      "note": "3 \u00b7 Saved Table card in the script",
       "viewports": [
         "1280x800"
       ],
@@ -2209,7 +2210,7 @@
         "design": "table-card",
         "entry": "Edit"
       },
-      "note": "4 · Edit an existing Table, with Undo",
+      "note": "4 \u00b7 Edit an existing Table, with Undo",
       "viewports": [
         "1280x800"
       ],
@@ -2228,7 +2229,7 @@
         "design": "table-card",
         "entry": "Groups"
       },
-      "note": "5 · Long list: Two Groups and a fit warning",
+      "note": "5 \u00b7 Long list: Two Groups and a fit warning",
       "viewports": [
         "1280x800"
       ],
@@ -2247,7 +2248,7 @@
         "design": "table-card",
         "entry": "Refuse"
       },
-      "note": "6 · Too big: refused before saving",
+      "note": "6 \u00b7 Too big: refused before saving",
       "viewports": [
         "1280x800"
       ],
@@ -2266,7 +2267,7 @@
         "design": "table-card",
         "entry": "Expanded"
       },
-      "note": "7 · Expand the preview to read the table",
+      "note": "7 \u00b7 Expand the preview to read the table",
       "viewports": [
         "1280x800"
       ],
@@ -2285,7 +2286,7 @@
         "design": "table-card",
         "entry": "Pick"
       },
-      "note": "8 · Set highlight word: pick a word in the range",
+      "note": "8 \u00b7 Set highlight word: pick a word in the range",
       "viewports": [
         "1280x800"
       ],
@@ -2304,7 +2305,7 @@
         "design": "table-card",
         "entry": "Unticked"
       },
-      "note": "9 · All rows unticked: button off, word kept, marker gone",
+      "note": "9 \u00b7 All rows unticked: button off, word kept, marker gone",
       "viewports": [
         "1280x800"
       ],

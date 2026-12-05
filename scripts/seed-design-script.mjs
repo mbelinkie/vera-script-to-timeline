@@ -316,13 +316,12 @@ function wordRange(row, visuals, index) {
   return { startTokenId: row.tokens[start].id, endTokenId: row.tokens[Math.min(end, row.tokens.length - 1)].id };
 }
 
-
-
 function placementOn(row, range) {
   return { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
     expectedSequenceVersion: row.primaryVisualSequence.version, ...range };
 }
 
+/** Place the Library in the script: stills on their words, footage rows, the row-1 cutaway. */
 async function writePlacementLayer(writer, seed, script, research, skip = () => false) {
   const placed = { stills: 0, clips: 0 };
   const rowsByKey = new Map(script.created.map((entry) => [entry.key, entry.rowId]));
@@ -804,7 +803,14 @@ export async function seedFirstRowForFidelity(page, origin, researchUrl) {
   invariant(rowId, "the first row was not created");
   const library = await seedResearch(new ResearchApi(researchUrl), researchSeed);
   for (const index of first.visuals.keys()) await placeNarratedVisual(writer, first.id, rowId, first.visuals, index, library);
-  return projectId;
+  return {
+    projectId,
+    rowId,
+    researchProjectId: library.projectId,
+    presenterName: seed.script.presenter,
+    footageKey,
+    footageVideoId: library.clips[footageKey].videoId,
+  };
 }
 
 export async function main(argv) {

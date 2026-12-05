@@ -16,6 +16,7 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { presenterFixtureVideoId } from "../packages/project-service-host/browser/s03-row-lift.generated.js";
 
 import {
   REPOSITORY_ROOT,
@@ -173,6 +174,12 @@ async function routeDesignNetwork(context, references, log) {
 
 function watchPage(page, log) {
   page.on("pageerror", (error) => log.errors.push(`pageerror: ${error.message}`));
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      const request = response.request();
+      log.errors.push(`response: ${response.status()} ${request.method()} ${response.url()}`.slice(0, 400));
+    }
+  });
   page.on("console", (message) => {
     if (message.type() === "error") log.errors.push(`console: ${message.text()}`.slice(0, 400));
   });
@@ -452,7 +459,11 @@ async function openAppState(page, app, region, viewport, viewportName) {
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "harbor-lights-first-row") {
-    await page.goto(`${app.origin}/?project=${app.harborLightsProjectId}`, { waitUntil: "load" });
+    const url = new URL(app.origin);
+    url.searchParams.set("project", app.harborLightsProjectId);
+    url.searchParams.set("fidelityPresenterName", app.harborLightsPresenterName ?? "");
+    url.searchParams.set("fidelityPresenterImageId", app.fidelityPresenterImageId ?? presenterFixtureVideoId);
+    await page.goto(url.href, { waitUntil: "load" });
     await page.locator(region.app.selector).waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "home") {
     await page.goto(app.origin, { waitUntil: "load" });
@@ -762,7 +773,27 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         const page = await appContext.newPage();
         try {
           await page.goto(app.origin);
-          app.harborLightsProjectId = await seedFirstRowForFidelity(page, app.origin, trialResearch.url);
+          const seeded = await seedFirstRowForFidelity(page, app.origin, trialResearch.url);
+          app.harborLightsProjectId = seeded.projectId;
+          app.harborLightsPresenterName = seeded.presenterName;
+          app.harborLightsFootageVideoId = seeded.footageVideoId;
+          app.fidelityPresenterImageId = presenterFixtureVideoId;
+          const fixtureRoot = path.join(REPOSITORY_ROOT, "test/fixtures/design-fidelity/s03-row");
+          const [footageFixture, presenterFixture] = await Promise.all([
+            readFile(path.join(fixtureRoot, `footage-${seeded.footageKey}.png`)),
+            readFile(path.join(fixtureRoot, "presenter.svg")),
+          ]);
+          const fixtures = new Map([
+            [seeded.footageVideoId, { bytes: footageFixture, contentType: "image/png" }],
+            [presenterFixtureVideoId, { bytes: presenterFixture, contentType: "image/svg+xml" }],
+          ]);
+          await appContext.route("https://i.ytimg.com/vi/*/mqdefault.jpg", async (route) => {
+            const id = new URL(route.request().url()).pathname.split("/")[2];
+            const fixture = fixtures.get(id);
+            if (!fixture) return route.fallback();
+            return route.fulfill({ status: 200, contentType: fixture.contentType, body: fixture.bytes,
+              headers: { "cache-control": "no-store" } });
+          });
         } finally { await page.close(); }
       }
     }
