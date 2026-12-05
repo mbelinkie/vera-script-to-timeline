@@ -1,0 +1,10 @@
+@font-face {
+  font-family: "Next bundled Inter";
+  font-style: normal;
+  font-weight: 400;
+  src: local("Inter Regular"), local("Inter-Regular"), url("./Inter.ttc");
+}
+
+body {
+  font-family: Inter, "Next bundled Inter", sans-serif;
+}

@@ -1,0 +1,72 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, it, vi } from "vitest";
+import { createAuthoringHandler } from "../src/authoring.js";
+import { serveNextAsset } from "../src/next-assets.js";
+
+const origin = "http://127.0.0.1:38429";
+const upstream = vi.fn(() => Promise.resolve(new Response(null, { status: 500 })));
+const host = createAuthoringHandler(origin, "synthetic", upstream);
+const get = (path: string, method = "GET") => host.handle(new Request(origin + path, { method }));
+
+it("serves the independent shell, module, CSS and exact bundled font without changing the old root", async () => {
+  const root = await get("/");
+  expect(await root?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
+  expect(root?.headers.get("x-content-type-options")).toBeNull();
+  const shell = await get("/next/?project=synthetic");
+  expect(shell?.status).toBe(200);
+  expect(shell?.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(shell?.headers.get("content-security-policy")).toContain("default-src 'none'; script-src 'self'");
+  expect(shell?.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  expect(shell?.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+  expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
+  const html = await shell?.text();
+  expect(html).toContain('src="./app.js"');
+  expect(html).toContain('id="next-frame"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"]]) {
+    const response = await get("/next/" + path);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
+  }
+  const redirect = await get("/next?project=synthetic");
+  expect(redirect?.status).toBe(308);
+  expect(redirect?.headers.get("location")).toBe("/next/?project=synthetic");
+  const font = await get("/next/Inter.ttc");
+  expect(font?.status).toBe(200);
+  expect(font?.headers.get("content-type")).toBe("font/collection");
+  const bytes = Buffer.from(await font!.arrayBuffer());
+  expect(bytes.subarray(0, 4).toString()).toBe("ttcf");
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe("ea4e3d9970b9b6b566110a1b0e13635fe235280b83dd2443dcb3faca1e2456ef");
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
+  for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",
+    "/next/.hidden.js", "/next/nested/app.js", "/next/%2e%2e%2fapp.js", "/next/..%5capp.js",
+    "/next/%61pp.js", "/next//app.js", "/next/../../design/fidelity/fonts/OFL.txt"]) {
+    // WHATWG URLs normalize literal dot segments before routing; paths outside
+    // /next are not served by this handler either.
+    const response = await get(path);
+    expect(response === undefined || response.status === 404, path).toBe(true);
+  }
+  for (const method of ["POST", "PUT", "HEAD"]) expect((await get("/next/app.js", method))?.status).toBe(404);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it("permits future safe basenames but refuses symlinked files and directories", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "vera-next-assets-"));
+  try {
+    const root = pathToFileURL(temp + "/");
+    await writeFile(join(temp, "frame.generated.js"), "export const frame = 1;");
+    await symlink(join(temp, "frame.generated.js"), join(temp, "link.js"));
+    await symlink(temp, join(temp, "linked"));
+    const request = (name: string) => new Request(origin + "/next/" + name);
+    expect(await (await serveNextAsset(request("frame.generated.js"), root))?.text()).toBe("export const frame = 1;");
+    expect((await serveNextAsset(request("link.js"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("frame.generated.js"), new URL("linked/", root)))?.status).toBe(404);
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});
