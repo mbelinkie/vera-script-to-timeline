@@ -93,7 +93,7 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
 
 it("serves the pinned EV24 Table schema and parser limits without project access", async () => {
   const origin = "http://127.0.0.1:38429";
-  const projects = vi.fn(async () => Response.json({ error: "unexpected_project_route" }, { status: 500 }));
+  const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects);
   const url = origin + "/ev24-table-schema.js";
   const response = await host.handle(new Request(url));
