@@ -157,11 +157,60 @@ jobs:
         run: uv run --frozen pytest
 
   fidelity:
-    # DF-01 (#1109): compares the app with the locked designs at 1280x800 and
+    # DF-01 (#1109) and DF-02 (#1110): renders every state in the state book
+    # twice and compares the app with the locked designs at 1280x800 and
     # 1024x768 (design/fidelity/README.md). Pending regions only report; it
-    # fails on a drifted design file, a design that does not render the same
-    # twice, missing Inter, or a locked region that no longer matches.
-    name: Design fidelity
+    # fails on a drifted design file, a design state that does not render the
+    # same twice, missing Inter, or a locked region that no longer matches.
+    # Six shards: each viewport split three ways by render group.
+    name: Design fidelity (${{ matrix.viewport }}, ${{ matrix.shard }}/3)
+    needs: classify
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [1280x800, 1024x768]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Locked designs match their hashes
+        run: npm run fidelity:verify
+      - name: Compare the app with the designs
+        env:
+          VIEWPORT: ${{ matrix.viewport }}
+          SHARD: ${{ matrix.shard }}
+        run: npm run fidelity:gate -- --viewport "$VIEWPORT" --shard "$SHARD/3" --workers 3
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity/summary.md ]; then cat out/fidelity/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload the contact sheets and evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: design-fidelity-${{ matrix.viewport }}-${{ matrix.shard }}
+          path: out/fidelity
+          if-no-files-found: warn
+          retention-days: 30
+
+  fidelity-r30-r36:
+    # DF-02 (#1110): r30 and r36 rendered in the same states, compared region
+    # by region and element by element. It reports; it fails only on a
+    # drifted design file or a state it cannot reach.
+    name: Design fidelity (r30 versus r36)
     needs: classify
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
@@ -179,27 +228,61 @@ jobs:
           cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
           fc-cache -f
           fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
-      - name: Locked designs match their hashes
-        run: npm run fidelity:verify
-      - name: Compare the app with the designs
-        run: npm run fidelity:gate
+      - name: Compare r30 with r36
+        run: npm run fidelity:compare-r30-r36 -- --workers 3
+      - name: Seed the design's script and check the inventory (DF-03)
+        run: npm run fidelity:seed
       - name: Summary
         if: ${{ always() }}
         run: |
-          if [ -f out/fidelity/summary.md ]; then cat out/fidelity/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
-      - name: Upload the contact sheets and evidence
+          if [ -f out/fidelity-r30-r36/comparison.md ]; then cat out/fidelity-r30-r36/comparison.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload the comparison
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: design-fidelity
-          path: out/fidelity
+          name: design-fidelity-r30-r36
+          path: out/fidelity-r30-r36
           if-no-files-found: warn
           retention-days: 30
+
+  c0:
+    # DF-02 (#1110): the C0 check-in sheet for the Producer, built from the
+    # shards' reports. Download the c0-sheet artifact and open index.html.
+    name: Design fidelity (C0 sheet)
+    needs: [classify, fidelity, fidelity-r30-r36]
+    if: ${{ always() && needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Download the shards' evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: design-fidelity-*
+          path: out/shards
+      - name: Build the C0 sheet
+        run: |
+          reports=$(find out/shards -mindepth 2 -maxdepth 2 -name report.json -path '*design-fidelity-*x*' -exec dirname {} \; | sort | paste -sd, -)
+          [ -n "$reports" ] || { echo "no shard reports were downloaded"; exit 1; }
+          comparison=out/shards/design-fidelity-r30-r36
+          node scripts/visual-fidelity.mjs c0 --reports "$reports" --comparison "$comparison" --output out/c0
+          cat out/c0/c0.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the C0 sheet
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c0-sheet
+          path: out/c0
+          if-no-files-found: warn
+          retention-days: 90
 
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, service-host, python, fidelity]
+    needs: [classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -212,11 +295,13 @@ jobs:
           SERVICE_HOST: ${{ needs.service-host.result }}
           PYTHON: ${{ needs.python.result }}
           FIDELITY: ${{ needs.fidelity.result }}
+          REVISIONS: ${{ needs.fidelity-r30-r36.result }}
+          C0: ${{ needs.c0.result }}
         run: |
-          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY"
+          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0"
           [ "$CLASSIFY" = success ] || exit 1
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
-            full) [ "$CHECKS" = success ] && [ "$SERVICE_HOST" = success ] && [ "$PYTHON" = success ] && [ "$FIDELITY" = success ] ;;
+            full) [ "$CHECKS" = success ] && [ "$SERVICE_HOST" = success ] && [ "$PYTHON" = success ] && [ "$FIDELITY" = success ] && [ "$REVISIONS" = success ] && [ "$C0" = success ] ;;
             *) exit 1 ;;
           esac

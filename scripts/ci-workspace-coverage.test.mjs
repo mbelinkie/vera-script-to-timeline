@@ -36,6 +36,7 @@ test("every workspace with a test script is covered by exactly one CI job group"
 
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity\]/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0\]/);
   assert.match(job("result"), /\[ "\$SERVICE_HOST" = success \]/);
+  assert.match(job("result"), /\[ "\$REVISIONS" = success \] && \[ "\$C0" = success \]/);
 });

@@ -1,0 +1,20 @@
+{
+  "purpose": "Round 2 browser-only media fixtures, cut from the locked S03 r36 design. Test fixtures only; never application assets.",
+  "design": {
+    "id": "s03-r36",
+    "sourceSha256": "e9325b315e35c285a2c7ca3355572f52f0f7fe01f4bd4c1a9d893ead444c489f"
+  },
+  "row": "nrq30",
+  "media": {
+    "footage-blink.png": {
+      "size": 329828,
+      "sha256": "63356ff4a0bd0e576ecede3455981ba1feafb4e451f4d762f000a25876f12f4c"
+    },
+    "presenter.svg": {
+      "size": 223,
+      "sha256": "905ad2e01eedf5c87248538a038241776edca71e905a3d7c9032787d15fa2f17"
+    }
+  },
+  "mediaPath": "The app's existing i.ytimg.com /vi/{videoId}/mqdefault.jpg thumbnail URL; Playwright fulfills only the two fixture IDs.",
+  "presenterFixtureVideoId": "S03PRES0001"
+}

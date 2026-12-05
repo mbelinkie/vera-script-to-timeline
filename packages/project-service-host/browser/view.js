@@ -1,4 +1,5 @@
 import { lowerThirdCard } from "./lower-third.js";
+import { renderLiftedRow } from "./s03-row-lift.js";
 const visualKinds = {
   undefined: { label: "Visual undefined", art: "placeholder" },
   clip: { label: "Footage", art: "clip" },
@@ -918,7 +919,9 @@ export function renderRows(root, document, { projection, flashIds = new Set(), v
       continue;
     }
     if (block.type === "narration" || block.type === "direction" || block.type === "note_draft" || block.type === "visual_only") {
-      root.append(renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, projection?.visualAudioMatches, matchAudio, lowerThird,
+      const lifted = root.id === "script-rows"
+        ? renderLiftedRow(ownerDocument, block, projectedRows.get(block.id), rowCount + 1) : null;
+      root.append(lifted ?? renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, projection?.visualAudioMatches, matchAudio, lowerThird,
         { wallCopyEdit, previousWallEditors, rowTransitions: document.rowTransitions ?? [] }));
       rowCount += 1;
     }
