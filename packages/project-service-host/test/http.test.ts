@@ -53,8 +53,53 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     const req = called.mock.calls[0]![0];
     expect(req.url).toBe(`http://127.0.0.1:${port}/v1/projects?probe=1`);
     expect(req.method).toBe("POST");
+    expect(req.signal.aborted).toBe(false);
     expect(await req.text()).toBe('{"answer":42}');
     expect(req.headers.get("X-Forwarded-Host")).toBe("evil.example");
+  });
+
+  it("aborts an in-flight handler when its real HTTP client disconnects", async () => {
+    let started!: (request: Request) => void;
+    let release!: () => void;
+    const received = new Promise<Request>(resolve => { started = resolve; });
+    const finish = new Promise<void>(resolve => { release = resolve; });
+    const cancelled = vi.fn();
+    const handler = vi.fn(async (request: Request) => {
+      started(request);
+      await finish;
+      return new Response(new ReadableStream({ cancel: cancelled }));
+    });
+    const { port } = await listener(handler);
+    const client = nodeRequest({ hostname: "127.0.0.1", port, path: "/v1/projects", method: "POST" });
+    client.on("error", () => undefined);
+    client.end("{}");
+    try {
+      const request = await received;
+      expect(request.signal.aborted).toBe(false);
+      expect(await request.text()).toBe("{}");
+      const aborted = new Promise<void>(resolve => {
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      client.destroy();
+      await aborted;
+      expect(request.signal.aborted).toBe(true);
+      release();
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      client.destroy();
+    }
+  });
+
+  it("does not abort a completed response when its connection closes", async () => {
+    const handler = vi.fn((_request: Request) => Promise.resolve(new Response("ok")));
+    const { port } = await listener(handler);
+    const result = await rawRequest(port, "/v1/projects", [], { Connection: "close" });
+    expect(result.text).toBe("ok");
+    // Wait for server shutdown, including completion of the connection lifecycle.
+    for (const close of closers.splice(0)) await close();
+    expect(handler.mock.calls[0]![0].signal.aborted).toBe(false);
   });
 
   it("refuses malformed request targets and forged Host before reaching the handler", async () => {
