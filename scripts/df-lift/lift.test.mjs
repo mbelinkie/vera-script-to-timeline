@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveInput } from "./capture.mjs";
+import { captureDocument, resolveInput } from "./capture.mjs";
 import { normalize, auditSnapshots } from "./normalize.mjs";
 import { emitFrame, emitTemplate } from "./emit.mjs";
 
@@ -92,4 +92,45 @@ test("empty frame emits only locked governing styles, not sampled child structur
   assert.match(css, /@media \(max-width: 1024px\)/);
   assert.match(css, /width: 1024px/);
   assert.doesNotMatch(css, /sample|data:image|data-slot|SAMPLE/);
+});
+
+test("shell capture keeps the selected root and typed layout but excludes child content only on request", () => {
+  const box = { x: 10, y: 20, width: 480, height: 320 };
+  const element = (localName, attributes, childNodes = []) => ({
+    nodeType: 1, localName, namespaceURI: html, attributes, childNodes,
+    getBoundingClientRect: () => box,
+    computedStyleMap: () => new Map([["width", "auto"], ["height", "100%"]]),
+  });
+  const child = element("article", [{ name: "data-occ", value: "sample-occurrence" }], [
+    { nodeType: 3, textContent: sample },
+  ]);
+  const root = element("main", [{ name: "data-shell", value: "1" }], [child]);
+  const options = { selector: "[data-shell]", layout: ["width", "height"], propertyPattern: "^(?:display|width|height)$" };
+  const previousDocument = globalThis.document;
+  const previousStyle = globalThis.getComputedStyle;
+  try {
+    globalThis.document = { querySelectorAll: (selector) => selector === options.selector ? [root] : [] };
+    globalThis.getComputedStyle = () => ({
+      content: "none",
+      *[Symbol.iterator]() { yield "display"; yield "width"; yield "height"; },
+      getPropertyValue: (key) => ({ display: "flex", width: "480px", height: "320px" })[key],
+    });
+    const full = captureDocument(options).root;
+    const shell = captureDocument({ ...options, shell: true }).root;
+    assert.deepEqual(shell, { ...full, children: [] });
+    assert.equal(full.children[0].children[0].text, sample);
+    assert.equal(shell.styles.width, "auto");
+    assert.equal(shell.styles.height, "100%");
+    assert.equal(shell.styles.display, "flex");
+    assert.deepEqual(shell.box, box);
+    const emitted = emitTemplate("page-shell", [{ viewport: "1280x800", root: shell }]);
+    assert.match(emitted.css, /width: auto/);
+    assert.doesNotMatch(emitted.js, /article|data-occ|SAMPLE NARRATION SECRET/);
+    assert.throws(() => captureDocument({ ...options, selector: "missing", shell: true }), /exactly one/);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousStyle === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = previousStyle;
+  }
 });

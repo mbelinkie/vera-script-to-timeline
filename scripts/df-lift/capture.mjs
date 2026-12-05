@@ -25,7 +25,7 @@ export const layoutProperties = ["width", "height", "inline-size", "block-size",
   "left", "right", "top", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "line-height"];
 export const rowSelector = "[data-occ][data-logical], [data-orow]";
 
-export function captureDocument({ selector, allRows, frame, layout, rowSelector, propertyPattern, expectedSize }) {
+export function captureDocument({ selector, allRows, frame, shell = false, layout, rowSelector, propertyPattern, expectedSize }) {
   const accepted = new RegExp(propertyPattern, "u");
   const styleFor = (element, pseudo, typed = false, custom = false) => {
     const computed = getComputedStyle(element, pseudo);
@@ -85,12 +85,17 @@ export function captureDocument({ selector, allRows, frame, layout, rowSelector,
   }
   const roots = document.querySelectorAll(selector);
   if (roots.length !== 1) throw Error("Selector must match exactly one element; got " + roots.length);
-  return { root: walk(roots[0], frame), ...(frame ? { body: walk(document.body, true) } : {}) };
+  return { root: walk(roots[0], frame || shell), ...(frame ? { body: walk(document.body, true) } : {}) };
 }
 
 export async function capture(options) {
   const inputs = await loadFidelityInputs();
   const resolved = resolveInput(inputs, options);
+  // Settle the named screen rather than rasterizing a potentially very tall
+  // scrolling descendant just to capture its shallow shell.
+  const stateFrame = inputs.states.states.find((state) => state.id === resolved.state)?.frame ?? null;
+  const settleSelector = options.allRows || options.frame ? '[data-frame="1"]' :
+    options.shell ? stateFrame : options.selector;
   const verification = await verifyReferences(inputs.references);
   if (!verification.pass) throw Error("Locked reference verification failed");
   const { chromium } = await import("playwright");
@@ -112,10 +117,10 @@ export async function capture(options) {
         } : side, viewport, options.allRows || options.frame ? '[data-frame="1"]' : options.selector);
         try {
           await pauseClock(opened.page);
-          const settled = await settle(opened.page, options.allRows || options.frame ? '[data-frame="1"]' : options.selector);
+          const settled = await settle(opened.page, settleSelector);
           if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
           const snapshot = await opened.page.evaluate(captureDocument, {
-            selector: options.selector, allRows: options.allRows, frame: options.frame, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport],
+            selector: options.selector, allRows: options.allRows, frame: options.frame, shell: options.shell, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport],
           });
           snapshots.push({ viewport, ...snapshot });
         } finally { await opened.context.close(); }
