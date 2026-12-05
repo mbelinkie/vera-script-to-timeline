@@ -39,6 +39,8 @@ test("current word boundary uses spoken indices, row identity, quoted text and a
   assert.equal(spokenBoundary(row, { ...point, tokenId: "1", quotedWord: "hold" }), null);
   assert.equal(spokenBoundary(row, { ...point, blockId: "other" }), null);
   assert.equal(spokenBoundary(row, { ...point, quotedWord: "stale" }), null);
+  const staleOffset = { ...row, tokens: row.tokens.map(token => token.id === "3" ? { ...token, startOffset: 21, endOffset: 24 } : token) };
+  assert.equal(spokenBoundary(staleOffset, point), null, "matching ID and quote cannot rescue stale text offsets");
   assert.equal(spokenBoundary(row, { ...point, tokenId: "unknown" }), null);
   assert.equal(spokenBoundary({ ...row, tokens: [...row.tokens, row.tokens[3]] }, point), null);
 });
