@@ -34,7 +34,7 @@ function assertCutaway(saved, report) {
 }
 
 async function actualFonts(page) {
-  // The frame is intentionally empty; use transient test-only text to ask
+  // Use transient test-only text to ask
   // Chromium which platform fonts actually supplied glyphs, not fonts.check().
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
@@ -111,7 +111,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             const requests = [];
             const responses = [];
             next.on("request", (req) => requests.push({ url: req.url(), method: req.method() }));
-            next.on("response", (res) => responses.push({ url: res.url(), status: res.status() }));
+            next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
             const errors = [];
             next.on("pageerror", (error) => errors.push(error.message));
             const url = origin + "/next/?project=" + projectId;
@@ -130,7 +130,35 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.deepEqual(receipt.head, saved);
                 assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
                 assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
-                assert.equal(await next.locator(frame).innerText(), "");
+                const header = next.locator("#next-z10-header [data-topline1]");
+                assert.equal(await header.count(), 1);
+                assert.equal(await next.locator("#next-status").innerText(), "");
+                assert.equal(await header.locator("[data-toptitle]").textContent(), saved.document.title);
+                assert.equal(await header.locator("[data-r35proj-btn]").getAttribute("aria-label"),
+                  `Project: ${saved.document.title}. Switch Script to Timeline project`);
+                assert.equal(await header.getAttribute("data-df-variant"), viewport);
+                assert.equal(await header.locator("[data-r32chip]").innerText(), "Producer");
+                assert.equal(await header.locator("[data-r32sync]").innerText(), "Saved");
+                assert.equal(await header.locator("[data-r32pres]").count(), 0);
+                assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited/);
+                const rosterResponse = responses.find((res) =>
+                  res.url === origin + "/authoring/projects/" + projectId + "/members" && res.status === 200);
+                assert.ok(rosterResponse, "actual authorized roster response");
+                const roster = await rosterResponse.response.json();
+                assert.equal(roster.projectId, projectId);
+                assert.ok(roster.members.length > 0);
+                assert.equal(receipt.headerContext.memberCount, roster.members.length);
+                assert.equal(await header.locator("[data-r35proj-btn]").textContent().then((value) => value.includes(
+                  `Timeline project · ${roster.members.length} ${roster.members.length === 1 ? "member" : "members"}`)),
+                  viewport === "1280x800");
+                for (const button of await header.locator("button").all()) {
+                  assert.equal(await button.getAttribute("type"), "button");
+                  assert.equal(await button.getAttribute("aria-disabled"), "true");
+                  await button.evaluate((element) => element.click());
+                  await button.press("Enter");
+                }
+                assert.equal(next.url(), url);
+                assert.equal(await header.count(), 1);
                 assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
                 for (const suffix of ["", "/document"]) {
                   assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
@@ -156,11 +184,58 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 await writeFile(path.join(evidence, viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
                 console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
               } finally { await opened.context.close(); }
+              // Explicit synthetic states are exercised only here, not via a live URL
+              // or a simulated role/presence switch in the production mount.
+              const fixtures = await next.evaluate(async (viewport) => {
+                const { currentProject } = await import("/next/app.js");
+                const { headerModel } = await import("/next/z10-header-model.js");
+                const { renderHeader } = await import("/next/z10-header.js");
+                const host = document.getElementById("next-z10-header");
+                const live = host.firstElementChild;
+                const base = { ...headerModel(currentProject()), role: "editor", memberCount: null };
+                const cases = {
+                  default: base,
+                  "role-producer": headerModel(currentProject()),
+                  "role-viewer": { ...base, role: "viewer", saveStatus: "" },
+                  "sync-offline": { ...base, saveStatus: "Offline" },
+                  "sync-hold": base,
+                  "presence-jonah": { ...base, presence: { label: "Synthetic participant activity", initials: "SP" } },
+                  "long-title": { ...base, title: base.title.repeat(8) },
+                  "made-viewer": { ...base, role: "viewer", saveStatus: "" },
+                };
+                try {
+                  return Object.entries(cases).map(([state, model]) => {
+                    const row = renderHeader(document, viewport, model, state);
+                    host.replaceChildren(row);
+                    return {
+                      state, template: row.getAttribute("data-df-lift"),
+                      title: row.querySelector("[data-toptitle]").textContent,
+                      expectedTitle: model.title,
+                      height: row.getBoundingClientRect().height,
+                    };
+                  });
+                } finally { host.replaceChildren(live); }
+              }, viewport);
+              assert.equal(fixtures.length, 8);
+              for (const fixture of fixtures) {
+                assert.equal(fixture.template, "z10-header-" + fixture.state);
+                assert.equal(fixture.title, fixture.expectedTitle);
+                assert.ok(fixture.height > 0, "synthetic fixture renders a visible row");
+              }
+              assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
             }
+            const resizeHeader = next.locator("#next-z10-header [data-topline1]");
+            const resizeRequests = requests.length;
+            await next.setViewportSize({ width: 1280, height: 800 });
+            await next.locator('#next-z10-header [data-df-variant="1280x800"]').waitFor();
+            assert.equal(await resizeHeader.count(), 1);
+            assert.equal(await resizeHeader.locator("[data-toptitle]").textContent(), saved.document.title);
+            assert.equal(requests.length, resizeRequests, "resize uses the loaded receipt, not another request");
             assert.deepEqual(errors, []);
             await next.goto(origin + "/next/?project=" + randomUUID());
             await next.locator(frame + '[data-state="error"]').waitFor();
             assert.equal(await next.locator(frame).getAttribute("data-project-id"), null);
+            assert.equal(await next.locator("[data-topline1]").count(), 0);
             assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
             const anonymous = await browser.newContext();
             try {
@@ -170,6 +245,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
               await denied.goto(url);
               await denied.locator(frame + '[data-state="error"]').waitFor();
               assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
+              assert.equal(await denied.locator("[data-topline1]").count(), 0);
               assert.ok(deniedRequests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
               assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
             } finally { await anonymous.close(); }

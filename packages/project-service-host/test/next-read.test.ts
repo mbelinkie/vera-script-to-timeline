@@ -47,6 +47,13 @@ it("loads only authorized saved metadata and narration through the real project 
     ]);
     expect(await h.service.getDocument(projectId, h.owner)).toEqual(before);
 
+    const withHeader = await readProject(projectId, sessionProof, request, { includeHeaderContext: true });
+    expect(withHeader.headerContext).toEqual({ mode: "local", role: "producer", memberCount:
+      (await h.auth.listActiveProjectMembers(projectId, h.owner)).length });
+    expect(withHeader.head).toEqual(before);
+    expect(request.mock.calls.slice(-2).map(([path]) => path)).toEqual([
+      "/authoring/projects/" + projectId + "/access", "/authoring/projects/" + projectId + "/members",
+    ]);
     upstream.mockClear();
     await expect(readProject(projectId, "", request)).rejects.toThrow();
     await expect(readProject(projectId, "0".repeat(64), request)).rejects.toThrow();
@@ -83,6 +90,16 @@ it("uses the real account gateway with CSRF and viewer membership, not a local p
     expect(viewer.mock.calls.map(([path]) => path)).toEqual([
       "/authoring/account", "/authoring/projects/" + h.projectId, "/authoring/projects/" + h.projectId + "/document",
     ]);
+    viewer.mockClear();
+    expect((await readProject(h.projectId, "", viewer, { includeHeaderContext: true })).headerContext)
+      .toEqual({ mode: "account", role: "viewer", memberCount: null });
+    expect(viewer.mock.calls.map(([path]) => path)).toEqual([
+      "/authoring/account", "/authoring/projects/" + h.projectId, "/authoring/projects/" + h.projectId + "/document",
+      "/authoring/projects/" + h.projectId + "/access",
+    ]);
+    const owner = accountRequest("owner");
+    expect((await readProject(h.projectId, "", owner, { includeHeaderContext: true })).headerContext)
+      .toEqual({ mode: "account", role: "producer", memberCount: 3 });
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("outsider"))).rejects.toThrow();
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("missing"))).rejects.toThrow();
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
@@ -121,5 +138,49 @@ it("rejects invalid links without requests, malformed receipts and account error
         : path.endsWith("/document") ? Response.json(receipt) : Response.json({ project: metadata }));
     });
     await expect(readProject(projectId, "a".repeat(64), malformed)).rejects.toThrow("Invalid saved project");
+  }
+});
+
+it("keeps optional header context fail-closed on malformed, foreign or refused access and roster replies", async () => {
+  const projectId = randomUUID();
+  const actorId = randomUUID();
+  const access = { actorId, role: "producer", membershipVersion: 1 };
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  const project = { projectId, title: "Synthetic" };
+  for (const reply of [
+    Response.json({ ...access, actorId: randomUUID() }),
+    Response.json({ ...access, role: "administrator" }),
+    Response.json(access, { status: 403 }),
+    Response.json(null),
+  ]) {
+    const request = vi.fn<typeof fetch>(async (path) => {
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
+      if (path === "/authoring/account") return Response.json({ mode: "account", actorId, csrfToken: "synthetic" });
+      if (path.endsWith("/access")) return reply;
+      if (path.endsWith("/members")) throw new Error("Must not read roster");
+      return path.endsWith("/document") ? Response.json(head) : Response.json({ project });
+    });
+    const loaded = await readProject(projectId, "", request, { includeHeaderContext: true });
+    expect(loaded.headerContext).toEqual({ mode: "account", role: null, memberCount: null });
+    expect(loaded.head).toEqual(head);
+    expect(request.mock.calls.some(([path]) => String(path).endsWith("/members"))).toBe(false);
+  }
+  for (const reply of [
+    Response.json({ projectId: randomUUID(), members: [access] }),
+    Response.json({ projectId, members: [access, access] }),
+    Response.json({ projectId, members: [{ ...access, membershipVersion: 2 }] }),
+    Response.json({ projectId, members: [access, null] }),
+    Response.json({}, { status: 403 }),
+  ]) {
+    const request = vi.fn<typeof fetch>(async (path) => {
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
+      if (path === "/authoring/account") return Response.json({ mode: "account", actorId, csrfToken: "synthetic" });
+      if (path.endsWith("/access")) return Response.json(access);
+      if (path.endsWith("/members")) return reply;
+      return path.endsWith("/document") ? Response.json(head) : Response.json({ project });
+    });
+    expect((await readProject(projectId, "", request, { includeHeaderContext: true })).headerContext)
+      .toEqual({ mode: "account", role: "producer", memberCount: null });
   }
 });
