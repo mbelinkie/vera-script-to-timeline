@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request as nodeRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,6 +20,7 @@ import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
+import { listenQaHttp } from "../src/http.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -1172,8 +1174,7 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests(media?: ResearchMediaConfig) {
-  const origin = "http://127.0.0.1:38429";
+async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429") {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
@@ -1201,7 +1202,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig) {
   const { sessionProof } = await session.json() as { sessionProof: string };
   const read = (path: string, opts: Parameters<typeof browser>[1] = {}) =>
     browser(path, { session: sessionProof, ...opts });
-  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects };
+  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects, host };
 }
 
 describe("same-origin, independently authorized Research catalog", () => {
@@ -1820,6 +1821,64 @@ describe("protected Research quote placement", () => {
 });
 
 describe("protected Research clip insertion", () => {
+  it("aborts the actual authoring cut worker on TCP disconnect without saving a binding", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "vera-research-disconnect-"));
+    dirs.push(directory);
+    const marker = join(directory, "started");
+    const worker = join(directory, "worker");
+    await writeFile(worker, `#!/usr/bin/env node
+const fs = require("node:fs");
+process.stdin.resume();
+process.stdin.on("end", () => {
+  fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+  setTimeout(() => process.exit(1), 10000);
+});
+`, { mode: 0o700 });
+    const port = await unusedLoopbackPort();
+    const origin = `http://127.0.0.1:${port}`;
+    const h = await researchBrowserRequests({ projectId: TIMELINE_PROJECT,
+      mediaRoot: directory, cwd: directory, python: worker }, origin);
+    const { doc: document } = researchStashFixture(false);
+    document.projectId = TIMELINE_PROJECT;
+    const row = researchOccurrence(886500, false);
+    document.activeDraft.blocks = [row];
+    const head = { document, revision: 1, digest: `sha256:${"a".repeat(64)}` };
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(head)));
+    let handled: ReturnType<typeof h.host.handle> | undefined;
+    const server = await listenQaHttp("127.0.0.1", port, async request => {
+      handled = h.host.handle(request);
+      return (await handled) ?? new Response(null, { status: 404 });
+    });
+    const client = nodeRequest({ hostname: "127.0.0.1", port, path: "/authoring/research-media", method: "POST",
+      headers: { Origin: origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1",
+        "X-VERA-Session": h.sessionProof } });
+    client.on("error", () => undefined);
+    let pid: number | undefined;
+    try {
+      client.end(JSON.stringify({ timelineProjectId: TIMELINE_PROJECT, clipRowId: row.id, action: "bind",
+        expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: 0 }));
+      await vi.waitFor(async () => {
+        const startedPid = Number(await readFile(marker, "utf8"));
+        expect(Number.isSafeInteger(startedPid) && startedPid > 0).toBe(true);
+        pid = startedPid;
+      }, { timeout: 4000 });
+      client.destroy();
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+      }, { timeout: 2000 });
+      pid = undefined;
+      await expect(handled).rejects.toMatchObject({ name: "AbortError" });
+      expect(h.projects.mock.calls.map(([request]) => request.method)).toEqual(["GET"]);
+    } finally {
+      client.destroy();
+      if (pid !== undefined) {
+        try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await handled?.catch(() => undefined);
+    }
+  }, 10000);
+
   it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
     const h = await researchBrowserRequests({
       projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
