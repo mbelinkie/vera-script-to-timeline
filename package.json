@@ -18,6 +18,7 @@
     "test:visual-fidelity": "node --test scripts/visual-fidelity.test.mjs scripts/design-seed.test.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate --evidence out/fidelity",
+    "fidelity:compare-r30-r36": "node scripts/visual-fidelity.mjs compare-revisions --evidence out/fidelity-r30-r36",
     "fidelity:seed": "node --test scripts/design-seed-app.test.mjs",
     "prep": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/prep-board.mjs",
     "review": "bash scripts/review.sh",
