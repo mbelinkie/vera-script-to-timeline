@@ -4,11 +4,11 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
-import shutil
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from fractions import Fraction
