@@ -321,4 +321,106 @@ describe("Research choices on one trimmed narration attachment", () => {
     expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions)
       .toHaveLength(2);
   });
+
+  it.each(["keep", "update"] as const)("refuses stale latest after Compare (%s)", async (choice) => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const occurrenceId = h.narrated.attachedFootage!.clip.id;
+    expect((await h.api(compareRequest(h.projectId, occurrenceId))).status).toBe(200);
+    h.setCandidate({ ...revisedCandidate(), version: 5 });
+    const response = await h.api(choiceRequest(h.projectId,
+      choiceInput(occurrenceId, choice, 0, choice === "update" ? randomUUID() : undefined)));
+    expect(response.status).toBe(409);
+    expect(await json(response)).toEqual({ error: "version_conflict" });
+    expect(h.calls).toHaveLength(2);
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
+    expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions)
+      .toHaveLength(1);
+  });
+
+  it.each(["keep", "update"] as const)("refuses stale clip pin (%s)", async (choice) => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const occurrenceId = h.narrated.attachedFootage!.clip.id;
+    expect((await h.api(compareRequest(h.projectId, occurrenceId))).status).toBe(200);
+    const response = await h.api(choiceRequest(h.projectId, choiceInput(occurrenceId, choice,
+      0, choice === "update" ? randomUUID() : undefined, { expectedClipVersion: 2 })));
+    expect(response.status).toBe(409);
+    expect(await json(response)).toEqual({ error: "version_conflict" });
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
+    expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions)
+      .toHaveLength(1);
+  });
+
+  it.each(["keep", "update"] as const)("refuses stale Script revision after a concurrent edit (%s)", async (choice) => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const occurrenceId = h.narrated.attachedFootage!.clip.id;
+    expect((await h.api(compareRequest(h.projectId, occurrenceId))).status).toBe(200);
+    const concurrent = structuredClone(before.document);
+    concurrent.title = "Concurrent title edit";
+    await h.service.putDocument(h.projectId, h.owner, {
+      expectedRevision: before.revision,
+      clientMutationId: randomUUID(),
+      document: concurrent,
+    });
+    const beforeChoice = await h.service.getDocument(h.projectId, h.owner);
+    expect(beforeChoice.revision).toBe(1);
+    expect(beforeChoice.document).toEqual(concurrent);
+    const response = await h.api(choiceRequest(h.projectId, choiceInput(occurrenceId, choice,
+      before.revision, choice === "update" ? randomUUID() : undefined)));
+    expect(response.status).toBe(409);
+    expect(await json(response)).toEqual({ error: "version_conflict" });
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(beforeChoice);
+    expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions)
+      .toHaveLength(2);
+  });
+
+  it("denies a non-member before probing Research and discloses no Research details", async () => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const occurrenceId = h.narrated.attachedFootage!.clip.id;
+    const deniedRequests = [
+      request("/" + h.projectId + "/research-choices", "editor"),
+      compareRequest(h.projectId, occurrenceId, "editor"),
+      choiceRequest(h.projectId, choiceInput(occurrenceId, "keep"), "editor"),
+      choiceRequest(h.projectId, choiceInput(occurrenceId, "update", 0, randomUUID()), "editor"),
+    ];
+    for (const deniedRequest of deniedRequests) {
+      const response = await h.api(deniedRequest);
+      expect(response.status).toBe(403);
+      expect(await json(response)).toEqual({ error: "action_not_allowed" });
+    }
+    expect(h.calls).toHaveLength(0);
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
+    expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions)
+      .toHaveLength(1);
+  });
+
+  it("denies list, Compare, Keep and Update after Research access is revoked", async () => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const occurrenceId = h.narrated.attachedFootage!.clip.id;
+    const comparison = await h.api(compareRequest(h.projectId, occurrenceId));
+    expect(comparison.status).toBe(200);
+    expect(h.calls).toHaveLength(1);
+    h.allowed.delete(h.owner.principalId);
+    const deniedRequests = [
+      request("/" + h.projectId + "/research-choices"),
+      compareRequest(h.projectId, occurrenceId),
+      choiceRequest(h.projectId, choiceInput(occurrenceId, "keep")),
+      choiceRequest(h.projectId, choiceInput(occurrenceId, "update", 0, randomUUID())),
+    ];
+    for (const deniedRequest of deniedRequests) {
+      const response = await h.api(deniedRequest);
+      expect(response.status).toBe(403);
+      expect(await json(response)).toEqual({ error: "action_not_allowed" });
+    }
+    expect(h.calls).toEqual(Array.from({ length: 5 }, () => ({
+      principal: h.owner, researchProjectId: researchId(710002), clipId: researchId(710001),
+    })));
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
+    expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions)
+      .toHaveLength(1);
+  });
 });
