@@ -10,6 +10,7 @@ import {
   captureAppSide,
   compareRgba,
   compareStructure,
+  designSideOf,
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
@@ -17,8 +18,11 @@ import {
   validateExceptions,
   validateRegionMap,
   validateSourceLock,
+  validateStateBook,
   verifyReferences,
 } from "./visual-fidelity.mjs";
+import { collectStates, driftText, writeC0Sheet } from "./visual-fidelity-c0.mjs";
+import { onlyOnOneSide, verdict } from "./visual-fidelity-revisions.mjs";
 
 test("archive validation rejects traversal, absolute paths, links, and duplicates", () => {
   assert.throws(() => validateArchiveEntries(["../escape"], new Map()), /unsafe archive path/);
@@ -221,4 +225,160 @@ test("an app side that cannot be captured is reported: a pending region only rep
   assert.deepEqual(blockingFailures([result("locked")]),
     ["s03.row at 1280x800: locked region: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded."]);
   assert.deepEqual(await captureAppSide(async () => ({ measured: true, pass: true })), { measured: true, pass: true });
+});
+
+function bookState(overrides) {
+  return {
+    id: "s03.history", design: "s03-r36", entry: "default", governing: "s03-r36", frame: "[data-frame]",
+    screen: "S03 authoring", name: "History open", viewports: ["1280x800", "1024x768"],
+    viewportSetup: { "1024x768": [{ action: "click", role: "button", name: "1024 × 768" }] },
+    setup: [{ action: "click", selector: "[data-history]" }],
+    ...overrides,
+  };
+}
+
+test("state book: every state names an accepted design, an entry, the design that governs it, and reachable sizes", () => {
+  const references = fixtureReferences();
+  const book = (states) => ({ schemaVersion: 1, states });
+  assert.doesNotThrow(() => validateStateBook(book([bookState({})]), references));
+  assert.doesNotThrow(() => validateStateBook(book([bookState({ governing: "s03-r29" })]), references), "r36 carries r29");
+  assert.throws(() => validateStateBook(book([bookState({}), bookState({})]), references), /duplicate state id/);
+  assert.throws(() => validateStateBook(book([bookState({ entry: "nope" })]), references), /no renderable entry nope/);
+  assert.throws(() => validateStateBook(book([bookState({ governing: "table-card" })]), references), /scope of authority/);
+  assert.throws(() => validateStateBook(book([bookState({ design: "table-card", entry: "Main", governing: "table-card" })]), references),
+    /table-card was not designed at 1024x768/);
+  assert.throws(() => validateStateBook(book([bookState({ query: "?a=<script>" })]), references), /URL options/);
+  assert.throws(() => validateStateBook(book([bookState({ name: "" })]), references), /plain name/);
+  assert.throws(() => validateStateBook(book([bookState({ window: { width: 1.5, height: 2 } })]), references), /whole width/);
+  assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
+});
+
+test("a region in a state takes its design, window and setup from that state", () => {
+  const references = fixtureReferences();
+  const book = { schemaVersion: 1, states: [bookState({ viewports: ["1280x800"] }), bookState({ id: "s03.default", setup: [] })] };
+  const map = (regions) => ({ schemaVersion: 1, regions });
+  assert.doesNotThrow(() => validateRegionMap(map([region({ state: "s03.default" })]), references, book));
+  assert.throws(() => validateRegionMap(map([region({ state: "s03.nope" })]), references, book), /unknown state s03.nope/);
+  assert.throws(() => validateRegionMap(map([region({ state: "s03.history" })]), references, book), /not reached at 1024x768/);
+  assert.throws(() => validateRegionMap(map([region({ state: "s03.default", reference: { design: "s03-r29", entry: "default" } })]), references, book),
+    /renders s03-r36\/default/);
+  assert.throws(() => validateRegionMap(map([region({ state: "s03.default", design: { selector: "x", setup: [{ action: "click", selector: "y" }] } })]), references, book),
+    /takes its window and setup from the state/);
+
+  const side = designSideOf(region({ state: "s03.history" }), book);
+  assert.equal(side.key, "s03.history");
+  assert.deepEqual(side.setup, [{ action: "click", selector: "[data-history]" }]);
+  assert.equal(side.viewportSetup["1024x768"].length, 1);
+  const own = designSideOf(region({ design: { selector: "x", window: { width: 10, height: 20 } } }), book);
+  assert.deepEqual([own.key, own.design, own.query, own.window], ["s03.row", "s03-r36", "", { width: 10, height: 20 }]);
+});
+
+test("r30 versus r36: elements on one side only are counted as multisets, and each unit gets one verdict", () => {
+  const row = (text) => ({ tag: "div", role: null, aria: {}, text });
+  const { onlyR30, onlyR36 } = onlyOnOneSide([row("A"), row("A"), row("B")], [row("A"), row("C")]);
+  assert.deepEqual(onlyR30, ["div A", "div B"]);
+  assert.deepEqual(onlyR36, ["div C"]);
+  const same = { pixels: { pixelIdentical: true }, structure: { match: true } };
+  assert.equal(verdict({ ...same, sides: { r30: true, r36: true } }), "identical");
+  assert.equal(verdict({ pixels: { pixelIdentical: false }, structure: { match: true }, sides: { r30: true, r36: true } }), "differs");
+  assert.equal(verdict({ sides: { r30: false, r36: true } }), "only in r36");
+  assert.equal(verdict({ sides: { r30: true, r36: false } }), "only in r30");
+  assert.equal(verdict({ sides: { r30: false, r36: false } }), "in neither");
+});
+
+test("the C0 scoreboard says the app's drift in plain words", () => {
+  assert.equal(driftText(undefined), "not measured at this size");
+  assert.equal(driftText({ app: { measured: false } }), "not in the app yet");
+  assert.equal(driftText({ app: { measured: false, captureFailed: true } }), "the app could not be put in this state");
+  assert.equal(driftText({ app: { measured: true, pass: true } }), "matches");
+  assert.equal(driftText({ app: { measured: true, pass: false, pixels: { geometryMatch: false, candidate: { width: 10, height: 5 }, source: { width: 12, height: 5 } } } }),
+    "wrong size: 10×5 instead of 12×5");
+  assert.equal(driftText({ app: { measured: true, pass: false, pixels: { geometryMatch: true, changedPercent: 12.345 } } }), "12.3% of pixels differ");
+});
+
+/** A synthetic gate report for these states, as one shard would write it. */
+async function writeShard(directory, states, viewport) {
+  await mkdir(directory, { recursive: true });
+  const reportStates = [];
+  for (const state of states) {
+    const image = path.posix.join(viewport, "states", state.id, "screen.png");
+    await mkdir(path.join(directory, path.dirname(image)), { recursive: true });
+    await writeFile(path.join(directory, image), "png");
+    reportStates.push({ state: state.id, viewport, design: state.design, governing: state.governing, screen: state.screen, name: state.name,
+      regions: [], image, selfCheck: { pass: true, summary: "0 px, identical" } });
+  }
+  await writeFile(path.join(directory, "report.json"), JSON.stringify({ states: reportStates, results: [], failures: [] }));
+}
+
+test("the C0 sheet lists every state with its governing design, and reports a missing shard as a gap", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "c0-sheet-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, "design/fidelity"), { recursive: true });
+  const designs = [
+    { id: "core", title: "Core design r9", role: "core", carries: ["older"], accepted: { link: "https://example.test/core" }, source: { kind: "repo-files" } },
+    { id: "older", title: "Core design r5", role: "core", carries: [], accepted: { link: "https://example.test/older" }, source: { kind: "repo-files" } },
+  ];
+  const book = { schemaVersion: 1, states: [
+    { id: "a.one", design: "core", governing: "core", screen: "Screen A", name: "State one", viewports: ["1280x800", "1024x768"] },
+    { id: "a.two", design: "core", governing: "older", screen: "Screen A", name: "State two", viewports: ["1280x800", "1024x768"] },
+    { id: "b.three", design: "older", governing: "older", screen: "Screen B", name: "State three", viewports: ["1280x800"] },
+  ] };
+  await writeFile(path.join(root, "design/fidelity/references.json"), JSON.stringify({ designs }));
+  await writeFile(path.join(root, "design/fidelity/states.json"), JSON.stringify(book));
+  const shard = (name) => path.join(root, "shards", name);
+  await writeShard(shard("1280-1"), book.states.slice(0, 2), "1280x800");
+  await writeShard(shard("1280-2"), book.states.slice(2), "1280x800");
+  await writeShard(shard("1024-1"), book.states.slice(0, 2), "1024x768");
+
+  const complete = await writeC0Sheet({ reportDirectories: [shard("1280-1"), shard("1280-2"), shard("1024-1")], outputPath: path.join(root, "c0"), root });
+  assert.deepEqual(complete.gaps, []);
+  assert.equal(complete.states, 3);
+  assert.equal(complete.renders, 5);
+  const html = await readFile(path.join(root, "c0/index.html"), "utf8");
+  const markdown = await readFile(path.join(root, "c0/c0.md"), "utf8");
+  for (const state of book.states) {
+    const title = designs.find((design) => design.id === state.governing).title;
+    assert.match(html, new RegExp(`<article id="${state.id}"><h3>${state.name}</h3><p class="meta">Governed by <a href="[^"]+">${title}</a>`));
+    assert.ok(markdown.includes(`| ${state.screen} | ${state.name} | ${title} |`), `${state.id} is in c0.md`);
+  }
+  assert.doesNotMatch(html, /missing from the reports/);
+
+  // One 1280 shard's report is missing: its state is still listed with its
+  // governing design, and the gap is reported instead of silently dropped.
+  const partial = await writeC0Sheet({ reportDirectories: [shard("1280-1"), shard("1024-1")], outputPath: path.join(root, "c0-partial"), root });
+  assert.deepEqual(partial.gaps.map((gap) => `${gap.state} ${gap.viewport}`), ["b.three 1280x800"]);
+  const partialHtml = await readFile(path.join(root, "c0-partial/index.html"), "utf8");
+  assert.match(partialHtml, /1 state render is missing from the reports/);
+  assert.match(partialHtml, /<article id="b.three"><h3>State three<\/h3><p class="meta">Governed by <a href="[^"]+">Core design r5<\/a>/);
+  assert.match(partialHtml, /Missing: no report holds this render/);
+  assert.match(await readFile(path.join(root, "c0-partial/c0.md"), "utf8"), /missing from the reports:\*\* b\.three \(1280x800\)/);
+  const byId = Object.fromEntries(collectStates([], book).map((state) => [state.state, state]));
+  assert.deepEqual(Object.keys(byId), ["a.one", "a.two", "b.three"]);
+  assert.equal(collectStates([], book).gaps.length, 5);
+});
+
+test('"+ Visual" is governed by S03 r36 on the C0 sheet', async (t) => {
+  const { states: book, regions } = await loadFidelityInputs();
+  const plusVisual = book.states.filter((state) => state.name.includes("+ Visual"));
+  assert.ok(plusVisual.length > 0, "the state book has a + Visual state");
+  for (const state of plusVisual) {
+    assert.equal(state.governing, "s03-r36", `${state.id} is governed by r36`);
+    const owned = regions.regions.filter((region) => region.state === state.id);
+    assert.ok(owned.length > 0, `${state.id} has a region`);
+    for (const region of owned) assert.equal(region.authority, "s03-r36", `${region.id} is owned by r36`);
+  }
+  // Build the sheet from the real state book and references with a synthetic
+  // report holding every state, and read what it says governs "+ Visual".
+  const directory = await mkdtemp(path.join(os.tmpdir(), "c0-plus-visual-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const viewport of ["1280x800", "1024x768"]) {
+    await writeShard(path.join(directory, viewport), book.states.filter((state) => state.viewports.includes(viewport)), viewport);
+  }
+  const result = await writeC0Sheet({ reportDirectories: ["1280x800", "1024x768"].map((viewport) => path.join(directory, viewport)), outputPath: path.join(directory, "c0") });
+  assert.deepEqual(result.gaps, []);
+  assert.equal(result.states, book.states.length);
+  const html = await readFile(path.join(directory, "c0/index.html"), "utf8");
+  for (const state of plusVisual) {
+    assert.match(html, new RegExp(`<article id="${state.id.replaceAll(".", "\\.")}"><h3>[^<]+</h3><p class="meta">Governed by <a href="[^"]+">S03 Integrated Authoring r36 \\(S07-S11\\)</a>`));
+  }
 });

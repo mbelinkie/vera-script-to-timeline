@@ -206,8 +206,15 @@ export async function reconcileCommentsForDocumentRevision(
   const { state, row } = await readCommentState(db, projectId, oldDocument, previousRevision, "FOR UPDATE");
   if (!row) return;
   if (fingerprint(oldDocument) !== fingerprint(newDocument)) {
-    const result = applyCommentOperationV2(state, state.revision, {
-      kind: "replace_document", id: `document-revision:${nextRevision}`, actorId, document: newDocument,
+    const operation = { id: `document-revision:${nextRevision}`, actorId, document: newDocument };
+    const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
+    // Only the contract can verify the latest edit's exact preimage and next
+    // row-edit revision. Every other save retains ordinary replacement semantics.
+    const undo = lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
+      ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
+    }) : undefined;
+    const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
+      ...operation, kind: "replace_document",
     });
     if (!result.ok) throw unavailable();
     await persistCommentState(db, projectId, oldDocument.id, nextRevision, row, result.state, actorId);

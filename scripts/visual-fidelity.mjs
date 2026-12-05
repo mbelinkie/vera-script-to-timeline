@@ -368,8 +368,9 @@ function validateTarget(label, target) {
  * S03 revision that carries it unchanged. Feature designs carry nothing, so a
  * feature design can never be the reference for S03 regions.
  */
-export function validateRegionMap(map, references) {
+export function validateRegionMap(map, references, book = { states: [] }) {
   invariant(map?.schemaVersion === 1, "regions.json must have schemaVersion 1");
+  const states = new Map(book.states.map((state) => [state.id, state]));
   invariant(Array.isArray(map.regions), "regions.json needs a regions list");
   const designs = new Map(references.designs.map((design) => [design.id, design]));
   const ids = new Set();
@@ -400,6 +401,17 @@ export function validateRegionMap(map, references) {
     }
     invariant(region.design && typeof region.design === "object", `${label}: needs a design side`);
     for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step);
+    if (region.state !== undefined) {
+      const state = states.get(region.state);
+      invariant(state, `${label}: unknown state ${region.state}`);
+      invariant(state.design === reference.id && state.entry === region.reference.entry,
+        `${label}: its state ${state.id} renders ${state.design}/${state.entry}, not ${reference.id}/${region.reference.entry}`);
+      invariant(!region.design.setup?.length && region.design.window === undefined,
+        `${label}: a region in a state takes its window and setup from the state`);
+      for (const viewport of region.viewports) {
+        invariant(state.viewports.includes(viewport), `${label}: state ${state.id} is not reached at ${viewport}`);
+      }
+    }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
     }
@@ -504,9 +516,91 @@ export async function loadJson(file) {
 export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
   const directory = path.join(root, FIDELITY_DIRECTORY);
   const references = validateReferences(await loadJson(path.join(directory, "references.json")));
-  const regions = validateRegionMap(await loadJson(path.join(directory, "regions.json")), references);
+  const states = validateStateBook(await loadJson(path.join(directory, "states.json")), references);
+  const regions = validateRegionMap(await loadJson(path.join(directory, "regions.json")), references, states);
   const exceptions = validateExceptions(await loadJson(path.join(directory, "exceptions.json")), regions);
-  return { references, regions, exceptions };
+  return { references, states, regions, exceptions };
+}
+
+// ---------------------------------------------------------------------------
+// State book (DF-02, #1110; plan 5.1)
+
+/**
+ * The state book: every named state of every locked design, and how to reach
+ * it with the design's own controls (its URL options, harness buttons, clicks
+ * and keys). The design file itself is never edited. A region names the state
+ * it is measured in; the gate renders each state twice and crops every region
+ * from the same render.
+ */
+export function validateStateBook(book, references) {
+  invariant(book?.schemaVersion === 1, "states.json must have schemaVersion 1");
+  invariant(Array.isArray(book.states) && book.states.length > 0, "states.json needs a states list");
+  const designs = new Map(references.designs.map((design) => [design.id, design]));
+  const ids = new Set();
+  for (const state of book.states) {
+    const label = `state ${state?.id}`;
+    invariant(typeof state.id === "string" && /^[a-z0-9][a-z0-9.-]*$/.test(state.id), `bad state id: ${state.id}`);
+    invariant(!ids.has(state.id), `duplicate state id: ${state.id}`);
+    ids.add(state.id);
+    const design = designs.get(state.design);
+    invariant(design && design.role !== "inherited", `${label}: ${state.design} is not an accepted design`);
+    invariant(Object.hasOwn(design.entries ?? {}, state.entry), `${label}: ${design.id} has no renderable entry ${state.entry}`);
+    const governing = designs.get(state.governing);
+    invariant(governing && governing.role !== "inherited", `${label}: governing design ${state.governing} is not an accepted design`);
+    invariant(governing.id === design.id || design.carries.includes(governing.id),
+      `${label}: scope of authority: ${design.id} does not own or carry ${governing.id}`);
+    invariant(state.frame === null || (typeof state.frame === "string" && state.frame.length > 0),
+      `${label}: frame must be the selector of the design's screen, or null for the whole window`);
+    invariant(typeof state.screen === "string" && state.screen.length > 0, `${label}: needs the screen it belongs to`);
+    invariant(typeof state.name === "string" && state.name.length > 0, `${label}: needs a plain name`);
+    if (state.query !== undefined) {
+      invariant(typeof state.query === "string" && /^[?#][\w=&%.-]*$/.test(state.query),
+        `${label}: query must be the design's own URL options, like ?seed=clean`);
+    }
+    if (state.window !== undefined) {
+      invariant(Number.isSafeInteger(state.window?.width) && Number.isSafeInteger(state.window?.height),
+        `${label}: window needs a whole width and height`);
+    }
+    invariant(Array.isArray(state.viewports) && state.viewports.length > 0, `${label}: needs viewports`);
+    const allowed = design.viewports ?? Object.keys(VIEWPORTS);
+    for (const viewport of state.viewports) {
+      invariant(Object.hasOwn(VIEWPORTS, viewport), `${label}: unknown viewport ${viewport}`);
+      invariant(allowed.includes(viewport), `${label}: ${design.id} was not designed at ${viewport}`);
+    }
+    for (const [viewport, steps] of Object.entries(state.viewportSetup ?? {})) {
+      invariant(Object.hasOwn(VIEWPORTS, viewport), `${label}: viewportSetup names unknown viewport ${viewport}`);
+      invariant(Array.isArray(steps), `${label}: viewportSetup ${viewport} must be a list of steps`);
+      for (const step of steps) validateStep(`${label} viewportSetup`, step);
+    }
+    invariant(Array.isArray(state.setup ?? []), `${label}: setup must be a list of steps`);
+    for (const step of state.setup ?? []) validateStep(`${label} setup`, step);
+  }
+  return book;
+}
+
+/** The design side of a region: its own fields, or those of the state it names. */
+export function designSideOf(region, book) {
+  if (!region.state) {
+    return {
+      key: `${region.id}`,
+      design: region.reference.design,
+      entry: region.reference.entry,
+      query: "",
+      window: region.design.window,
+      viewportSetup: {},
+      setup: region.design.setup ?? [],
+    };
+  }
+  const state = book.states.find((candidate) => candidate.id === region.state);
+  return {
+    key: state.id,
+    design: state.design,
+    entry: state.entry,
+    query: state.query ?? "",
+    window: state.window,
+    viewportSetup: state.viewportSetup ?? {},
+    setup: state.setup ?? [],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +677,11 @@ async function verifyCommand(values) {
 
 async function main() {
   const { command, values } = parseArgs(process.argv.slice(2));
+  const parseShard = (text) => {
+    const match = /^(\d+)\/(\d+)$/.exec(text);
+    invariant(match && Number(match[1]) >= 1 && Number(match[1]) <= Number(match[2]), `--shard must be k/n, like 2/3: ${text}`);
+    return { index: Number(match[1]), count: Number(match[2]) };
+  };
   if (command === "ingest") {
     invariant(values.package && values.lock && values.output, "ingest requires --package, --lock, and --output");
     await ingest({
@@ -601,13 +700,39 @@ async function main() {
     const exitCode = await runGate({
       evidencePath: path.resolve(values.evidence ?? "out/fidelity"),
       onlyRegions: typeof values.region === "string" ? values.region.split(",") : undefined,
+      onlyStates: typeof values.state === "string" ? values.state.split(",") : undefined,
+      workers: typeof values.workers === "string" ? Number(values.workers) : undefined,
       onlyViewports: typeof values.viewport === "string" ? values.viewport.split(",") : undefined,
       skipApp: values["no-app"] === true,
+      shard: typeof values.shard === "string" ? parseShard(values.shard) : undefined,
     });
     process.exitCode = exitCode;
     return;
   }
-  throw new Error("usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--no-app] | ingest ...>");
+  if (command === "compare-revisions") {
+    const { runRevisionComparison } = await import("./visual-fidelity-revisions.mjs");
+    await runRevisionComparison({
+      evidencePath: path.resolve(values.evidence ?? "out/fidelity-r30-r36"),
+      onlyViewports: typeof values.viewport === "string" ? values.viewport.split(",") : undefined,
+      workers: typeof values.workers === "string" ? Number(values.workers) : undefined,
+    });
+    return;
+  }
+  if (command === "c0") {
+    const { writeC0Sheet } = await import("./visual-fidelity-c0.mjs");
+    const reports = typeof values.reports === "string" ? values.reports.split(",") : ["out/fidelity"];
+    const { gaps } = await writeC0Sheet({
+      reportDirectories: reports.map((directory) => path.resolve(directory)),
+      comparisonDirectory: typeof values.comparison === "string" ? path.resolve(values.comparison) : undefined,
+      outputPath: path.resolve(values.output ?? "out/c0"),
+    });
+    if (gaps.length) {
+      console.error(`C0 sheet is incomplete: ${gaps.length} state render(s) missing from the reports: ${gaps.map((gap) => `${gap.state} (${gap.viewport})`).join(", ")}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  throw new Error("usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--state ids] [--viewport ids] [--workers n] [--shard k/n] [--no-app] | compare-revisions [--evidence dir] [--viewport ids] | c0 [--reports dirs] [--comparison dir] [--output dir] | ingest ...>");
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";

@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request as nodeRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,6 +27,7 @@ import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
+import { listenQaHttp } from "../src/http.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -756,6 +758,68 @@ describe("browser transition commands (#677)", () => {
 });
 
 describe("browser transition menu commands (#1033)", () => {
+  it.each(["keep-existing removal", "reorder"] as const)("#1196 edits a retained Cross Dissolve after %s without a Build adapter", async (curation) => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(),
+      payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const reorder = curation === "reorder";
+    if (reorder) document.scriptSettings = { transitionMenu: [cross, wipe] };
+    const dir = await mkdtemp(join(tmpdir(), "retained-transition-edit-"));
+    dirs.push(dir);
+    const saved = new Map<number, ScriptDocumentV2>([[7, document]]);
+    let revision = 7;
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const projects = vi.fn((request: Request) => {
+      const history = /\/history\/([0-9]+)$/u.exec(new URL(request.url).pathname);
+      const at = history ? Number(history[1]) : revision;
+      const head = saved.get(at);
+      return Promise.resolve(head ? Response.json({ document: head, revision: at, digest: head.liveContentHash })
+        : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const evidence = { projectId: document.projectId, preparedInputs: dir };
+    const qualified = await authoringRequests(projects, undefined, { ...evidence, resolveTarget: transitionTargetFixture });
+    const { authorized } = await authoringRequests(projects, undefined, evidence);
+    const pair = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id,
+      expectedFromVersion: source.version, expectedToVersion: narrated.version };
+    const added = await commandResult(await qualified.authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { ...pair, kind: "add_row_transition", choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } } }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    saved.set(++revision, added.document);
+    const menu: TransitionMenuCommandV2 = reorder
+      ? { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] }
+      : { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(added.document, cross), actions: [] }] };
+    const curated = await commandResult(await authorized("command", { document: added.document,
+      expectedRowEditRevision: added.document.rowEditRevision, command: menu }));
+    expect(curated.ok, JSON.stringify(curated.diagnostics)).toBe(true);
+    expect(curated.document.scriptSettings?.transitionMenu).toEqual(menu.menu);
+    expect(curated.document.rowTransitions).toEqual(added.document.rowTransitions);
+    saved.set(++revision, curated.document);
+    const settings = { durationFrames: 12, alignment: "center" };
+    const envelope = { document: curated.document, expectedRowEditRevision: curated.document.rowEditRevision,
+      command: { ...pair, kind: "edit_row_transition", settings } };
+    const overlong = await commandResult(await authorized("command", { ...envelope,
+      command: { ...envelope.command, settings: { ...settings, durationFrames: 200 } } }));
+    expect(overlong).toMatchObject({ ok: false, document: curated.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    const edited = await commandResult(await authorized("command", envelope));
+    expect.soft(edited.ok, "retained edit: " + JSON.stringify(edited.diagnostics)).toBe(true);
+    expect.soft(edited.document.rowTransitions).toEqual([{ ...added.document.rowTransitions![0]!, settings }]);
+    const projection = await authorized("projection", { document: curated.document, includeTransitionMenu: true,
+      transitionDivider: { transitionId: pair.transitionId, fromRowId: source.id, toRowId: narrated.id } });
+    expect(projection.status).toBe(200);
+    const { transitionMenu } = await projection.json() as { transitionMenu: {
+      inMenu: Array<{ id: string; recoveries?: unknown[] }>; outsideMenu: Array<{ id: string; recoveries?: unknown[] }>;
+    } };
+    expect([...transitionMenu.inMenu, ...transitionMenu.outsideMenu].find(entry => entry.id === cross)?.recoveries,
+      "retained edit recoveries").toContainEqual(settings);
+  });
+
   it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
     const { document, source, narrated, blank } = pictureMoveFixture();
     const root = source.primaryVisualSequence!.slots[0]!;
@@ -1173,8 +1237,7 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests(media?: ResearchMediaConfig) {
-  const origin = "http://127.0.0.1:38429";
+async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429") {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
@@ -1202,7 +1265,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig) {
   const { sessionProof } = await session.json() as { sessionProof: string };
   const read = (path: string, opts: Parameters<typeof browser>[1] = {}) =>
     browser(path, { session: sessionProof, ...opts });
-  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects };
+  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects, host };
 }
 
 describe("same-origin, independently authorized Research catalog", () => {
@@ -1821,6 +1884,64 @@ describe("protected Research quote placement", () => {
 });
 
 describe("protected Research clip insertion", () => {
+  it("aborts the actual authoring cut worker on TCP disconnect without saving a binding", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "vera-research-disconnect-"));
+    dirs.push(directory);
+    const marker = join(directory, "started");
+    const worker = join(directory, "worker");
+    await writeFile(worker, `#!/usr/bin/env node
+const fs = require("node:fs");
+process.stdin.resume();
+process.stdin.on("end", () => {
+  fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+  setTimeout(() => process.exit(1), 10000);
+});
+`, { mode: 0o700 });
+    const port = await unusedLoopbackPort();
+    const origin = `http://127.0.0.1:${port}`;
+    const h = await researchBrowserRequests({ projectId: TIMELINE_PROJECT,
+      mediaRoot: directory, cwd: directory, python: worker }, origin);
+    const { doc: document } = researchStashFixture(false);
+    document.projectId = TIMELINE_PROJECT;
+    const row = researchOccurrence(886500, false);
+    document.activeDraft.blocks = [row];
+    const head = { document, revision: 1, digest: `sha256:${"a".repeat(64)}` };
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(head)));
+    let handled: ReturnType<typeof h.host.handle> | undefined;
+    const server = await listenQaHttp("127.0.0.1", port, async request => {
+      handled = h.host.handle(request);
+      return (await handled) ?? new Response(null, { status: 404 });
+    });
+    const client = nodeRequest({ hostname: "127.0.0.1", port, path: "/authoring/research-media", method: "POST",
+      headers: { Origin: origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1",
+        "X-VERA-Session": h.sessionProof } });
+    client.on("error", () => undefined);
+    let pid: number | undefined;
+    try {
+      client.end(JSON.stringify({ timelineProjectId: TIMELINE_PROJECT, clipRowId: row.id, action: "bind",
+        expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: 0 }));
+      await vi.waitFor(async () => {
+        const startedPid = Number(await readFile(marker, "utf8"));
+        expect(Number.isSafeInteger(startedPid) && startedPid > 0).toBe(true);
+        pid = startedPid;
+      }, { timeout: 4000 });
+      client.destroy();
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+      }, { timeout: 2000 });
+      pid = undefined;
+      await expect(handled).rejects.toMatchObject({ name: "AbortError" });
+      expect(h.projects.mock.calls.map(([request]) => request.method)).toEqual(["GET"]);
+    } finally {
+      client.destroy();
+      if (pid !== undefined) {
+        try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await handled?.catch(() => undefined);
+    }
+  }, 10000);
+
   it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
     const h = await researchBrowserRequests({
       projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
