@@ -34,7 +34,7 @@ function assertCutaway(saved, report) {
 }
 
 async function actualFonts(page) {
-  // The frame is intentionally empty; use transient test-only text to ask
+  // Use transient test-only text to ask
   // Chromium which platform fonts actually supplied glyphs, not fonts.check().
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
@@ -130,7 +130,11 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.deepEqual(receipt.head, saved);
                 assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
                 assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
-                assert.equal(await next.locator(frame).innerText(), "");
+                assert.equal(await next.locator("#next-status").innerText(), "");
+                const savedText = saved.document.activeDraft.blocks
+                  .filter((block) => block.type === "narration" || block.type === "direction")
+                  .map((block) => block.text);
+                assert.deepEqual(await next.locator("#next-narration [data-prose]").allTextContents(), savedText);
                 assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
                 for (const suffix of ["", "/document"]) {
                   assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),

@@ -1,0 +1,11 @@
+/* Preserve saved paragraph breaks and literal spacing. The lift captures
+   computed typography but omits Chromium's white-space-collapse longhand. */
+#next-narration [data-prose] {
+  white-space: pre-wrap;
+}
+
+/* Temporary independent text mount until the row/page shell is integrated. */
+#next-narration {
+  min-height: 0;
+  overflow-y: auto;
+}
