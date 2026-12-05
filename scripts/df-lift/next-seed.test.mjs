@@ -34,7 +34,7 @@ function assertCutaway(saved, report) {
 }
 
 async function actualFonts(page) {
-  // The frame is intentionally empty; use transient test-only text to ask
+  // Use transient test-only text to ask
   // Chromium which platform fonts actually supplied glyphs, not fonts.check().
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
@@ -78,6 +78,27 @@ async function actualFonts(page) {
     });
     await cdp.detach();
   }
+}
+
+async function assertSavedBlocks(page, saved, viewport) {
+  const expected = saved.document.activeDraft.blocks.map((block) => block.type === "section"
+    ? { id: block.id, kind: "heading", title: block.title || "Untitled section" }
+    : { id: block.id, kind: "row", type: block.type, left: block.id, right: block.id, strip: block.id });
+  const actual = await page.locator("#z20-script > [data-z20-block]").evaluateAll((elements) => elements.map((element) => {
+    const id = element.getAttribute("data-z20-block");
+    const kind = element.getAttribute("data-z20-kind");
+    if (kind === "heading") return { id, kind, title: element.querySelector("h2").textContent };
+    return { id, kind, type: element.getAttribute("data-z20-row-kind"),
+      left: element.querySelector(':scope > [data-z20-mount="left"]').getAttribute("data-leftcell"),
+      right: element.querySelector(':scope > [data-z20-mount="right"]').getAttribute("data-rowid"),
+      strip: element.querySelector("[data-rowstrip]").getAttribute("data-rowstrip") };
+  }));
+  assert.deepEqual(actual, expected, "all saved blocks and mounts in exact document order");
+  assert.equal(new Set(actual.map((block) => block.id)).size, actual.length);
+  assert.ok(actual.some((block) => block.kind === "heading") && actual.some((block) => block.kind === "row"));
+  const variants = await page.locator("#z20-script [data-df-lift^='z20-']").evaluateAll(
+    (elements) => elements.map((element) => element.getAttribute("data-df-variant")));
+  assert.ok(variants.length > 0 && variants.every((variant) => variant === viewport));
 }
 
 test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 900_000 }, async () => {
@@ -130,7 +151,13 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.deepEqual(receipt.head, saved);
                 assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
                 assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
-                assert.equal(await next.locator(frame).innerText(), "");
+                await assertSavedBlocks(next, saved, viewport);
+                assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
+                assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
+                // The lifted menus must not mutate or open editing UI.
+                await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
+                await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
+                assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
                 assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
                 for (const suffix of ["", "/document"]) {
                   assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
@@ -139,6 +166,19 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin),
                   "next loads only same-origin GETs");
               }
+              // Resize the same page without refetching or replacing a child mount.
+              const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+              const mount = await next.locator('#z20-script [data-z20-mount="left"]').first().elementHandle();
+              const beforeResize = requests.length;
+              await next.setViewportSize(VIEWPORTS[alternate]);
+              await next.locator('#z20-script > [data-z20-block]').first().and(next.locator('[data-df-variant="' + alternate + '"]')).waitFor();
+              await assertSavedBlocks(next, saved, alternate);
+              assert.ok(await mount.evaluate((element) => element.isConnected));
+              await next.setViewportSize(size);
+              await next.locator('#z20-script > [data-z20-block]').first().and(next.locator('[data-df-variant="' + viewport + '"]')).waitFor();
+              await assertSavedBlocks(next, saved, viewport);
+              assert.equal(requests.length, beforeResize, "resize performs no requests");
+              await mount.dispose();
               const fonts = await actualFonts(next);
               assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
               const opened = await openDesign(browser, server, inputs.references, staged,
@@ -161,6 +201,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             await next.goto(origin + "/next/?project=" + randomUUID());
             await next.locator(frame + '[data-state="error"]').waitFor();
             assert.equal(await next.locator(frame).getAttribute("data-project-id"), null);
+            assert.equal(await next.locator("#z20-script").count(), 0);
             assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
             const anonymous = await browser.newContext();
             try {
@@ -170,6 +211,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
               await denied.goto(url);
               await denied.locator(frame + '[data-state="error"]').waitFor();
               assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
+              assert.equal(await denied.locator("#z20-script").count(), 0);
               assert.ok(deniedRequests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
               assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
             } finally { await anonymous.close(); }

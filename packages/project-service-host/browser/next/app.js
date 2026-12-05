@@ -1,4 +1,5 @@
 import { readProject } from "./read-project.js";
+import { mountZ20 } from "./z20-row-frame.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -15,6 +16,7 @@ async function start() {
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
     savedProject = await readProject(projectId, proof);
+    mountZ20(frame, savedProject.head.document);
     frame.dataset.projectId = savedProject.project.projectId;
     frame.dataset.revision = String(savedProject.head.revision);
     frame.dataset.state = "ready";

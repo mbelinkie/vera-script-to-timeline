@@ -184,3 +184,69 @@ test("Z20 generated shells have both responsive variants, no sample children and
     }
   }
 });
+
+test("Z20 projects active blocks in saved order, including empty and trailing sections", async () => {
+  const { z20Blocks } = await import("../../packages/project-service-host/browser/next/z20-model.js");
+  const blocks = [
+    { id: "r0", type: "narration", text: "before any heading" },
+    { id: "h1", type: "section", title: "Repeated" },
+    { id: "h2", type: "section", title: "Repeated" },
+    { id: "r1", type: "direction", text: "<script>not markup</script>" },
+    { id: "r2", type: "visual_only", clearedNarration: true },
+    { id: "r3", type: "note_draft", text: "" },
+    { id: "h3", type: "section", title: "Trailing" },
+  ];
+  const document = { activeDraft: { blocks, supportingItems: [{ id: "support" }] }, stash: [{ id: "parked" }] };
+  const before = JSON.stringify(document);
+  const actual = z20Blocks(document);
+  assert.deepEqual(actual.map((item) => item.id), blocks.map((item) => item.id));
+  assert.deepEqual(actual.filter((item) => item.kind === "heading").map((item) => item.title),
+    ["Repeated", "Repeated", "Trailing"]);
+  assert.deepEqual(actual.filter((item) => item.kind === "row").map((item) => [item.type, item.sectionId, item.label]),
+    [["narration", null, "before any heading"], ["direction", "h2", "<script>not markup</script>"],
+      ["visual_only", "h2", "Visual-only row"], ["note_draft", "h2", "Empty draft note"]]);
+  assert.equal(JSON.stringify(document), before);
+  assert.throws(() => z20Blocks({ activeDraft: { blocks: [blocks[0], blocks[0]] } }), /duplicate/);
+  assert.deepEqual(z20Blocks({ activeDraft: { blocks: [{ type: "unknown", id: "future" }] } }), []);
+  assert.equal(z20Blocks({ activeDraft: { blocks: [{ type: "section", id: "h" }] } })[0].title, "Untitled section");
+});
+
+test("Z20 generated shell bindings are literal saved values and stable mounts at both sizes", async () => {
+  const { createZ20Block } = await import("../../packages/project-service-host/browser/next/z20-row-frame.js");
+  const names = ["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"];
+  for (const name of names) {
+    const { variants } = await import("../../packages/project-service-host/browser/next/z20-" + name + ".generated.js");
+    // In-place responsive switching relies on identical tree and slot schemas.
+    assert.deepEqual(variants["1280x800"].tree, variants["1024x768"].tree);
+    assert.deepEqual(variants["1280x800"].slots, variants["1024x768"].slots);
+  }
+  const document = {
+    createTextNode: (text) => ({ text }),
+    createElementNS: (namespace, tag) => ({ namespace, tag, attrs: {}, children: [],
+      setAttribute(key, value) { this.attrs[key] = value; }, append(...children) { this.children.push(...children); } }),
+  };
+  const title = "<img src=x onerror=alert(1)>";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const role of [undefined, "viewer"]) {
+      const heading = createZ20Block(document, { kind: "heading", id: "h", title }, viewport, role);
+      assert.equal(heading.attrs["data-z20-block"], "h");
+      assert.equal(heading.children[0].children[0].children[0].text, title);
+      assert.equal(heading.children.length, role === "viewer" ? 2 : 3);
+      const row = createZ20Block(document, { kind: "row", id: "r", type: "direction", sectionId: "h", label: title }, viewport, role);
+      assert.equal(row.attrs["data-z20-row-kind"], "direction");
+      assert.equal(row.attrs["aria-label"], title);
+      assert.equal(row.attrs["data-z20-section-id"], "h");
+      assert.equal(row.children[0].attrs["data-z20-mount"], "left");
+      assert.equal(row.children[0].attrs["data-leftcell"], "r");
+      assert.equal(row.children[1].attrs["data-z20-mount"], "right");
+      assert.equal(row.children[1].attrs["data-rowid"], "r");
+      const strip = row.children[1].children[0];
+      assert.equal(strip.attrs["data-df-variant"], viewport);
+      assert.equal(strip.children.length, role === "viewer" ? 1 : 2);
+      if (role !== "viewer") {
+        assert.equal(strip.children[1].attrs.type, "button");
+        assert.equal(strip.children[1].attrs.id, "z20-row-menu-r");
+      }
+    }
+  }
+});
