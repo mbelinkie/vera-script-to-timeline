@@ -12,8 +12,8 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
-  SubtitleCopyService } from "@vera/project-documents";
+import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
+  type FootageReplacementSave, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -60,6 +60,8 @@ export interface QaHostInfrastructure {
   evidenceInspector?: IndependentEvidenceInspector;
   /** Optional, host-owned Research interface; never exposed as a proxy. */
   researchCatalog?: AuthoringResearchCatalog;
+  /** Independent per-principal Research read boundary, not the host catalog bearer. */
+  researchChoiceReadPort?: ResearchAuthorizedReadPort;
   researchMedia?: ResearchMediaConfig;
 }
 
@@ -137,7 +139,10 @@ export async function startQaServer(
     });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
+    const researchChoices = infrastructure.researchChoiceReadPort
+      ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
+      ...(researchChoices && { researchChoices }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
