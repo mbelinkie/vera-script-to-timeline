@@ -7,6 +7,13 @@ import { join } from "node:path";
 
 import type { SqlClient } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import * as formatsModule from "ajv-formats";
+import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
+import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
+import { singleTable, tableRows, wordAnchor } from "../../contracts/test/table-fixtures.js";
+import { checkTable } from "../browser/table-paste.js";
+import type { TableLimits } from "../browser/table-paste.js";
 import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
@@ -85,6 +92,62 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
     request(path, body, { session: sessionProof, ...opts });
   return { request, authorized, sessionProof, projects, host };
 }
+
+it("serves the pinned EV24 Table schema and parser limits without project access", async () => {
+  const origin = "http://127.0.0.1:38429";
+  const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects);
+  const url = origin + "/ev24-table-schema.js";
+  const response = await host.handle(new Request(url));
+  if (!response) throw new Error("Expected the Table schema response");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
+  expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+
+  const source = await response.text();
+  expect(source.startsWith("export default ")).toBe(true);
+  expect(source.endsWith(";\n")).toBe(true);
+  const schema = JSON.parse(source.slice("export default ".length, -2)) as {
+    revision: string;
+    values: Record<string, unknown>;
+    defaults: unknown;
+    limits: TableLimits;
+  };
+  expect(Object.keys(schema).sort()).toEqual(["defaults", "limits", "revision", "values"]);
+  expect(schema.revision).toBe(EV24_TABLE_SETTING_HASH);
+  expect(schema.defaults).toEqual(EV24_TABLE_DEFAULTS);
+  expect(schema.limits).toEqual({
+    single: { maxColumns: EV24_TABLE_LIMITS.single.maxColumns, maxRows: EV24_TABLE_LIMITS.single.maxBodyRows },
+    twoGroups: {
+      minColumns: EV24_TABLE_LIMITS.two_groups.minColumns,
+      maxColumns: EV24_TABLE_LIMITS.two_groups.maxColumns,
+      maxRows: EV24_TABLE_LIMITS.two_groups.maxBodyRows,
+    },
+  });
+  expect(checkTable(tableRows(3, schema.limits.single.maxRows), "auto", schema.limits))
+    .toEqual({ ok: true, layout: "single" });
+  expect(checkTable(tableRows(3, schema.limits.single.maxRows + 1), "auto", schema.limits))
+    .toEqual({ ok: true, layout: "two_groups" });
+  expect(checkTable(tableRows(3, schema.limits.twoGroups.maxRows + 1), "auto", schema.limits).ok).toBe(false);
+
+  const { $defs, ...values } = schema.values;
+  expect(values).toEqual(scriptDocumentSchema.$defs.TableValuesV2);
+  expect($defs).toEqual({
+    WordInpointAnchor: scriptDocumentSchema.$defs.WordInpointAnchor,
+    EntityId: scriptDocumentSchema.$defs.EntityId,
+    EntityVersion: scriptDocumentSchema.$defs.EntityVersion,
+    PositiveSafeInteger: scriptDocumentSchema.$defs.PositiveSafeInteger,
+  });
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  formatsModule.default.default(ajv);
+  const validate = ajv.compile(schema.values);
+  expect(validate(singleTable())).toBe(true);
+  expect(validate({ ...singleTable(), highlightWord: wordAnchor(2) })).toBe(true);
+  expect(validate({ ...singleTable(), highlightWord: { ...wordAnchor(2), anchorVersion: 0 } })).toBe(false);
+  expect(await host.handle(new Request(url, { method: "POST" }))).toBeUndefined();
+  expect(await host.handle(new Request(url + "/"))).toBeUndefined();
+  expect(projects).not.toHaveBeenCalled();
+});
 
 describe("browser Extras operation boundary (#78)", () => {
   const origin = "http://127.0.0.1:38429";
