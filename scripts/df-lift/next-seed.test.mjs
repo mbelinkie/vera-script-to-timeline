@@ -37,21 +37,50 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
   const rows = saved.document.activeDraft.blocks.filter(block =>
     block.type === "narration" || block.type === "direction");
   const actual = await next.locator("#next-narration [data-prose]").evaluateAll(elements =>
-    elements.map(el => ({
-      id: el.getAttribute("data-prose"), text: el.textContent,
-      readOnly: el.getAttribute("aria-readonly"),
-      variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
-      editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
-      words: [...el.querySelectorAll("[data-w]")].map(word => ({
-        id: word.getAttribute("data-w"), text: word.textContent,
-        weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
-      })),
-    })));
+    elements.map(el => {
+      // Lifted prose has transparent wrappers. Check the actual opaque surface
+      // behind each text run, rather than merely whether its DOM box is visible.
+      const contrast = element => {
+        const rgb = value => value.match(/[\d.]+/g).map(Number);
+        const luminance = channels => channels.slice(0, 3).map(value => {
+          const channel = value / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        }).reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+        for (let parent = element; parent; parent = parent.parentElement) {
+          const background = rgb(getComputedStyle(parent).backgroundColor);
+          if (background.length === 4 && background[3] === 0) continue;
+          if (background.length === 4 && background[3] !== 1) return 0;
+          const fg = luminance(rgb(getComputedStyle(element).color));
+          const bg = luminance(background);
+          return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+        }
+        return 0;
+      };
+      return {
+        id: el.getAttribute("data-prose"), text: el.textContent,
+        readOnly: el.getAttribute("aria-readonly"),
+        variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
+        editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
+        contrast: contrast(el),
+        runContrasts: [...el.querySelectorAll("span")].filter(span =>
+          [...span.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()))
+          .map(span => contrast(span)),
+        words: [...el.querySelectorAll("[data-w]")].map(word => ({
+          id: word.getAttribute("data-w"), text: word.textContent,
+          weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
+        })),
+      };
+    }));
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
   for (const [index, row] of rows.entries()) {
     const observed = actual[index];
     assert.equal(observed.readOnly, "true");
     assert.equal(observed.editable, false);
+    if (row.text.trim()) {
+      assert.ok(observed.contrast >= 4.5, "readable prose surface " + row.id);
+      assert.ok(observed.runContrasts.length > 0, "actual text runs " + row.id);
+      assert.ok(observed.runContrasts.every(ratio => ratio >= 4.5), "readable saved text runs " + row.id);
+    }
     assert.equal(observed.variant, viewport);
     assert.equal(observed.template, "z21-prose-" + state);
     const tokens = row.type === "direction" || row.plainDirection ? [] : row.tokens;

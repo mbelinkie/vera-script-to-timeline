@@ -8,4 +8,6 @@
 #next-narration {
   min-height: 0;
   overflow-y: auto;
+  /* Locked S03 r36 pageStyle.background; the separate paper shell is not mounted yet. */
+  background-color: #ffffff;
 }
