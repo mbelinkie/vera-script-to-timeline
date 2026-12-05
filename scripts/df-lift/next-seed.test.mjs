@@ -34,7 +34,7 @@ function assertCutaway(saved, report) {
 }
 
 async function actualFonts(page) {
-  // The frame is intentionally empty; use transient test-only text to ask
+  // Use transient test-only text to ask
   // Chromium which platform fonts actually supplied glyphs, not fonts.check().
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
@@ -130,7 +130,23 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.deepEqual(receipt.head, saved);
                 assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
                 assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
-                assert.equal(await next.locator(frame).innerText(), "");
+                assert.equal(await next.locator("#next-status").innerText(), "");
+                const row2 = next.locator('#next-z11-row2 > [data-topline2]');
+                assert.equal(await row2.count(), 1);
+                assert.equal(await row2.getAttribute("data-df-variant"), viewport);
+                assert.equal(await row2.getAttribute("data-df-lift"), "z11-row2-default");
+                // The seeded outline contains five notes and two clip cards,
+                // plus one attached clip, as verified by the seed inventory.
+                assert.equal(await row2.locator("[data-stash-btn] span").last().innerText(), "8");
+                assert.match(await row2.locator("[data-stash-btn]").getAttribute("aria-label"), /8 items/);
+                assert.equal(await row2.locator("[data-fpcount]").innerText(), "—");
+                assert.equal(await row2.locator("[data-cxpend]").innerText(), "—");
+                assert.equal(await row2.locator("[data-cmt-view-btn] span").last().innerText(), "—");
+                assert.equal(await row2.locator("[data-foot-btn]").getAttribute("aria-pressed"), "true");
+                const before = await row2.innerText();
+                await row2.locator("button").evaluateAll((buttons) => buttons.forEach((button) => button.click()));
+                assert.equal(await row2.innerText(), before);
+                assert.equal(next.url(), url);
                 assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
                 for (const suffix of ["", "/document"]) {
                   assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
@@ -161,6 +177,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             await next.goto(origin + "/next/?project=" + randomUUID());
             await next.locator(frame + '[data-state="error"]').waitFor();
             assert.equal(await next.locator(frame).getAttribute("data-project-id"), null);
+            assert.equal(await next.locator("[data-topline2]").count(), 0);
             assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
             const anonymous = await browser.newContext();
             try {
@@ -170,6 +187,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
               await denied.goto(url);
               await denied.locator(frame + '[data-state="error"]').waitFor();
               assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
+              assert.equal(await denied.locator("[data-topline2]").count(), 0);
               assert.ok(deniedRequests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
               assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
             } finally { await anonymous.close(); }

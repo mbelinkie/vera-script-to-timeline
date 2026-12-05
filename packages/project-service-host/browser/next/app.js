@@ -1,4 +1,5 @@
 import { readProject } from "./read-project.js";
+import { mountRow2 } from "./z11-row2.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -7,7 +8,8 @@ let savedProject;
 export function currentProject() { return savedProject; }
 
 async function start() {
-  const projectId = new URLSearchParams(location.search).get("project");
+  const params = new URLSearchParams(location.search);
+  const projectId = params.get("project");
   if (projectId === null) return;
   frame.dataset.state = "loading";
   status.textContent = "Loading project…";
@@ -15,6 +17,9 @@ async function start() {
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
     savedProject = await readProject(projectId, proof);
+    // z11-state selects locked draft chrome only, never project permissions.
+    mountRow2(document.getElementById("next-z11-row2"), savedProject.head.document,
+      params.get("z11-state"), matchMedia("(max-width: 1024px)"));
     frame.dataset.projectId = savedProject.project.projectId;
     frame.dataset.revision = String(savedProject.head.revision);
     frame.dataset.state = "ready";
