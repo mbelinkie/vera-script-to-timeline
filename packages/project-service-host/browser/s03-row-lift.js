@@ -1,6 +1,6 @@
 // Read-only trial renderer for the lifted On Camera → Footage → On Camera row.
 // The generated DOM is shared by every row with this card/coverage structure.
-import { liftedNodes, presenterFixtureVideoId } from "./s03-row-lift.generated.js";
+import { liftedNodes } from "./s03-row-lift.generated.js";
 
 function excerptFromClip(clip) {
   const text = (clip?.loggedSelection?.text ?? clip?.englishText ?? "").trim();
@@ -12,8 +12,8 @@ function excerptFromClip(clip) {
 export function renderLiftedRow(ownerDocument, block, projected, rowOrdinal) {
   // Keep this experimental renderer confined to the explicitly seeded
   // fidelity session; ordinary authoring and inventory tests use the app view.
-  const query = new URL(ownerDocument.location.href).searchParams;
-  if (!query.has("fidelityPresenterImageId")) return null;
+  const preview = ownerDocument.defaultView?.__veraReadOnlyRowPreview;
+  if (!preview) return null;
   if (block?.type !== "narration" || projected?.cards?.length !== 3 || projected.brackets?.length !== 1) return null;
   const [base, cutaway, returning] = projected.cards;
   if (base.kind !== "on_camera" || cutaway.kind !== "visual" || returning.kind !== "on_camera" || !returning.compact) return null;
@@ -41,8 +41,7 @@ export function renderLiftedRow(ownerDocument, block, projected, rowOrdinal) {
   const ordinal = String(cutaway.humanOrdinal ?? 1);
   const framing = base.framing ?? "wide";
   const returnFraming = returning.framing ?? framing;
-  const presenterName = query.get("fidelityPresenterName") ?? "";
-  const presenterImageId = query.get("fidelityPresenterImageId") ?? presenterFixtureVideoId;
+  const presenterName = preview.presenterName ?? "";
   const frameLabel = (value) => value === "tight" ? "Tight" : "Wide";
   const values = {
     row: block.id,
@@ -92,9 +91,9 @@ export function renderLiftedRow(ownerDocument, block, projected, rowOrdinal) {
   row.dataset.rowId = block.id;
 
   const clipThumbnail = `https://i.ytimg.com/vi/${clip.video.youtubeVideoId}/mqdefault.jpg`;
-  const presenterThumbnail = `https://i.ytimg.com/vi/${presenterImageId}/mqdefault.jpg`;
+  const presenterThumbnail = preview.presenterThumbnail;
   for (const image of row.querySelectorAll('[data-s03-image="footage"]')) image.style.backgroundImage = `url("${clipThumbnail}")`;
-  for (const image of row.querySelectorAll('[data-s03-image="presenter"]')) image.style.backgroundImage = `url("${presenterThumbnail}")`;
+  if (presenterThumbnail) for (const image of row.querySelectorAll('[data-s03-image="presenter"]')) image.style.backgroundImage = `url("${presenterThumbnail}")`;
 
   const selectedFrames = [
     [`[data-frame$=":frame:wide"]`, framing === "wide"],

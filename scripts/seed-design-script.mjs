@@ -784,7 +784,7 @@ function option(argv, name) {
 
 /** Seed the real Harbor Lights narration and its first row's logged cutaway on an existing
  * disposable fidelity host. Other media placements are outside this row-only trial. */
-export async function seedFirstRowForFidelity(page, origin, researchUrl) {
+export async function seedFirstRowForFidelity(page, origin, researchUrl, media) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const first = seed.script.rows[0];
   const footageKey = first.visuals.find((visual) => visual.kind === "clip")?.img;
@@ -803,6 +803,21 @@ export async function seedFirstRowForFidelity(page, origin, researchUrl) {
   invariant(rowId, "the first row was not created");
   const library = await seedResearch(new ResearchApi(researchUrl), researchSeed);
   for (const index of first.visuals.keys()) await placeNarratedVisual(writer, first.id, rowId, first.visuals, index, library);
+  // The ordinary worker verifies the actual test cut and saves its binding;
+  // the normal rename command is only legal after this succeeds.
+  await bindFootage(writer, library, media.standinDirectory, media.exportRoot);
+  const payload = writer.row(rowId).primaryVisualSequence.slots.find((slot) =>
+    slot.kind === "content" && slot.payload.researchClip?.clipId === library.clips[footageKey].id)?.payload;
+  invariant(payload?.pictureKind === "clip" && payload.frameBinding, "Expected verified Footage after binding");
+  const title = first.visuals.find((visual) => visual.kind === "clip").title;
+  await writer.command({ kind: "rename_visual_placement", rowId, payloadId: payload.payloadId, name: title });
+  const saved = await session.request(`/authoring/projects/${projectId}/document`);
+  const retained = saved.document.activeDraft.blocks.find((block) => block.id === rowId).primaryVisualSequence.slots
+    .find((slot) => slot.kind === "content" && slot.payload.payloadId === payload.payloadId)?.payload;
+  invariant(retained?.pictureKind === "clip" && retained.frameBinding && retained.displayName === title,
+    "Verified Footage and occurrence name must survive readback");
+  console.log("Verified first-row Footage:", JSON.stringify({ pictureKind: retained.pictureKind, displayName: retained.displayName,
+    frameBinding: retained.frameBinding, selectedSourceRange: retained.selectedSourceRange, revision: saved.revision }));
   return {
     projectId,
     rowId,
@@ -811,6 +826,26 @@ export async function seedFirstRowForFidelity(page, origin, researchUrl) {
     footageKey,
     footageVideoId: library.clips[footageKey].videoId,
   };
+}
+
+/** The gate uses only the first row's generated source, not the full DF-03 inventory. */
+export async function prepareFirstRowFidelityMedia(work, fixtureRoot) {
+  const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
+  const key = seed.script.rows[0].visuals.find((visual) => visual.kind === "clip").img;
+  const standinDirectory = path.join(work, "standins");
+  const mediaDirectory = path.join(work, "fixture-media");
+  const exportRoot = path.join(work, "exports");
+  const mediaRoot = path.join(work, "media");
+  await Promise.all([mkdir(path.join(mediaDirectory, "footage"), { recursive: true }), mkdir(exportRoot), mkdir(mediaRoot)]);
+  await writeFile(path.join(mediaDirectory, "footage", `${key}.png`), await readFile(path.join(fixtureRoot, `footage-${key}.png`)));
+  const sourceSeed = { ...seed, library: { ...seed.library, footage: seed.library.footage.filter((clip) => clip.key === key) },
+    stash: { ...seed.stash, clips: [] }, script: { ...seed.script, music: { ...seed.script.music, beds: {} } } };
+  await makeStandins(sourceSeed, mediaDirectory, standinDirectory);
+  return { standinDirectory, exportRoot, env: {
+    VERA_RESEARCH_MEDIA_PROJECT: seedId("project", seed.design.id, "fidelity-first-row"),
+    VERA_RESEARCH_MEDIA_ROOT: mediaRoot, VERA_RESEARCH_EXPORT_ROOT: exportRoot,
+    VERA_RESEARCH_MEDIA_PYTHON: path.join(ROOT, ".venv/bin/python"),
+  } };
 }
 
 export async function main(argv) {

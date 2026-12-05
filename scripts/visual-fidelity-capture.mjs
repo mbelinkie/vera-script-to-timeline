@@ -7,16 +7,15 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { arch, platform, release } from "node:os";
+import { arch, platform, release, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout, clearTimeout } from "node:timers";
 import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { presenterFixtureVideoId } from "../packages/project-service-host/browser/s03-row-lift.generated.js";
 
 import {
   REPOSITORY_ROOT,
@@ -461,8 +460,7 @@ async function openAppState(page, app, region, viewport, viewportName) {
   } else if (region.app.state === "harbor-lights-first-row") {
     const url = new URL(app.origin);
     url.searchParams.set("project", app.harborLightsProjectId);
-    url.searchParams.set("fidelityPresenterName", app.harborLightsPresenterName ?? "");
-    url.searchParams.set("fidelityPresenterImageId", app.fidelityPresenterImageId ?? presenterFixtureVideoId);
+    await page.addInitScript((preview) => { window.__veraReadOnlyRowPreview = preview; }, app.readOnlyRowPreview);
     await page.goto(url.href, { waitUntil: "load" });
     await page.locator(region.app.selector).waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "home") {
@@ -753,6 +751,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   let app;
   let appContext;
   let trialResearch;
+  let trialMediaWork;
+  let trialMedia;
   const results = [];
   const stateResults = [];
   try {
@@ -764,8 +764,11 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       if (seedFirstRow) {
         const { ResearchStandin } = await import("./design-research-standin.mjs");
         const { researchBearer } = await import("./seed-design-research.mjs");
+        const { prepareFirstRowFidelityMedia } = await import("./seed-design-script.mjs");
+        trialMediaWork = await realpath(await mkdtemp(path.join(tmpdir(), "vera-df-row-media-")));
+        trialMedia = await prepareFirstRowFidelityMedia(trialMediaWork, path.join(REPOSITORY_ROOT, "test/fixtures/design-fidelity/s03-row"));
         trialResearch = await new ResearchStandin().listen();
-        app = await startAppHost({ VERA_RESEARCH_URL: trialResearch.url, VERA_RESEARCH_BEARER: researchBearer("alex") });
+        app = await startAppHost({ VERA_RESEARCH_URL: trialResearch.url, VERA_RESEARCH_BEARER: researchBearer("alex"), ...trialMedia.env });
       } else app = await startAppHost();
       appContext = await newAppContext(browser, app);
       if (seedFirstRow) {
@@ -773,12 +776,12 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         const page = await appContext.newPage();
         try {
           await page.goto(app.origin);
-          const seeded = await seedFirstRowForFidelity(page, app.origin, trialResearch.url);
+          const seeded = await seedFirstRowForFidelity(page, app.origin, trialResearch.url, trialMedia);
           app.harborLightsProjectId = seeded.projectId;
-          app.harborLightsPresenterName = seeded.presenterName;
-          app.harborLightsFootageVideoId = seeded.footageVideoId;
-          app.fidelityPresenterImageId = presenterFixtureVideoId;
           const fixtureRoot = path.join(REPOSITORY_ROOT, "test/fixtures/design-fidelity/s03-row");
+          const { presenterFixtureVideoId } = JSON.parse(await readFile(path.join(fixtureRoot, "manifest.json"), "utf8"));
+          app.readOnlyRowPreview = { presenterName: seeded.presenterName,
+            presenterThumbnail: `https://i.ytimg.com/vi/${presenterFixtureVideoId}/mqdefault.jpg` };
           const [footageFixture, presenterFixture] = await Promise.all([
             readFile(path.join(fixtureRoot, `footage-${seeded.footageKey}.png`)),
             readFile(path.join(fixtureRoot, "presenter.svg")),
@@ -838,6 +841,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await browser.close();
     await app?.stop();
     await trialResearch?.close();
+    if (trialMediaWork) await rm(trialMediaWork, { recursive: true, force: true });
     await server.close();
   }
 
