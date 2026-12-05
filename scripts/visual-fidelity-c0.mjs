@@ -26,8 +26,13 @@ export function driftText(result) {
   return `${pixels.changedPercent.toFixed(1)}% of pixels differ`;
 }
 
-/** Group the state renders by state, with one entry per viewport. */
-export function collectStates(reports) {
+/**
+ * Group the state renders by state, with one entry per viewport. With the
+ * state book, every book state is listed even when no report rendered it, and
+ * each state/viewport the book asks for but no report holds is a gap (for
+ * example, a shard whose report is missing).
+ */
+export function collectStates(reports, book) {
   const states = new Map();
   for (const { report, directory } of reports) {
     for (const state of report.states ?? []) {
@@ -36,11 +41,21 @@ export function collectStates(reports) {
       states.set(state.state, entry);
     }
   }
-  return [...states.values()];
+  const gaps = [];
+  for (const state of book?.states ?? []) {
+    if (!states.has(state.id)) {
+      states.set(state.id, { state: state.id, design: state.design, governing: state.governing, screen: state.screen, name: state.name, regions: [], renders: {} });
+    }
+    for (const viewport of state.viewports) {
+      if (!states.get(state.id).renders[viewport]) gaps.push({ state: state.id, viewport, screen: state.screen, name: state.name });
+    }
+  }
+  return Object.assign([...states.values()], { gaps });
 }
 
 export async function writeC0Sheet({ reportDirectories, comparisonDirectory, outputPath, root = REPOSITORY_ROOT }) {
   const references = await loadJson(path.join(root, "design/fidelity/references.json"));
+  const book = await loadJson(path.join(root, "design/fidelity/states.json"));
   const designs = new Map(references.designs.map((design) => [design.id, design]));
   const reports = [];
   for (const directory of reportDirectories) reports.push({ directory, report: await loadJson(path.join(directory, "report.json")) });
@@ -55,7 +70,8 @@ export async function writeC0Sheet({ reportDirectories, comparisonDirectory, out
   await rm(outputPath, { recursive: true, force: true });
   await mkdir(outputPath, { recursive: true });
 
-  const states = collectStates(reports);
+  const states = collectStates(reports, book);
+  const { gaps } = states;
   const viewports = Object.keys(VIEWPORTS);
   // Copy every state picture next to the sheet so the folder opens on its own.
   for (const state of states) {
@@ -100,6 +116,9 @@ export async function writeC0Sheet({ reportDirectories, comparisonDirectory, out
     const items = states.filter((state) => state.screen === screen).map((state) => {
       const pictures = viewports.map((viewport) => {
         const render = state.renders[viewport];
+        if (!render && gaps.some((gap) => gap.state === state.state && gap.viewport === viewport)) {
+          return `<figure class="none bad"><figcaption>${VIEWPORTS[viewport].label}</figcaption><p>Missing: no report holds this render</p></figure>`;
+        }
         if (!render) return `<figure class="none"><figcaption>${VIEWPORTS[viewport].label}</figcaption><p>Not drawn at this size</p></figure>`;
         if (!render.selfCheck.pass) return `<figure class="none bad"><figcaption>${VIEWPORTS[viewport].label}</figcaption><p>${escape(render.selfCheck.summary)}</p></figure>`;
         return `<figure><figcaption>${VIEWPORTS[viewport].label} · rendered twice, 0 px</figcaption><a href="${render.copied}"><img loading="lazy" src="${render.copied}" alt="${escape(state.name)} at ${VIEWPORTS[viewport].label}"></a></figure>`;
@@ -157,6 +176,8 @@ td.ok{color:#1e7b3a}td.bad{color:#b3261e}td.muted{color:#7a8491}
 <div class="summary"><div><b>${states.length}</b>states</div><div><b>${renders.length}</b>renders at the two sizes</div><div><b>${reproduced} of ${renders.length}</b>rendered twice with 0 px difference</div><div><b>${matching.length} of ${measured.length}</b>measured app regions match</div></div>
 ${badRenders.length ? `<div class="problems"><b>${badRenders.length} state ${badRenders.length === 1 ? "render does" : "renders do"} not reproduce yet</b>, so ${badRenders.length === 1 ? "it is" : "they are"} not a reference:<ul>${badRenders.map((render) =>
   `<li><a href="#${escape(render.state)}">${escape(render.name)}</a> (${escape(render.screen)}, ${VIEWPORTS[render.viewport].label}): ${escape(render.selfCheck.summary)}</li>`).join("")}</ul>${failures.length ? `<details><summary>Every gate failure, as the gate wrote it</summary><ul>${failures.map((failure) => `<li><code>${escape(failure)}</code></li>`).join("")}</ul></details>` : ""}</div>` : ""}
+${gaps.length ? `<div class="problems"><b>${gaps.length} state ${gaps.length === 1 ? "render is" : "renders are"} missing from the reports</b>, so the sheet is incomplete:<ul>${gaps.map((gap) =>
+  `<li><a href="#${escape(gap.state)}">${escape(gap.name)}</a> (${escape(gap.screen)}, ${VIEWPORTS[gap.viewport].label})</li>`).join("")}</ul></div>` : ""}
 <nav>${screens.map((screen) => `<a href="#${escape(screen.replaceAll(" ", "-"))}">${escape(screen)}</a>`).join("")}<a href="#drift">Drift scoreboard</a><a href="#r30-r36">r30 versus r36</a></nav>
 <h2>How to read this</h2>
 <ul><li>Each state shows the design at 1280 × 800 and 1024 × 768. Click a picture to open it full size.</li>
@@ -183,9 +204,10 @@ ${notRendered ? `<h2>Approved designs with no states on this sheet</h2><ul>${not
     "",
     "| Screen | State | Governed by | 1280 × 800 | 1024 × 768 |",
     "| --- | --- | --- | --- | --- |",
-    ...states.map((state) => `| ${state.screen} | ${state.name} | ${designTitle(state.governing)} | ${viewports.map((viewport) => state.renders[viewport] ? (state.renders[viewport].selfCheck.pass ? "0 px" : `**${state.renders[viewport].selfCheck.summary}**`) : "not drawn").join(" | ")} |`),
+    ...(gaps.length ? [`**${gaps.length} state ${gaps.length === 1 ? "render is" : "renders are"} missing from the reports:** ${gaps.map((gap) => `${gap.state} (${gap.viewport})`).join(", ")}.`, ""] : []),
+    ...states.map((state) => `| ${state.screen} | ${state.name} | ${designTitle(state.governing)} | ${viewports.map((viewport) => state.renders[viewport] ? (state.renders[viewport].selfCheck.pass ? "0 px" : `**${state.renders[viewport].selfCheck.summary}**`) : gaps.some((gap) => gap.state === state.state && gap.viewport === viewport) ? "**missing**" : "not drawn").join(" | ")} |`),
     "",
   ].join("\n");
   await writeFile(path.join(outputPath, "c0.md"), `${markdown}\n`);
-  return { states: states.length, renders: renders.length, reproduced };
+  return { states: states.length, renders: renders.length, reproduced, gaps };
 }

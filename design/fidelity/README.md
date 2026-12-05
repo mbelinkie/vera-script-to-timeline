@@ -205,7 +205,8 @@ that r29 or r30 governs, plus the default) and compares each r29 and r30 region,
 and in the default state each section heading, row, visual card and Library
 item, by pixels and structure. Elements on one side only are listed. It reports
 and blocks nothing. `c0` builds the C0 check-in sheet from one or more gate
-reports.
+reports. It lists every state in the state book, and fails if a state render
+the book asks for is missing from the reports (for example, a lost shard).
 
 ## Known gaps
 

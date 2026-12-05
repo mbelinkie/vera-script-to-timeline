@@ -721,11 +721,15 @@ async function main() {
   if (command === "c0") {
     const { writeC0Sheet } = await import("./visual-fidelity-c0.mjs");
     const reports = typeof values.reports === "string" ? values.reports.split(",") : ["out/fidelity"];
-    await writeC0Sheet({
+    const { gaps } = await writeC0Sheet({
       reportDirectories: reports.map((directory) => path.resolve(directory)),
       comparisonDirectory: typeof values.comparison === "string" ? path.resolve(values.comparison) : undefined,
       outputPath: path.resolve(values.output ?? "out/c0"),
     });
+    if (gaps.length) {
+      console.error(`C0 sheet is incomplete: ${gaps.length} state render(s) missing from the reports: ${gaps.map((gap) => `${gap.state} (${gap.viewport})`).join(", ")}`);
+      process.exitCode = 1;
+    }
     return;
   }
   throw new Error("usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--state ids] [--viewport ids] [--workers n] [--shard k/n] [--no-app] | compare-revisions [--evidence dir] [--viewport ids] | c0 [--reports dirs] [--comparison dir] [--output dir] | ingest ...>");
