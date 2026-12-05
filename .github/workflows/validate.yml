@@ -230,6 +230,8 @@ jobs:
           fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
       - name: Compare r30 with r36
         run: npm run fidelity:compare-r30-r36 -- --workers 3
+      - name: Seed the design's script and check the inventory (DF-03)
+        run: npm run fidelity:seed
       - name: Summary
         if: ${{ always() }}
         run: |
