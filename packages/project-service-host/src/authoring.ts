@@ -1935,8 +1935,8 @@ export function createAuthoringHandler(
           }
         }
         // Edit recovery mirrors the edit command: current geometry, then the
-        // same final-candidate qualification when a menu or target applies.
-        const editQualified = document.scriptSettings?.transitionMenu !== undefined || transitionEvidence?.resolveTarget !== undefined;
+        // same final-candidate qualification when a target adapter is configured.
+        const editQualified = transitionEvidence?.resolveTarget !== undefined;
         const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
@@ -2224,7 +2224,7 @@ export function createAuthoringHandler(
             transitionInputs === undefined ? undefined : (current, divider, settings) =>
               resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
             (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
-              (document.scriptSettings?.transitionMenu !== undefined || transitionEvidence?.resolveTarget !== undefined)) && currentMenuHead ? {
+              transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
