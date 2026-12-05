@@ -28,11 +28,12 @@ it("loads only authorized saved metadata and narration through the real project 
       headers: { ...siteHeaders, "X-VERA-Launch": host.launchCode } }));
     const { sessionProof } = await session!.json() as { sessionProof: string };
     const request = vi.fn<typeof fetch>(async (path, init) => {
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
       expect(init?.method).toBe("GET");
       expect(init?.credentials).toBe("same-origin");
       const headers = new Headers(init?.headers);
       headers.set("Sec-Fetch-Site", "same-origin");
-      return (await host.handle(new Request(origin + String(path), { ...init, headers })))!;
+      return (await host.handle(new Request(origin + path, { ...init, headers })))!;
     });
     const loaded = await readProject(projectId, sessionProof, request);
     expect(loaded.project).toEqual(await h.service.getProject(projectId, h.owner));
@@ -69,12 +70,13 @@ it("uses the real account gateway with CSRF and viewer membership, not a local p
     expect(await shell.text()).toContain('id="next-frame"');
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const accountRequest = (who: string) => vi.fn<typeof fetch>((path, init) => {
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
       expect(init?.method).toBe("GET");
       const headers = new Headers(init?.headers);
       headers.set("Sec-Fetch-Site", "same-origin");
       headers.set("Cookie", h.cookies[who]!);
       expect(headers.has("X-VERA-Session")).toBe(false);
-      return fetch(h.origin + String(path), { ...init, headers });
+      return fetch(h.origin + path, { ...init, headers });
     });
     const viewer = accountRequest("viewer");
     expect((await readProject(h.projectId, "", viewer)).head).toEqual(before);
@@ -108,9 +110,12 @@ it("rejects invalid links without requests, malformed receipts and account error
     [project, { ...head, document: { ...head.document, projectId: randomUUID() } }],
     [project, { ...head, document: { ...head.document, activeDraft: null } }],
   ]) {
-    const malformed = vi.fn<typeof fetch>((path) => Promise.resolve(String(path) === "/authoring/account"
-      ? Response.json({ mode: "local" }, { status: 404 })
-      : String(path).endsWith("/document") ? Response.json(receipt) : Response.json({ project: metadata })));
+    const malformed = vi.fn<typeof fetch>((path) => {
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
+      return Promise.resolve(path === "/authoring/account"
+        ? Response.json({ mode: "local" }, { status: 404 })
+        : path.endsWith("/document") ? Response.json(receipt) : Response.json({ project: metadata }));
+    });
     await expect(readProject(projectId, "a".repeat(64), malformed)).rejects.toThrow("Invalid saved project");
   }
 });
