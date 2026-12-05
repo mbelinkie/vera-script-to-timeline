@@ -441,10 +441,18 @@ it("#1118 Stash Undo reattaches row and card discussions for a reloaded collabor
     await expect.poll(() => row.count(), wait).toBe(0);
     await saved(page);
     await expect.poll(statuses, wait).toEqual(["stale", "stale"]);
+    const stashed = await h.documents.getDocument(projectId, h.actors.owner!);
     await expect.poll(() => page.locator("#undo").getAttribute("aria-label"), wait).toBe("Undo Stash row");
+    const undoRequest = page.waitForRequest(request => request.method() === "POST" &&
+      request.url().endsWith("/document/extras-operations") &&
+      JSON.parse(request.postData() ?? "{}").operation?.kind === "extras_history");
     await page.locator("#undo").click();
+    const undoBody = JSON.parse((await undoRequest).postData() ?? "{}");
+    expect(undoBody.operation).toMatchObject({ kind: "extras_history", direction: "undo" });
     await expect.poll(() => row.locator(`[data-payload-id="${payloadId}"]`).count(), wait).toBe(1);
     await saved(page);
+    const restored = await h.documents.getDocument(projectId, h.actors.owner!);
+    expect(restored.document.rowEditRevision).toBe((stashed.document.rowEditRevision ?? 0) + 1);
     await expect.poll(statuses, wait).toEqual(["attached", "attached"]);
     expect((await view(h, projectId)).threads).toEqual(before);
     await viewer.page.reload();
