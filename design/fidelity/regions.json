@@ -778,6 +778,25 @@
       "app": null
     },
     {
+      "id": "s03.add-visual.add-visual",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.add-visual",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-menu-pop][aria-label=\"Add a visual\"]"
+      },
+      "app": null
+    },
+    {
       "id": "s03.script-page.card-menu",
       "kind": "region",
       "status": "pending",

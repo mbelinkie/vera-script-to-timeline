@@ -1278,6 +1278,49 @@
       "setup": []
     },
     {
+      "id": "s03.add-visual",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "+ Visual type menu, first row",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "hover",
+          "target": {
+            "selector": "[data-addvisual=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-addvisual=\"nrq30\"]"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.card-menu",
       "design": "s03-r36",
       "entry": "default",
