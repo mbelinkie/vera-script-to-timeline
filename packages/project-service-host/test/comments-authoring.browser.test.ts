@@ -443,12 +443,17 @@ it("#1118 Stash Undo reattaches row and card discussions for a reloaded collabor
     await expect.poll(statuses, wait).toEqual(["stale", "stale"]);
     const stashed = await h.documents.getDocument(projectId, h.actors.owner!);
     await expect.poll(() => page.locator("#undo").getAttribute("aria-label"), wait).toBe("Undo Stash row");
-    const undoRequest = page.waitForRequest(request => request.method() === "POST" &&
-      request.url().endsWith("/document/extras-operations") &&
-      JSON.parse(request.postData() ?? "{}").operation?.kind === "extras_history");
+    const undoRequest = page.waitForRequest(request => {
+      if (request.method() !== "POST" || !request.url().endsWith("/document/extras-operations")) return false;
+      const body: unknown = JSON.parse(request.postData() ?? "{}");
+      if (typeof body !== "object" || body === null || !("operation" in body)) return false;
+      const operation = body.operation;
+      return typeof operation === "object" && operation !== null &&
+        "kind" in operation && operation.kind === "extras_history";
+    });
     await page.locator("#undo").click();
-    const undoBody = JSON.parse((await undoRequest).postData() ?? "{}");
-    expect(undoBody.operation).toMatchObject({ kind: "extras_history", direction: "undo" });
+    const undoBody: unknown = JSON.parse((await undoRequest).postData() ?? "{}");
+    expect(undoBody).toMatchObject({ operation: { kind: "extras_history", direction: "undo" } });
     await expect.poll(() => row.locator(`[data-payload-id="${payloadId}"]`).count(), wait).toBe(1);
     await saved(page);
     const restored = await h.documents.getDocument(projectId, h.actors.owner!);
