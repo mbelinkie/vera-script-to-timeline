@@ -409,7 +409,7 @@ export async function openDesign(browser, server, references, staged, side, view
  * One render of a state: settle once on the state's screen, then capture the
  * screen and every region of the state from that same render.
  */
-async function captureState(page, screenSelector, regions) {
+export async function captureState(page, screenSelector, regions) {
   await pauseClock(page);
   const settled = await settle(page, screenSelector);
   const screen = { stable: settled.stable, bytes: settled.bytes, png: PNG.sync.read(settled.bytes), structure: null };
