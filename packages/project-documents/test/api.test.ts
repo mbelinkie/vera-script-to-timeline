@@ -10,6 +10,7 @@ import { createProjectApiHandler, MAX_PROJECT_API_BODY_BYTES } from "../src/api.
 import { ProjectCommentService } from "../src/comments.js";
 import { documentFor, extrasDocumentFor, harness, initialProject, settingsFor } from "./helpers.js";
 import { researchCandidate, researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
+import { tableDocument, twoGroupsTable } from "../../contracts/test/table-fixtures.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Injected fake suite identity for HTTP tests only. */
 vi.setConfig({ testTimeout: 90_000 });
@@ -53,6 +54,63 @@ async function setup() {
 afterEach(async () => { for (const cleanup of cleaners.splice(0)) await cleanup(); });
 
 describe("authenticated and bounded project-document API", () => {
+  it("persists and reloads an EV24 Table through ordinary document revisions", async () => {
+    const { api, owner, service } = await setup();
+    const projectId = randomUUID();
+    const document = tableDocument();
+    document.projectId = projectId;
+    const route = `/${projectId}/document`;
+    const created = await api(request("", "POST", "owner", {
+      projectId, title: document.title, clientRequestId: randomUUID(), document,
+    }));
+    expect(created.status).toBe(201);
+    expect(await body(created)).toMatchObject({ documentRevision: 0 });
+    const original = await service.getDocument(projectId, owner);
+    expect(original).toMatchObject({ revision: 0, document });
+    const firstRevision = await service.getDocumentRevision(projectId, owner, 0);
+    expect(firstRevision).toMatchObject({ revision: 0, document, digest: original.digest });
+
+    const edited = structuredClone(original.document);
+    const row = edited.activeDraft.blocks[0];
+    if (row?.type !== "narration" || !row.overlayEvents[0]?.table) {
+      throw new Error("Expected the fixture's Table overlay");
+    }
+    // Exercise more than a title edit: preserve the pin and save the full
+    // two-group rectangle, blank cells, widths and fit settings.
+    row.overlayEvents[0].table.values = {
+      ...twoGroupsTable(), title: "Edited voting split", tableTextSize: 48,
+    };
+    const saved = await api(request(route, "PUT", "owner", {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: edited,
+    }));
+    expect(saved.status).toBe(200);
+    const reloaded = await service.getDocument(projectId, owner);
+    expect(reloaded.revision).toBe(1);
+    expect(reloaded.document).toEqual(edited);
+    expect(await body(saved)).toMatchObject({ revision: 1, digest: reloaded.digest });
+    const read = await api(request(route, "GET", "owner"));
+    expect(read.status).toBe(200);
+    expect(await body(read)).toEqual(reloaded);
+    expect(await service.getDocumentRevision(projectId, owner, 0)).toEqual(firstRevision);
+
+    const malformed = structuredClone(edited);
+    const malformedRow = malformed.activeDraft.blocks[0];
+    if (malformedRow?.type !== "narration" || !malformedRow.overlayEvents[0]?.table) {
+      throw new Error("Expected the edited Table overlay");
+    }
+    // Each row still satisfies the JSON schema; only rectangle semantics fail.
+    malformedRow.overlayEvents[0].table.values.tableData[1] = ["ragged"];
+    const refused = await api(request(route, "PUT", "owner", {
+      expectedRevision: 1, clientMutationId: randomUUID(), document: malformed,
+    }));
+    expect(refused.status).toBe(400);
+    expect(await body(refused)).toEqual({ error: "invalid_request" });
+    expect(await service.getDocument(projectId, owner)).toEqual(reloaded);
+    expect(await service.getDocumentRevision(projectId, owner, 0)).toEqual(firstRevision);
+    expect(await service.getDocumentRevision(projectId, owner, 1))
+      .toMatchObject({ revision: 1, document: edited, digest: reloaded.digest });
+  });
+
   it("rejects ordinary PUT source retargets but allows insert, trim, reorder and deletion", async () => {
     const { api, owner, service } = await setup();
     const projectId = randomUUID();
