@@ -141,3 +141,18 @@ working editing controls. Generated CSS for a shell uses direct captured
 ancestry to prevent its node-specific styles from matching paths inside
 another template mounted in a cell. Gate comparisons must still measure
 the whole heading or band, not just the empty mounts.
+
+Z20 measurement sequence (in the managed validation checkout):
+
+```sh
+npm run df:next-acceptance
+node --test scripts/df-lift/z20-gate.test.mjs
+```
+
+The seeded test emits the two full default regions at both sizes using
+the exact manifest selectors. The second command invokes the unchanged
+gate for both regions and viewports, and emits its raw diagnostic plus a
+separate PR-ready report with each actual seeded structure count, first
+ten differences and RGBA comparison. Unequal geometry has no comparable
+pixel count; both image sizes are reported instead. The report is draft
+evidence, not a claim of pixel fidelity or a substitute for the gate.

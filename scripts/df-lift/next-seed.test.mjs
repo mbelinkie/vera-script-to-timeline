@@ -119,6 +119,15 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const inputs = await loadFidelityInputs();
         const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
         assert.ok(region);
+        const z20Regions = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+        assert.deepEqual(z20Regions.map((item) => item.id).sort(),
+          ["s03.dfz-z20-row-frame.default", "s03.dfz-z20-section.default"]);
+        for (const item of z20Regions) {
+          assert.equal(item.status, "pending");
+          assert.equal(item.state, region.state);
+          assert.deepEqual(item.reference, region.reference);
+          assert.deepEqual(item.viewports, Object.keys(VIEWPORTS));
+        }
         const design = inputs.references.designs.find((item) => item.id === region.reference.design);
         const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
         const server = await startStaticServer(REPOSITORY_ROOT);
@@ -195,6 +204,22 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.equal(result.pixels.geometryMatch, true);
                 await writeFile(path.join(evidence, viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
                 console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
+                for (const item of z20Regions) {
+                  // Same settled reference state, real saved project and full
+                  // manifest selectors; no masks, ignores or geometry padding.
+                  const designSelector = item.design.selector;
+                  const appSelector = item.app.selector;
+                  assert.equal(await opened.page.locator(designSelector).count(), 1, item.id + " design selector");
+                  assert.equal(await next.locator(appSelector).count(), 1, item.id + " app selector");
+                  const structure = compareStructure(await collectStructure(opened.page, designSelector),
+                    await collectStructure(next, appSelector));
+                  const pixels = compareRgba(PNG.sync.read(await screenshotRegion(opened.page, designSelector)),
+                    PNG.sync.read(await screenshotRegion(next, appSelector)));
+                  const measurement = { region: item.id, state: item.state, viewport, structure, pixels };
+                  await writeFile(path.join(evidence, item.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
+                  console.log("Seeded Z20 region measurement:", JSON.stringify({ ...measurement,
+                    structure: { ...structure, differences: structure.differences.slice(0, 10) } }));
+                }
               } finally { await opened.context.close(); }
             }
             assert.deepEqual(errors, []);
