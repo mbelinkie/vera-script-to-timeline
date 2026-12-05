@@ -2428,6 +2428,52 @@
         "selector": "#next-frame"
       },
       "note": "Whole locked outer frame. DFZ F is intentionally empty; child regions are later drafts. The existing gate has no seeded /next/ launcher; use independent real-app capture until that launcher is authorized."
+    },
+    {
+      "id": "s03.dfz-footer.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-product-footer]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-footer"
+      }
+    },
+    {
+      "id": "s03.dfz-page-scroller.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-page-scroller"
+      }
     }
   ]
 }

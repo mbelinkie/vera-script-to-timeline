@@ -34,7 +34,7 @@ function assertCutaway(saved, report) {
 }
 
 async function actualFonts(page) {
-  // The frame is intentionally empty; use transient test-only text to ask
+  // Use transient test-only text to ask
   // Chromium which platform fonts actually supplied glyphs, not fonts.check().
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
@@ -130,7 +130,23 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.deepEqual(receipt.head, saved);
                 assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
                 assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
-                assert.equal(await next.locator(frame).innerText(), "");
+                const footer = next.locator("#next-footer");
+                const scroller = next.locator("#next-page-scroller");
+                const count = saved.document.activeDraft.blocks
+                  .filter((block) => block.type === "narration" && block.state === "active" && block.plainDirection !== true)
+                  .flatMap((block) => block.tokens).filter((token) => token.spoken !== false).length;
+                assert.equal(await footer.getAttribute("data-df-variant"), viewport);
+                assert.equal(await scroller.getAttribute("data-df-variant"), viewport);
+                assert.ok(await footer.isVisible());
+                assert.ok(await scroller.isVisible());
+                assert.equal(await scroller.locator("#next-doc-body").count(), 1);
+                assert.equal(await next.locator("#next-status").count(), 0);
+                assert.equal(await footer.locator("[data-r34rt-sub]").innerText(),
+                  count.toLocaleString("en-US") + " spoken words · no pace set");
+                const beforeClick = requests.length;
+                await footer.locator("button[data-r34rt]").click();
+                assert.equal(next.url(), url);
+                assert.equal(requests.length, beforeClick, "runtime draft control makes no requests");
                 assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
                 for (const suffix of ["", "/document"]) {
                   assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
