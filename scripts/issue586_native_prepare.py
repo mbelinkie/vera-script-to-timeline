@@ -1,4 +1,7 @@
-"""Prepare a disposable #586 still/music fixture for the normal v2 Build route.
+"""Prepare a disposable #586/#658 still/music fixture for the normal v2 Build route.
+
+The timeline rate defaults to the #586 exact 24 fps and may be any of the
+standard rates (23.976, 24, 25, 30) for the #658 per-rate checks.
 
 This command only creates synthetic local media and frozen compiler inputs. It
 does not import Resolve, create a project, build a timeline, or perform any
@@ -40,9 +43,20 @@ TEMPLATE = (
     "visual-only-image-still-25fps-default.input.golden.json"
 )
 RATE = Fraction(24, 1)
+RATES = (Fraction(24000, 1001), Fraction(24, 1), Fraction(25, 1), Fraction(30, 1))
 STILL_SIZE = (1600, 900)
 MUSIC_SAMPLE_RATE = 48_000
+# The default five-second bed ends exactly on frame 120 at 24 fps (the
+# end-of-file trim case). 23.976 holds only 119 whole frames in five seconds, so
+# only that rate uses a six-second bed (143 whole frames).
 MUSIC_SAMPLES = MUSIC_SAMPLE_RATE * 5
+MUSIC_SAMPLES_23976 = MUSIC_SAMPLE_RATE * 6
+
+
+def _music_samples(rate: Fraction) -> int:
+    return MUSIC_SAMPLES_23976 if rate == Fraction(24000, 1001) else MUSIC_SAMPLES
+
+
 SOURCE_IN_FRAME = 24
 SOURCE_OUT_FRAME = 120
 ORIGINAL_TIMELINE_IN_FRAME = 12
@@ -95,10 +109,10 @@ def _generate_png(path: Path) -> None:
     )
 
 
-def _generate_wav(path: Path) -> None:
-    """Write a deterministic five-second, 48-kHz mono PCM16 source bed."""
+def _generate_wav(path: Path, samples: int = MUSIC_SAMPLES) -> None:
+    """Write a deterministic (five-second by default), 48-kHz mono PCM16 source bed."""
     frames = bytearray()
-    for index in range(MUSIC_SAMPLES):
+    for index in range(samples):
         sample = int(9000 * math.sin(2 * math.pi * 220 * index / MUSIC_SAMPLE_RATE))
         frames.extend(struct.pack("<h", sample))
     with wave.open(str(path), "wb") as output:
@@ -130,6 +144,7 @@ def _still_descriptor(
     payload_id: str,
     media_reference_id: str,
     still: Path,
+    rate: Fraction,
 ) -> Json:
     source_hash = file_hash(still)
     source_probe = {
@@ -153,9 +168,9 @@ def _still_descriptor(
         "packageFrameZeroLogicalFrame": 0,
         "packageVideoPtsOrigin": wire(Fraction(0)),
         "loggedTimeAtPackageFrameZero": wire(Fraction(0)),
-        "decodedPackageFrameRate": wire(RATE),
+        "decodedPackageFrameRate": wire(rate),
         "decodedPackageFrameCount": 1,
-        "packageVideoTimeBase": wire(Fraction(1, 24)),
+        "packageVideoTimeBase": wire(1 / rate),
         "sourceAudioStreamMappings": [],
         "descriptorHash": identity_hash({"snapshot": snapshot, "probe": source_probe}),
         "probeHash": probe_hash,
@@ -168,7 +183,7 @@ def _still_descriptor(
         "logicalSourceBounds": {
             "startFrame": 0,
             "endFrame": 1,
-            "frameRate": wire(RATE),
+            "frameRate": wire(rate),
         },
         "sourceFrameMap": frame_map,
         "occurrenceSourceInFrame": 0,
@@ -177,7 +192,7 @@ def _still_descriptor(
     }
 
 
-def prepare(root: Path) -> Path:
+def prepare(root: Path, rate: Fraction = RATE) -> Path:
     if root.exists() or root.is_symlink():
         raise ValueError("choose a new, unused fixture directory")
     root = root.absolute()
@@ -190,7 +205,7 @@ def prepare(root: Path) -> Path:
     still = media / "issue586-default-zoom.png"
     music = media / "issue586-trim-source.wav"
     _generate_png(still)
-    _generate_wav(music)
+    _generate_wav(music, _music_samples(rate))
     run_id = uuid.uuid4().hex[:12]
     template = json.loads(TEMPLATE.read_bytes())
     document = copy.deepcopy(template["document"])
@@ -246,7 +261,7 @@ def prepare(root: Path) -> Path:
         "buildClass": "preview",
     }
     dependencies["timeline"].update(
-        frameRate=wire(RATE), durationFrames=EXPECTED_DURATION_FRAMES
+        frameRate=wire(rate), durationFrames=EXPECTED_DURATION_FRAMES
     )
     dependencies["authoringDefaults"]["visualOnlyStillDurationMs"] = 4000
     dependencies["tracks"].append(
@@ -254,7 +269,7 @@ def prepare(root: Path) -> Path:
     )
     dependencies["roles"]["musicTrackId"] = "music-a5"
     dependencies["occurrenceResolutions"] = [
-        _still_descriptor(run_id, block_id, payload_id, still_reference_id, still)
+        _still_descriptor(run_id, block_id, payload_id, still_reference_id, still, rate)
     ]
     dependencies["preparedMedia"] = []
     dependencies["musicBindings"] = [
@@ -265,7 +280,7 @@ def prepare(root: Path) -> Path:
             "status": "ready",
             "sampleRate": MUSIC_SAMPLE_RATE,
             "channels": 1,
-            "durationSamples": MUSIC_SAMPLES,
+            "durationSamples": _music_samples(rate),
         }
     ]
     _refresh_document_binding(document, dependencies)
@@ -296,7 +311,7 @@ def prepare(root: Path) -> Path:
         still,
         dependencies["occurrenceResolutions"][0],
         need["requestedRange"],
-        wire(RATE),
+        wire(rate),
         authorization=authorization,
         tools=tools,
     )
@@ -310,10 +325,12 @@ def prepare(root: Path) -> Path:
     compiled = invoke_bridge("compile", script_path, dependencies_path).result
     manifest = compiled["manifest"]
     if (
-        manifest["timeline"]["frameRate"] != wire(RATE)
+        manifest["timeline"]["frameRate"] != wire(rate)
         or manifest["timeline"]["durationFrames"] != EXPECTED_DURATION_FRAMES
     ):
-        raise ValueError("compiled timeline does not retain the 24fps matched duration")
+        raise ValueError(
+            "compiled timeline does not retain the exact-rate matched duration"
+        )
     still_events = [
         event
         for event in manifest["events"]
@@ -354,7 +371,7 @@ def prepare(root: Path) -> Path:
             "timeline": {
                 "width": 1920,
                 "height": 1080,
-                "frameRate": wire(RATE),
+                "frameRate": wire(rate),
                 "durationFrames": EXPECTED_DURATION_FRAMES,
             },
             "still": {
@@ -369,7 +386,7 @@ def prepare(root: Path) -> Path:
                 "sha256": music_hash,
                 "sampleRate": MUSIC_SAMPLE_RATE,
                 "channels": 1,
-                "durationSamples": MUSIC_SAMPLES,
+                "durationSamples": _music_samples(rate),
                 "sourceInFrame": SOURCE_IN_FRAME,
                 "sourceOutFrame": SOURCE_OUT_FRAME,
                 "originalTimelineInFrame": ORIGINAL_TIMELINE_IN_FRAME,
@@ -396,12 +413,28 @@ def prepare(root: Path) -> Path:
     return root
 
 
+def _rate_argument(text: str) -> Fraction:
+    try:
+        return Fraction(text)
+    except (ValueError, ZeroDivisionError):
+        raise argparse.ArgumentTypeError(
+            f"invalid rate {text!r}: use 24000/1001, 24, 25 or 30"
+        ) from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="new disposable fixture directory")
+    parser.add_argument(
+        "--rate",
+        type=_rate_argument,
+        default=RATE,
+        choices=RATES,
+        help="exact timeline rate: 24000/1001, 24, 25 or 30 (default 24)",
+    )
     args = parser.parse_args()
     try:
-        root = prepare(args.root)
+        root = prepare(args.root, args.rate)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.error(f"fixture preparation failed: {error}")
     print(f"Prepared offline issue #586 normal-build fixture at {root}")

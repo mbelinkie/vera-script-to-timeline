@@ -1629,6 +1629,48 @@ describe("#100 verified A5 music compilation", () => {
     expect(music.sourceRange).toEqual({ startFrame: 48, endFrame: 192 });
   });
 
+  it.each([
+    { label: "23.976", rate: { numerator: 24000, denominator: 1001 } },
+    { label: "24", rate: { numerator: 24, denominator: 1 } },
+    { label: "25", rate: { numerator: 25, denominator: 1 } },
+    { label: "30", rate: { numerator: 30, denominator: 1 } },
+  ])("shares one exact still and trimmed music range at $label fps", ({ rate }) => {
+    const { doc, deps } = threeRowMusicFixture();
+    deps.timeline.frameRate = rate;
+    const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
+    const span = doc.rowAudioSpans![0]!;
+    span.timing = {
+      sourceInFrame: 24,
+      sourceOutFrame: 120,
+      timelineIn: { kind: "frame", frame: 12 },
+    };
+    row.visualOnlyTiming.matchAudioDuration = { cueId: span.id };
+    const { manifest } = compile(doc, deps);
+    const first = manifest.events.find((event) => event.provenance.blockId === doc.activeDraft.blocks[0]!.id)!;
+    const still = manifest.events.find((event) => event.kind === "placeholder" && event.provenance.blockId === row.id)!;
+    const music = manifest.events.find((event) => event.kind === "music")!;
+    expect(still.recordRange).toEqual({ startFrame: first.recordRange.endFrame, endFrame: first.recordRange.endFrame + 96 });
+    expect(music.recordRange).toEqual(still.recordRange);
+    expect(music.sourceRange).toEqual({ startFrame: 24, endFrame: 120 });
+    expect(manifest.timeline.frameRate).toEqual(rate);
+  });
+
+  it("refuses a matched still whose trimmed source passes the exact available frames at 23.976", () => {
+    // 5 s of 48 kHz audio is 119 whole 23.976 fps frames (2002 samples each).
+    const { doc, deps } = threeRowMusicFixture(48000 * 5);
+    deps.timeline.frameRate = { numerator: 24000, denominator: 1001 };
+    const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
+    const span = doc.rowAudioSpans![0]!;
+    row.visualOnlyTiming.matchAudioDuration = { cueId: span.id };
+    span.timing = { sourceInFrame: 24, sourceOutFrame: 119, timelineIn: { kind: "frame", frame: 0 } };
+    const exact = compile(doc, deps).manifest.events.find((event) => event.kind === "music")!;
+    expect(exact.sourceRange).toEqual({ startFrame: 24, endFrame: 119 });
+    span.timing = { sourceInFrame: 24, sourceOutFrame: 120, timelineIn: { kind: "frame", frame: 0 } };
+    const result = compile(doc, deps);
+    expect(result.report.status).toBe("blocked");
+    expect(result.report.diagnostics.map((item) => item.code)).toContain("MUSIC_SPAN_INVALID");
+  });
+
   it("attaches the cue to the specific visual, then restores its saved placement when cleared", () => {
     const { doc, deps } = threeRowMusicFixture();
     const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
