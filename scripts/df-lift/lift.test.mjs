@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
+import "./z11-row2.test.mjs";
 import { captureDocument, resolveInput } from "./capture.mjs";
 import { normalize, auditSnapshots } from "./normalize.mjs";
 import { emitFrame, emitTemplate } from "./emit.mjs";

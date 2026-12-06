@@ -17,6 +17,50 @@ import { collectStructure, LAUNCH_ARGS, openDesign, pauseClock, screenshotRegion
 
 const frame = "#next-frame";
 const selector = '[data-frame="1"]';
+const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
+const row2Selector = "#next-z11-row2 > [data-topline2]";
+
+async function assertRow2(page, state, viewport) {
+  const row = page.locator(row2Selector);
+  await row.waitFor();
+  assert.equal(await row.count(), 1);
+  assert.equal(await row.getAttribute("data-df-variant"), viewport);
+  assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-" + state);
+  assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), "8");
+  assert.match(await row.locator("[data-stash-btn]").getAttribute("aria-label"), /8 items/);
+  for (const marker of ["[data-fpcount]", "[data-cxpend]", "[data-cmt-view-btn] span"]) {
+    assert.equal(await row.locator(marker).last().innerText(), "—");
+  }
+  const selected = state === "stash" ? "data-stash-btn" : state === "comments" ? "data-cmt-view-btn" : "data-foot-btn";
+  for (const marker of ["data-foot-btn", "data-stash-btn", "data-cmt-view-btn"]) {
+    assert.equal(await row.locator("[" + marker + "]").getAttribute("aria-pressed"), String(marker === selected));
+  }
+  assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
+  assert.equal(await row.locator("[data-otosort]").count(), state === "role-viewer" ? 0 : 1);
+  assert.equal(await row.locator("[data-r32build-btn]").innerText(), state === "role-viewer" ? "Build results" : "Build");
+  const controls = await row.locator("button").evaluateAll((buttons) => buttons.map((button) => ({
+    type: button.type, disabled: button.getAttribute("aria-disabled"), tabIndex: button.tabIndex,
+    target: button.getAttribute("aria-controls"), popup: button.getAttribute("aria-haspopup"),
+  })));
+  assert.ok(controls.length > 0);
+  for (const control of controls) assert.deepEqual(control, { type: "button", disabled: "true", tabIndex: -1, target: null, popup: null });
+  const before = await row.innerHTML();
+  const url = page.url();
+  await row.locator("button").evaluateAll((buttons) => buttons.forEach((button) => button.click()));
+  for (const button of await row.locator("button").all()) {
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+  }
+  await row.evaluate((element) => {
+    const focused = element.ownerDocument.activeElement;
+    if (element.contains(focused)) focused.blur();
+  });
+  assert.equal(await row.innerHTML(), before);
+  assert.equal(page.url(), url);
+  const box = await row.boundingBox();
+  assert.ok(box && box.width > 0 && box.height > 0, "whole row visible");
+}
 
 function assertCutaway(saved, report) {
   const row = saved.document.activeDraft.blocks.find((block) => block.id === report.allRows.nrq30);
@@ -101,7 +145,7 @@ async function assertSavedBlocks(page, saved, viewport) {
   assert.ok(variants.length > 0 && variants.every((variant) => variant === viewport));
 }
 
-test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 900_000 }, async () => {
+test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 1_200_000 }, async () => {
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
@@ -167,6 +211,9 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
                 await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
                 assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
+                assert.equal(await next.locator("#next-status").innerText(), "");
+                await assertRow2(next, "default", viewport);
+                assert.equal(next.url(), url);
                 assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
                 for (const suffix of ["", "/document"]) {
                   assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
@@ -222,21 +269,84 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 }
               } finally { await opened.context.close(); }
             }
+            // Every lifted state is an explicitly selected presentation, never
+            // a permission. Use the same real enrolled browser and saved receipt.
+            for (const state of row2States) {
+              const rowRegion = inputs.regions.regions.find((item) =>
+                item.id === "s03.dfz-z11-header-row2." + state);
+              assert.ok(rowRegion);
+              assert.equal(rowRegion.status, "pending");
+              const stateUrl = url + "&z11-state=" + state;
+              for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
+                await next.setViewportSize({ width, height });
+                requests.length = 0;
+                await next.goto(stateUrl);
+                await next.locator(frame + '[data-state="ready"]').waitFor();
+                await assertRow2(next, state, viewport);
+                await next.reload();
+                await next.locator(frame + '[data-state="ready"]').waitFor();
+                await assertRow2(next, state, viewport);
+                assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+                const other = Object.keys(VIEWPORTS).find((name) => name !== viewport);
+                const { width: otherWidth, height: otherHeight } = VIEWPORTS[other];
+                const beforeResize = requests.filter((req) => req.url.includes("/authoring/")).length;
+                await next.setViewportSize({ width: otherWidth, height: otherHeight });
+                await next.locator(row2Selector + '[data-df-variant="' + other + '"]').waitFor();
+                await assertRow2(next, state, other);
+                await next.setViewportSize({ width, height });
+                await next.locator(row2Selector + '[data-df-variant="' + viewport + '"]').waitFor();
+                await assertRow2(next, state, viewport);
+                assert.equal(requests.filter((req) => req.url.includes("/authoring/")).length, beforeResize);
+                assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+                // Use the exact manifest crop, state setup, and existing unmasked comparators.
+                const opened = await openDesign(browser, server, inputs.references, staged,
+                  designSideOf(rowRegion, inputs.states), viewport, rowRegion.design.selector);
+                try {
+                  await pauseClock(opened.page);
+                  assert.ok((await settle(opened.page, rowRegion.design.selector)).stable, "locked row settles");
+                  // The enrolled application runs on its real clock, unlike the
+                  // paused design. Wait for fonts and consecutive identical paints.
+                  await next.evaluate(() => document.fonts.ready);
+                  const appFirst = await screenshotRegion(next, rowRegion.app.selector);
+                  await next.waitForTimeout(250);
+                  const appShot = await screenshotRegion(next, rowRegion.app.selector);
+                  assert.ok(appFirst.equals(appShot), "seeded row settles");
+                  const designStructure = await collectStructure(opened.page, rowRegion.design.selector);
+                  const appStructure = await collectStructure(next, rowRegion.app.selector);
+                  assert.ok(designStructure.length > 0 && appStructure.length > 0);
+                  const designShot = await screenshotRegion(opened.page, rowRegion.design.selector);
+                  const result = { region: rowRegion.id, viewport, designSelector: rowRegion.design.selector,
+                    appSelector: rowRegion.app.selector, structure: compareStructure(designStructure, appStructure),
+                    pixels: compareRgba(PNG.sync.read(designShot), PNG.sync.read(appShot)) };
+                  await writeFile(path.join(evidence, rowRegion.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+                  console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
+                } finally { await opened.context.close(); }
+              }
+            }
+            await next.goto(url + "&z11-state=administrator");
+            await next.locator(frame + '[data-state="ready"]').waitFor();
+            await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
+            assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
             assert.deepEqual(errors, []);
             await next.goto(origin + "/next/?project=" + randomUUID());
             await next.locator(frame + '[data-state="error"]').waitFor();
             assert.equal(await next.locator(frame).getAttribute("data-project-id"), null);
             assert.equal(await next.locator("#z20-script").count(), 0);
+            assert.equal(await next.locator("[data-topline2]").count(), 0);
             assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
             const anonymous = await browser.newContext();
             try {
               const denied = await anonymous.newPage();
               const deniedRequests = [];
               denied.on("request", (req) => deniedRequests.push({ url: req.url(), method: req.method() }));
-              await denied.goto(url);
-              await denied.locator(frame + '[data-state="error"]').waitFor();
-              assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
-              assert.equal(await denied.locator("#z20-script").count(), 0);
+              for (const state of row2States) {
+                await denied.goto(url + "&z11-state=" + state);
+                await denied.locator(frame + '[data-state="error"]').waitFor();
+                assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
+                assert.equal(await denied.locator("[data-topline2]").count(), 0);
+                assert.equal(await denied.locator("#z20-script").count(), 0);
+                assert.equal(await denied.evaluate(async () => (await import("/next/app.js")).currentProject()), undefined);
+              }
               assert.ok(deniedRequests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
               assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
             } finally { await anonymous.close(); }
