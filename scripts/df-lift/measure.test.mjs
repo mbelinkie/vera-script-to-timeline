@@ -126,6 +126,35 @@ test("capture cannot succeed with unstable, absent, ambiguous or empty sides", a
   }
 });
 
+test("paused startup may create a crop only after the state screen settles", async () => {
+  for (const [afterSettle, screenStable] of [[1, true], [0, true], [2, true], [1, false]]) {
+    const { args, operations } = fixture();
+    let count = 0;
+    const settled = [];
+    args.designReadySelector = "[data-frame]";
+    args.designPage.locator = () => ({ count: async () => count });
+    const originalSettle = operations.settle;
+    operations.settle = async (page, selector) => {
+      settled.push(selector);
+      if (selector === args.designReadySelector) {
+        count = afterSettle;
+        return { stable: screenStable };
+      }
+      return originalSettle(page, selector);
+    };
+    if (afterSettle === 1 && screenStable) {
+      const result = await measureCapturedRegion(args, operations);
+      assert.equal(result.designSelector, region.design.selector);
+      assert.equal(result.pixels.changedPixels, 1);
+      assert.deepEqual(settled, [args.designReadySelector, region.design.selector]);
+    } else {
+      await assert.rejects(measureCapturedRegion(args, operations), screenStable
+        ? /design selector .* matched [02] elements/ : /screen does not settle/);
+      assert.deepEqual(settled, [args.designReadySelector]);
+    }
+  }
+});
+
 test("unreachable pairs never capture; failures do not stop subsequent real comparisons", async () => {
   const calls = [];
   const pairs = [alternate, region, { ...region, id: "later" }].map(region => ({ region, viewport: sizes[0] }));

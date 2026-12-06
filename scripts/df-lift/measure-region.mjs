@@ -84,12 +84,20 @@ async function captureOperations() {
 
 // Both pages must already be open in their requested states. Only the locked
 // design gets the gate's fixed clock; the seeded app uses its actual clock.
-export async function measureCapturedRegion({ designPage, appPage, region, viewport, fixture }, operations) {
+export async function measureCapturedRegion({ designPage, appPage, region, viewport, fixture, designReadySelector }, operations) {
   const { collectStructure, screenshotRegion, settle, pauseClock, decode } = operations ?? await captureOperations();
   const ds = region.design.selector, as = region.app.selector;
+  await pauseClock(designPage);
+  // openDesign may return as soon as the screen exists, before the locked
+  // design's paused startup replay has created its rows. Settle that screen
+  // (as the original whole-frame acceptance did) before requiring a crop.
+  // Never use the screen as a substitute crop or accept an ambiguous selector.
+  if (designReadySelector && designReadySelector !== ds && await designPage.locator(ds).count() === 0) {
+    const ready = await settle(designPage, designReadySelector);
+    if (!ready.stable) throw new Error("locked design screen does not settle: " + region.id);
+  }
   await assertUnique(designPage, ds, "design");
   await assertUnique(appPage, as, "app");
-  await pauseClock(designPage);
   const settled = await settle(designPage, ds);
   if (!settled.stable) throw new Error("locked design does not settle: " + region.id);
   await appPage.evaluate(() => document.fonts.ready);

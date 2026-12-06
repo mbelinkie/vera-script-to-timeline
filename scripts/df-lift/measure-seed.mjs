@@ -34,7 +34,8 @@ export async function measureReference({ browser, server, inputs, staged, page, 
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
       designSideOf(region, inputs.states), viewport, stateFrame ?? region.design.selector);
-    return await measureCapturedRegion({ designPage: opened.page, appPage: page, region, viewport, fixture });
+    return await measureCapturedRegion({ designPage: opened.page, appPage: page, region, viewport, fixture,
+      designReadySelector: stateFrame });
   } finally {
     // openDesign can throw before returning its context.
     for (const context of browser.contexts()) if (!existing.has(context)) await context.close();
