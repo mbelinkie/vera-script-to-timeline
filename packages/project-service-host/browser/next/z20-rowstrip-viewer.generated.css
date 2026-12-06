@@ -247,6 +247,7 @@
   user-select: auto;
   vertical-align: baseline;
   visibility: visible;
+  white-space-collapse: collapse;
   width: auto;
   word-break: normal;
   z-index: auto;
@@ -425,6 +426,7 @@
   user-select: auto;
   vertical-align: baseline;
   visibility: visible;
+  white-space-collapse: collapse;
   width: auto;
   word-break: normal;
   z-index: auto;
@@ -677,6 +679,7 @@
   user-select: auto;
   vertical-align: baseline;
   visibility: visible;
+  white-space-collapse: collapse;
   width: auto;
   word-break: normal;
   z-index: auto;
@@ -855,6 +858,7 @@
   user-select: auto;
   vertical-align: baseline;
   visibility: visible;
+  white-space-collapse: collapse;
   width: auto;
   word-break: normal;
   z-index: auto;

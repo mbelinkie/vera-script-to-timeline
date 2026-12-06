@@ -10,7 +10,7 @@ const token = /^[a-zA-Z0-9 -]*$/u;
 const urlValue = /(?:url\s*\(|image-set\s*\(|(?:data|blob|https?|javascript):|attr\s*\(|\\)/iu;
 // Restrict generated declarations to styling rather than arbitrary sample data.
 // Custom variables are included only when they are scalar styling tokens.
-export const styling = /^(?:display|position|visibility|opacity|overflow(?:-[xy])?|z-index|box-sizing|(?:min-|max-)?(?:width|height|inline-size|block-size)|(?:padding|margin|border)(?:-[a-z-]+)?|(?:row-|column-)?gap|(?:grid|flex)(?:-[a-z-]+)?|(?:align|justify|place)-[a-z-]+|(?:font|text)(?:-[a-z-]+)?|line-height|letter-spacing|white-space|word-break|overflow-wrap|vertical-align|color|background(?:-[a-z-]+)?|box-shadow|outline(?:-[a-z-]+)?|cursor|transform(?:-origin)?|(?:top|bottom|left|right)|inset(?:-[a-z-]+)?|object-(?:fit|position)|aspect-ratio|fill|stroke(?:-[a-z-]+)?|pointer-events|user-select|-webkit-font-smoothing)$/u;
+export const styling = /^(?:display|position|visibility|opacity|overflow(?:-[xy])?|z-index|box-sizing|(?:min-|max-)?(?:width|height|inline-size|block-size)|(?:padding|margin|border)(?:-[a-z-]+)?|(?:row-|column-)?gap|(?:grid|flex)(?:-[a-z-]+)?|(?:align|justify|place)-[a-z-]+|(?:font|text)(?:-[a-z-]+)?|line-height|letter-spacing|white-space(?:-collapse)?|word-break|overflow-wrap|vertical-align|color|background(?:-[a-z-]+)?|box-shadow|outline(?:-[a-z-]+)?|cursor|transform(?:-origin)?|(?:top|bottom|left|right)|inset(?:-[a-z-]+)?|object-(?:fit|position)|aspect-ratio|fill|stroke(?:-[a-z-]+)?|pointer-events|user-select|-webkit-font-smoothing)$/u;
 const scalar = /^(?:[-+\d. ,%a-zA-Z#()/]+)$/u;
 
 export function cleanStyles(styles, diagnostic, { custom = false } = {}) {
@@ -50,7 +50,7 @@ export function normalize(root, { frame = false } = {}) {
     slots.push({ key, kind, semantic });
     return { slot: key };
   };
-  const visit = (node, path, parentSemantic = "region") => {
+  const visit = (node, path, parentSemantic = "region", inProse = false) => {
     if (Object.hasOwn(node, "text")) {
       return /^\s*$/u.test(node.text) ? { whitespace: node.text } : slot(path, "text", parentSemantic);
     }
@@ -111,8 +111,17 @@ export function normalize(root, { frame = false } = {}) {
       }
       pseudo[name] = clean;
     }
-    const children = (node.children ?? []).map((child, index) => visit(child, path + "." + index, semantic));
-    return { tag, namespace, supported, path, attrs: frame ? {} : attributes, styles: cleanStyles(node.styles, diagnostic, { custom: path === "0" }),
+    // The locked prototype renders tokenized sample prose (one appended space
+    // per word and separate paragraph markers). Our data-prose bindings carry
+    // literal saved text instead. Preserve its whitespace rather than applying
+    // the prototype's sample-text collapse, including on nested word/gap spans.
+    // All other captured declarations (including text-wrap-mode) stay intact.
+    const literalProse = namespace === HTML &&
+      ((tag === "p" && Object.hasOwn(attrs, "data-prose")) || (inProse && tag === "span"));
+    const styles = cleanStyles(node.styles, diagnostic, { custom: path === "0" });
+    if (literalProse && styles["white-space-collapse"] === "collapse") styles["white-space-collapse"] = "preserve";
+    const children = (node.children ?? []).map((child, index) => visit(child, path + "." + index, semantic, literalProse));
+    return { tag, namespace, supported, path, attrs: frame ? {} : attributes, styles,
       pseudo, children, ...(node.boundary ? { boundary: true } : {}) };
   };
   const tree = visit(root, "0");

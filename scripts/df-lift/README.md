@@ -19,6 +19,16 @@ bands, rejecting orphans; it never selects a row by seed ID. Reports contain
 logical and occurrence IDs, band and element counts, constructs, slot counts,
 and explicit unresolved/unsupported categories, not source text or media. Each row's diagnostic record is also printed to stdout for durable managed-checkout evidence. `--require-logical` is an optional repeatable inventory assertion.
 
+The capture allowlist includes Chromium's computed `white-space-collapse`
+and `text-wrap-mode` longhands. In the locked S03 r36 reference, all 56
+captured Z21 element rules per template have `white-space-collapse: collapse`
+(the prototype appends one sample space per word and uses paragraph markers).
+For literal saved `p[data-prose]` bindings, normalization therefore translates
+that captured collapse value to `preserve` on the paragraph and its inline span
+descendants. This is a data-binding rule, not a claim that the locked reference
+uses preserving whitespace. The capture remains unchanged, and other regions,
+controls, pseudo styles and wrapping modes retain their captured values.
+
 For later regions, use a unique selector, locked ID (or exact manifest entry
 path), state-book ID (or default) and kebab-case name:
 
