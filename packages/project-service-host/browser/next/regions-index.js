@@ -4,4 +4,5 @@ import r1 from "./20-z11-row2.region.js";
 import r2 from "./40-z12-shell.region.js";
 import r3 from "./50-z20-rows.region.js";
 import r4 from "./60-z21-narration.region.js";
-export const regions = Object.freeze([r0, r1, r2, r3, r4]);
+import r5 from "./84-z34-connectors.region.js";
+export const regions = Object.freeze([r0, r1, r2, r3, r4, r5]);
