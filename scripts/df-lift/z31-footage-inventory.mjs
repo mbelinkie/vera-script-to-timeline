@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withSeed } from "./measure-seed.mjs";
 import { listSavedResearchClipOccurrencesV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
 
 test("Z31 actual saved footage occurrence and range inventory", async () => {
   await withSeed(async ({ projectId, saved, report, readSaved }) => {
@@ -40,6 +41,28 @@ test("Z31 actual saved footage occurrence and range inventory", async () => {
       rows.push({ key, rowId, placementId: o.location.placementId, payloadId: o.payloadId,
         clipId: s.clipId, clipVersion: s.clipVersion, range: r,
         loggedStartFrame: b.loggedStartFrame, loggedEndFrame: b.loggedEndFrame, mediaReferenceId });
+    }
+    const model = footageOccurrences(saved.document);
+    const canonical = occurrences.filter(o => o.location.kind !== "attached" && o.pictureKind === "clip");
+    assert.deepEqual(model.map(c => ({
+      rowId: c.rowId, placementId: c.placementId, payloadId: c.payloadId, kind: c.kind,
+      clipId: c.clipId, clipVersion: c.clipVersion, startFrame: c.selected?.startFrame,
+      durationFrames: c.selected?.durationFrames,
+    })), canonical.map(o => ({
+      rowId: o.location.rowId, placementId: o.location.placementId, payloadId: o.payloadId,
+      kind: o.location.kind, clipId: o.snapshot.clipId, clipVersion: o.snapshot.clipVersion,
+      startFrame: o.selectedSourceRange.startFrame, durationFrames: o.selectedSourceRange.durationFrames,
+    })), "browser model matches all saved script footage owners and selected ranges");
+    for (const c of model) {
+      assert.equal(c.repeatCount, canonical.filter(o => JSON.stringify([o.snapshot.researchProjectId,
+        o.snapshot.clipId]) === c.clipKey).length);
+      if (c.kind === "primary") {
+        const row = projected.rows.find(r => r.blockId === c.rowId);
+        const card = row.cards.find(p => !p.compact && p.slotId === c.placementId);
+        assert.ok(card, "canonical full primary card");
+        assert.equal(c.cue, card.startTokenIndex);
+        assert.equal(c.ordinal, card.humanOrdinal);
+      }
     }
     assert.equal(new Set(rows.map(row => row.rowId)).size, rows.length);
     assert.equal(new Set(rows.map(row => row.payloadId)).size, rows.length);
