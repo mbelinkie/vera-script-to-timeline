@@ -27,6 +27,17 @@ path), state-book ID (or default) and kebab-case name:
 npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-occ][data-logical="s11"] > [data-rowband]' --name still-row
 ```
 
+For a shared shell whose descendants belong to other drafts, add `--shell`.
+It captures exactly the selected element (attributes, computed and typed
+layout, decorative pseudos), deliberately leaving all child nodes for the
+caller to mount. Unlike frame mode it emits an ordinary instantiable template,
+not global frame/body styles. The selector must still match exactly one element.
+Shell mode settles the state book screen (or the page if none is named),
+not a potentially very tall scrolling descendant. Shell mode is incompatible
+with `--all-rows` and `--mode frame`; default
+template capture remains recursive. The omitted descendants are an
+implementation boundary only, not a narrower fidelity comparison.
+
 For a structural shell, repeat `--stop-at SELECTOR` to keep matching
 descendant elements (including their geometry, attributes and decorative
 styles) but stop traversal before their children. Each selector must be
@@ -70,6 +81,36 @@ Run pure tests with `npm run test:visual-fidelity`. Regenerate and use
 pending region at both sizes. The existing gate cannot launch seeded /next/
 yet; record the real-app comparison independently. Do not alter the gate,
 locked references, prior regions, exceptions or dependencies.
+
+## DFZ Z12 (footer and page shell)
+
+The locked r36 default has a single change section, tab panel, page and
+document-body wrapper inside the scroller at both sizes. The full footer
+is captured recursively; each wrapper is a shallow template, in mount order.
+To reproduce the six templates (append `--check` to each command to verify
+the committed bytes):
+
+```sh
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-footer]' --name dfz-footer
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller]' --name dfz-page-scroller --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1)' --name dfz-change-shell --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1)' --name dfz-tabpanel-shell --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1)' --name dfz-page-shell --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1) > :nth-child(1)' --name dfz-doc-body-shell --shell
+```
+
+The footer has 18 slots at each size: structural markers, status and bulk
+selection accessibility labels, app-owned status ID, picture/transition
+count, and runtime main/subtitle/label/title. The scroller has one marker;
+the section has a change marker and accessible label; the tabpanel has
+ID and label-reference slots; the page and document-body have no slots.
+Bind the actual saved data and coherent app-owned IDs, never the sample
+values. The document body is the open mount for later row/card templates.
+The footer reports the omitted source `type` attribute (the emitter assigns
+`type="button"`) and unresolved font-family custom tokens, also reported
+on each shell. Computed font-family declarations are retained. No media,
+unsupported elements, or dynamic pseudo-content bindings occur here.
+The complete scroller remains the fidelity measurement boundary.
 
 ## Seeded foundation acceptance
 

@@ -52,10 +52,6 @@ export function mountZ20(frame, savedDocument, role) {
   const viewport = () => media.matches ? "1024x768" : "1280x800";
   const root = document.createElement("div");
   root.id = "z20-script";
-  // Temporary owner-only scrolling until the separate page shell lands.
-  root.style.overflowY = "auto";
-  root.style.minHeight = "0";
-  root.style.flex = "1 1 auto";
   const size = viewport();
   root.append(...blocks.map((block) => createZ20Block(document, block, size, role)));
   // Both generated variants have identical trees and slots. Change the style
