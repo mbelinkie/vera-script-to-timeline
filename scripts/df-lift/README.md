@@ -269,3 +269,22 @@ capture remains for subsequent integration and honest comparison. The generated
 root includes no active editing attribute. State-book comparisons in phase 3
 must use the unedited named state and report any differences, not treat the
 synthetic setup as a gate result.
+
+## Region-owned pure tests
+
+Add a flat, lowercase kebab-case `<region>.test.mjs` file in this directory
+with its own fixtures and ordinary `node:test` registrations. The stable
+`lift.test.mjs` harness discovers and imports regular matching files in
+filename order; there is no central import list to edit. Do not import other
+test modules from an owner. Generic generator tests remain in the harness;
+Z12 shell, Z20 row-frame and Z21 prose checks live with their respective
+region tests, as do the existing Z10, Z11 and narration checks.
+
+Run the pure suite with `npm run test:visual-fidelity`, or a single owner
+with e.g. `node --test scripts/df-lift/z12-shell.test.mjs`. The harness itself
+and `seed-anchor.test.mjs` (already run by the npm script) are excluded from
+discovery. `next-seed.test.mjs` is the separate real-browser seeded runner
+(`npm run df:next-acceptance`); all `*-gate.test.mjs` files are standalone
+diagnostics, not pure tests. Do not name new browser/expensive diagnostics
+as ordinary pure tests. The existing fast synthetic Z10 reader guard test
+and the region index/runtime tests are included automatically.
