@@ -54,11 +54,48 @@ export function outputsFor(args) {
   return mode === "frame" ? [css] : [css, values.name + ".generated.js"];
 }
 
+// A family entry captures several states of one region and emits one base stylesheet
+// plus a delta per state: {family, args, states: [{name, args}]}. Shared args come
+// first; every state gets "--name <family>-<state>" so each member is an ordinary
+// template command as far as validation goes.
+export const isFamily = entry => entry !== null && typeof entry === "object" && !Array.isArray(entry);
+
+export function familyMembers(spec) {
+  if (!isFamily(spec) || Object.keys(spec).sort().join() !== "args,family,states" ||
+      !namePattern.test(spec.family) || !Array.isArray(spec.args) ||
+      !Array.isArray(spec.states) || spec.states.length < 2) {
+    throw Error("Invalid family entry");
+  }
+  const names = new Set();
+  return spec.states.map(state => {
+    if (!isFamily(state) || Object.keys(state).sort().join() !== "args,name" ||
+        !namePattern.test(state.name) || state.name === "base" || names.has(state.name) ||
+        !Array.isArray(state.args)) {
+      throw Error("Invalid family state in " + spec.family);
+    }
+    names.add(state.name);
+    const name = spec.family + "-" + state.name;
+    const args = [...spec.args, ...state.args, "--name", name];
+    if (outputsFor(args).length !== 2) throw Error("Family states are templates: " + name);
+    return { name, state: state.name, args };
+  });
+}
+
+// Required outputs must exist; a delta stylesheet exists only while the state has
+// declarations the base does not hold.
+export function familyOutputs(spec) {
+  const members = familyMembers(spec);
+  return {
+    required: [spec.family + "-base.generated.css", ...members.map(member => member.name + ".generated.js")],
+    optional: members.map(member => member.name + ".generated.css"),
+  };
+}
+
 // manifests: array of {region, commands}; actual: relative artifact paths.
 // Validate complete inventory before starting subprocesses.
 export function planCommands(manifests, actual, { region, check = false } = {}) {
   if (!Array.isArray(manifests) || !manifests.length) throw Error("No lift manifests");
-  const regions = new Set(), owners = new Map(), plan = [];
+  const regions = new Set(), owners = new Map(), mandatory = new Set(), plan = [];
   for (const manifest of [...manifests].sort((a, b) => a.region.localeCompare(b.region, "en"))) {
     const { region: key, commands } = manifest;
     if (typeof key !== "string" || !namePattern.test(key) || regions.has(key) ||
@@ -67,9 +104,22 @@ export function planCommands(manifests, actual, { region, check = false } = {}) 
     }
     regions.add(key);
     for (const args of commands) {
+      if (isFamily(args)) {
+        const { required, optional } = familyOutputs(args);
+        for (const output of [...required, ...optional]) {
+          if (owners.has(output)) throw Error("Duplicate lift ownership: " + output);
+          owners.set(output, key);
+        }
+        for (const output of required) mandatory.add(output);
+        if (region === undefined || region === key) {
+          plan.push({ region: key, script: "family.mjs", args: ["--family", JSON.stringify(args), ...(check ? ["--check"] : [])] });
+        }
+        continue;
+      }
       for (const output of outputsFor(args)) {
         if (owners.has(output)) throw Error("Duplicate lift ownership: " + output);
         owners.set(output, key);
+        mandatory.add(output);
       }
       if (region === undefined || region === key) {
         plan.push({ region: key, args: [...args, ...(check ? ["--check"] : [])] });
@@ -79,7 +129,7 @@ export function planCommands(manifests, actual, { region, check = false } = {}) 
   if (region !== undefined && !regions.has(region)) throw Error("Unknown region: " + region);
   const files = new Set(actual);
   const unowned = [...files].filter(file => !owners.has(file)).sort();
-  const stale = [...owners.keys()].filter(file => !files.has(file)).sort();
+  const stale = [...mandatory].filter(file => !files.has(file)).sort();
   if (unowned.length || stale.length) {
     throw Error("Generated inventory mismatch; missing command for: " +
       unowned.join(", ") + "; command names missing file: " + stale.join(", "));
@@ -122,9 +172,9 @@ export async function generatedFiles(dir, prefix = "") {
 }
 
 export function executePlan(plan, run = spawnSync) {
-  for (const { region, args } of plan) {
+  for (const { region, args, script = "cli.mjs" } of plan) {
     console.log("df-lift", region, JSON.stringify(args));
-    const result = run(process.execPath, [path.join(here, "cli.mjs"), ...args],
+    const result = run(process.execPath, [path.join(here, script), ...args],
       { cwd: root, stdio: "inherit", shell: false });
     if (result.error) throw result.error;
     if (result.status !== 0) throw Error("Lift failed: " + region +

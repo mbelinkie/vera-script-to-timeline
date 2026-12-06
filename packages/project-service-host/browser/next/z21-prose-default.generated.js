@@ -876,6 +876,8 @@ export const variants = {
   }
 };
 export const name = "z21-prose-default";
+export const family = "z21-prose";
+export const styleFiles = {"base":"z21-prose-base.generated.css","delta":null};
 export function instantiate(document, viewport, values, { path = "0", shallow = false } = {}) {
   const variant = variants[viewport];
   if (!variant) throw Error("Unknown template viewport");
@@ -904,6 +906,7 @@ export function instantiate(document, viewport, values, { path = "0", shallow = 
     element.setAttribute("data-df-node", node.path);
     if (node.path === "0") {
       element.setAttribute("data-df-lift", name);
+      element.setAttribute("data-df-family", family);
       element.setAttribute("data-df-variant", viewport);
     }
     if (!(shallow && node === selected)) {

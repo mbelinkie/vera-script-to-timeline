@@ -5,10 +5,9 @@ export default {
   id: "z21-narration",
   styleOrder: 40,
   styles: [
-    "z21-prose-default.generated.css",
-    "z21-prose-text-small.generated.css",
-    "z21-prose-thumbs-off.generated.css",
+    "z21-prose-base.generated.css",
   ],
+  styleStates: ctx => [narrationTemplate(ctx.params)],
   mount(ctx) {
     const mounted = mountNarration(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
       ctx.viewport(), narrationTemplate(ctx.params));

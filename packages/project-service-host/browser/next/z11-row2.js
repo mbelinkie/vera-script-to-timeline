@@ -10,6 +10,9 @@ const templates = new Map([
   ["stash", stash], ["comments", comments],
 ]);
 
+// The live mount's template, so the region loads exactly the delta it will render.
+export function row2StyleStates(state) { return [templates.get(row2State(state))]; }
+
 export function renderRow2(document, viewport, state, savedDocument) {
   const selected = row2State(state);
   const template = templates.get(selected);
