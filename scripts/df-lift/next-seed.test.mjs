@@ -1,24 +1,21 @@
 // Full synthetic seed, actual enrolled browser and whole-frame measurement.
 /* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
-import { PNG } from "pngjs";
-import { main, seedId } from "../seed-design-script.mjs";
-import { compareRgba, compareStructure, designSideOf, loadFidelityInputs, stageDesign,
+import { seedId } from "../seed-design-script.mjs";
+import { loadFidelityInputs, stageDesign,
   REPOSITORY_ROOT, VIEWPORTS } from "../visual-fidelity.mjs";
-import { collectStructure, LAUNCH_ARGS, openDesign, pauseClock, screenshotRegion, settle,
+import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
+import { enrolledContext, measureReference, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher } from "./seed-dispatch.mjs";
 
 const frame = "#next-frame";
-const selector = '[data-frame="1"]';
 
 function assertCutaway(saved, report) {
   const row = saved.document.activeDraft.blocks.find((block) => block.id === report.allRows.nrq30);
@@ -97,166 +94,146 @@ async function actualFonts(page) {
 }
 
 test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 1_200_000 }, async () => {
-  const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
-  try {
-    const media = path.join(scratch, "media");
-    execFileSync(process.execPath, ["scripts/design-seed-extract.mjs", "--check", "--media", media],
-      { cwd: REPOSITORY_ROOT, stdio: "inherit" });
-    const report = await main(["--start-host", "--research-standin", "--timed", "--media", media,
-      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid], {
-      afterSeed: async ({ page, origin, projectId, saved, report, readSaved }) => {
-        assert.equal(saved.document.title, "Harbor Lights Explainer");
-        assertCutaway(saved, report);
-        assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
-        assert.equal(new URL(page.url()).pathname, "/");
-        assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script");
-        const inputs = await loadFidelityInputs();
-        const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
-        assert.ok(region);
+  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved }) => {
+    assert.equal(saved.document.title, "Harbor Lights Explainer");
+    assertCutaway(saved, report);
+    assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
+    assert.equal(new URL(page.url()).pathname, "/");
+    assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script");
+    const inputs = await loadFidelityInputs();
+    const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
+    assert.ok(region);
 
-        const checks = createSeedDispatcher(await loadSeedChecks(new URL(".", import.meta.url),
-          new URL("../../packages/project-service-host/browser/next/", import.meta.url)));
-        await checks.setup({ saved, report, inputs, region });
-        const design = inputs.references.designs.find((item) => item.id === region.reference.design);
-        const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
-        const server = await startStaticServer(REPOSITORY_ROOT);
-        const browser = await chromium.launch({ args: LAUNCH_ARGS });
+    const checks = createSeedDispatcher(await loadSeedChecks(new URL(".", import.meta.url),
+      new URL("../../packages/project-service-host/browser/next/", import.meta.url)));
+    await checks.setup({ saved, report, inputs, region });
+    const design = inputs.references.designs.find((item) => item.id === region.reference.design);
+    const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
+    const server = await startStaticServer(REPOSITORY_ROOT);
+    const browser = await chromium.launch({ args: LAUNCH_ARGS });
+    try {
+      // Transfer only this test browser's synthetic local enrollment, never a real credential.
+      const context = await enrolledContext(browser, page);
+      try {
+        const next = await context.newPage();
+        const requests = [];
+        const responses = [];
+        next.on("request", (req) => requests.push({ url: req.url(), method: req.method() }));
+        next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
+        const errors = [];
+        next.on("pageerror", (error) => errors.push(error.message));
+        const url = origin + "/next/?project=" + projectId;
+
+        const ctx = { next, page, origin, url, projectId, saved, report, inputs,
+          browser, server, staged, evidence, requests, responses, frame };
+        for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
+          const size = { width, height };
+          await next.setViewportSize({ width, height });
+          for (const reload of [false, true]) {
+            requests.length = 0;
+            responses.length = 0;
+            if (reload) await next.reload();
+            else await next.goto(url);
+            await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+            const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+            assert.equal(receipt.project.projectId, projectId);
+            assert.equal(receipt.project.title, saved.document.title);
+            assert.deepEqual(receipt.head, saved);
+            assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
+            assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
+
+            await checks.run("afterLoad", { ...ctx, viewport, receipt, reload, size });
+            assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
+            for (const suffix of ["", "/document"]) {
+              assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
+                "real project read response " + suffix);
+            }
+            assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin),
+              "next loads only same-origin GETs");
+          }
+
+          // Resize the same page without refetching or replacing a child mount.
+          const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+          const beforeResize = requests.length;
+          await checks.aroundResize({ ...ctx, viewport, size }, async (resized) => {
+            await next.setViewportSize(VIEWPORTS[alternate]);
+            await resized({ ...ctx, viewport: alternate, size: VIEWPORTS[alternate] });
+            await next.setViewportSize(size);
+            await resized({ ...ctx, viewport, size });
+            assert.equal(requests.length, beforeResize, "resize performs no requests");
+          });
+          const fonts = await actualFonts(next);
+          assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+          const capture = (region, fixture) => measureReference({ browser, server, inputs, staged,
+            page: next, region, viewport, fixture });
+          const result = { ...await capture(region), fonts };
+          assert.equal(result.pixels.geometryMatch, true);
+          await writeFile(path.join(evidence, viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+          console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
+          await checks.run("measureDefault", { ...ctx, capture, viewport, size });
+
+          await checks.run("perViewportStates", { ...ctx, viewport, size });
+          // Every state owner must return the browser to the default saved page.
+          assert.equal(next.url(), url);
+        }
+
+        await checks.run("afterAllViewports", ctx);
+        await checks.run("afterStates", ctx);
+        // Create a genuinely empty saved project through the same enrolled fixture API
+        // as the seed, with a distinct ID. No synthetic /next response or changed seed.
+        const emptyId = randomUUID();
+        const emptyPath = "/authoring/projects/" + emptyId;
+        const title = "DFZ Z12 empty project";
+        await fixtureRequest(page, "/authoring/projects", "POST", {
+          projectId: emptyId, title, clientRequestId: randomUUID(),
+          document: { schemaVersion: "script-document/v2", id: randomUUID(), projectId: emptyId, title,
+            activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
+            liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "0".repeat(64) },
+        });
+        const emptySaved = await fixtureRequest(page, emptyPath + "/document");
+        assert.deepEqual(emptySaved.document.activeDraft.blocks, []);
+        assert.deepEqual(emptySaved.document.activeDraft.supportingItems, []);
+        for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
+          await next.setViewportSize({ width, height });
+          requests.length = 0;
+          await next.goto(origin + "/next/?project=" + emptyId);
+          await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+          const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+          assert.deepEqual(receipt.head, emptySaved);
+
+          await checks.run("empty", { ...ctx, emptySaved, viewport, emptyId });
+          assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+          assert.deepEqual(await fixtureRequest(page, emptyPath + "/document"), emptySaved);
+          console.log("Seeded empty saved project verified:", viewport);
+        }
+        assert.deepEqual(errors, []);
+        await next.goto(origin + "/next/?project=" + randomUUID());
+        await next.locator(frame + '[data-state="error"]').waitFor();
+        const assertDenied = async (denied) => {
+          assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
+          assert.equal(await denied.locator(frame).getAttribute("data-revision"), null);
+          assert.equal(await denied.evaluate(async () => (await import("/next/app.js")).currentProject()), undefined);
+          await checks.run("denied", { ...ctx, denied });
+        };
+        await assertDenied(next);
+        assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+        const anonymous = await browser.newContext();
         try {
-          // Transfer only this test browser's synthetic local enrollment, never a real credential.
-          const context = await browser.newContext({ storageState: await page.context().storageState(),
-            deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
-          try {
-            const next = await context.newPage();
-            const requests = [];
-            const responses = [];
-            next.on("request", (req) => requests.push({ url: req.url(), method: req.method() }));
-            next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
-            const errors = [];
-            next.on("pageerror", (error) => errors.push(error.message));
-            const url = origin + "/next/?project=" + projectId;
-
-            const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-              browser, server, staged, evidence, requests, responses, frame };
-            for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
-              const size = { width, height };
-              await next.setViewportSize({ width, height });
-              for (const reload of [false, true]) {
-                requests.length = 0;
-                responses.length = 0;
-                if (reload) await next.reload();
-                else await next.goto(url);
-                await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-                const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
-                assert.equal(receipt.project.projectId, projectId);
-                assert.equal(receipt.project.title, saved.document.title);
-                assert.deepEqual(receipt.head, saved);
-                assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
-                assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
-
-                await checks.run("afterLoad", { ...ctx, viewport, receipt, reload, size });
-                assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
-                for (const suffix of ["", "/document"]) {
-                  assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
-                    "real project read response " + suffix);
-                }
-                assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin),
-                  "next loads only same-origin GETs");
-              }
-
-              // Resize the same page without refetching or replacing a child mount.
-              const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
-              const beforeResize = requests.length;
-              await checks.aroundResize({ ...ctx, viewport, size }, async (resized) => {
-                await next.setViewportSize(VIEWPORTS[alternate]);
-                await resized({ ...ctx, viewport: alternate, size: VIEWPORTS[alternate] });
-                await next.setViewportSize(size);
-                await resized({ ...ctx, viewport, size });
-                assert.equal(requests.length, beforeResize, "resize performs no requests");
-              });
-              const fonts = await actualFonts(next);
-              assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
-              const opened = await openDesign(browser, server, inputs.references, staged,
-                designSideOf(region, inputs.states), viewport, selector);
-              try {
-                await pauseClock(opened.page);
-                assert.ok((await settle(opened.page, selector)).stable, "locked design settles");
-                const designStructure = await collectStructure(opened.page, selector);
-                const appStructure = await collectStructure(next, frame);
-                const designShot = await screenshotRegion(opened.page, selector);
-                const appShot = await screenshotRegion(next, frame);
-                const result = { viewport, fonts, structure: compareStructure(designStructure, appStructure),
-                  pixels: compareRgba(PNG.sync.read(designShot), PNG.sync.read(appShot)) };
-                assert.equal(result.pixels.geometryMatch, true);
-                await writeFile(path.join(evidence, viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
-                console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
-
-                await checks.run("measureDefault", { ...ctx, opened, viewport, size });
-              } finally { await opened.context.close(); }
-
-              await checks.run("perViewportStates", { ...ctx, viewport, size });
-              // Every state owner must return the browser to the default saved page.
-              assert.equal(next.url(), url);
-            }
-
-            await checks.run("afterAllViewports", ctx);
-            await checks.run("afterStates", ctx);
-            // Create a genuinely empty saved project through the same enrolled fixture API
-            // as the seed, with a distinct ID. No synthetic /next response or changed seed.
-            const emptyId = randomUUID();
-            const emptyPath = "/authoring/projects/" + emptyId;
-            const title = "DFZ Z12 empty project";
-            await fixtureRequest(page, "/authoring/projects", "POST", {
-              projectId: emptyId, title, clientRequestId: randomUUID(),
-              document: { schemaVersion: "script-document/v2", id: randomUUID(), projectId: emptyId, title,
-                activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
-                liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "0".repeat(64) },
-            });
-            const emptySaved = await fixtureRequest(page, emptyPath + "/document");
-            assert.deepEqual(emptySaved.document.activeDraft.blocks, []);
-            assert.deepEqual(emptySaved.document.activeDraft.supportingItems, []);
-            for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
-              await next.setViewportSize({ width, height });
-              requests.length = 0;
-              await next.goto(origin + "/next/?project=" + emptyId);
-              await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-              const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
-              assert.deepEqual(receipt.head, emptySaved);
-
-              await checks.run("empty", { ...ctx, emptySaved, viewport, emptyId });
-              assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
-              assert.deepEqual(await fixtureRequest(page, emptyPath + "/document"), emptySaved);
-              console.log("Seeded empty saved project verified:", viewport);
-            }
-            assert.deepEqual(errors, []);
-            await next.goto(origin + "/next/?project=" + randomUUID());
-            await next.locator(frame + '[data-state="error"]').waitFor();
-            const assertDenied = async (denied) => {
-              assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
-              assert.equal(await denied.locator(frame).getAttribute("data-revision"), null);
-              assert.equal(await denied.evaluate(async () => (await import("/next/app.js")).currentProject()), undefined);
-              await checks.run("denied", { ...ctx, denied });
-            };
-            await assertDenied(next);
-            assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
-            const anonymous = await browser.newContext();
-            try {
-              const denied = await anonymous.newPage();
-              const deniedRequests = [];
-              denied.on("request", (req) => deniedRequests.push({ url: req.url(), method: req.method() }));
-              await denied.goto(url);
-              await denied.locator(frame + '[data-state="error"]').waitFor();
-              await assertDenied(denied);
-              await checks.run("deniedVariants", { ...ctx, denied, assertDenied });
-              assert.ok(deniedRequests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
-              assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
-            } finally { await anonymous.close(); }
-            assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
-          } finally { await context.close(); }
-        } finally { await browser.close(); await server.close(); }
-      },
-    });
-    console.log("Seeded next inventory:", JSON.stringify(report.inventory));
-  } finally { await rm(scratch, { recursive: true, force: true }); }
+          const denied = await anonymous.newPage();
+          const deniedRequests = [];
+          denied.on("request", (req) => deniedRequests.push({ url: req.url(), method: req.method() }));
+          await denied.goto(url);
+          await denied.locator(frame + '[data-state="error"]').waitFor();
+          await assertDenied(denied);
+          await checks.run("deniedVariants", { ...ctx, denied, assertDenied });
+          assert.ok(deniedRequests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+          assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
+        } finally { await anonymous.close(); }
+        assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
+      } finally { await context.close(); }
+    } finally { await browser.close(); await server.close(); }
+  });
+  console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });

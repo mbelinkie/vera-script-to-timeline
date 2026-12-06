@@ -2,9 +2,8 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PNG } from "pngjs";
-import { compareRgba, compareStructure, designSideOf, REPOSITORY_ROOT } from "../visual-fidelity.mjs";
-import { collectStructure, openDesign, pauseClock, screenshotRegion, settle } from "../visual-fidelity-capture.mjs";
+import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { measureReference } from "./measure-seed.mjs";
 import { execFileSync } from "node:child_process";
 
 const z21States = [["default", ""], ["text-small", "&text=small"], ["thumbs-off", "&thumbs=0"]];
@@ -114,24 +113,13 @@ export default {
         assert.deepEqual(receipt.head, saved);
       }
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
-      const reference = await openDesign(browser, server, inputs.references, staged,
-        designSideOf(prose, inputs.states), viewport, prose.design.selector);
-      try {
-        await pauseClock(reference.page);
-        assert.equal(await reference.page.locator(prose.design.selector).count(), 1);
-        assert.equal(await next.locator(prose.app.selector).count(), 1);
-        assert.ok((await settle(reference.page, prose.design.selector)).stable, "locked prose settles");
-        assert.ok(await next.locator(prose.app.selector).isVisible(), "saved prose renders");
-        const structure = compareStructure(
-          await collectStructure(reference.page, prose.design.selector),
-          await collectStructure(next, prose.app.selector), { limit: 10 });
-        const pixels = compareRgba(
-          PNG.sync.read(await screenshotRegion(reference.page, prose.design.selector)),
-          PNG.sync.read(await screenshotRegion(next, prose.app.selector)));
-        const result = { region: prose.id, viewport, structure, pixels };
-        await writeFile(path.join(evidence, prose.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
-        console.log("Z21 independent seeded regional measurement:", JSON.stringify(result));
-      } finally { await reference.context.close(); }
+      assert.ok(await next.locator(prose.app.selector).isVisible(), "saved prose renders");
+      const measurement = await measureReference({ browser, server, inputs, staged,
+        page: next, region: prose, viewport });
+      const result = { ...measurement, structure: { ...measurement.structure,
+        differences: measurement.structure.differences.slice(0, 10) } };
+      await writeFile(path.join(evidence, prose.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+      console.log("Z21 independent seeded regional measurement:", JSON.stringify(result));
     }
     await next.goto(url);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });

@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PNG } from "pngjs";
-import { compareRgba, compareStructure, designSideOf, VIEWPORTS } from "../visual-fidelity.mjs";
-import { collectStructure, openDesign, pauseClock, screenshotRegion, settle } from "../visual-fidelity-capture.mjs";
+import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { screenshotRegion } from "../visual-fidelity-capture.mjs";
+import { measureReference } from "./measure-seed.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -88,28 +88,15 @@ export default {
         assert.equal(requests.filter((req) => req.url.includes("/authoring/")).length, beforeResize);
         assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
         // Use the exact manifest crop, state setup, and existing unmasked comparators.
-        const opened = await openDesign(browser, server, inputs.references, staged,
-          designSideOf(rowRegion, inputs.states), viewport, rowRegion.design.selector);
-        try {
-          await pauseClock(opened.page);
-          assert.ok((await settle(opened.page, rowRegion.design.selector)).stable, "locked row settles");
-          // The enrolled application runs on its real clock, unlike the
-          // paused design. Wait for fonts and consecutive identical paints.
-          await next.evaluate(() => document.fonts.ready);
-          const appFirst = await screenshotRegion(next, rowRegion.app.selector);
-          await next.waitForTimeout(250);
-          const appShot = await screenshotRegion(next, rowRegion.app.selector);
-          assert.ok(appFirst.equals(appShot), "seeded row settles");
-          const designStructure = await collectStructure(opened.page, rowRegion.design.selector);
-          const appStructure = await collectStructure(next, rowRegion.app.selector);
-          assert.ok(designStructure.length > 0 && appStructure.length > 0);
-          const designShot = await screenshotRegion(opened.page, rowRegion.design.selector);
-          const result = { region: rowRegion.id, viewport, designSelector: rowRegion.design.selector,
-            appSelector: rowRegion.app.selector, structure: compareStructure(designStructure, appStructure),
-            pixels: compareRgba(PNG.sync.read(designShot), PNG.sync.read(appShot)) };
-          await writeFile(path.join(evidence, rowRegion.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
-          console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
-        } finally { await opened.context.close(); }
+        const result = await measureReference({ browser, server, inputs, staged,
+          page: next, region: rowRegion, viewport });
+        // Retain the strict consecutive-paint assertion in addition to shared settling.
+        await next.evaluate(() => document.fonts.ready);
+        const appFirst = await screenshotRegion(next, rowRegion.app.selector);
+        await next.waitForTimeout(250);
+        assert.ok(appFirst.equals(await screenshotRegion(next, rowRegion.app.selector)), "seeded row settles");
+        await writeFile(path.join(evidence, rowRegion.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+        console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
       }
     }
     await next.goto(url + "&z11-state=administrator");

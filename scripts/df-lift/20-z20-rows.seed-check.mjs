@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PNG } from "pngjs";
-import { compareRgba, compareStructure, VIEWPORTS } from "../visual-fidelity.mjs";
-import { collectStructure, screenshotRegion } from "../visual-fidelity-capture.mjs";
+import { VIEWPORTS } from "../visual-fidelity.mjs";
 
 async function assertSavedBlocks(page, saved, viewport) {
   const expected = saved.document.activeDraft.blocks.map((block) => block.type === "section"
@@ -61,19 +59,9 @@ export default {
   async afterResize(_context, _state, mount) {
     await mount.dispose();
   },
-  async measureDefault({ opened, next, viewport, evidence }, { z20Regions }) {
+  async measureDefault({ capture, viewport, evidence }, { z20Regions }) {
     for (const item of z20Regions) {
-      // Same settled reference state, real saved project and full
-      // manifest selectors; no masks, ignores or geometry padding.
-      const designSelector = item.design.selector;
-      const appSelector = item.app.selector;
-      assert.equal(await opened.page.locator(designSelector).count(), 1, item.id + " design selector");
-      assert.equal(await next.locator(appSelector).count(), 1, item.id + " app selector");
-      const structure = compareStructure(await collectStructure(opened.page, designSelector),
-        await collectStructure(next, appSelector));
-      const pixels = compareRgba(PNG.sync.read(await screenshotRegion(opened.page, designSelector)),
-        PNG.sync.read(await screenshotRegion(next, appSelector)));
-      const measurement = { region: item.id, state: item.state, viewport, structure, pixels };
+      const measurement = await capture(item);
       await writeFile(path.join(evidence, item.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
       console.log("Seeded Z20 region measurement:", JSON.stringify({ ...measurement,
         structure: { ...structure, differences: structure.differences.slice(0, 10) } }));

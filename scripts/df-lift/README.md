@@ -97,10 +97,9 @@ provided by the existing next font stylesheet; actual font use must be checked
 in the seeded browser, not inferred from CSS.
 
 Run pure tests with `npm run test:visual-fidelity`. Regenerate and use
-`--check` for byte equality, and run the unchanged fidelity gate on the whole
-pending region at both sizes. The existing gate cannot launch seeded /next/
-yet; record the real-app comparison independently. Do not alter the gate,
-locked references, prior regions, exceptions or dependencies.
+`--check` for byte equality, and measure the whole pending region at both
+sizes with the seeded command below. Do not alter the gate, locked references,
+prior regions, exceptions or dependencies.
 
 ## DFZ Z12 (footer and page shell)
 
@@ -141,9 +140,33 @@ metadata/document on initial navigation and reload, actual Inter glyph fonts,
 and that no write or external request is made by the new front end. The
 full-frame unmasked structure and RGBA report is printed to stdout and written
 under `out/df-lift/next-seeded/`. Run `npm run fidelity:seed` for the existing
-inventory assertions plus the new browser test in sequence. The unchanged
-gate must also be run at both sizes; its pending app-state diagnostic is not
-a substitute for the seeded browser test.
+inventory assertions plus the new browser test in sequence.
+
+### Measure any pending /next/ region
+
+Run from the repository root in the managed validation checkout:
+
+```sh
+# All pending s03.dfz-* next-project regions, at both locked sizes
+node scripts/df-lift/measure.mjs
+# Or select one or more manifest IDs and viewports
+node scripts/df-lift/measure.mjs --region s03.dfz-z10.header-row1.default,s03.dfz-z11-header-row2.stash,s03.dfz-z21-prose.text-small --viewport 1280x800,1024x768
+```
+
+The command seeds the same synthetic project once, transfers only its test
+browser enrollment, and measures fresh app and locked reference pages using
+the exact manifest selectors and unchanged structure/RGBA comparators shared
+with `df:next-acceptance`. Region-owned `*.measure-state.mjs` hooks select or
+verify synthetic presentations; Z10 default is the synthetic editor fixture,
+not the live producer. Unknown non-default states report `state not reachable`
+without a default capture. Each measured pair prints the differing pixel count
+(or both image dimensions if geometry differs), full structure-difference
+count and first ten differences. Visual differences and unreachable states do
+not fail the command; invalid arguments or actual capture/seed failures exit
+nonzero. Capture failures carry the region and viewport, not fabricated scores.
+The unchanged fidelity gate remains separate; its pending diagnostic is not
+seeded measurement evidence. Keep each actual final-SHA report for the PR and
+apply the draft two-round stop rule when working on visual improvements.
 
 ## Z20 section and row shells (DF-20 draft)
 
@@ -206,17 +229,15 @@ the whole heading or band, not just the empty mounts.
 Z20 measurement sequence (in the managed validation checkout):
 
 ```sh
+node scripts/df-lift/measure.mjs --region s03.dfz-z20-section.default,s03.dfz-z20-row-frame.default
 npm run df:next-acceptance
-node --test scripts/df-lift/z20-gate.test.mjs
 ```
 
-The seeded test emits the two full default regions at both sizes using
-the exact manifest selectors. The second command invokes the unchanged
-gate for both regions and viewports, and emits its raw diagnostic plus a
-separate PR-ready report with each actual seeded structure count, first
-ten differences and RGBA comparison. Unequal geometry has no comparable
-pixel count; both image sizes are reported instead. The report is draft
-evidence, not a claim of pixel fidelity or a substitute for the gate.
+Both commands measure the two full default regions at both sizes using
+the exact manifest selectors. The seeded acceptance also checks saved data
+and behavior and writes its existing JSON evidence. Unequal geometry has no
+comparable pixel count; both image sizes are reported instead. The report is
+draft evidence, not a claim of pixel fidelity.
 
 
 ## Z21 narration lift inventory (phase 1)
@@ -303,9 +324,11 @@ and any of the optional hooks below. No central import list needs editing.
 - `beforeResize` returns an optional owner handle; `resized` runs at both
   sizes on the same page and `afterResize` disposes acquired handles even
   on failure. Pair acquisition and cleanup hooks.
-- `measureDefault` runs inside the shared settled reference context;
-  `perViewportStates` owns any additional state fixtures and measurements
-  at that size. Restore the default live page/receipt when leaving a state loop.
+- `measureDefault` receives a shared `capture(region, fixture?)` callback
+  using the exact manifest selectors and a fresh settled reference per region.
+  `perViewportStates` owns additional state fixtures and uses
+  `measureReference` from `measure-seed.mjs` for the same capture pipeline.
+  Restore the default live page/receipt when leaving a state loop.
 - `afterAllViewports` and `afterStates` run in order once both sizes finish.
 - `empty` checks the shared genuinely empty saved project; `denied` checks
   missing region content. `deniedVariants` can visit presentation variants

@@ -69,9 +69,9 @@ export default {
   async afterResize({ next }, _state, original) {
     await next.locator("#next-page-scroller").evaluate((el, top) => { el.scrollTop = top; }, original);
   },
-  async measureDefault({ opened, next, viewport, evidence }, { draftRegions }) {
+  async measureDefault({ capture, viewport, evidence }, { draftRegions }) {
     // Full registered selectors; no masks, ignored properties or narrowed shell.
-    await measureRegions(opened.page, next, draftRegions, viewport, evidence, "DFZ Z12 independent region measurement:");
+    await measureRegions(capture, draftRegions, viewport, evidence, "DFZ Z12 independent region measurement:");
   },
   async afterStates({ next, requests, saved, projectId }) {
     // Resize the existing ready page without reloading or making another request.

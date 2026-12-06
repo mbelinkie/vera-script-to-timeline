@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PNG } from "pngjs";
-import { compareRgba, compareStructure, designSideOf } from "../visual-fidelity.mjs";
-import { collectStructure, openDesign, pauseClock, screenshotRegion, settle } from "../visual-fidelity-capture.mjs";
+import { screenshotRegion } from "../visual-fidelity-capture.mjs";
+import { measureReference } from "./measure-seed.mjs";
+import { setupHeader, restoreHeader } from "./z10-header.measure-state.mjs";
 
 export default {
   id: "z10-header",
@@ -52,30 +52,7 @@ export default {
       assert.equal(headerRegion.design.selector, "[data-topline1]");
       assert.equal(headerRegion.app.selector, "#next-z10-header [data-topline1]");
       const header = next.locator(headerRegion.app.selector);
-      const expected = await next.evaluate(async ({ viewport, state }) => {
-        const { currentProject } = await import("/next/app.js");
-        const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
-        const { renderHeader } = await import("/next/z10-header.js");
-        const host = document.getElementById("next-z10-header");
-        const actual = headerModel(currentProject());
-        const base = { ...actual, role: "editor", memberCount: null };
-        const cases = {
-          default: base,
-          "role-producer": actual,
-          "role-viewer": { ...base, role: "viewer", saveStatus: "" },
-          "sync-offline": { ...base, saveStatus: "Offline" },
-          "sync-hold": base,
-          "presence-jonah": { ...base, presence: { label: "Synthetic participant activity", initials: "SP" } },
-          "long-title": { ...base, title: base.title.repeat(8) },
-          "made-viewer": { ...base, role: "viewer", saveStatus: "" },
-        };
-        const model = cases[state];
-        // Producer is measured from the actual live mount. Other
-        // variants use the production renderer with synthetic inputs.
-        if (state !== "role-producer") host.replaceChildren(renderHeader(document, viewport, model, state));
-        return { title: model.title, role: headerLabels(model, viewport).role,
-          presence: model.presence?.label ?? null, saveStatus: model.saveStatus };
-      }, { viewport, state });
+      const expected = await setupHeader({ page: next, viewport, state });
       try {
         assert.equal(await header.count(), 1);
         assert.equal(await header.getAttribute("data-df-lift"), "z10-header-" + state);
@@ -113,33 +90,16 @@ export default {
         const initialShot = await screenshotRegion(next, headerRegion.app.selector);
         assert.ok(initialShot.equals(await screenshotRegion(next, headerRegion.app.selector)),
           "seeded header renders identically twice");
-        const openedHeader = await openDesign(browser, server, inputs.references, staged,
-          designSideOf(headerRegion, inputs.states), viewport, headerRegion.design.selector);
-        try {
-          await pauseClock(openedHeader.page);
-          assert.ok((await settle(openedHeader.page, headerRegion.design.selector)).stable, "locked header settles");
-          const designStructure = await collectStructure(openedHeader.page, headerRegion.design.selector);
-          const appStructure = await collectStructure(next, headerRegion.app.selector);
-          const designShot = await screenshotRegion(openedHeader.page, headerRegion.design.selector);
-          const appShot = await screenshotRegion(next, headerRegion.app.selector);
-          const result = { region: headerRegion.id, state, viewport,
-            fixture: state === "role-producer" ? "live seeded producer" : "synthetic state on saved seed",
-            structure: compareStructure(designStructure, appStructure),
-            pixels: compareRgba(PNG.sync.read(designShot), PNG.sync.read(appShot)) };
-          await writeFile(path.join(evidence, "z10-" + state + "-" + viewport + ".json"),
-            JSON.stringify(result, null, 2) + "\n");
-          console.log("Z10 seeded regional measurement:", JSON.stringify({ ...result,
-            structure: { ...result.structure, differences: result.structure.differences.slice(0, 10) } }));
-        } finally { await openedHeader.context.close(); }
+        const result = { ...await measureReference({ browser, server, inputs, staged,
+          page: next, region: headerRegion, viewport, fixture: state === "role-producer"
+            ? "live seeded producer" : "synthetic state on saved seed" }), state };
+        await writeFile(path.join(evidence, "z10-" + state + "-" + viewport + ".json"),
+          JSON.stringify(result, null, 2) + "\n");
+        console.log("Z10 seeded regional measurement:", JSON.stringify({ ...result,
+          structure: { ...result.structure, differences: result.structure.differences.slice(0, 10) } }));
       } finally {
         // Restore the live receipt without another network read.
-        await next.evaluate(async (viewport) => {
-          const { currentProject } = await import("/next/app.js");
-          const { headerModel } = await import("/next/z10-header-model.js");
-          const { renderHeader } = await import("/next/z10-header.js");
-          document.getElementById("next-z10-header").replaceChildren(
-            renderHeader(document, viewport, headerModel(currentProject())));
-        }, viewport);
+        await restoreHeader({ page: next, viewport });
       }
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
