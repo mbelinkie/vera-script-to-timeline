@@ -121,7 +121,9 @@
       "--state",
       "s03.default",
       "--name",
-      "z22-highlight-continuation"
+      "z22-highlight-continuation",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
     ]
   ]
 }
