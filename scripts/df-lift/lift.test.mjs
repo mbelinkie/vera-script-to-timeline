@@ -94,3 +94,6 @@ test("empty frame emits only locked governing styles, not sampled child structur
   assert.match(css, /width: 1024px/);
   assert.doesNotMatch(css, /sample|data:image|data-slot|SAMPLE/);
 });
+
+// Keep Z10 pure binding regression tests in the existing fidelity suite.
+import "./z10-header.test.mjs";
