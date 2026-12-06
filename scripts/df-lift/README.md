@@ -8,8 +8,7 @@ dependencies, pinned Chromium and installed bundled Inter (see
 ```sh
 npm run df:lift -- --design s03-r29 --entry default --state default --all-rows --require-logical s11 --report out/df-lift/r29.json
 npm run df:lift -- --design s03-r36 --entry default --state s03.default --all-rows --require-logical s11 --report out/df-lift/r36.json
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-frame="1"]' --mode frame --name foundation-frame
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-frame="1"]' --mode frame --name foundation-frame --check
+node scripts/df-lift/regenerate.mjs --region foundation --check
 ```
 
 The frame selector is the outer window, not the similarly named card controls.
@@ -96,6 +95,28 @@ dimensions use the locked compact breakpoint. Inter's bundled fallback is
 provided by the existing next font stylesheet; actual font use must be checked
 in the seeded browser, not inferred from CSS.
 
+## Reproduce checked-in templates
+
+Every region owns its exact lift argv vectors in [regions/](regions/).
+Run from the repository root:
+
+```sh
+node scripts/df-lift/regenerate.mjs
+node scripts/df-lift/regenerate.mjs --check
+node scripts/df-lift/regenerate.mjs --region z10 --check
+```
+
+The region keys are manifest filenames without `.lift.json`: [foundation](regions/foundation.lift.json),
+[z10](regions/z10.lift.json), [z11](regions/z11.lift.json), [z12](regions/z12.lift.json),
+[z20](regions/z20.lift.json), and [z21](regions/z21.lift.json).
+The runner discovers recipes automatically, validates ownership in both directions
+for the entire generated JS/CSS inventory even with `--region`, and runs the
+existing lift CLI sequentially. `--check` compares exact bytes without rewriting.
+To add a region, generate with `df:lift` and add its own manifest in the same
+change; do not hand-edit generated output or edit another region's recipe.
+Each command is an array of CLI arguments (no shell quoting); `--setup` is one
+JSON string and repeatable `--stop-at` arguments preserve their order.
+
 Run pure tests with `npm run test:visual-fidelity`. Regenerate and use
 `--check` for byte equality, and run the unchanged fidelity gate on the whole
 pending region at both sizes. The existing gate cannot launch seeded /next/
@@ -107,17 +128,8 @@ locked references, prior regions, exceptions or dependencies.
 The locked r36 default has a single change section, tab panel, page and
 document-body wrapper inside the scroller at both sizes. The full footer
 is captured recursively; each wrapper is a shallow template, in mount order.
-To reproduce the six templates (append `--check` to each command to verify
-the committed bytes):
-
-```sh
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-footer]' --name dfz-footer
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller]' --name dfz-page-scroller --shell
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1)' --name dfz-change-shell --shell
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1)' --name dfz-tabpanel-shell --shell
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1)' --name dfz-page-shell --shell
-npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1) > :nth-child(1)' --name dfz-doc-body-shell --shell
-```
+The exact six commands are in [z12.lift.json](regions/z12.lift.json).
+Use `node scripts/df-lift/regenerate.mjs --region z12 --check` to verify them.
 
 The footer has 18 slots at each size: structural markers, status and bulk
 selection accessibility labels, app-owned status ID, picture/transition
@@ -147,19 +159,10 @@ a substitute for the seeded browser test.
 
 ## Z20 section and row shells (DF-20 draft)
 
-Generate the following five templates from the locked r36 state book (the
-r29-owned frame carried forward by r36; viewer chrome is r36-owned). Each
-command captures both approved sizes. Add `--check` to each command for
-byte-for-byte verification.
-
-```sh
-root='[data-scroller] [data-occ][data-logical="nrq30"]'
-npm run df:lift -- --design s03-r36 --state s03.default --selector "$root > [data-sechead]" --name z20-section
-npm run df:lift -- --design s03-r36 --state s03.default --selector "$root > [data-rowband]" --stop-at '[data-leftcell]' --stop-at '[data-rowid]' --name z20-row
-npm run df:lift -- --design s03-r36 --state s03.default --selector "$root [data-rowstrip]" --name z20-rowstrip
-npm run df:lift -- --design s03-r36 --state s03.role-viewer --selector "$root > [data-sechead]" --name z20-section-viewer
-npm run df:lift -- --design s03-r36 --state s03.role-viewer --selector "$root [data-rowstrip]" --name z20-rowstrip-viewer
-```
+The five commands in [z20.lift.json](regions/z20.lift.json) use the locked
+r36 state book (r29-owned frame carried forward by r36; r36-owned viewer
+chrome). Use `node scripts/df-lift/regenerate.mjs --region z20 --check`
+to verify both sizes.
 
 Settled DOM inventory, at 1280×800 and 1024×768:
 
@@ -236,16 +239,10 @@ UI setup to expose the missing italic shape. The bracketed token is typed into
 an ephemeral prototype page, not a change to the checked-in design or seeded
 app. This uses the full prose region, not a word-only fidelity region.
 
-```sh
-setup='[{"action":"click","target":{"selector":"[data-occ][data-logical=\"nrq30\"] [data-prose]"}},{"action":"press","key":"Control+Home"},{"action":"press","key":"["},{"action":"press","key":"z"},{"action":"press","key":"]"},{"action":"press","key":"Space"},{"action":"focus","target":{"selector":"[data-r33view-btn]"}}]'
-for state in default text-small thumbs-off; do
-  npm run df:lift -- --design s03-r36 --state "s03.$state" \
-    --selector '[data-occ][data-logical="nrq30"] [data-prose]' \
-    --name "z21-prose-$state" --setup "$setup" --check
-done
-```
+The exact setup and three capture commands are in [z21.lift.json](regions/z21.lift.json).
+Use `node scripts/df-lift/regenerate.mjs --region z21 --check`.
 
-Remove `--check` only when intentionally regenerating. In all six synthetic
+In all six synthetic
 captures, the repeatable element paths are the same:
 
 | Part | Path | Captured style |

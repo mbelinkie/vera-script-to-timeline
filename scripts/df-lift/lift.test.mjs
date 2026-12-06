@@ -1,3 +1,4 @@
+import "./regenerate.test.mjs";
 import "./narration-data.test.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";

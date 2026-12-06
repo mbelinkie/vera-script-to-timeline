@@ -1,0 +1,12 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-topline1]","--name","z10-header-default"],
+    ["--design","s03-r36","--state","s03.role-producer","--selector","[data-topline1]","--name","z10-header-role-producer"],
+    ["--design","s03-r36","--state","s03.role-viewer","--selector","[data-topline1]","--name","z10-header-role-viewer"],
+    ["--design","s03-r36","--state","s03.sync-offline","--selector","[data-topline1]","--name","z10-header-sync-offline"],
+    ["--design","s03-r36","--state","s03.sync-hold","--selector","[data-topline1]","--name","z10-header-sync-hold"],
+    ["--design","s03-r36","--state","s03.presence-jonah","--selector","[data-topline1]","--name","z10-header-presence-jonah"],
+    ["--design","s03-r36","--state","s03.long-title","--selector","[data-topline1]","--name","z10-header-long-title"],
+    ["--design","s03-r36","--state","s03.made-viewer","--selector","[data-topline1]","--name","z10-header-made-viewer"]
+  ]
+}
