@@ -290,3 +290,83 @@ capture remains for subsequent integration and honest comparison. The generated
 root includes no active editing attribute. State-book comparisons in phase 3
 must use the unedited named state and report any differences, not treat the
 synthetic setup as a gate result.
+
+## Region-owned pure tests
+
+Add a flat, lowercase kebab-case `<region>.test.mjs` file in this directory
+with its own fixtures and ordinary `node:test` registrations. The stable
+`lift.test.mjs` harness discovers and imports regular matching files in
+filename order; there is no central import list to edit. Do not import other
+test modules from an owner. Generic generator tests remain in the harness;
+Z12 shell, Z20 row-frame and Z21 prose checks live with their respective
+region tests, as do the existing Z10, Z11 and narration checks.
+
+Run the pure suite with `npm run test:visual-fidelity`, or a single owner
+with e.g. `node --test scripts/df-lift/z12-shell.test.mjs`. The harness itself
+and `seed-anchor.test.mjs` (already run by the npm script) are excluded from
+discovery. `next-seed.test.mjs` is the separate real-browser seeded runner
+(`npm run df:next-acceptance`); all `*-gate.test.mjs` files are standalone
+diagnostics, not pure tests. Do not name new browser/expensive diagnostics
+as ordinary pure tests. The existing fast synthetic Z10 reader guard test
+and the region index/runtime tests are included automatically.
+
+## Region-owned seeded checks
+
+The seeded runner discovers regular flat `NN-<region-id>.seed-check.mjs`
+files in lexical order. The two-digit prefix controls **test** order,
+independently of browser mount or CSS order. The ID must match a browser
+region entry (the discovery guard detects missing or extra owners).
+Export a default object with `id`, required `afterLoad(context, state)`,
+and any of the optional hooks below. No central import list needs editing.
+
+- `setup(context)` runs once before the browser and returns private owner state.
+- `afterLoad` runs for each default navigation and reload at each locked size.
+- `beforeResize` returns an optional owner handle; `resized` runs at both
+  sizes on the same page and `afterResize` disposes acquired handles even
+  on failure. Pair acquisition and cleanup hooks.
+- `measureDefault` receives a shared `capture(region, fixture?)` callback
+  using the exact manifest selectors and a fresh settled reference per region.
+  `perViewportStates` owns additional state fixtures and uses
+  `measureReference` from `measure-seed.mjs` for the same capture pipeline.
+  Restore the default live page/receipt when leaving a state loop.
+- `afterAllViewports` and `afterStates` run in order once both sizes finish.
+- `empty` checks the shared genuinely empty saved project; `denied` checks
+  missing region content. `deniedVariants` can visit presentation variants
+  and must call the shared `assertDenied` to run every owner's absence check.
+
+The harness owns fixture creation, enrollment, receipt/read-only checks,
+request recording, whole-frame/font evidence, and browser cleanup. Hooks
+run serially on the same page; they must not seed again, run concurrently,
+or change shared fixture data. Keep exact manifest selectors and existing
+evidence shapes; write results under the supplied evidence directory and
+log them for managed-checkout receipts. Run `npm run df:next-acceptance`
+for the real seeded browser checks, or `node --test scripts/df-lift/seed-dispatch.test.mjs`
+for the lightweight discovery and dispatcher checks.
+
+## Adding a browser region
+
+1. Add a flat `NN-<region-id>.region.js` in
+   `packages/project-service-host/browser/next/`, alongside its renderer and
+   lifted assets. The two-digit prefix determines mount order; choose it
+   after any region supplying a required slot. Export a default descriptor
+   with a unique `id`, unique integer `styleOrder`, ordered local CSS
+   filenames in `styles`, and `mount(ctx)`. Use optional `prepare(ctx)`
+   for empty anchors, `ctx.requireSlot` for dependencies, and
+   `ctx.defer` / `ctx.onResize` for cleanup and responsive rendering.
+   CSS order is independent of mount order. The generic bootstrap waits
+   for all styles and successful mounts before publishing the saved receipt.
+2. Add the region-owned pure tests and matching seeded hook file described
+   above. The seed prefix can differ from the mount prefix.
+3. Run `node scripts/df-lift/region-index.mjs` and commit the derived
+   `browser/next/regions-index.js`; verify with the same command plus
+   `--check`. Resolve competing index changes by regenerating from the
+   combined entries, not by hand-merging import numbers.
+4. Add only a new pending entry to `design/fidelity/regions.json` for each
+   new measured region. Do not change existing entries. This manifest is
+   still manually maintained; the generated browser index is the other
+   central artifact. No edits to app.js, index.html, lift.test.mjs or
+   next-seed.test.mjs are needed for a normal new region.
+5. Run the pure and real seeded checks above and the unchanged draft guard
+   and local gate. Both locked viewports and the actual saved script remain
+   required; a draft comparison with differences is evidence, not a fidelity
+   pass or permission to change the gate.
