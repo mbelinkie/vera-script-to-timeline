@@ -1,4 +1,5 @@
 import { readProject } from "./read-project.js";
+import { narrationTemplate, renderNarration } from "./narration-region.js";
 import { createFooter } from "./footer.js";
 import { createPageScroller } from "./page-scroller.js";
 import { mountZ20 } from "./z20-row-frame.js";
@@ -7,14 +8,21 @@ import { mountRow2 } from "./z11-row2.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
-// The saved project is available to later region modules; no document data in the DOM.
+const narration = document.getElementById("next-narration");
+const compact = matchMedia("(max-width: 1024px)");
+const template = narrationTemplate(new URLSearchParams(location.search));
+// The saved project remains the read-only source for each region.
 let savedProject;
 let unmountHeader;
 let unmountRow2;
 let unmountZ20;
 export function currentProject() { return savedProject; }
 
-const compact = matchMedia("(max-width: 1024px)");
+function renderSavedNarration() {
+  if (savedProject) renderNarration(narration, savedProject.head.document,
+    compact.matches ? "1024x768" : "1280x800", template);
+}
+compact.addEventListener("change", renderSavedNarration);
 let mounted;
 function mountRegions() {
   const viewport = compact.matches ? "1024x768" : "1280x800";
@@ -51,6 +59,7 @@ async function start() {
     // z11-state selects locked draft chrome only, never project permissions.
     unmountRow2 = mountRow2(document.getElementById("next-z11-row2"), savedProject.head.document,
       params.get("z11-state"), matchMedia("(max-width: 1024px)"));
+    renderSavedNarration();
     mountRegions();
     unmountZ20 = mountZ20(mounted.rowMount, savedProject.head.document);
     frame.dataset.projectId = savedProject.project.projectId;
@@ -61,6 +70,7 @@ async function start() {
     unmountRow2?.();
     unmountZ20?.();
     savedProject = undefined;
+    narration.replaceChildren();
     frame.dataset.state = "error";
     status.textContent = "Could not load the project. Open it in an authorized browser.";
   }
