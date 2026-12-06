@@ -11,11 +11,12 @@ test("current region styles preserve the original independent cascade", async ()
     "dfz-page-scroller.generated.css", "dfz-change-shell.generated.css", "dfz-tabpanel-shell.generated.css",
     "dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css", "dfz-footer.generated.css",
     "z10-header-shell.generated.css",
-    ...["default", "role-producer", "role-viewer", "sync-offline", "sync-hold", "presence-jonah", "long-title", "made-viewer"].map(v => "z10-header-" + v + ".generated.css"),
+    // The state delta is inserted after its family base at load time.
+    "z10-header-base.generated.css",
     "z10-header.css",
-    ...["default", "role-producer", "role-viewer", "stash", "comments"].map(v => "z11-row2-" + v + ".generated.css"),
+    "z11-row2-base.generated.css",
     "z11-row2.css",
-    ...["default", "text-small", "thumbs-off"].map(v => "z21-prose-" + v + ".generated.css"),
+    "z21-prose-base.generated.css",
     ...["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"].map(v => "z20-" + v + ".generated.css"),
   ];
   assert.deepEqual(orderedStyles(regions).filter(file => originalStyles.includes(file)), originalStyles);

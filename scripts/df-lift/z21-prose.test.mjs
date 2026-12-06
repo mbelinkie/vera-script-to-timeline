@@ -7,7 +7,15 @@ test("Z21 generated captures contain repeatable normal, on-camera and direction 
   for (const state of ["default", "text-small", "thumbs-off"]) {
     const filename = "z21-prose-" + state + ".generated";
     const module = await import(new URL(filename + ".js", base).href);
-    const css = await readFile(new URL(filename + ".css", base), "utf8");
+    // The state's declarations are its family base plus its delta (if it has one).
+    const { styleFiles } = module;
+    const baseCss = await readFile(new URL(styleFiles.base, base), "utf8");
+    const deltaCss = styleFiles.delta === null ? "" : await readFile(new URL(styleFiles.delta, base), "utf8");
+    const declarationsOf = (css, scope, viewport, path) => {
+      const selector = `[${scope}][data-df-variant="${viewport}"] [data-df-node="${path}"] {`;
+      const start = css.indexOf(selector);
+      return start === -1 ? "" : css.slice(start + selector.length, css.indexOf("}", start));
+    };
     assert.deepEqual(Object.keys(module.variants), ["1280x800", "1024x768"]);
     assert.deepEqual(module.variants["1280x800"].tree, module.variants["1024x768"].tree,
       "in-place resize requires identical lifted trees");
@@ -18,10 +26,10 @@ test("Z21 generated captures contain repeatable normal, on-camera and direction 
       for (const [path, weight, style] of [["0.1.1.0", "400", "normal"], ["0.0.1.0", "700", "normal"], ["0.0.0.0", "400", "italic"]]) {
         assert.ok(slots.some(s => s.key === path + ":data-w"));
         assert.ok(slots.some(s => s.key === path + ".0.0:text"));
-        const selector = `[data-df-lift="${module.name}"][data-df-variant="${viewport}"] [data-df-node="${path}"] {`;
-        const start = css.indexOf(selector);
-        assert.notEqual(start, -1, selector);
-        const declarations = css.slice(start + selector.length, css.indexOf("}", start));
+        const selector = `${module.name} ${viewport} ${path}`;
+        const declarations = declarationsOf(baseCss, `data-df-family="${module.family}"`, viewport, path) +
+          declarationsOf(deltaCss, `data-df-lift="${module.name}"`, viewport, path);
+        assert.notEqual(declarations, "", selector);
         assert.ok(declarations.includes(`font-weight: ${weight};`), selector);
         assert.ok(declarations.includes(`font-style: ${style};`), selector);
       }
