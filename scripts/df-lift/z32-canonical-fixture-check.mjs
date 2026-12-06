@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {projectPrimarySequenceV2} from '@vera/contracts/authoring-v2';
+import {z32Rows} from '../../packages/project-service-host/browser/next/z32-card-model.js';
+const {document}=JSON.parse(readFileSync('tests/data/authoring_v2/issue_173/compiler/narrated-image-still-holds.input.golden.json','utf8'));
+const projected=projectPrimarySequenceV2(document);
+const rows=z32Rows(document);
+assert.equal(rows.length,1);
+const row=projected.rows.find(r=>r.blockId===rows[0].id);
+assert.ok(row?.renderable,'canonical fixture must project');
+assert.ok(row.cards.some(c=>!c.compact && c.kind==='visual'));
+assert.deepEqual(rows[0].cards.map(c=>[c.occurrenceId,c.payloadId]),row.cards.filter(c=>!c.compact && c.kind==='visual').map(c=>[c.slotId,c.payloadId]));
+assert.ok(row.overlays.length>0);
+assert.ok(rows[0].cards.every(c=>!row.overlays.some(o=>o.overlayEventId===c.occurrenceId)));
+console.log('Z32 saved still occurrence identities match canonical projected full cards; overlay excluded');
