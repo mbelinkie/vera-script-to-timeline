@@ -1,0 +1,103 @@
+{
+  "commands": [
+    {
+      "family": "z32-still",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-slot=\"PILOT-newer-0-s01-s01v1\"]",
+        "--setup",
+        "[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "viewer",
+          "args": [
+            "--state",
+            "s03.role-viewer"
+          ]
+        }
+      ]
+    },
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-slot=\"PILOT-newer-11-s10-s10v1\"]",
+      "--name",
+      "z32-still-unpicked",
+      "--setup",
+      "[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-slot=\"PILOT-newer-22-c2-c2v1\"]",
+      "--name",
+      "z32-still-standalone",
+      "--setup",
+      "[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-slot=\"PILOT-newer-0-s01-s01v1\"][aria-label*=\"Web Capture\"]",
+      "--name",
+      "z32-capture",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"}},{\"action\":\"press\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"},\"key\":\"Enter\"},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Change type…\"}},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Web Capture\"}},{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-slot=\"PILOT-newer-0-s01-s01v1\"][aria-label*=\"Onscreen Placeholder\"]",
+      "--name",
+      "z32-placeholder",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"}},{\"action\":\"press\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"},\"key\":\"Enter\"},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Change type…\"}},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Onscreen Placeholder\"}},{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-slot=\"PILOT-newer-0-s01-s01v1\"][aria-label*=\"Need to Find\"]",
+      "--name",
+      "z32-need-to-find",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"}},{\"action\":\"press\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"},\"key\":\"Enter\"},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Change type…\"}},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Need to Find\"}},{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-slot=\"PILOT-newer-0-s01-s01v1\"][aria-label*=\"Undefined\"]",
+      "--name",
+      "z32-undefined",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"}},{\"action\":\"press\",\"target\":{\"selector\":\"[data-vmore=\\\"PILOT-newer-0-s01-s01v1\\\"]\"},\"key\":\"Enter\"},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Change type…\"}},{\"action\":\"click\",\"target\":{\"role\":\"menuitem\",\"name\":\"Visual Undefined\"}},{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ]
+  ]
+}
