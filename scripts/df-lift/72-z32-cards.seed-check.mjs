@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stateHook } from "./z32-cards.measure-state.mjs";
+import { withMeasurementState } from "./measure-region.mjs";
+import { measureReference } from "./measure-seed.mjs";
 
 const selector = "#z20-script [data-z32-occurrence]";
 function expectedCards(saved) {
@@ -88,16 +90,16 @@ export default {
   async afterResize(_context, _state, handles) {
     for (const handle of handles) await handle.dispose();
   },
-  async measureDefault({ next, viewport, capture, evidence }, { regions }) {
+  async measureDefault({ next, viewport, browser, server, inputs, staged, evidence }, { regions }) {
     for (const region of regions) {
       const plan = stateHook.plan(region);
       if (!plan) {
         console.log(region.id + " " + viewport + ": state not reachable (no authorized viewer fixture)");
         continue;
       }
-      await plan.verify({ page: next, viewport });
-      const measurement = await capture(region, plan.label);
-      await plan.verify({ page: next, viewport });
+      const measurement = await withMeasurementState(plan, { page: next, viewport }, () =>
+        measureReference({ browser, server, inputs, staged, page: next, region, viewport,
+          fixture: plan.label, prepareDesign: plan.prepareDesign }));
       const result = { ...measurement, structure: { ...measurement.structure,
         differences: measurement.structure.differences.slice(0, 10) } };
       await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");

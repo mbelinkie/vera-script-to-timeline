@@ -27,13 +27,21 @@ export async function enrolledContext(browser, page) {
 
 // Open a fresh locked reference for each comparison, so repeated settling
 // cannot advance one region's state into a later region's measurement.
-export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture }) {
-  const { openDesign } = await import("../visual-fidelity-capture.mjs");
+export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture, prepareDesign }) {
+  const { openDesign, settle } = await import("../visual-fidelity-capture.mjs");
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
       designSideOf(region, inputs.states), viewport, stateFrame ?? region.design.selector);
+    if (prepareDesign) {
+      // Finish the locked startup replay before a region owner navigates to
+      // an offscreen crop. The actual capture still settles and compares the
+      // original whole-region selectors with the unchanged capture pipeline.
+      if (!stateFrame) throw Error("Design navigation requires a named state frame: " + region.id);
+      if (!(await settle(opened.page, stateFrame)).stable) throw Error("Locked design screen does not settle: " + region.id);
+      await prepareDesign({ page: opened.page, viewport });
+    }
     return await measureCapturedRegion({ designPage: opened.page, appPage: page, region, viewport, fixture,
       designReadySelector: stateFrame });
   } finally {
@@ -85,7 +93,8 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               await next.goto(url.href);
               await assertReceipt(next, projectId, saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
-                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+                measureReference({ browser, server, inputs, staged, page: next, region, viewport,
+                  fixture: plan.label, prepareDesign: plan.prepareDesign }));
               await assertReceipt(next, projectId, saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin),
                 "next loads only same-origin GETs");
