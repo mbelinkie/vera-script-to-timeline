@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fullCameraCards } from '../../packages/project-service-host/browser/next/z30-on-camera-data.js';
 import { withSeed } from './measure-seed.mjs';
 import { projectPrimarySequenceV2 } from '@vera/contracts/authoring-v2';
 await withSeed(({ saved, report }) => {
@@ -8,6 +9,11 @@ await withSeed(({ saved, report }) => {
     camera: row.cards.filter(card => card.kind === 'on_camera').map(card => ({ slotId: card.slotId,
       compact: card.compact, framing: card.framing ?? 'wide', startTokenIndex: card.startTokenIndex,
       endTokenIndexExclusive: card.endTokenIndexExclusive })) }));
+  for (const row of rows) {
+    const stored = saved.document.activeDraft.blocks.find(block => block.id === row.blockId);
+    assert.deepEqual(fullCameraCards(stored), row.camera.filter(card => !card.compact)
+      .map(({ compact: _compact, ...card }) => card), row.key + ' full saved projection parity');
+  }
   console.log('Z30 canonical saved occurrences: ' + JSON.stringify({ revision: saved.revision, rows }));
   const card = (key, framing) => {
     const row = rows.find(r => r.key === key); assert.ok(row, key + ' saved row');
