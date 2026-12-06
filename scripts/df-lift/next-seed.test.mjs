@@ -124,6 +124,27 @@ async function actualFonts(page) {
   }
 }
 
+async function assertSavedBlocks(page, saved, viewport) {
+  const expected = saved.document.activeDraft.blocks.map((block) => block.type === "section"
+    ? { id: block.id, kind: "heading", title: block.title || "Untitled section" }
+    : { id: block.id, kind: "row", type: block.type, left: block.id, right: block.id, strip: block.id });
+  const actual = await page.locator("#z20-script > [data-z20-block]").evaluateAll((elements) => elements.map((element) => {
+    const id = element.getAttribute("data-z20-block");
+    const kind = element.getAttribute("data-z20-kind");
+    if (kind === "heading") return { id, kind, title: element.querySelector("h2").textContent };
+    return { id, kind, type: element.getAttribute("data-z20-row-kind"),
+      left: element.querySelector(':scope > [data-z20-mount="left"]').getAttribute("data-leftcell"),
+      right: element.querySelector(':scope > [data-z20-mount="right"]').getAttribute("data-rowid"),
+      strip: element.querySelector("[data-rowstrip]").getAttribute("data-rowstrip") };
+  }));
+  assert.deepEqual(actual, expected, "all saved blocks and mounts in exact document order");
+  assert.equal(new Set(actual.map((block) => block.id)).size, actual.length);
+  assert.ok(actual.some((block) => block.kind === "heading") && actual.some((block) => block.kind === "row"));
+  const variants = await page.locator("#z20-script [data-df-lift^='z20-']").evaluateAll(
+    (elements) => elements.map((element) => element.getAttribute("data-df-variant")));
+  assert.ok(variants.length > 0 && variants.every((variant) => variant === viewport));
+}
+
 test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 1_200_000 }, async () => {
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
@@ -142,6 +163,15 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const inputs = await loadFidelityInputs();
         const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
         assert.ok(region);
+        const z20Regions = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+        assert.deepEqual(z20Regions.map((item) => item.id).sort(),
+          ["s03.dfz-z20-row-frame.default", "s03.dfz-z20-section.default"]);
+        for (const item of z20Regions) {
+          assert.equal(item.status, "pending");
+          assert.equal(item.state, region.state);
+          assert.deepEqual(item.reference, region.reference);
+          assert.deepEqual(item.viewports, Object.keys(VIEWPORTS));
+        }
         const design = inputs.references.designs.find((item) => item.id === region.reference.design);
         const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
         const server = await startStaticServer(REPOSITORY_ROOT);
@@ -174,6 +204,13 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.deepEqual(receipt.head, saved);
                 assert.equal(await next.locator(frame).getAttribute("data-revision"), String(saved.revision));
                 assert.equal(await next.locator(frame).getAttribute("data-project-id"), projectId);
+                await assertSavedBlocks(next, saved, viewport);
+                assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
+                assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
+                // The lifted menus must not mutate or open editing UI.
+                await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
+                await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
+                assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
                 const header = next.locator("#next-z10-header [data-topline1]");
                 assert.equal(await header.count(), 1);
                 assert.equal(await next.locator("#next-status").innerText(), "");
@@ -213,6 +250,19 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin),
                   "next loads only same-origin GETs");
               }
+              // Resize the same page without refetching or replacing a child mount.
+              const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+              const mount = await next.locator('#z20-script [data-z20-mount="left"]').first().elementHandle();
+              const beforeResize = requests.length;
+              await next.setViewportSize(VIEWPORTS[alternate]);
+              await next.locator('#z20-script > [data-z20-block]').first().and(next.locator('[data-df-variant="' + alternate + '"]')).waitFor();
+              await assertSavedBlocks(next, saved, alternate);
+              assert.ok(await mount.evaluate((element) => element.isConnected));
+              await next.setViewportSize(size);
+              await next.locator('#z20-script > [data-z20-block]').first().and(next.locator('[data-df-variant="' + viewport + '"]')).waitFor();
+              await assertSavedBlocks(next, saved, viewport);
+              assert.equal(requests.length, beforeResize, "resize performs no requests");
+              await mount.dispose();
               const fonts = await actualFonts(next);
               assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
               const opened = await openDesign(browser, server, inputs.references, staged,
@@ -229,6 +279,22 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.equal(result.pixels.geometryMatch, true);
                 await writeFile(path.join(evidence, viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
                 console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
+                for (const item of z20Regions) {
+                  // Same settled reference state, real saved project and full
+                  // manifest selectors; no masks, ignores or geometry padding.
+                  const designSelector = item.design.selector;
+                  const appSelector = item.app.selector;
+                  assert.equal(await opened.page.locator(designSelector).count(), 1, item.id + " design selector");
+                  assert.equal(await next.locator(appSelector).count(), 1, item.id + " app selector");
+                  const structure = compareStructure(await collectStructure(opened.page, designSelector),
+                    await collectStructure(next, appSelector));
+                  const pixels = compareRgba(PNG.sync.read(await screenshotRegion(opened.page, designSelector)),
+                    PNG.sync.read(await screenshotRegion(next, appSelector)));
+                  const measurement = { region: item.id, state: item.state, viewport, structure, pixels };
+                  await writeFile(path.join(evidence, item.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
+                  console.log("Seeded Z20 region measurement:", JSON.stringify({ ...measurement,
+                    structure: { ...structure, differences: structure.differences.slice(0, 10) } }));
+                }
               } finally { await opened.context.close(); }
               // Measure the actual mounted row, not an isolated template or a
               // screenshot substituted for product content. Non-live states are
@@ -403,6 +469,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             await next.goto(origin + "/next/?project=" + randomUUID());
             await next.locator(frame + '[data-state="error"]').waitFor();
             assert.equal(await next.locator(frame).getAttribute("data-project-id"), null);
+            assert.equal(await next.locator("#z20-script").count(), 0);
             assert.equal(await next.locator("[data-topline1]").count(), 0);
             assert.equal(await next.locator("[data-topline2]").count(), 0);
             assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
@@ -420,6 +487,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 await denied.locator(frame + '[data-state="error"]').waitFor();
                 assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
                 assert.equal(await denied.locator("[data-topline2]").count(), 0);
+                assert.equal(await denied.locator("#z20-script").count(), 0);
                 assert.equal(await denied.locator("[data-topline1]").count(), 0);
                 assert.equal(await denied.evaluate(async () => (await import("/next/app.js")).currentProject()), undefined);
               }

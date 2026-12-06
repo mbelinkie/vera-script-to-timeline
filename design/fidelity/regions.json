@@ -2740,6 +2740,54 @@
         "selector": "#next-z10-header [data-topline1]"
       },
       "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z20-section.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] > [data-sechead]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type"
+      },
+      "note": "First saved section heading; empty sections retain their heading."
+    },
+    {
+      "id": "s03.dfz-z20-row-frame.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] > [data-rowband]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type + [data-z20-kind=\"row\"]"
+      },
+      "note": "Whole first row band including both child mounts and strip."
     }
   ]
 }

@@ -1,4 +1,5 @@
 import { readProject } from "./read-project.js";
+import { mountZ20 } from "./z20-row-frame.js";
 import { mountHeader } from "./z10-header.js";
 import { mountRow2 } from "./z11-row2.js";
 
@@ -24,6 +25,7 @@ async function start() {
     // z11-state selects locked draft chrome only, never project permissions.
     unmountRow2 = mountRow2(document.getElementById("next-z11-row2"), savedProject.head.document,
       params.get("z11-state"), matchMedia("(max-width: 1024px)"));
+    mountZ20(frame, savedProject.head.document);
     frame.dataset.projectId = savedProject.project.projectId;
     frame.dataset.revision = String(savedProject.head.revision);
     frame.dataset.state = "ready";
