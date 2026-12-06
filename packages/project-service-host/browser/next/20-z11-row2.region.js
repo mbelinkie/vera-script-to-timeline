@@ -1,16 +1,13 @@
-import { mountRow2 } from "./z11-row2.js";
+import { mountRow2, row2StyleStates } from "./z11-row2.js";
 
 export default {
   id: "z11-row2",
   styleOrder: 30,
   styles: [
-    "z11-row2-default.generated.css",
-    "z11-row2-role-producer.generated.css",
-    "z11-row2-role-viewer.generated.css",
-    "z11-row2-stash.generated.css",
-    "z11-row2-comments.generated.css",
+    "z11-row2-base.generated.css",
     "z11-row2.css",
   ],
+  styleStates: ctx => row2StyleStates(ctx.params.get("z11-state")),
   prepare(ctx) {
     ctx.anchor("row2", "div", "next-z11-row2");
   },

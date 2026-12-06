@@ -9,7 +9,7 @@ function declarations(styles) {
 function rule(selector, styles) {
   return Object.keys(styles).length ? `${selector} {\n${declarations(styles)}\n}\n` : "";
 }
-// Rule entries in document order: [suffix after the scope, styles]. Both the full
+// Rule entries in document order: [suffix after the scope, styles, isPseudo]. Both the full
 // per-template CSS and the family base/delta split are built from these, so the
 // split can be proven equal to the full copy.
 function templateEntries(node, shell, out = []) {
@@ -20,8 +20,8 @@ function templateEntries(node, shell, out = []) {
   // a mounted template do not inherit the shell's node-specific declarations.
   const ancestry = node.path.split(".").map((_, index, parts) => `[data-df-node="${parts.slice(0, index + 1).join(".")}"]`).join(" > ");
   const suffix = shell ? ancestry : node.path === "0" ? key : " " + key;
-  out.push([suffix, node.styles]);
-  for (const [pseudo, styles] of Object.entries(node.pseudo)) out.push([suffix + pseudo, styles]);
+  out.push([suffix, node.styles, false]);
+  for (const [pseudo, styles] of Object.entries(node.pseudo)) out.push([suffix + pseudo, styles, true]);
   for (const child of node.children.filter((item) => item.tag)) templateEntries(child, shell, out);
   return out;
 }
@@ -80,18 +80,24 @@ export function emitFamily(family, members) {
     const variants = Object.fromEntries(snapshots.map(({ viewport, root }) => [viewport, normalize(root)]));
     const rules = new Map();
     for (const [viewport, data] of Object.entries(variants)) {
-      for (const [suffix, styles] of templateEntries(data.tree, hasBoundary(data.tree))) {
-        rules.set(viewport + "\n" + suffix, { viewport, suffix, styles });
+      for (const [suffix, styles, pseudo] of templateEntries(data.tree, hasBoundary(data.tree))) {
+        rules.set(viewport + "\n" + suffix, { viewport, suffix, styles, pseudo });
       }
     }
     return { name, variants, rules };
   });
   if (new Set(parsed.map((member) => member.name)).size !== parsed.length) throw Error("Duplicate family state");
+  // A base rule applies wherever its node exists. A state without the node is
+  // unaffected, so only the states that have it constrain the base. A pseudo-element
+  // is different: a shared declaration such as content would create it in a state
+  // that has none, so every state must have it.
   const shared = new Map();
-  for (const [key, { viewport, suffix, styles }] of parsed[0].rules) {
-    if (!parsed.every((member) => member.rules.has(key))) continue;
-    const common = Object.fromEntries(Object.entries(styles).filter(([property, value]) =>
-      parsed.every((member) => { const other = member.rules.get(key).styles; return Object.hasOwn(other, property) && other[property] === value; })));
+  for (const key of new Set(parsed.flatMap((member) => [...member.rules.keys()]))) {
+    const holders = parsed.filter((member) => member.rules.has(key));
+    const { viewport, suffix, pseudo } = holders[0].rules.get(key);
+    if (pseudo && holders.length !== parsed.length) continue;
+    const common = Object.fromEntries(Object.entries(holders[0].rules.get(key).styles).filter(([property, value]) =>
+      holders.every((member) => { const other = member.rules.get(key).styles; return Object.hasOwn(other, property) && other[property] === value; })));
     if (Object.keys(common).length) shared.set(key, { viewport, suffix, styles: common });
   }
   const baseFile = family + "-base.generated.css";

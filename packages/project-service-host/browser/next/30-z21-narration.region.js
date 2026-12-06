@@ -4,11 +4,10 @@ export default {
   id: "z21-narration",
   styleOrder: 40,
   styles: [
-    "z21-prose-default.generated.css",
-    "z21-prose-text-small.generated.css",
-    "z21-prose-thumbs-off.generated.css",
+    "z21-prose-base.generated.css",
     "narration-region.css",
   ],
+  styleStates: ctx => [narrationTemplate(ctx.params)],
   prepare(ctx) {
     const host = ctx.anchor("narration", "section", "next-narration");
     host.setAttribute("aria-label", "Saved script narration");

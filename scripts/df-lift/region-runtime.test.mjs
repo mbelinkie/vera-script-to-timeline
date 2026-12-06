@@ -10,11 +10,13 @@ test("current region styles preserve the original independent cascade", async ()
   const originalStyles = [
     "dfz-page-scroller.generated.css", "dfz-change-shell.generated.css", "dfz-tabpanel-shell.generated.css",
     "dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css", "dfz-footer.generated.css",
-    ...["default", "role-producer", "role-viewer", "sync-offline", "sync-hold", "presence-jonah", "long-title", "made-viewer"].map(v => "z10-header-" + v + ".generated.css"),
+    // Each family's states share one base here; a state's delta is inserted after it
+    // at load time (family-styles.test.mjs), so the cascade position is unchanged.
+    "z10-header-base.generated.css",
     "z10-header.css",
-    ...["default", "role-producer", "role-viewer", "stash", "comments"].map(v => "z11-row2-" + v + ".generated.css"),
+    "z11-row2-base.generated.css",
     "z11-row2.css",
-    ...["default", "text-small", "thumbs-off"].map(v => "z21-prose-" + v + ".generated.css"),
+    "z21-prose-base.generated.css",
     "narration-region.css",
     ...["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"].map(v => "z20-" + v + ".generated.css"),
   ];

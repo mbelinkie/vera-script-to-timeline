@@ -127,6 +127,36 @@ change; do not hand-edit generated output or edit another region's recipe.
 Each command is an array of CLI arguments (no shell quoting); `--setup` is one
 JSON string and repeatable `--stop-at` arguments preserve their order.
 
+### Families: one base plus a delta per state
+
+A region with several states of the same element (z10 header, z11 row 2, z21
+prose) is one **family** entry instead of one command per state:
+
+```json
+{"family": "z10-header", "args": ["--design", "s03-r36", "--selector", "[data-topline1]"],
+ "states": [{"name": "default", "args": ["--state", "s03.default"]}, ...]}
+```
+
+`args` are shared; each state adds its own and gets `--name <family>-<state>`
+(`base` is reserved). One `family.mjs` run captures every state and emits:
+
+- `<family>-base.generated.css`: only the declarations that every state has with
+  the same value, scoped by `[data-df-family]`.
+- `<family>-<state>.generated.js`: the state's template, as before, plus `family`
+  and `styleFiles` (`{ base, delta }`). Its root also carries `data-df-family`.
+- `<family>-<state>.generated.css`: the delta, only the state's remaining
+  declarations. A state with nothing left over has no delta file (`delta: null`).
+
+A declaration is in the base or in a delta, never both, so base plus delta is
+exactly the old full copy and their order cannot change the result;
+`family.test.mjs` proves it at both sizes. The page loads each family's base with
+its region, then only the delta of the state it renders: a region's `styleStates`
+names the live template and the runtime inserts that delta right after the base,
+ahead of the region's handwritten CSS (as the old per-state file was).
+Code that renders another state itself, such as a measurement hook, calls
+`loadStateStyles(document, template)` first. Delta files are optional outputs in
+the inventory check; `--check` also fails if a delta that should not exist does.
+
 Run pure tests with `npm run test:visual-fidelity`. Regenerate and use
 `--check` for byte equality, and measure the whole pending region at both
 sizes with the seeded command below. Do not alter the gate, locked references,

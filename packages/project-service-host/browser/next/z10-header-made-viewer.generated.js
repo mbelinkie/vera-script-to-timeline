@@ -1500,6 +1500,8 @@ export const variants = {
   }
 };
 export const name = "z10-header-made-viewer";
+export const family = "z10-header";
+export const styleFiles = {"base":"z10-header-base.generated.css","delta":"z10-header-made-viewer.generated.css"};
 export function instantiate(document, viewport, values, { path = "0", shallow = false } = {}) {
   const variant = variants[viewport];
   if (!variant) throw Error("Unknown template viewport");
@@ -1528,6 +1530,7 @@ export function instantiate(document, viewport, values, { path = "0", shallow = 
     element.setAttribute("data-df-node", node.path);
     if (node.path === "0") {
       element.setAttribute("data-df-lift", name);
+      element.setAttribute("data-df-family", family);
       element.setAttribute("data-df-variant", viewport);
     }
     if (!(shallow && node === selected)) {
