@@ -15,6 +15,8 @@ import { compareRgba, compareStructure, designSideOf, loadFidelityInputs, stageD
 import { collectStructure, LAUNCH_ARGS, openDesign, pauseClock, screenshotRegion, settle,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
+import { setupHeader, restoreHeader } from "./z10-header.measure-state.mjs";
+
 const frame = "#next-frame";
 const selector = '[data-frame="1"]';
 const z21States = [["default", ""], ["text-small", "&text=small"], ["thumbs-off", "&thumbs=0"]];
@@ -475,30 +477,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                 assert.equal(headerRegion.design.selector, "[data-topline1]");
                 assert.equal(headerRegion.app.selector, "#next-z10-header [data-topline1]");
                 const header = next.locator(headerRegion.app.selector);
-                const expected = await next.evaluate(async ({ viewport, state }) => {
-                  const { currentProject } = await import("/next/app.js");
-                  const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
-                  const { renderHeader } = await import("/next/z10-header.js");
-                  const host = document.getElementById("next-z10-header");
-                  const actual = headerModel(currentProject());
-                  const base = { ...actual, role: "editor", memberCount: null };
-                  const cases = {
-                    default: base,
-                    "role-producer": actual,
-                    "role-viewer": { ...base, role: "viewer", saveStatus: "" },
-                    "sync-offline": { ...base, saveStatus: "Offline" },
-                    "sync-hold": base,
-                    "presence-jonah": { ...base, presence: { label: "Synthetic participant activity", initials: "SP" } },
-                    "long-title": { ...base, title: base.title.repeat(8) },
-                    "made-viewer": { ...base, role: "viewer", saveStatus: "" },
-                  };
-                  const model = cases[state];
-                  // Producer is measured from the actual live mount. Other
-                  // variants use the production renderer with synthetic inputs.
-                  if (state !== "role-producer") host.replaceChildren(renderHeader(document, viewport, model, state));
-                  return { title: model.title, role: headerLabels(model, viewport).role,
-                    presence: model.presence?.label ?? null, saveStatus: model.saveStatus };
-                }, { viewport, state });
+                const expected = await setupHeader({ page: next, viewport, state });
                 try {
                   assert.equal(await header.count(), 1);
                   assert.equal(await header.getAttribute("data-df-lift"), "z10-header-" + state);
@@ -556,13 +535,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
                   } finally { await openedHeader.context.close(); }
                 } finally {
                   // Restore the live receipt without another network read.
-                  await next.evaluate(async (viewport) => {
-                    const { currentProject } = await import("/next/app.js");
-                    const { headerModel } = await import("/next/z10-header-model.js");
-                    const { renderHeader } = await import("/next/z10-header.js");
-                    document.getElementById("next-z10-header").replaceChildren(
-                      renderHeader(document, viewport, headerModel(currentProject())));
-                  }, viewport);
+                  await restoreHeader({ page: next, viewport });
                 }
               }
               assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
