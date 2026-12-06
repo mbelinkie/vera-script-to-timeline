@@ -166,3 +166,38 @@ test("state lifecycle verifies before and after capture and restores on failure"
     if (!failure) assert.deepEqual(events, ["setup", "verify", "capture", "verify-after", "restore"]);
   }
 });
+
+test("CLI validates arguments before seeding and prints only actual pair results", async () => {
+  const { main, parseArgs } = await import("./measure.mjs");
+  assert.deepEqual(parseArgs([]), {});
+  assert.deepEqual(parseArgs(["--region", "a,b", "--viewport", sizes.join(",")]),
+    { regions: ["a", "b"], viewports: sizes });
+  for (const argv of [["--bad"], ["--region"], ["--region", "a,"],
+    ["--region", "a", "--region", "b"], ["--viewport", "--region"]]) {
+    assert.throws(() => parseArgs(argv));
+  }
+  const lines = [], calls = [];
+  const { args, operations } = fixture();
+  const options = {
+    loadInputs: async () => ({ regions: { regions: [region, alternate] } }), discover: async () => [],
+    capture: async (_inputs, pairs, hooks) => measurePairs(pairs, hooks, pair => {
+      calls.push(pair.region.id);
+      return measureCapturedRegion({ ...args, region: pair.region, viewport: pair.viewport }, operations);
+    }), print: line => lines.push(line),
+  };
+  await assert.rejects(main(["--region", "missing"], options), /not a pending/);
+  await assert.rejects(main(["--viewport", "800x600"], options), /unknown viewport/);
+  assert.deepEqual(calls, []);
+  assert.equal(await main(["--viewport", sizes[0]], options), 0);
+  assert.deepEqual(calls, [region.id]);
+  assert.match(lines[0], /Differing pixels: 1/);
+  assert.match(lines[1], /state not reachable$/);
+  assert.doesNotMatch(lines[1], /pixels|Structure differences/);
+  lines.length = 0;
+  const failed = { ...options, capture: async (_inputs, pairs, hooks) => measurePairs(pairs, hooks, () => {
+    throw new Error("test capture failure");
+  }) };
+  assert.equal(await main(["--region", region.id, "--viewport", sizes[0]], failed), 1);
+  assert.match(lines[0], /capture failed: test capture failure/);
+  assert.doesNotMatch(lines[0], /pixels|Structure differences/);
+});
