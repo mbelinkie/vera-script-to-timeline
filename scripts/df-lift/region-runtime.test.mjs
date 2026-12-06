@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { regions } from "../../packages/project-service-host/browser/next/regions-index.js";
+import { createRegionRuntime, loadStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+
+test("current region styles preserve the original independent cascade", async () => {
+  const originalIds = ["z10-header", "z11-row2", "z21-narration", "z12-shell", "z20-rows"];
+  assert.deepEqual(regions.map(r => r.id).filter(id => originalIds.includes(id)), originalIds);
+  const originalStyles = [
+    "dfz-page-scroller.generated.css", "dfz-change-shell.generated.css", "dfz-tabpanel-shell.generated.css",
+    "dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css", "dfz-footer.generated.css",
+    ...["default", "role-producer", "role-viewer", "sync-offline", "sync-hold", "presence-jonah", "long-title", "made-viewer"].map(v => "z10-header-" + v + ".generated.css"),
+    "z10-header.css",
+    ...["default", "role-producer", "role-viewer", "stash", "comments"].map(v => "z11-row2-" + v + ".generated.css"),
+    "z11-row2.css",
+    ...["default", "text-small", "thumbs-off"].map(v => "z21-prose-" + v + ".generated.css"),
+    "narration-region.css",
+    ...["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"].map(v => "z20-" + v + ".generated.css"),
+  ];
+  assert.deepEqual(orderedStyles(regions).filter(file => originalStyles.includes(file)), originalStyles);
+  for (const file of orderedStyles(regions)) {
+    assert.ok((await readFile(new URL("../../packages/project-service-host/browser/next/" + file, import.meta.url))).length);
+  }
+});
+
+const descriptor = (id, styleOrder, mount = () => {}) => ({ id, styleOrder, styles: [id + ".css"], mount });
+
+test("registry rejects duplicate IDs, order and CSS, malformed CSS and missing mounts", () => {
+  const a = descriptor("a", 10), b = descriptor("b", 20);
+  for (const invalid of [[], [a, { ...b, id: "a" }], [a, { ...b, styleOrder: 10 }],
+    [a, { ...b, styles: a.styles }], [{ ...a, styles: ["../escape.css"] }],
+    [{ ...a, mount: undefined }], [{ ...a, styles: [] }]]) {
+    assert.throws(() => orderedStyles(invalid));
+  }
+  assert.deepEqual(orderedStyles([b, a]), ["a.css", "b.css"]);
+});
+
+function fixture() {
+  const compact = new EventTarget();
+  compact.matches = false;
+  const children = [];
+  const document = {
+    getElementById: id => children.find(node => node.id === id),
+    createElement: tag => ({ tag, setAttribute(name, value) { this[name] = value; } }),
+  };
+  const status = { id: "next-status", before: node => children.splice(children.indexOf(status), 0, node) };
+  children.push(status);
+  const frame = { append: node => children.push(node) };
+  return { document, frame, status, compact, params: new URLSearchParams(), children };
+}
+
+test("prepared anchors preserve idle DOM order before any saved mount", () => {
+  const env = fixture();
+  const runtime = createRegionRuntime(env, regions);
+  runtime.prepare();
+  const original = ["next-z10-header", "next-status", "next-z11-row2", "next-narration"];
+  assert.deepEqual(env.children.map(node => node.id).filter(id => original.includes(id)), original);
+  assert.equal(env.document.getElementById("next-narration")["aria-label"], "Saved script narration");
+});
+
+test("mount uses explicit slots, resizes in registration order and cleans in reverse", () => {
+  const env = fixture(), events = [], saved = {};
+  const a = descriptor("a", 20, ctx => {
+    assert.equal(ctx.savedProject, saved);
+    ctx.slots.set("rowMount", saved);
+    ctx.defer(() => { events.push("a"); ctx.slots.delete("rowMount"); });
+    ctx.onResize(() => events.push(ctx.viewport()));
+  });
+  const b = descriptor("b", 10, ctx => {
+    assert.equal(ctx.requireSlot("rowMount"), saved);
+    ctx.defer(() => events.push("b"));
+    ctx.onResize(() => events.push("b resized"));
+  });
+  const runtime = createRegionRuntime(env, [a, b]);
+  runtime.prepare();
+  runtime.mount(saved);
+  assert.throws(() => runtime.mount(saved), /already mounted/);
+  env.compact.matches = true;
+  env.compact.dispatchEvent(new Event("change"));
+  runtime.dispose();
+  runtime.dispose();
+  env.compact.dispatchEvent(new Event("change"));
+  assert.deepEqual(events, ["1024x768", "b resized", "b", "a"]);
+});
+
+test("partial mount failure rolls back both owners and removes resize listener", () => {
+  const env = fixture(), events = [];
+  const a = descriptor("a", 10, ctx => {
+    ctx.defer(() => events.push("a"));
+    ctx.onResize(() => events.push("unexpected"));
+  });
+  const b = descriptor("b", 20, ctx => {
+    ctx.defer(() => events.push("b"));
+    ctx.requireSlot("missing");
+  });
+  const runtime = createRegionRuntime(env, [a, b]);
+  runtime.prepare();
+  assert.throws(() => runtime.mount({}), /Missing region slot/);
+  env.compact.dispatchEvent(new Event("change"));
+  assert.deepEqual(events, ["b", "a"]);
+});
+
+function styleDocument() {
+  const links = [];
+  return {
+    links,
+    createElement() {
+      const link = new EventTarget();
+      link.remove = () => { link.removed = true; };
+      return link;
+    },
+    head: { append: link => links.push(link) },
+  };
+}
+
+test("style readiness awaits every link without reordering on load", async () => {
+  const document = styleDocument();
+  let ready = false;
+  const promise = loadStyles(document, ["a.css", "b.css"]).then(() => { ready = true; });
+  assert.deepEqual(document.links.map(link => link.href), ["./a.css", "./b.css"]);
+  document.links[1].dispatchEvent(new Event("load"));
+  await Promise.resolve();
+  assert.equal(ready, false);
+  document.links[0].dispatchEvent(new Event("load"));
+  await promise;
+  assert.equal(ready, true);
+});
+
+test("style failure rejects readiness and removes partially loaded links", async () => {
+  const document = styleDocument();
+  const promise = loadStyles(document, ["a.css", "b.css"]);
+  document.links[0].dispatchEvent(new Event("load"));
+  document.links[1].dispatchEvent(new Event("error"));
+  await assert.rejects(promise, /b.css/);
+  assert.ok(document.links.every(link => link.removed));
+});
