@@ -209,7 +209,7 @@ script, naming its `startRowId`, `endRowId`, `source` (with pinned SHA-256
 `music_event_id(documentId, spanId, artifactId)` (see
 `vera_timeline_agent.music_input`). The source must be a regular, local,
 hash-matching **48 kHz mono PCM16 WAV** without symlink components. The native
-music route is initially qualified at **24 fps** only. The compiler
+music route is qualified at **24 fps**, and at **23.976, 25 and 30 fps** beside prepared stills on Studio 21.2.0 build 6 (RK-42). The compiler
 positions one nonlooping bed on **A5** across the selected consecutive program
 rows, stops early if the WAV runs out, and uses fixed six-frame fades clamped
 to the actual duration. The level defaults to −12 dB. The command reports
