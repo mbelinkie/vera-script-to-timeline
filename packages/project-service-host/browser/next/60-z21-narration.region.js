@@ -8,7 +8,6 @@ export default {
     "z21-prose-default.generated.css",
     "z21-prose-text-small.generated.css",
     "z21-prose-thumbs-off.generated.css",
-    "narration-region.css",
   ],
   mount(ctx) {
     const mounted = mountNarration(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,

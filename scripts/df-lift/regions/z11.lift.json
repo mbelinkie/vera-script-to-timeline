@@ -1,0 +1,9 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-topline2]","--name","z11-row2-default"],
+    ["--design","s03-r36","--state","s03.role-producer","--selector","[data-topline2]","--name","z11-row2-role-producer"],
+    ["--design","s03-r36","--state","s03.role-viewer","--selector","[data-topline2]","--name","z11-row2-role-viewer"],
+    ["--design","s03-r36","--state","s03.stash","--selector","[data-topline2]","--name","z11-row2-stash"],
+    ["--design","s03-r36","--state","s03.comments","--selector","[data-topline2]","--name","z11-row2-comments"]
+  ]
+}

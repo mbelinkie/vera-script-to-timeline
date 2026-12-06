@@ -1,5 +1,0 @@
-/* Preserve saved paragraph breaks and literal spacing. The lift captures
-   computed typography but omits Chromium's white-space-collapse longhand. */
-#next-narration [data-prose] {
-  white-space: pre-wrap;
-}

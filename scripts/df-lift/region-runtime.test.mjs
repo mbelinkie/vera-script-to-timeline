@@ -16,7 +16,6 @@ test("current region styles preserve the original independent cascade", async ()
     ...["default", "role-producer", "role-viewer", "stash", "comments"].map(v => "z11-row2-" + v + ".generated.css"),
     "z11-row2.css",
     ...["default", "text-small", "thumbs-off"].map(v => "z21-prose-" + v + ".generated.css"),
-    "narration-region.css",
     ...["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"].map(v => "z20-" + v + ".generated.css"),
   ];
   assert.deepEqual(orderedStyles(regions).filter(file => originalStyles.includes(file)), originalStyles);
