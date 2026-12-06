@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { measureRegions } from "./seed-measure.mjs";
+
+async function assertRegions(next, saved, viewport, projectId) {
+  const footer = next.locator("#next-footer");
+  const scroller = next.locator("#next-page-scroller");
+  const count = saved.document.activeDraft.blocks
+    .filter((block) => block.type === "narration" && block.state === "active" && block.plainDirection !== true)
+    .flatMap((block) => block.tokens).filter((token) => token.spoken !== false).length;
+  assert.equal(await footer.getAttribute("data-df-variant"), viewport);
+  assert.equal(await scroller.getAttribute("data-df-variant"), viewport);
+  assert.ok(await footer.isVisible());
+  assert.ok(await scroller.isVisible());
+  assert.equal(await footer.locator("[data-zone]").count(), 5);
+  assert.equal(await footer.locator("#next-picture-count").innerText(), "Picture changes and transitions unavailable");
+  assert.equal(await footer.locator("[data-r34rt-main]").innerText(), "Runtime not estimated · no narration pace set");
+  assert.equal(await footer.locator("[data-r34rt-sub]").innerText(),
+    count.toLocaleString("en-US") + " spoken words · no pace set");
+  assert.equal(await footer.locator("button").count(), 1);
+  assert.equal(await scroller.locator("#next-script-change").getAttribute("data-change"), projectId);
+  assert.equal(await scroller.locator("#next-script-change").getAttribute("aria-label"), saved.document.title + " — Draft");
+  assert.equal(await scroller.locator("#next-script-panel").getAttribute("aria-labelledby"), "next-script-change");
+  assert.equal(await scroller.locator("#next-doc-body").count(), 1);
+  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here.
+  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)), ["z20-script"]);
+  assert.equal(await next.locator("#next-status").innerText(), "");
+  const [outer, middle, bottom] = await Promise.all([next.locator("#next-frame").boundingBox(), scroller.boundingBox(), footer.boundingBox()]);
+  assert.ok(outer && middle && bottom);
+  assert.ok(middle.width > 0 && middle.height > 0 && bottom.height > 0);
+  assert.ok(middle.y + middle.height <= bottom.y + 1, "scroller and fixed footer do not overlap");
+  assert.ok(bottom.y + bottom.height <= outer.y + outer.height + 1, "footer remains inside frame");
+}
+
+
+export default {
+  id: "z12-shell",
+  async setup({ inputs, region }) {
+    const draftRegions = ["s03.dfz-footer.default", "s03.dfz-page-scroller.default"].map((id) => {
+      const entry = inputs.regions.regions.find((item) => item.id === id);
+      assert.ok(entry && entry.status === "pending");
+      assert.equal(entry.state, region.state);
+      assert.deepEqual(entry.reference, region.reference);
+      return entry;
+    });
+    return { draftRegions };
+  },
+  async afterLoad({ next, saved, viewport, projectId, requests, url }) {
+    await assertRegions(next, saved, viewport, projectId);
+    const footer = next.locator("#next-footer");
+    const beforeClick = requests.length;
+    await footer.locator("button[data-r34rt]").click();
+    assert.equal(next.url(), url);
+    assert.equal(requests.length, beforeClick, "runtime draft control makes no requests");
+  },
+
+  async measureDefault({ opened, next, viewport, evidence }, { draftRegions }) {
+    // Full registered selectors; no masks, ignored properties or narrowed shell.
+    await measureRegions(opened.page, next, draftRegions, viewport, evidence, "DFZ Z12 independent region measurement:");
+  },
+  async afterStates({ next, requests, saved, projectId }) {
+    // Resize the existing ready page without reloading or making another request.
+    const requestCount = requests.length;
+    await next.setViewportSize({ width: 1280, height: 800 });
+    await next.locator('#next-footer[data-df-variant="1280x800"]').waitFor();
+    await assertRegions(next, saved, "1280x800", projectId);
+    assert.equal(requests.length, requestCount, "resize does not reread or write the project");
+  },
+
+  async empty({ next, emptySaved, viewport, emptyId }) {
+    await assertRegions(next, emptySaved, viewport, emptyId);
+    assert.equal(await next.locator("[data-r34rt-sub]").innerText(), "0 spoken words · no pace set");
+  },
+  async denied({ denied }) {
+    assert.equal(await denied.locator("#next-footer, #next-page-scroller").count(), 0);
+  },
+};

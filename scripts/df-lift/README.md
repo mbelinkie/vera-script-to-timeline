@@ -288,3 +288,34 @@ discovery. `next-seed.test.mjs` is the separate real-browser seeded runner
 diagnostics, not pure tests. Do not name new browser/expensive diagnostics
 as ordinary pure tests. The existing fast synthetic Z10 reader guard test
 and the region index/runtime tests are included automatically.
+
+## Region-owned seeded checks
+
+The seeded runner discovers regular flat `NN-<region-id>.seed-check.mjs`
+files in lexical order. The two-digit prefix controls **test** order,
+independently of browser mount or CSS order. The ID must match a browser
+region entry (the discovery guard detects missing or extra owners).
+Export a default object with `id`, required `afterLoad(context, state)`,
+and any of the optional hooks below. No central import list needs editing.
+
+- `setup(context)` runs once before the browser and returns private owner state.
+- `afterLoad` runs for each default navigation and reload at each locked size.
+- `beforeResize` returns an optional owner handle; `resized` runs at both
+  sizes on the same page and `afterResize` disposes acquired handles even
+  on failure. Pair acquisition and cleanup hooks.
+- `measureDefault` runs inside the shared settled reference context;
+  `perViewportStates` owns any additional state fixtures and measurements
+  at that size. Restore the default live page/receipt when leaving a state loop.
+- `afterAllViewports` and `afterStates` run in order once both sizes finish.
+- `empty` checks the shared genuinely empty saved project; `denied` checks
+  missing region content. `deniedVariants` can visit presentation variants
+  and must call the shared `assertDenied` to run every owner's absence check.
+
+The harness owns fixture creation, enrollment, receipt/read-only checks,
+request recording, whole-frame/font evidence, and browser cleanup. Hooks
+run serially on the same page; they must not seed again, run concurrently,
+or change shared fixture data. Keep exact manifest selectors and existing
+evidence shapes; write results under the supplied evidence directory and
+log them for managed-checkout receipts. Run `npm run df:next-acceptance`
+for the real seeded browser checks, or `node --test scripts/df-lift/seed-dispatch.test.mjs`
+for the lightweight discovery and dispatcher checks.
