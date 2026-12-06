@@ -2911,7 +2911,7 @@
       "id": "s03.dfz-z35-return.default",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
@@ -2935,7 +2935,7 @@
       "id": "s03.dfz-z35-addzone.default",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
@@ -2959,7 +2959,7 @@
       "id": "s03.dfz-z35-return.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
@@ -2983,7 +2983,7 @@
       "id": "s03.dfz-z35-addzone.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
@@ -3007,7 +3007,7 @@
       "id": "s03.dfz-z35-addzone.add-visual",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"

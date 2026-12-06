@@ -93,7 +93,17 @@ test("each region names the template its live mount renders, with that state's d
   for (const [query, name] of [["", "z21-prose-default"], ["text=small", "z21-prose-text-small"], ["thumbs=0", "z21-prose-thumbs-off"]]) {
     assert.equal(narrationTemplate(new URLSearchParams(query)).name, name);
   }
-  assert.deepEqual(regions.filter(region => region.styleStates).map(region => region.id).sort(), ["z10-header", "z11-row2", "z21-narration"]);
+  assert.deepEqual(regions.filter(region => region.styleStates).map(region => region.id).sort(), ["z10-header", "z11-row2", "z21-narration", "z35-visual-chrome"]);
+  const z35 = regions.find(region => region.id === "z35-visual-chrome");
+  for (const [role, query, names] of [
+    ["editor", "", ["z35-return-default", "z35-addzone-default"]],
+    ["producer", "z35-state=add-visual&z35-row=row1", ["z35-return-default", "z35-addzone-default", "z35-addzone-add-visual"]],
+    ["editor", "z35-state=viewer", ["z35-return-viewer", "z35-addzone-viewer"]],
+    ["viewer", "z35-state=add-visual&z35-row=row1", ["z35-return-viewer", "z35-addzone-viewer"]],
+    [undefined, "", ["z35-return-viewer", "z35-addzone-viewer"]],
+  ]) {
+    assert.deepEqual(z35.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) }).map(template => template.name), names);
+  }
   const viewer = { project: { title: "Saved" }, headerContext: { role: "viewer" } };
   assert.equal(regions.find(region => region.id === "z10-header").styleStates({ savedProject: viewer })[0].name, "z10-header-role-viewer");
   assert.equal(regions.find(region => region.id === "z21-narration").styleStates({ params: new URLSearchParams("thumbs=0") })[0].name, "z21-prose-thumbs-off");
@@ -102,7 +112,7 @@ test("each region names the template its live mount renders, with that state's d
 test("every family file a region or template names exists, and a delta file exists only when named", async () => {
   const expected = new Map();
   for (const region of regions) for (const file of region.styles) if (file.endsWith("-base.generated.css")) expected.set(file, region);
-  assert.deepEqual([...expected.keys()].sort(), ["z10-header-base.generated.css", "z11-row2-base.generated.css", "z21-prose-base.generated.css"]);
+  assert.deepEqual([...expected.keys()].sort(), ["z10-header-base.generated.css", "z11-row2-base.generated.css", "z21-prose-base.generated.css", "z35-addzone-base.generated.css", "z35-return-base.generated.css"]);
   for (const base of expected.keys()) {
     const family = base.replace(/-base\.generated\.css$/u, "");
     await access(new URL(base, next));
@@ -120,7 +130,7 @@ test("every family file a region or template names exists, and a delta file exis
 
 // State names come from the manifest, so the test cannot drift from what is generated.
 async function familyStates(family) {
-  const regionFile = { "z10-header": "z10", "z11-row2": "z11", "z21-prose": "z21" }[family];
+  const regionFile = { "z10-header": "z10", "z11-row2": "z11", "z21-prose": "z21", "z35-addzone": "z35", "z35-return": "z35" }[family];
   const { commands } = JSON.parse(await readFile(new URL("./regions/" + regionFile + ".lift.json", import.meta.url), "utf8"));
   const entries = commands.filter(entry => entry.family === family);
   assert.equal(entries.length, 1, "one manifest entry for " + family);
