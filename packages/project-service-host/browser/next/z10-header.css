@@ -1,5 +1,4 @@
-/* The lifted row's flex basis assumes a row parent, not the outer page column. */
+/* Preserve the registered ancestor without adding a box to the lifted nav. */
 #next-z10-header {
-  display: flex;
-  flex: none;
+  display: contents;
 }

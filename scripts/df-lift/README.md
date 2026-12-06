@@ -370,3 +370,18 @@ for the lightweight discovery and dispatcher checks.
    and local gate. Both locked viewports and the actual saved script remain
    required; a draft comparison with differences is evidence, not a fidelity
    pass or permission to change the gate.
+
+
+### Composed product nav (Z10/Z11)
+
+`[data-frame="1"] > [data-product-nav="1"]` is the shared shallow
+parent of the two toplines in the settled r36 default state at both approved
+sizes. Lift only that parent; the existing two row templates remain owned
+by their respective regions. The anchor divs preserve existing selectors
+without adding layout boxes; the generated nav owns the padding, background
+and row gaps.
+
+```sh
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-nav="1"]' --shell --name z10-header-shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-nav="1"]' --shell --name z10-header-shell --check
+```

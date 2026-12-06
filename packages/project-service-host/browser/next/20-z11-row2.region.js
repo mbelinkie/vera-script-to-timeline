@@ -12,6 +12,7 @@ export default {
     "z11-row2.css",
   ],
   prepare(ctx) {
+    // Z10 composes both prepared anchors under the lifted product nav.
     ctx.anchor("row2", "div", "next-z11-row2");
   },
   mount(ctx) {

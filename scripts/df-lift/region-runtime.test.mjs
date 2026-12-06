@@ -10,6 +10,7 @@ test("current region styles preserve the original independent cascade", async ()
   const originalStyles = [
     "dfz-page-scroller.generated.css", "dfz-change-shell.generated.css", "dfz-tabpanel-shell.generated.css",
     "dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css", "dfz-footer.generated.css",
+    "z10-header-shell.generated.css",
     ...["default", "role-producer", "role-viewer", "sync-offline", "sync-hold", "presence-jonah", "long-title", "made-viewer"].map(v => "z10-header-" + v + ".generated.css"),
     "z10-header.css",
     ...["default", "role-producer", "role-viewer", "stash", "comments"].map(v => "z11-row2-" + v + ".generated.css"),
