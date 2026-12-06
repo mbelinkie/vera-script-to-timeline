@@ -319,3 +319,31 @@ evidence shapes; write results under the supplied evidence directory and
 log them for managed-checkout receipts. Run `npm run df:next-acceptance`
 for the real seeded browser checks, or `node --test scripts/df-lift/seed-dispatch.test.mjs`
 for the lightweight discovery and dispatcher checks.
+
+## Adding a browser region
+
+1. Add a flat `NN-<region-id>.region.js` in
+   `packages/project-service-host/browser/next/`, alongside its renderer and
+   lifted assets. The two-digit prefix determines mount order; choose it
+   after any region supplying a required slot. Export a default descriptor
+   with a unique `id`, unique integer `styleOrder`, ordered local CSS
+   filenames in `styles`, and `mount(ctx)`. Use optional `prepare(ctx)`
+   for empty anchors, `ctx.requireSlot` for dependencies, and
+   `ctx.defer` / `ctx.onResize` for cleanup and responsive rendering.
+   CSS order is independent of mount order. The generic bootstrap waits
+   for all styles and successful mounts before publishing the saved receipt.
+2. Add the region-owned pure tests and matching seeded hook file described
+   above. The seed prefix can differ from the mount prefix.
+3. Run `node scripts/df-lift/region-index.mjs` and commit the derived
+   `browser/next/regions-index.js`; verify with the same command plus
+   `--check`. Resolve competing index changes by regenerating from the
+   combined entries, not by hand-merging import numbers.
+4. Add only a new pending entry to `design/fidelity/regions.json` for each
+   new measured region. Do not change existing entries. This manifest is
+   still manually maintained; the generated browser index is the other
+   central artifact. No edits to app.js, index.html, lift.test.mjs or
+   next-seed.test.mjs are needed for a normal new region.
+5. Run the pure and real seeded checks above and the unchanged draft guard
+   and local gate. Both locked viewports and the actual saved script remain
+   required; a draft comparison with differences is evidence, not a fidelity
+   pass or permission to change the gate.

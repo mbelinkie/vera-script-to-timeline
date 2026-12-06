@@ -53,6 +53,22 @@ export default {
     assert.equal(requests.length, beforeClick, "runtime draft control makes no requests");
   },
 
+  async beforeResize({ next }) {
+    return next.locator("#next-page-scroller").evaluate(el => {
+      const original = el.scrollTop;
+      el.scrollTop = 20;
+      if (el.scrollTop !== 20) throw new Error("Seeded scroller must support nonzero scroll");
+      return original;
+    });
+  },
+  async resized({ next, viewport }) {
+    const scroller = next.locator('#next-page-scroller[data-df-variant="' + viewport + '"]');
+    await scroller.waitFor();
+    assert.equal(await scroller.evaluate(el => el.scrollTop), 20, "resize preserves nonzero scroll");
+  },
+  async afterResize({ next }, _state, original) {
+    await next.locator("#next-page-scroller").evaluate((el, top) => { el.scrollTop = top; }, original);
+  },
   async measureDefault({ opened, next, viewport, evidence }, { draftRegions }) {
     // Full registered selectors; no masks, ignored properties or narrowed shell.
     await measureRegions(opened.page, next, draftRegions, viewport, evidence, "DFZ Z12 independent region measurement:");

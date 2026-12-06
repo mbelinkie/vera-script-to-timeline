@@ -234,6 +234,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             await next.locator(frame + '[data-state="error"]').waitFor();
             const assertDenied = async (denied) => {
               assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
+              assert.equal(await denied.locator(frame).getAttribute("data-revision"), null);
               assert.equal(await denied.evaluate(async () => (await import("/next/app.js")).currentProject()), undefined);
               await checks.run("denied", { ...ctx, denied });
             };
