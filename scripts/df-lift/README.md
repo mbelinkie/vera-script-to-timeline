@@ -167,7 +167,7 @@ prior regions, exceptions or dependencies.
 The locked r36 default has a single change section, tab panel, page and
 document-body wrapper inside the scroller at both sizes. The full footer
 is captured recursively; each wrapper is a shallow template, in mount order.
-The exact six commands are in [z12.lift.json](regions/z12.lift.json).
+The exact commands are in [z12.lift.json](regions/z12.lift.json).
 Use `node scripts/df-lift/regenerate.mjs --region z12 --check` to verify them.
 
 The footer has 18 slots at each size: structural markers, status and bulk
@@ -182,6 +182,28 @@ The footer reports the omitted source `type` attribute (the emitter assigns
 on each shell. Computed font-family declarations are retained. No media,
 unsupported elements, or dynamic pseudo-content bindings occur here.
 The complete scroller remains the fidelity measurement boundary.
+
+### Body row and side panel column (DFZ #1249)
+
+In the locked r36 `s03.default`, `[data-scroller]` is not a direct child of the
+frame. Its parent is a flex row (`[data-frame="1"] > :has(> [data-scroller])`,
+1278x610 at 1280x800, 1022x580 at 1024x768) that also holds, in order after
+the scroller: a 5 px splitter (`[data-stdiv]`, `role=separator`) and the side
+panel (`aside[data-cmt-sidebar]`, 340 px wide at 1280x800 and 300 px at
+1024x768). The scroller takes the rest of the row: 933 px and 717 px. A
+`div[data-odragsr]` 1x1 live region is also a child, out of flow, and is not
+lifted. The three shells are `dfz-body-row`, `dfz-side-divider` and
+`dfz-side-panel` (shallow, no children, in the Z12 manifest). `body-row.js`
+builds them and the Z12 region mounts `row > scroller, splitter, panel`, then
+the footer after the row; the existing `#next-page-scroller`, `#next-narration`
+and `#next-doc-body` anchors, footer placement, scroll position on resize and
+cleanup are unchanged.
+
+The empty panel is the `sidePanel` region slot (`#next-side-panel`). The side
+panel's contents and its dark panel base belong to DFZ Z70 (#1217) and the
+Library, Stash and Comments drafts (#1218-#1225), which must mount into
+`ctx.requireSlot("sidePanel")` rather than create their own container. The
+shell carries only the panel's own captured styles.
 
 ## Seeded foundation acceptance
 
