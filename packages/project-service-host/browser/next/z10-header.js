@@ -16,10 +16,18 @@ const templates = {
 
 // Explicit state selection is for synthetic measurement callers only. The live
 // mount derives its variant exclusively from the authorized saved receipt.
-export function renderHeader(document, viewport, model, state = model.role === "producer"
-  ? "role-producer" : model.role === "viewer" ? "role-viewer" : "default") {
+export function headerState(model) {
+  return model.role === "producer" ? "role-producer" : model.role === "viewer" ? "role-viewer" : "default";
+}
+export function headerTemplate(state) {
   if (!Object.hasOwn(templates, state)) throw new Error("Unknown header state");
-  const template = templates[state];
+  return templates[state];
+}
+// The live mount's template, so the region loads exactly the delta it will render.
+export function headerStyleStates(receipt) { return [headerTemplate(headerState(headerModel(receipt)))]; }
+
+export function renderHeader(document, viewport, model, state = headerState(model)) {
+  const template = headerTemplate(state);
   const labels = headerLabels(model, viewport);
   const text = {
     "0.0.0:aria-haspopup": "menu",

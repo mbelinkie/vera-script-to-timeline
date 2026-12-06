@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { executePlan, generatedFiles, outputsFor, planCommands, readManifests } from "./regenerate.mjs";
+import { executePlan, familyMembers, familyOutputs, generatedFiles, outputsFor, planCommands, readManifests } from "./regenerate.mjs";
 
 const args = name => ["--design", "s03-r36", "--state", "s03.default",
   "--selector", "[data-prose]", "--name", name];
@@ -86,4 +86,38 @@ test("disk discovery rejects malformed recipes and finds nested generated files"
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+const family = {
+  family: "fam", args: ["--design", "s03-r36", "--selector", "[data-x]"],
+  states: [{ name: "a", args: ["--state", "s03.a"] }, { name: "b", args: ["--state", "s03.b"] }],
+};
+const familyFiles = ["fam-base.generated.css", "fam-a.generated.js", "fam-b.generated.js"];
+
+test("a family owns a base, a module per state and an optional delta per state", () => {
+  assert.deepEqual(familyOutputs(family), { required: familyFiles, optional: ["fam-a.generated.css", "fam-b.generated.css"] });
+  assert.deepEqual(familyMembers(family).map(member => member.args), [
+    ["--design", "s03-r36", "--selector", "[data-x]", "--state", "s03.a", "--name", "fam-a"],
+    ["--design", "s03-r36", "--selector", "[data-x]", "--state", "s03.b", "--name", "fam-b"],
+  ]);
+  const manifest = [{ region: "f", commands: [family] }];
+  const [item] = planCommands(manifest, familyFiles);
+  assert.equal(item.script, "family.mjs");
+  assert.deepEqual(item.args, ["--family", JSON.stringify(family)]);
+  assert.deepEqual(planCommands(manifest, familyFiles, { check: true })[0].args.at(-1), "--check");
+  assert.equal(planCommands(manifest, [...familyFiles, "fam-a.generated.css", "fam-b.generated.css"]).length, 1, "deltas may exist");
+  assert.throws(() => planCommands(manifest, familyFiles.slice(1)), /command names missing file: fam-base.generated.css/);
+  assert.throws(() => planCommands(manifest, [...familyFiles, "fam-c.generated.css"]), /missing command for: fam-c.generated.css/);
+  assert.throws(() => planCommands([...manifest, { region: "g", commands: [args("fam-a")] }], [...familyFiles, "fam-a.generated.css"]), /Duplicate lift ownership/);
+  assert.deepEqual(planCommands([...manifests, ...manifest], [...files, ...familyFiles]).map(item => item.region), ["a", "b", "f"]);
+});
+
+test("invalid family entries are refused before any browser starts", () => {
+  const state = family.states[0];
+  for (const invalid of [
+    { ...family, states: [state] }, { ...family, extra: true }, { ...family, family: "Bad Name" },
+    { ...family, states: [state, state] }, { ...family, states: [state, { name: "base", args: ["--state", "s03.b"] }] },
+    { ...family, states: [state, { name: "b", args: ["--state", "s03.b"], extra: 1 }] },
+    { ...family, args: [...family.args, "--mode", "frame"] }, { ...family, args: ["--design", "s03-r36"] },
+  ]) assert.throws(() => familyMembers(invalid), /Invalid|template|Duplicate/);
 });

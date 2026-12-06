@@ -1,3 +1,5 @@
+const stylePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.css$/u;
+
 // Mount order follows the generated index; cascade order is independent.
 export function orderedStyles(regions) {
   const ids = new Set(), orders = new Set(), assets = new Set();
@@ -14,7 +16,7 @@ export function orderedStyles(regions) {
     }
     orders.add(region.styleOrder);
     for (const file of region.styles) {
-      if (typeof file !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.css$/u.test(file)
+      if (typeof file !== "string" || !stylePattern.test(file)
         || assets.has(file)) throw new Error("Invalid or duplicate CSS: " + file);
       assets.add(file);
     }
@@ -39,6 +41,38 @@ export async function loadStyles(document, files) {
     for (const link of links) link.remove();
     throw error;
   }
+}
+
+const stateStyles = new WeakMap();
+// A family's states share one base stylesheet; the live page loads only the delta of
+// the state it renders. The delta goes right after the base, where the previous
+// per-state stylesheet sat, so it stays ahead of the region's handwritten CSS.
+export function loadStateStyles(document, template) {
+  const files = template?.styleFiles;
+  if (!files || typeof files.base !== "string" || !(files.delta === null || typeof files.delta === "string")) {
+    throw new Error("Not a family template");
+  }
+  if (files.delta === null) return Promise.resolve();
+  if (!stylePattern.test(files.delta)) throw new Error("Invalid CSS: " + files.delta);
+  const loaded = stateStyles.get(document) ?? new Map();
+  stateStyles.set(document, loaded);
+  if (loaded.has(files.delta)) return loaded.get(files.delta);
+  const anchor = document.head.querySelector(`link[href="./${files.base}"]`);
+  if (!anchor) throw new Error("Base stylesheet is not loaded: " + files.base);
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = "./" + files.delta;
+  const ready = new Promise((resolve, reject) => {
+    link.addEventListener("load", resolve, { once: true });
+    link.addEventListener("error", () => {
+      link.remove();
+      loaded.delete(files.delta);
+      reject(new Error("Could not load " + files.delta));
+    }, { once: true });
+  });
+  loaded.set(files.delta, ready);
+  anchor.after(link);
+  return ready;
 }
 
 export function createRegionRuntime({ document, frame, status, compact, params }, regions) {
@@ -87,6 +121,13 @@ export function createRegionRuntime({ document, frame, status, compact, params }
       const styles = orderedStyles(regions);
       for (const region of regions) region.prepare?.(ctx);
       return styles;
+    },
+    // Regions name the family templates their live mount will render; load just those deltas.
+    loadStateStyles(savedProject) {
+      ctx.savedProject = savedProject;
+      let templates;
+      try { templates = regions.flatMap(region => region.styleStates?.(ctx) ?? []); } finally { ctx.savedProject = undefined; }
+      return Promise.all(templates.map(template => loadStateStyles(document, template))).then(() => undefined);
     },
     mount(savedProject) {
       if (mounted) throw new Error("Regions already mounted");

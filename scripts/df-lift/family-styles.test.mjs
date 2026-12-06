@@ -1,0 +1,131 @@
+// The live page loads each family's base plus only the delta of the state it renders,
+// in the position the previous per-state stylesheet held.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { access, readFile } from "node:fs/promises";
+import { regions } from "../../packages/project-service-host/browser/next/regions-index.js";
+import { createRegionRuntime, loadStateStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+import { headerStyleStates } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { row2StyleStates } from "../../packages/project-service-host/browser/next/z11-row2.js";
+import { narrationTemplate } from "../../packages/project-service-host/browser/next/narration-region.js";
+
+const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+
+function fakeDocument(baseFiles) {
+  const links = [];
+  const make = () => {
+    const link = new EventTarget();
+    link.remove = () => { link.removed = true; links.splice(links.indexOf(link), 1); };
+    link.after = other => links.splice(links.indexOf(link) + 1, 0, other);
+    return link;
+  };
+  for (const file of baseFiles) { const link = make(); link.href = "./" + file; links.push(link); }
+  return {
+    links,
+    createElement: make,
+    head: { querySelector: selector => links.find(link => selector === `link[href="${link.href}"]`) ?? null },
+  };
+}
+const template = (delta, base = "fam-base.generated.css") => ({ styleFiles: { base, delta } });
+
+test("a state's delta loads once, directly after its family base and before handwritten CSS", async () => {
+  const document = fakeDocument(["fam-base.generated.css", "fam.css"]);
+  const first = loadStateStyles(document, template("fam-viewer.generated.css"));
+  assert.deepEqual(document.links.map(link => link.href), ["./fam-base.generated.css", "./fam-viewer.generated.css", "./fam.css"]);
+  assert.equal(loadStateStyles(document, template("fam-viewer.generated.css")), first, "a second request reuses the first");
+  assert.equal(document.links.length, 3);
+  let ready = false;
+  first.then(() => { ready = true; });
+  await Promise.resolve();
+  assert.equal(ready, false, "waits for the stylesheet to load");
+  document.links[1].dispatchEvent(new Event("load"));
+  await first;
+});
+
+test("a state with no delta loads nothing; a failed delta rejects, is removed and may be retried", async () => {
+  const document = fakeDocument(["fam-base.generated.css"]);
+  await loadStateStyles(document, template(null));
+  assert.equal(document.links.length, 1);
+  const failing = loadStateStyles(document, template("fam-stash.generated.css"));
+  document.links[1].dispatchEvent(new Event("error"));
+  await assert.rejects(failing, /fam-stash\.generated\.css/);
+  assert.deepEqual(document.links.map(link => link.href), ["./fam-base.generated.css"]);
+  const retry = loadStateStyles(document, template("fam-stash.generated.css"));
+  assert.equal(document.links.length, 2);
+  document.links[1].dispatchEvent(new Event("load"));
+  await retry;
+});
+
+test("a delta is refused without its base, with a bad file name, or from a non-family template", () => {
+  assert.throws(() => loadStateStyles(fakeDocument([]), template("fam-a.generated.css")), /Base stylesheet is not loaded/);
+  assert.throws(() => loadStateStyles(fakeDocument(["fam-base.generated.css"]), template("../escape.css")), /Invalid CSS/);
+  assert.throws(() => loadStateStyles(fakeDocument([]), {}), /Not a family template/);
+  assert.throws(() => loadStateStyles(fakeDocument([]), { styleFiles: { base: "a.css", delta: undefined } }), /Not a family template/);
+});
+
+test("the runtime loads exactly the deltas the regions' live mounts will render", async () => {
+  const document = fakeDocument(["fam-base.generated.css"]);
+  const seen = [];
+  const region = {
+    id: "fam", styleOrder: 10, styles: ["fam-base.generated.css"], mount() {},
+    styleStates: ctx => { seen.push(ctx.savedProject); return [template("fam-a.generated.css")]; },
+  };
+  const runtime = createRegionRuntime({ document, frame: {}, status: {}, compact: new EventTarget(), params: new URLSearchParams() }, [region, { id: "plain", styleOrder: 20, styles: ["plain.css"], mount() {} }]);
+  const saved = { head: {} };
+  const loading = runtime.loadStateStyles(saved);
+  document.links[1].dispatchEvent(new Event("load"));
+  await loading;
+  assert.deepEqual(seen, [saved]);
+  assert.deepEqual(document.links.map(link => link.href), ["./fam-base.generated.css", "./fam-a.generated.css"]);
+});
+
+const receipt = headerContext => ({ project: { title: "Saved" }, headerContext });
+
+test("each region names the template its live mount renders, with that state's delta file", () => {
+  for (const [role, name] of [["producer", "z10-header-role-producer"], ["viewer", "z10-header-role-viewer"], ["editor", "z10-header-default"], [undefined, "z10-header-default"]]) {
+    const [selected] = headerStyleStates(receipt({ mode: "local", role }));
+    assert.equal(selected.name, name);
+    assert.equal(selected.family, "z10-header");
+  }
+  for (const [param, name] of [["stash", "z11-row2-stash"], ["comments", "z11-row2-comments"], ["role-viewer", "z11-row2-role-viewer"], ["role-producer", "z11-row2-role-producer"], ["default", "z11-row2-default"], ["bogus", "z11-row2-default"], [null, "z11-row2-default"]]) {
+    assert.equal(row2StyleStates(param)[0].name, name);
+  }
+  for (const [query, name] of [["", "z21-prose-default"], ["text=small", "z21-prose-text-small"], ["thumbs=0", "z21-prose-thumbs-off"]]) {
+    assert.equal(narrationTemplate(new URLSearchParams(query)).name, name);
+  }
+  assert.deepEqual(regions.filter(region => region.styleStates).map(region => region.id).sort(), ["z10-header", "z11-row2", "z21-narration"]);
+  const viewer = { project: { title: "Saved" }, headerContext: { role: "viewer" } };
+  assert.equal(regions.find(region => region.id === "z10-header").styleStates({ savedProject: viewer })[0].name, "z10-header-role-viewer");
+  assert.equal(regions.find(region => region.id === "z21-narration").styleStates({ params: new URLSearchParams("thumbs=0") })[0].name, "z21-prose-thumbs-off");
+});
+
+test("every family file a region or template names exists, and a delta file exists only when named", async () => {
+  const expected = new Map();
+  for (const region of regions) for (const file of region.styles) if (file.endsWith("-base.generated.css")) expected.set(file, region);
+  assert.deepEqual([...expected.keys()].sort(), ["z10-header-base.generated.css", "z11-row2-base.generated.css", "z21-prose-base.generated.css"]);
+  for (const base of expected.keys()) {
+    const family = base.replace(/-base\.generated\.css$/u, "");
+    await access(new URL(base, next));
+    for (const [state, expectedDelta] of Object.entries(await familyStates(family))) {
+      const module = await import(new URL(family + "-" + state + ".generated.js", next).href);
+      assert.equal(module.family, family);
+      assert.equal(module.styleFiles.base, base);
+      assert.equal(module.styleFiles.delta, expectedDelta ? family + "-" + state + ".generated.css" : null);
+      if (module.styleFiles.delta) assert.ok((await readFile(new URL(module.styleFiles.delta, next), "utf8")).length > 0);
+      else await assert.rejects(access(new URL(family + "-" + state + ".generated.css", next)), "no stale delta for " + family + "-" + state);
+    }
+  }
+  for (const file of orderedStyles(regions)) await access(new URL(file, next));
+});
+
+// State names come from the manifest, so the test cannot drift from what is generated.
+async function familyStates(family) {
+  const regionFile = { "z10-header": "z10", "z11-row2": "z11", "z21-prose": "z21" }[family];
+  const { commands: [entry] } = JSON.parse(await readFile(new URL("./regions/" + regionFile + ".lift.json", import.meta.url), "utf8"));
+  const states = {};
+  for (const state of entry.states) {
+    const css = await readFile(new URL(family + "-" + state.name + ".generated.css", next), "utf8").catch(() => null);
+    states[state.name] = css !== null;
+  }
+  return states;
+}

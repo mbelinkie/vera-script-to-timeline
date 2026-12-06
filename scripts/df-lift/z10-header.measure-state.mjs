@@ -10,7 +10,8 @@ export async function setupHeader({ page, viewport, state }) {
   return page.evaluate(async ({ viewport, state }) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
-    const { renderHeader } = await import("/next/z10-header.js");
+    const { headerTemplate, renderHeader } = await import("/next/z10-header.js");
+    const { loadStateStyles } = await import("/next/region-runtime.js");
     const host = document.getElementById("next-z10-header");
     const actual = headerModel(currentProject());
     const base = { ...actual, role: "editor", memberCount: null };
@@ -27,7 +28,11 @@ export async function setupHeader({ page, viewport, state }) {
     const model = cases[state];
     // Producer is measured from the actual live mount. Other
     // variants use the production renderer with synthetic inputs.
-    if (state !== "role-producer") host.replaceChildren(renderHeader(document, viewport, model, state));
+    if (state !== "role-producer") {
+      // Only the live state's delta is loaded by the page; load the synthetic one before rendering it.
+      await loadStateStyles(document, headerTemplate(state));
+      host.replaceChildren(renderHeader(document, viewport, model, state));
+    }
     return { title: model.title, role: headerLabels(model, viewport).role,
       presence: model.presence?.label ?? null, saveStatus: model.saveStatus };
   }, { viewport, state });
