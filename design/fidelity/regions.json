@@ -2550,6 +2550,198 @@
       "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
     },
     {
+      "id": "s03.dfz-z10.header-row1.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.role-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.sync-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sync-offline",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.sync-hold",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sync-hold",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.presence-jonah",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.presence-jonah",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.long-title",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.long-title",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.made-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
       "id": "s03.dfz-z20-section.default",
       "kind": "region",
       "status": "pending",

@@ -251,3 +251,5 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
     }
   }
 });
+// Keep Z10 pure binding regression tests in the existing fidelity suite.
+import "./z10-header.test.mjs";
