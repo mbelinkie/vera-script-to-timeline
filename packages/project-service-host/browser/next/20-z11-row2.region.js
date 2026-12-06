@@ -9,6 +9,7 @@ export default {
   ],
   styleStates: ctx => row2StyleStates(ctx.params.get("z11-state")),
   prepare(ctx) {
+    // Z10 composes both prepared anchors under the lifted product nav.
     ctx.anchor("row2", "div", "next-z11-row2");
   },
   mount(ctx) {

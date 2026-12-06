@@ -6,9 +6,38 @@ import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { measureReference } from "./measure-seed.mjs";
 import { setupHeader, restoreHeader } from "./z10-header.measure-state.mjs";
 
+const shellSelector = '#next-frame > [data-product-nav="1"]';
+
+async function assertHeaderShell(page, viewport) {
+  const shell = page.locator(shellSelector);
+  assert.equal(await shell.count(), 1);
+  await shell.and(page.locator('[data-df-variant="' + viewport + '"]')).waitFor();
+  for (const id of ["next-z10-header", "next-z11-row2"]) {
+    assert.equal(await page.locator("#" + id).count(), 1);
+    assert.equal(await shell.locator(":scope > #" + id).count(), 1);
+  }
+  assert.deepEqual(await shell.evaluate(element => [...element.children].map(child => child.id)),
+    ["next-z10-header", "next-z11-row2"]);
+  const first = shell.locator("#next-z10-header > [data-topline1]");
+  const second = shell.locator("#next-z11-row2 > [data-topline2]");
+  assert.equal(await first.count(), 1);
+  assert.equal(await second.count(), 1);
+  await first.and(page.locator('[data-df-variant="' + viewport + '"]')).waitFor();
+  await second.and(page.locator('[data-df-variant="' + viewport + '"]')).waitFor();
+  const [nav, a, b, scroller] = await Promise.all([
+    shell.boundingBox(), first.boundingBox(), second.boundingBox(),
+    page.locator("#next-page-scroller").boundingBox(),
+  ]);
+  assert.ok(nav && a && b && scroller);
+  assert.ok(a.width > 0 && b.width > 0 && a.height > 0 && b.height > 0);
+  assert.ok(a.y >= nav.y && a.y + a.height <= b.y && b.y + b.height <= nav.y + nav.height);
+  assert.ok(nav.y + nav.height <= scroller.y);
+}
+
 export default {
   id: "z10-header",
   async afterLoad({ next, saved, viewport, responses, origin, projectId, receipt, url }) {
+    await assertHeaderShell(next, viewport);
     const header = next.locator("#next-z10-header [data-topline1]");
     assert.equal(await header.count(), 1);
     assert.equal(await next.locator("#next-status").innerText(), "");
@@ -39,6 +68,20 @@ export default {
     assert.equal(next.url(), url);
     assert.equal(await header.count(), 1);
   },
+  async beforeResize({ next }) {
+    return next.evaluateHandle(() => [
+      document.getElementById("next-z10-header"),
+      document.getElementById("next-z11-row2"),
+    ]);
+  },
+  async resized({ next, viewport }, _state, anchors) {
+    await assertHeaderShell(next, viewport);
+    assert.equal(await anchors.evaluate(nodes => nodes.every(node =>
+      node.isConnected && document.getElementById(node.id) === node)), true);
+  },
+  async afterResize(_context, _state, anchors) {
+    await anchors.dispose();
+  },
   async perViewportStates({ next, inputs, viewport, requests, url, browser, server, staged, evidence, origin }) {
     // Measure the actual mounted row, not an isolated template or a
     // screenshot substituted for product content. Non-live states are
@@ -54,6 +97,7 @@ export default {
       const header = next.locator(headerRegion.app.selector);
       const expected = await setupHeader({ page: next, viewport, state });
       try {
+        await assertHeaderShell(next, viewport);
         assert.equal(await header.count(), 1);
         assert.equal(await header.getAttribute("data-df-lift"), "z10-header-" + state);
         assert.equal(await header.getAttribute("data-df-variant"), viewport);
@@ -116,5 +160,6 @@ export default {
 
   async denied({ denied }) {
     assert.equal(await denied.locator("[data-topline1]").count(), 0);
+    assert.equal(await denied.locator(shellSelector).count(), 0);
   },
 };

@@ -87,6 +87,7 @@ export default {
         await assertRow2(next, state, viewport);
         assert.equal(requests.filter((req) => req.url.includes("/authoring/")).length, beforeResize);
         assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+        assert.equal(await next.locator(rowRegion.app.selector).count(), 1);
         // Use the exact manifest crop, state setup, and existing unmasked comparators.
         const result = await measureReference({ browser, server, inputs, staged,
           page: next, region: rowRegion, viewport });

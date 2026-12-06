@@ -328,6 +328,20 @@ root includes no active editing attribute. State-book comparisons in phase 3
 must use the unedited named state and report any differences, not treat the
 synthetic setup as a gate result.
 
+### Composed narration (DFZ #1238)
+
+The Z12 paper carries the single `next-narration` anchor. Z20 publishes the
+stable `z20Root` slot, and Z21 mounts saved narration/direction by block ID
+inside the matching direct right cell, following its existing strip. The
+locked representative prose was in the left cell at both sizes (see phase-one
+ancestry evidence); the explicit #1238 acceptance calls for the right cell.
+This composition follows that requirement without altering the lifted row
+styles or registered selectors. No separate paper or narration scroller
+remains. The whitespace bridge is retained until the generated longhand
+preserves saved spacing. The captured prose trees are identical between
+viewports, so resizing changes only the variant and keeps the actual prose
+nodes, word IDs and right slots intact.
+
 ## Region-owned pure tests
 
 Add a flat, lowercase kebab-case `<region>.test.mjs` file in this directory
@@ -407,3 +421,18 @@ for the lightweight discovery and dispatcher checks.
    and local gate. Both locked viewports and the actual saved script remain
    required; a draft comparison with differences is evidence, not a fidelity
    pass or permission to change the gate.
+
+
+### Composed product nav (Z10/Z11)
+
+`[data-frame="1"] > [data-product-nav="1"]` is the shared shallow
+parent of the two toplines in the settled r36 default state at both approved
+sizes. Lift only that parent; the existing two row templates remain owned
+by their respective regions. The anchor divs preserve existing selectors
+without adding layout boxes; the generated nav owns the padding, background
+and row gaps.
+
+```sh
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-nav="1"]' --shell --name z10-header-shell
+node scripts/df-lift/regenerate.mjs --region z10 --check
+```

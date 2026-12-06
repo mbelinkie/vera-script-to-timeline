@@ -17,6 +17,8 @@ test("Z21 generated captures contain repeatable normal, on-camera and direction 
       return start === -1 ? "" : css.slice(start + selector.length, css.indexOf("}", start));
     };
     assert.deepEqual(Object.keys(module.variants), ["1280x800", "1024x768"]);
+    assert.deepEqual(module.variants["1280x800"].tree, module.variants["1024x768"].tree,
+      "in-place resize requires identical lifted trees");
     for (const [viewport, { tree, slots }] of Object.entries(module.variants)) {
       assert.equal(tree.tag, "p");
       assert.deepEqual(tree.attrs["data-prose"], { slot: "0:data-prose" });

@@ -1,16 +1,4 @@
-/* Isolated mount for the lifted row's 100% flex-basis. Inline padding
-   follows the governing product nav (14px wide, 10px compact). The
-   shared complete header/nav is outside this draft. */
+/* Preserve the direct-child selector; the lifted nav owns the surface and spacing. */
 #next-z11-row2 {
-  display: flex;
-  flex: 0 0 auto;
-  min-width: 0;
-  padding-inline: 14px;
-  background: #161920;
-}
-#next-z11-row2:empty {
-  padding: 0;
-}
-@media (max-width: 1024px) {
-  #next-z11-row2 { padding-inline: 10px; }
+  display: contents;
 }

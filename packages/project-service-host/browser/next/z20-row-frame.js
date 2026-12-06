@@ -63,5 +63,5 @@ export function mountZ20(frame, savedDocument, role) {
   };
   frame.append(root);
   media.addEventListener("change", resize);
-  return () => { media.removeEventListener("change", resize); root.remove(); };
+  return { root, dispose() { media.removeEventListener("change", resize); root.remove(); } };
 }

@@ -47,6 +47,10 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
       };
       return {
         id: el.getAttribute("data-prose"), text: el.textContent,
+        right: el.parentElement.getAttribute("data-rowid"),
+        mount: el.parentElement.getAttribute("data-z20-mount"),
+        block: el.parentElement.parentElement.getAttribute("data-z20-block"),
+        strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
         readOnly: el.getAttribute("aria-readonly"),
         variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
         editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
@@ -67,6 +71,10 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
   for (const [index, row] of rows.entries()) {
     const observed = actual[index];
+    assert.equal(observed.right, row.id);
+    assert.equal(observed.mount, "right");
+    assert.equal(observed.block, row.id);
+    assert.equal(observed.strip, row.id);
     assert.equal(observed.readOnly, "true");
     assert.equal(observed.editable, false);
     assert.ok(["preserve", "break-spaces"].includes(observed.whitespace), "saved paragraph whitespace " + row.id);
@@ -90,12 +98,23 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
   }
 }
 
+async function assertTopology(next) {
+  for (const id of ["next-z10-header", "next-z11-row2", "next-narration", "z20-script"]) {
+    assert.equal(await next.locator("#" + id).count(), 1, id);
+  }
+  assert.equal(await next.locator('#next-page-scroller #next-narration[data-df-lift="dfz-page-shell"] > #next-doc-body > #z20-script').count(), 1);
+  assert.equal(await next.locator('[data-prose]').count(),
+    await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="right"] > [data-prose]').count());
+  assert.equal(await next.locator('[data-z20-mount="left"] [data-prose]').count(), 0);
+  assert.ok(await next.locator("#next-narration").evaluate(el => !["auto", "scroll"].includes(getComputedStyle(el).overflowY)));
+}
+
 // Exercise the real renderer with a transient synthetic saved-text row. The
 // actual Harbor Lights receipt is never changed, and the probe is removed
 // before regional measurement. DOM equality alone cannot detect collapsed CSS.
 async function assertWhitespaceLayout(next, viewport) {
   const observed = await next.evaluate(async (size) => {
-    const { renderNarration, narrationTemplate } = await import("/next/narration-region.js");
+    const { createNarrationRow, narrationTemplate } = await import("/next/narration-region.js");
     const mount = document.createElement("div");
     document.querySelector("#next-narration").append(mount);
     const text = "A  B\nC";
@@ -104,10 +123,12 @@ async function assertWhitespaceLayout(next, viewport) {
         const startOffset = [0, 3, 5][index];
         return { id: "probe-" + index, value, startOffset, endOffset: startOffset + 1, spoken: true };
       });
-      renderNarration(mount, { activeDraft: { blocks: [
+      const rows = [
         { type: "narration", id: "whitespace-probe", text, tokens },
         { type: "direction", id: "direction-probe", text },
-      ] } }, size, narrationTemplate(new URL(location.href).searchParams));
+      ];
+      const template = narrationTemplate(new URL(location.href).searchParams);
+      for (const row of rows) mount.append(createNarrationRow(document, row, size, template));
       return [...mount.querySelectorAll("[data-prose]")].map(paragraph => {
         const characters = [];
         const leaves = [...paragraph.querySelectorAll("span")].flatMap(span =>
@@ -145,11 +166,29 @@ export default {
     assert.ok(camera[report.allRows.nrq30]?.length > 0, "seed has camera words");
     return { camera };
   },
-  async afterLoad({ next, saved }) {
+  async afterLoad({ next, saved, viewport }, { camera }) {
+    await assertSavedProse(next, saved, camera, "default", viewport);
+    await assertTopology(next);
     const savedText = saved.document.activeDraft.blocks
       .filter((block) => block.type === "narration" || block.type === "direction")
       .map((block) => block.text);
     assert.deepEqual(await next.locator("#next-narration [data-prose]").allTextContents(), savedText);
+  },
+  async beforeResize({ next }) {
+    return next.locator("#next-narration [data-prose]").first().elementHandle();
+  },
+  async resized({ next, saved, viewport }, { camera }, prose) {
+    await next.locator('#next-narration [data-prose][data-df-variant="' + viewport + '"]').first().waitFor();
+    assert.ok(await prose.evaluate(el => el.isConnected && el.closest("#next-narration") !== null));
+    await assertTopology(next);
+    await assertSavedProse(next, saved, camera, "default", viewport);
+  },
+  async afterResize(_context, _state, prose) {
+    await prose.dispose();
+  },
+  async empty({ next }) {
+    await assertTopology(next);
+    assert.equal(await next.locator("[data-prose]").count(), 0);
   },
   async perViewportStates({ next, saved, inputs, requests, url, frame, viewport, origin, browser, server, staged, evidence }, { camera }) {
     // Compare complete, unedited reference prose in each named state;
@@ -165,6 +204,7 @@ export default {
         await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
         await next.evaluate(() => document.fonts.ready);
         await assertSavedProse(next, saved, camera, state, viewport);
+        await assertTopology(next);
         await assertWhitespaceLayout(next, viewport);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
         assert.deepEqual(receipt.head, saved);
@@ -183,6 +223,6 @@ export default {
   },
 
   async denied({ denied }) {
-    assert.equal(await denied.locator("#next-narration [data-prose]").count(), 0);
+    assert.equal(await denied.locator("#next-narration, [data-prose]").count(), 0);
   },
 };

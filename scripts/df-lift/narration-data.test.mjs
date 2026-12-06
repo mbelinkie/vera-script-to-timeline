@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { narrationRuns, onCameraTokenIds, savedNarrationRows, spokenBoundary } from "../../packages/project-service-host/browser/next/narration-data.js";
-import { narrationTemplate, renderNarration } from "../../packages/project-service-host/browser/next/narration-region.js";
+import { narrationTemplate, createNarrationRow } from "../../packages/project-service-host/browser/next/narration-region.js";
 
 const saved = () => JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
 const rowWith = () => {
@@ -87,7 +87,8 @@ test("all lifted state/size combinations bind saved text and word IDs without co
   const mount = element("section");
   for (const [query, state] of [["", "default"], ["text=small", "text-small"], ["thumbs=0", "thumbs-off"]]) {
     for (const size of ["1280x800", "1024x768"]) {
-      renderNarration(mount, document, size, narrationTemplate(new URLSearchParams(query)));
+      mount.children = savedNarrationRows(document).map(row =>
+        createNarrationRow(mockDocument, row, size, narrationTemplate(new URLSearchParams(query))));
       assert.deepEqual(mount.children.map(textOf), [first.text, second.text, direction.text]);
       assert.equal(mount.children[0].attrs["data-df-lift"], "z21-prose-" + state);
       assert.equal(mount.children[0].attrs["data-df-variant"], size);
