@@ -55,27 +55,31 @@ function fixture() {
 }
 const mount = ({ root, saved }) => mountNarration(root, saved, "1280x800", narrationTemplate(new URLSearchParams()));
 
-test("saved prose joins matching right cells, preserves strips and identities on resize, and cleans only owned nodes", () => {
+test("saved prose joins matching left cells, leaves the right cells with only their strips, keeps identities on resize, and cleans only owned nodes", () => {
   const f = fixture();
   const mounted = mount(f);
-  const prose = f.first.right.children[1], direction = f.second.right.children[1];
+  const prose = f.first.left.children[0], direction = f.second.left.children[0];
   assert.equal(prose.getAttribute("data-prose"), "a");
   assert.equal(prose.textContent, "  One\n two  ");
   assert.equal(direction.getAttribute("data-prose"), "b");
   assert.equal(direction.textContent, "[literal]");
+  assert.deepEqual(f.other.left.children, []);
   assert.deepEqual(f.other.right.children, [f.other.strip]);
-  assert.deepEqual(f.first.left.children, []);
+  assert.deepEqual(f.first.right.children, [f.first.strip]);
+  assert.deepEqual(f.second.right.children, [f.second.strip]);
   mounted.resize("1024x768");
-  assert.equal(f.first.right.children[1], prose);
+  assert.equal(f.first.left.children[0], prose);
   assert.equal(prose.getAttribute("data-df-variant"), "1024x768");
   mounted.resize("1280x800");
   assert.equal(direction.getAttribute("data-df-variant"), "1280x800");
   assert.throws(() => mount(f), /already populated/);
   const unrelated = new Node("div");
-  f.first.right.append(unrelated);
+  f.first.left.append(unrelated);
   mounted.dispose();
   mounted.dispose();
-  assert.deepEqual(f.first.right.children, [f.first.strip, unrelated]);
+  assert.deepEqual(f.first.left.children, [unrelated]);
+  assert.deepEqual(f.second.left.children, []);
+  assert.deepEqual(f.first.right.children, [f.first.strip]);
   assert.deepEqual(f.second.right.children, [f.second.strip]);
 });
 
@@ -88,6 +92,8 @@ test("invalid or missing slot identities fail before any prose is attached", () 
     f => f.second.node.setAttribute("data-z20-row-kind", "visual_only"),
     f => f.second.strip.setAttribute("data-rowstrip", "a"),
     f => f.second.left.setAttribute("data-z20-mount", "right"),
+    f => f.second.left.setAttribute("data-leftcell", "a"),
+    f => f.second.right.setAttribute("data-z20-mount", "left"),
     f => f.other.node.setAttribute("data-z20-row-kind", "narration"),
   ]) {
     const f = fixture();
@@ -99,8 +105,10 @@ test("invalid or missing slot identities fail before any prose is attached", () 
 
 test("failed publication rolls back previously appended prose; empty saved rows are valid", () => {
   const f = fixture();
-  f.second.right.append = () => { throw Error("append failed"); };
+  f.second.left.append = () => { throw Error("append failed"); };
   assert.throws(() => mount(f), /append failed/);
+  assert.deepEqual(f.first.left.children, []);
+  assert.deepEqual(f.second.left.children, []);
   assert.deepEqual(f.first.right.children, [f.first.strip]);
   assert.deepEqual(f.second.right.children, [f.second.strip]);
   const empty = Object.assign(new Node("div"), { id: "z20-script" });

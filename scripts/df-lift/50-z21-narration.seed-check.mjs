@@ -47,10 +47,11 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
       };
       return {
         id: el.getAttribute("data-prose"), text: el.textContent,
-        right: el.parentElement.getAttribute("data-rowid"),
+        left: el.parentElement.getAttribute("data-leftcell"),
         mount: el.parentElement.getAttribute("data-z20-mount"),
         block: el.parentElement.parentElement.getAttribute("data-z20-block"),
-        strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
+        strip: el.parentElement.parentElement.querySelector(':scope > [data-z20-mount="right"] > [data-rowstrip]')?.getAttribute("data-rowstrip"),
+        rightProse: el.parentElement.parentElement.querySelector(':scope > [data-z20-mount="right"] [data-prose]') !== null,
         readOnly: el.getAttribute("aria-readonly"),
         variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
         editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
@@ -71,8 +72,9 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
   for (const [index, row] of rows.entries()) {
     const observed = actual[index];
-    assert.equal(observed.right, row.id);
-    assert.equal(observed.mount, "right");
+    assert.equal(observed.left, row.id);
+    assert.equal(observed.mount, "left");
+    assert.equal(observed.rightProse, false);
     assert.equal(observed.block, row.id);
     assert.equal(observed.strip, row.id);
     assert.equal(observed.readOnly, "true");
@@ -104,8 +106,8 @@ async function assertTopology(next) {
   }
   assert.equal(await next.locator('#next-page-scroller #next-narration[data-df-lift="dfz-page-shell"] > #next-doc-body > #z20-script').count(), 1);
   assert.equal(await next.locator('[data-prose]').count(),
-    await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="right"] > [data-prose]').count());
-  assert.equal(await next.locator('[data-z20-mount="left"] [data-prose]').count(), 0);
+    await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="left"] > [data-prose]').count());
+  assert.equal(await next.locator('[data-z20-mount="right"] [data-prose]').count(), 0);
   assert.ok(await next.locator("#next-narration").evaluate(el => !["auto", "scroll"].includes(getComputedStyle(el).overflowY)));
 }
 
