@@ -36,7 +36,7 @@ export const layoutProperties = ["width", "height", "inline-size", "block-size",
   "left", "right", "top", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "line-height"];
 export const rowSelector = "[data-occ][data-logical], [data-orow]";
 
-export function captureDocument({ selector, allRows, frame, layout, rowSelector, propertyPattern, expectedSize, verifyFrame = false }) {
+export function captureDocument({ selector, allRows, frame, shell = false, layout, rowSelector, propertyPattern, expectedSize, stopAt = [], verifyFrame = false }) {
   const accepted = new RegExp(propertyPattern, "u");
   const styleFor = (element, pseudo, typed = false, custom = false) => {
     const computed = getComputedStyle(element, pseudo);
@@ -56,7 +56,12 @@ export function captureDocument({ selector, allRows, frame, layout, rowSelector,
     }
     return values;
   };
+  const matchedBoundaries = new Set();
   const walk = (element, shallow = false, root = true) => {
+    const boundaries = stopAt.filter((selector) => element.matches(selector));
+    if (root && boundaries.length) throw Error("Shell boundary must be inside the selected root");
+    for (const selector of boundaries) matchedBoundaries.add(selector);
+    const boundary = boundaries.length > 0;
     const box = element.getBoundingClientRect();
     const pseudo = {};
     for (const name of ["::before", "::after"]) {
@@ -68,7 +73,8 @@ export function captureDocument({ selector, allRows, frame, layout, rowSelector,
       attrs: Object.fromEntries([...element.attributes].map((a) => [a.name, a.value])),
       styles: styleFor(element, null, true, root), pseudo,
       box: { x: box.x, y: box.y, width: box.width, height: box.height },
-      children: shallow ? [] : [...element.childNodes].flatMap((child) =>
+      ...(boundary ? { boundary: true } : {}),
+      children: shallow || boundary ? [] : [...element.childNodes].flatMap((child) =>
         child.nodeType === 1 ? [walk(child, false, false)] : child.nodeType === 3 ? [{ text: child.textContent }] : []),
     };
   };
@@ -97,12 +103,21 @@ export function captureDocument({ selector, allRows, frame, layout, rowSelector,
   }
   const roots = document.querySelectorAll(selector);
   if (roots.length !== 1) throw Error("Selector must match exactly one element; got " + roots.length);
-  return { root: walk(roots[0], frame), ...(frame ? { body: walk(document.body, true) } : {}) };
+  const root = walk(roots[0], frame || shell);
+  for (const selector of stopAt) if (!matchedBoundaries.has(selector)) {
+    throw Error("Shell boundary not reached: " + selector);
+  }
+  return { root, ...(frame ? { body: walk(document.body, true) } : {}) };
 }
 
 export async function capture(options) {
   const inputs = await loadFidelityInputs();
   const resolved = resolveInput(inputs, options);
+  // Settle the named screen rather than rasterizing a potentially very tall
+  // scrolling descendant just to capture its shallow shell.
+  const stateFrame = inputs.states.states.find((state) => state.id === resolved.state)?.frame ?? null;
+  const settleSelector = options.allRows || options.frame || options.setup ? '[data-frame="1"]' :
+    options.shell ? stateFrame : options.selector;
   const verification = await verifyReferences(inputs.references);
   if (!verification.pass) throw Error("Locked reference verification failed");
   const { chromium } = await import("playwright");
@@ -124,10 +139,10 @@ export async function capture(options) {
         } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
         try {
           await pauseClock(opened.page);
-          const settled = await settle(opened.page, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
+          const settled = await settle(opened.page, settleSelector);
           if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
           const snapshot = await opened.page.evaluate(captureDocument, {
-            selector: options.selector, allRows: options.allRows, frame: options.frame, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport], verifyFrame: options.setup !== undefined,
+            selector: options.selector, allRows: options.allRows, frame: options.frame, shell: options.shell, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport], stopAt: options.stopAt ?? [], verifyFrame: options.setup !== undefined,
           });
           snapshots.push({ viewport, ...snapshot });
         } finally { await opened.context.close(); }

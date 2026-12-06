@@ -12,16 +12,19 @@ const { values } = parseArgs({ options: {
   state: { type: "string", default: "default" }, selector: { type: "string" },
   mode: { type: "string", default: "template" }, name: { type: "string" },
   setup: { type: "string" },
+  shell: { type: "boolean" }, "stop-at": { type: "string", multiple: true },
   "all-rows": { type: "boolean" }, "require-logical": { type: "string", multiple: true }, report: { type: "string" }, check: { type: "boolean" },
 } });
 const allRows = values["all-rows"] ?? false;
 const frame = values.mode === "frame";
-if (!values.design || !["template", "frame"].includes(values.mode) ||
-    (allRows ? Boolean(values.selector || values.name || frame || values.check || values.setup) :
+const stopAt = values["stop-at"] ?? [];
+const shell = values.shell ?? false;
+if (stopAt.some((selector) => !selector.trim()) || (stopAt.length && (allRows || frame)) || (shell && (allRows || frame)) || (allRows && values.setup) || !values.design || !["template", "frame"].includes(values.mode) ||
+    (allRows ? Boolean(values.selector || values.name || frame || values.check) :
       !values.selector || values["require-logical"] || (frame && values.setup) || !/^[a-z][a-z0-9-]*$/u.test(values.name ?? ""))) {
-  throw Error("Supply --design ID [--entry KEY] [--state ID] and either --all-rows or --selector SELECTOR --name NAME [--mode frame] [--setup JSON] [--check]");
+  throw Error("Supply --design ID [--entry KEY] [--state ID] and either --all-rows or --selector SELECTOR --name NAME [--mode frame | --setup JSON | --shell | --stop-at SELECTOR ...] [--check]");
 }
-const snapshots = await capture({ ...values, allRows, frame, ...(values.setup === undefined ? {} : { setup: JSON.parse(values.setup) }) });
+const snapshots = await capture({ ...values, allRows, frame, shell, stopAt, ...(values.setup === undefined ? {} : { setup: JSON.parse(values.setup) }) });
 const output = path.join(REPOSITORY_ROOT, "packages/project-service-host/browser/next");
 const write = async (file, contents) => {
   if (values.check) {

@@ -27,6 +27,28 @@ path), state-book ID (or default) and kebab-case name:
 npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-occ][data-logical="s11"] > [data-rowband]' --name still-row
 ```
 
+For a shared shell whose descendants belong to other drafts, add `--shell`.
+It captures exactly the selected element (attributes, computed and typed
+layout, decorative pseudos), deliberately leaving all child nodes for the
+caller to mount. Unlike frame mode it emits an ordinary instantiable template,
+not global frame/body styles. The selector must still match exactly one element.
+Shell mode settles the state book screen (or the page if none is named),
+not a potentially very tall scrolling descendant. Shell mode is incompatible
+with `--all-rows` and `--mode frame`; default
+template capture remains recursive. The omitted descendants are an
+implementation boundary only, not a narrower fidelity comparison.
+
+For a structural shell, repeat `--stop-at SELECTOR` to keep matching
+descendant elements (including their geometry, attributes and decorative
+styles) but stop traversal before their children. Each selector must be
+reached within the selected root in both viewport variants; a root match or
+a missing/nested-under-another-boundary match is an error. This is template
+ownership, not a fidelity comparison exclusion. The generated tree marks
+each empty mount with `boundary: true`; its `path` identifies the existing
+`data-df-node` element. The caller supplies data and mounts independently
+owned content there. Boundary selectors are incompatible with `--all-rows`
+and `--mode frame`.
+
 The default template mode writes scoped CSS and a JS module to `browser/next/`;
 it does not touch the existing app. No row templates ship in the foundation.
 A module exposes separate trees for the two viewport variants and
@@ -80,6 +102,36 @@ pending region at both sizes. The existing gate cannot launch seeded /next/
 yet; record the real-app comparison independently. Do not alter the gate,
 locked references, prior regions, exceptions or dependencies.
 
+## DFZ Z12 (footer and page shell)
+
+The locked r36 default has a single change section, tab panel, page and
+document-body wrapper inside the scroller at both sizes. The full footer
+is captured recursively; each wrapper is a shallow template, in mount order.
+To reproduce the six templates (append `--check` to each command to verify
+the committed bytes):
+
+```sh
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-footer]' --name dfz-footer
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller]' --name dfz-page-scroller --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1)' --name dfz-change-shell --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1)' --name dfz-tabpanel-shell --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1)' --name dfz-page-shell --shell
+npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1) > :nth-child(1)' --name dfz-doc-body-shell --shell
+```
+
+The footer has 18 slots at each size: structural markers, status and bulk
+selection accessibility labels, app-owned status ID, picture/transition
+count, and runtime main/subtitle/label/title. The scroller has one marker;
+the section has a change marker and accessible label; the tabpanel has
+ID and label-reference slots; the page and document-body have no slots.
+Bind the actual saved data and coherent app-owned IDs, never the sample
+values. The document body is the open mount for later row/card templates.
+The footer reports the omitted source `type` attribute (the emitter assigns
+`type="button"`) and unresolved font-family custom tokens, also reported
+on each shell. Computed font-family declarations are retained. No media,
+unsupported elements, or dynamic pseudo-content bindings occur here.
+The complete scroller remains the fidelity measurement boundary.
+
 ## Seeded foundation acceptance
 
 `npm run df:next-acceptance` uses the full synthetic, timed Harbor Lights seed
@@ -92,6 +144,79 @@ under `out/df-lift/next-seeded/`. Run `npm run fidelity:seed` for the existing
 inventory assertions plus the new browser test in sequence. The unchanged
 gate must also be run at both sizes; its pending app-state diagnostic is not
 a substitute for the seeded browser test.
+
+## Z20 section and row shells (DF-20 draft)
+
+Generate the following five templates from the locked r36 state book (the
+r29-owned frame carried forward by r36; viewer chrome is r36-owned). Each
+command captures both approved sizes. Add `--check` to each command for
+byte-for-byte verification.
+
+```sh
+root='[data-scroller] [data-occ][data-logical="nrq30"]'
+npm run df:lift -- --design s03-r36 --state s03.default --selector "$root > [data-sechead]" --name z20-section
+npm run df:lift -- --design s03-r36 --state s03.default --selector "$root > [data-rowband]" --stop-at '[data-leftcell]' --stop-at '[data-rowid]' --name z20-row
+npm run df:lift -- --design s03-r36 --state s03.default --selector "$root [data-rowstrip]" --name z20-rowstrip
+npm run df:lift -- --design s03-r36 --state s03.role-viewer --selector "$root > [data-sechead]" --name z20-section-viewer
+npm run df:lift -- --design s03-r36 --state s03.role-viewer --selector "$root [data-rowstrip]" --name z20-rowstrip-viewer
+```
+
+Settled DOM inventory, at 1280×800 and 1024×768:
+
+- r29 default: five script headings and 27 bands; representative occurrence
+  `[data-scroller] [data-occ][data-logical="s01"]`. r36 default: five
+  script headings and 28 bands; first occurrence `nrq30` as above. Scope to
+  the script scroller: a sidebar also has `data-sechead`.
+- All default bands have two direct cell roots, `[data-leftcell]` and
+  `[data-rowid]`; each right cell has a `[data-rowstrip]` with a row
+  menu. Narrated, wordless (`k1`), and music-bearing (`s16`, `s17`)
+  rows differ in their children, not the observed shell geometry at each
+  size. The row template keeps the two empty cells; mount the separate
+  strip inside the right cell. Do not use the design logical IDs as saved
+  block identities.
+- `s03.role-viewer`: same frame and cell layout, five headings and 28
+  bands, but section and row menu buttons are absent; use the distinct
+  lifted viewer chrome only when the actual authorized role warrants it.
+- `s03.text-small`, `s03.thumbs-off`, `s03.audio-visual-only`: both sizes
+  independently settled and all three representative default templates
+  (section, band and strip) emitted byte-identically. Reuse them.
+- `s03.sorting`: both sizes omit headings; band/cell layout is the same.
+  Sorting and pending sorting are not authoring states this draft
+  implements. The other script-page states were reviewed in the state
+  book and locked source: contribution tags/omission summaries,
+  music, Add/visual/card menus, missing media, and quote interactions
+  belong to their respective regions. No extra shell variants for these
+  states are claimed; full settled comparisons for them remain deferred.
+- No `[data-emptysec]` was present in the settled default or scoped role/
+  view states. The locked source has a separate empty-section branch;
+  do not invent or copy its sample data. A saved empty section must still
+  retain its heading; its additional empty-section chrome is a follow-up
+  for Opus if not observed in a named state.
+
+The two cell mount paths are `0.0` and `0.1`. Both take caller-owned
+attribute bindings. The heading title and menu chrome are required slots;
+the menu labels and ellipsis must be supplied explicitly, not inferred from
+captured samples. Row-strip and section-menu default hover appearance
+(including source opacity) is preserved; these are read-only drafts, not
+working editing controls. Generated CSS for a shell uses direct captured
+ancestry to prevent its node-specific styles from matching paths inside
+another template mounted in a cell. Gate comparisons must still measure
+the whole heading or band, not just the empty mounts.
+
+Z20 measurement sequence (in the managed validation checkout):
+
+```sh
+npm run df:next-acceptance
+node --test scripts/df-lift/z20-gate.test.mjs
+```
+
+The seeded test emits the two full default regions at both sizes using
+the exact manifest selectors. The second command invokes the unchanged
+gate for both regions and viewports, and emits its raw diagnostic plus a
+separate PR-ready report with each actual seeded structure count, first
+ten differences and RGBA comparison. Unequal geometry has no comparable
+pixel count; both image sizes are reported instead. The report is draft
+evidence, not a claim of pixel fidelity or a substitute for the gate.
 
 
 ## Z21 narration lift inventory (phase 1)
