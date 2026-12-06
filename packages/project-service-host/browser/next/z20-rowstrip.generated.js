@@ -204,13 +204,23 @@ export const variants = {
   }
 };
 export const name = "z20-rowstrip";
-export function instantiate(document, viewport, values) {
+export function instantiate(document, viewport, values, { path = "0", shallow = false } = {}) {
   const variant = variants[viewport];
   if (!variant) throw Error("Unknown template viewport");
   const bind = (key) => {
     if (!Object.hasOwn(values, key) || typeof values[key] !== "string") throw Error("Missing text/attribute binding: " + key);
     return values[key];
   };
+  const find = (node) => {
+    if (node.path === path) return node;
+    for (const child of node.children ?? []) {
+      if (!child.tag) continue;
+      const found = find(child);
+      if (found) return found;
+    }
+  };
+  const selected = find(variant.tree);
+  if (!selected) throw Error("Unknown template element: " + path);
   const build = (node) => {
     if (Object.hasOwn(node, "whitespace")) return document.createTextNode(node.whitespace);
     if (node.slot) return document.createTextNode(bind(node.slot));
@@ -224,8 +234,10 @@ export function instantiate(document, viewport, values) {
       element.setAttribute("data-df-lift", name);
       element.setAttribute("data-df-variant", viewport);
     }
-    for (const child of node.children) element.append(build(child));
+    if (!(shallow && node === selected)) {
+      for (const child of node.children) element.append(build(child));
+    }
     return element;
   };
-  return build(variant.tree);
+  return build(selected);
 }
