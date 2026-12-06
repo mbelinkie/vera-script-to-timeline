@@ -5,6 +5,11 @@ import { accountFixture } from "./account-fixture.js";
 import { readProject } from "../browser/next/read-project.js";
 import { commentRanges } from "../browser/next/z22-data.js";
 
+function isCommentRequest([path]: Parameters<typeof fetch>): boolean {
+  if (typeof path !== "string") throw new Error("Expected relative URL");
+  return path.endsWith("/comments");
+}
+
 it("reads persisted text evidence through the authorized Viewer account, with no write lease or credential in the result", async () => {
   const h = await accountFixture();
   try {
@@ -52,7 +57,7 @@ it("reads persisted text evidence through the authorized Viewer account, with no
     ]);
     const outsider = requestFor("outsider");
     await expect(readProject(h.projectId, "", outsider, { includeCommentContext: true })).rejects.toThrow();
-    expect(outsider.mock.calls.some(([path]) => String(path).endsWith("/comments"))).toBe(false);
+    expect(outsider.mock.calls.some(isCommentRequest)).toBe(false);
     expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId])).rows).toEqual([]);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
   } finally { await h.stop(); }
@@ -86,7 +91,7 @@ it("fails closed on denied, malformed, foreign, or nonmatching comment revisions
       // The matching authorized reply is the first reply in each mode.
       if (mode === "account" && index === 0) expect(result.commentView).toEqual(view);
       else expect(result.commentView).toBeNull();
-      expect(request.mock.calls.filter(([path]) => String(path).endsWith("/comments"))).toHaveLength(mode === "local" ? 0 : 1);
+      expect(request.mock.calls.filter(isCommentRequest)).toHaveLength(mode === "local" ? 0 : 1);
     }
   }
 });
