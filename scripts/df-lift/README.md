@@ -557,8 +557,23 @@ row ID is `5f3effa5-d8d8-5842-9810-252582cf134b`, event ID
 be checked in seeded acceptance). These are fixture identities, not
 runtime selectors for which rows to render. Use the saved event identity
 and actual payload independently; no sample project is embedded.
-Phase 1 intentionally does not register/mount the card or add pending
-measurement entries; those belong to phases 2 and 3.
+Phase 2 registers `83-z33-graphics.region.js` after Z20 and mounts the
+full lifted subtree directly in the saved row's right cell after
+existing content. The model counts all stored content slots and
+overlays, orders resolved word starts with primary before overlay at
+equal starts, then unresolved/unattached occurrences without inventing
+coverage or dropping graphics. Visual-only base uses row identity;
+additional uses payload identity, consistent with the old renderer.
+The source revision and template revision stay distinct from occurrence
+and payload IDs; raw timing and values remain in the read-only model.
+Only the available title/type slots are filled. Actual viewer access
+or the inert `?z33-state=role-viewer` preview selects viewer chrome.
+Resize switches the lifted variant in place; cleanup removes only
+owned cards. Exact interleaving with other independently mounted card
+families and shared anchor/connector layout is not implemented here.
+The full seeded browser check and pending measurements are phase 3;
+the phase-2 pure tests use the production template instantiator with an
+independent synthetic saved document and DOM fixture.
 
 ```sh
 node scripts/df-lift/family.mjs --family "$(node -p 'JSON.stringify(require("./scripts/df-lift/regions/z33.lift.json").commands[0])')"
