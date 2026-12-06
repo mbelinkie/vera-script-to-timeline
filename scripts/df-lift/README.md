@@ -579,3 +579,25 @@ independent synthetic saved document and DOM fixture.
 node scripts/df-lift/family.mjs --family "$(node -p 'JSON.stringify(require("./scripts/df-lift/regions/z33.lift.json").commands[0])')"
 node scripts/df-lift/regenerate.mjs --region z33 --check
 ```
+
+Phase 3 appends two whole-card pending regions, `s03.dfz-z33-graphic.default`
+and `s03.dfz-z33-graphic.role-viewer`. The locked card is initially far
+below the scroller viewport; named-state regions cannot add a design
+setup step. These standalone region registrations repeat the named
+state's actual compact-viewport and Viewer controls, then focus the
+preceding Still Image card to scroll without editing or focusing the
+graphic itself. The owner-only app hook scrolls the complete saved card
+into view and verifies its exact template and viewport. Both registrations
+retain the exact full-card selector; no crop, reference, gate or existing
+region is changed. The seeded check compares the real saved row/event,
+payload, graphic/revision and pinned template IDs independently of the
+renderer, verifies right-cell ownership and strip preservation, and
+exercises reload, both resize directions, inert clicks, empty and denied
+reads (including the viewer preview). The actual browser results and
+four measurement pairs are mandatory detached checks, not inferred from
+the manifest or the earlier reference inventory.
+
+```sh
+npm run df:next-acceptance
+node scripts/df-lift/measure.mjs --region s03.dfz-z33-graphic.default,s03.dfz-z33-graphic.role-viewer --viewport 1280x800,1024x768
+```
