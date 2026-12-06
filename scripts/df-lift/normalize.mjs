@@ -57,7 +57,7 @@ export function normalize(root, { frame = false } = {}) {
     nodeCount++;
     const { tag, namespace, attrs = {} } = node;
     const role = typeof attrs.role === "string" && /^(?:img|button|group|heading|region|list|listitem|checkbox|radio|switch|tab|tabpanel|menu|menuitem|status|dialog|presentation|none|note|separator|textbox|combobox|option|table|row|cell|columnheader|rowheader)$/u.test(attrs.role) ? attrs.role : undefined;
-    const semantic = Object.keys(attrs).find((key) => /^data-(?:w|slot|rowband|rowstrip|section|occ|lane|cap|emptysec|sechead|ovis|othumb)$/u.test(key)) ?? role ?? tag;
+    const semantic = Object.keys(attrs).find((key) => /^data-(?:w|slot|rowband|rowstrip|leftcell|rowid|rowmenu|secmore|section|occ|lane|cap|emptysec|sechead|ovis|othumb)$/u.test(key)) ?? role ?? tag;
     const supported = namespace === HTML ? htmlTags.has(tag) : namespace === SVG && svgTags.has(tag);
     if (!supported) diagnostic("unsupported-element", tag);
     if (namespace === SVG) constructs.add("svg");
@@ -113,7 +113,7 @@ export function normalize(root, { frame = false } = {}) {
     }
     const children = (node.children ?? []).map((child, index) => visit(child, path + "." + index, semantic));
     return { tag, namespace, supported, path, attrs: frame ? {} : attributes, styles: cleanStyles(node.styles, diagnostic, { custom: path === "0" }),
-      pseudo, children };
+      pseudo, children, ...(node.boundary ? { boundary: true } : {}) };
   };
   const tree = visit(root, "0");
   return { tree, nodeCount, slots, constructs: [...constructs].sort(), diagnostics: [...diagnostics].sort() };

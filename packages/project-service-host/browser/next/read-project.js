@@ -2,7 +2,7 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch) {
+export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
@@ -37,5 +37,33 @@ export async function readProject(projectId, sessionProof, request = fetch) {
       !Array.isArray(document.activeDraft?.blocks) || !Array.isArray(document.activeDraft?.supportingItems)) {
     throw new Error("Invalid saved project.");
   }
-  return { project, head };
+  if (!includeHeaderContext) return { project, head };
+  const headerContext = { mode: identity.mode, role: null, memberCount: null };
+  try {
+    const accessResponse = await get(path + "/access");
+    if (accessResponse.ok) {
+      const access = await accessResponse.json();
+      const validRole = (role) => ["producer", "editor", "viewer"].includes(role);
+      const validMember = (member) => typeof member?.actorId === "string" &&
+        projectIdPattern.test(member.actorId) && validRole(member.role) &&
+        Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
+      if (validMember(access) && (identity.mode === "local" || access.actorId === identity.actorId)) {
+        headerContext.role = access.role;
+        if (access.role === "producer") {
+          const rosterResponse = await get(path + "/members");
+          if (rosterResponse.ok) {
+            const roster = await rosterResponse.json();
+            if (roster?.projectId === projectId && Array.isArray(roster.members) &&
+                roster.members.every(validMember) &&
+                new Set(roster.members.map((member) => member.actorId)).size === roster.members.length &&
+                roster.members.some((member) => member.actorId === access.actorId &&
+                  member.role === access.role && member.membershipVersion === access.membershipVersion)) {
+              headerContext.memberCount = roster.members.length;
+            }
+          }
+        }
+      }
+    }
+  } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
+  return { project, head, headerContext };
 }

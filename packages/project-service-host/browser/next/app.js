@@ -1,11 +1,17 @@
 import { readProject } from "./read-project.js";
 import { createFooter } from "./footer.js";
 import { createPageScroller } from "./page-scroller.js";
+import { mountZ20 } from "./z20-row-frame.js";
+import { mountHeader } from "./z10-header.js";
+import { mountRow2 } from "./z11-row2.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
 // The saved project is available to later region modules; no document data in the DOM.
 let savedProject;
+let unmountHeader;
+let unmountRow2;
+let unmountZ20;
 export function currentProject() { return savedProject; }
 
 const compact = matchMedia("(max-width: 1024px)");
@@ -23,7 +29,7 @@ function mountRegions() {
     root.scrollTop = scrollTop;
   } else {
     frame.append(root, footer);
-    status.remove();
+    status.textContent = "";
   }
   mounted = { root, rowMount, footer };
 }
@@ -32,19 +38,28 @@ compact.addEventListener("change", () => {
 });
 
 async function start() {
-  const projectId = new URLSearchParams(location.search).get("project");
+  const params = new URLSearchParams(location.search);
+  const projectId = params.get("project");
   if (projectId === null) return;
   frame.dataset.state = "loading";
   status.textContent = "Loading project…";
   try {
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    savedProject = await readProject(projectId, proof);
+    savedProject = await readProject(projectId, proof, fetch, { includeHeaderContext: true });
+    unmountHeader = mountHeader(document.getElementById("next-z10-header"), savedProject);
+    // z11-state selects locked draft chrome only, never project permissions.
+    unmountRow2 = mountRow2(document.getElementById("next-z11-row2"), savedProject.head.document,
+      params.get("z11-state"), matchMedia("(max-width: 1024px)"));
     mountRegions();
+    unmountZ20 = mountZ20(mounted.rowMount, savedProject.head.document);
     frame.dataset.projectId = savedProject.project.projectId;
     frame.dataset.revision = String(savedProject.head.revision);
     frame.dataset.state = "ready";
   } catch {
+    unmountHeader?.();
+    unmountRow2?.();
+    unmountZ20?.();
     savedProject = undefined;
     frame.dataset.state = "error";
     status.textContent = "Could not load the project. Open it in an authorized browser.";

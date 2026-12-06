@@ -9,19 +9,24 @@ function declarations(styles) {
 function rule(selector, styles) {
   return Object.keys(styles).length ? `${selector} {\n${declarations(styles)}\n}\n` : "";
 }
-function templateRule(name, variant, node) {
+function templateRule(name, variant, node, shell) {
   if (!node.supported) return "";
   const scope = `[data-df-lift="${name}"][data-df-variant="${variant}"]`;
   const key = `[data-df-node="${node.path}"]`;
-  const selector = node.path === "0" ? scope + key : scope + " " + key;
+  // A shell can contain independently instantiated templates at its mounts.
+  // Match only the captured direct ancestry, so repeated path keys inside
+  // a mounted template do not inherit the shell's node-specific declarations.
+  const ancestry = node.path.split(".").map((_, index, parts) => `[data-df-node="${parts.slice(0, index + 1).join(".")}"]`).join(" > ");
+  const selector = shell ? scope + ancestry : node.path === "0" ? scope + key : scope + " " + key;
   return rule(selector, node.styles) + Object.entries(node.pseudo).map(([pseudo, styles]) => rule(selector + pseudo, styles)).join("") +
-    node.children.filter((child) => child.tag).map((child) => templateRule(name, variant, child)).join("");
+    node.children.filter((child) => child.tag).map((child) => templateRule(name, variant, child, shell)).join("");
 }
 
 export function emitTemplate(name, snapshots) {
   validateName(name);
   const variants = Object.fromEntries(snapshots.map(({ viewport, root }) => [viewport, normalize(root)]));
-  const css = Object.entries(variants).map(([viewport, data]) => templateRule(name, viewport, data.tree)).join("");
+  const hasBoundary = (node) => node.boundary || node.children?.some(hasBoundary);
+  const css = Object.entries(variants).map(([viewport, data]) => templateRule(name, viewport, data.tree, hasBoundary(data.tree))).join("");
   // Styles are separate; the module contains only data-binding descriptors and
   // safe structure. Do not embed the original capture or its sample values.
   const strip = (node) => {

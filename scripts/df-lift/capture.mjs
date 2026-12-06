@@ -25,7 +25,7 @@ export const layoutProperties = ["width", "height", "inline-size", "block-size",
   "left", "right", "top", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "line-height"];
 export const rowSelector = "[data-occ][data-logical], [data-orow]";
 
-export function captureDocument({ selector, allRows, frame, shell = false, layout, rowSelector, propertyPattern, expectedSize }) {
+export function captureDocument({ selector, allRows, frame, shell = false, layout, rowSelector, propertyPattern, expectedSize, stopAt = [] }) {
   const accepted = new RegExp(propertyPattern, "u");
   const styleFor = (element, pseudo, typed = false, custom = false) => {
     const computed = getComputedStyle(element, pseudo);
@@ -45,7 +45,12 @@ export function captureDocument({ selector, allRows, frame, shell = false, layou
     }
     return values;
   };
+  const matchedBoundaries = new Set();
   const walk = (element, shallow = false, root = true) => {
+    const boundaries = stopAt.filter((selector) => element.matches(selector));
+    if (root && boundaries.length) throw Error("Shell boundary must be inside the selected root");
+    for (const selector of boundaries) matchedBoundaries.add(selector);
+    const boundary = boundaries.length > 0;
     const box = element.getBoundingClientRect();
     const pseudo = {};
     for (const name of ["::before", "::after"]) {
@@ -57,7 +62,8 @@ export function captureDocument({ selector, allRows, frame, shell = false, layou
       attrs: Object.fromEntries([...element.attributes].map((a) => [a.name, a.value])),
       styles: styleFor(element, null, true, root), pseudo,
       box: { x: box.x, y: box.y, width: box.width, height: box.height },
-      children: shallow ? [] : [...element.childNodes].flatMap((child) =>
+      ...(boundary ? { boundary: true } : {}),
+      children: shallow || boundary ? [] : [...element.childNodes].flatMap((child) =>
         child.nodeType === 1 ? [walk(child, false, false)] : child.nodeType === 3 ? [{ text: child.textContent }] : []),
     };
   };
@@ -85,7 +91,11 @@ export function captureDocument({ selector, allRows, frame, shell = false, layou
   }
   const roots = document.querySelectorAll(selector);
   if (roots.length !== 1) throw Error("Selector must match exactly one element; got " + roots.length);
-  return { root: walk(roots[0], frame || shell), ...(frame ? { body: walk(document.body, true) } : {}) };
+  const root = walk(roots[0], frame || shell);
+  for (const selector of stopAt) if (!matchedBoundaries.has(selector)) {
+    throw Error("Shell boundary not reached: " + selector);
+  }
+  return { root, ...(frame ? { body: walk(document.body, true) } : {}) };
 }
 
 export async function capture(options) {
@@ -120,7 +130,7 @@ export async function capture(options) {
           const settled = await settle(opened.page, settleSelector);
           if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
           const snapshot = await opened.page.evaluate(captureDocument, {
-            selector: options.selector, allRows: options.allRows, frame: options.frame, shell: options.shell, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport],
+            selector: options.selector, allRows: options.allRows, frame: options.frame, shell: options.shell, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport], stopAt: options.stopAt ?? [],
           });
           snapshots.push({ viewport, ...snapshot });
         } finally { await opened.context.close(); }

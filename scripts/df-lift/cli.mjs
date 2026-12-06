@@ -11,18 +11,19 @@ const { values } = parseArgs({ options: {
   design: { type: "string" }, entry: { type: "string", default: "default" },
   state: { type: "string", default: "default" }, selector: { type: "string" },
   mode: { type: "string", default: "template" }, name: { type: "string" },
-  shell: { type: "boolean" }, "all-rows": { type: "boolean" }, "require-logical": { type: "string", multiple: true }, report: { type: "string" }, check: { type: "boolean" },
+  shell: { type: "boolean" }, "stop-at": { type: "string", multiple: true },
+  "all-rows": { type: "boolean" }, "require-logical": { type: "string", multiple: true }, report: { type: "string" }, check: { type: "boolean" },
 } });
 const allRows = values["all-rows"] ?? false;
 const frame = values.mode === "frame";
+const stopAt = values["stop-at"] ?? [];
 const shell = values.shell ?? false;
-if (!values.design || !["template", "frame"].includes(values.mode) ||
-    (shell && (allRows || frame)) ||
+if (stopAt.some((selector) => !selector.trim()) || (stopAt.length && (allRows || frame)) || (shell && (allRows || frame)) || !values.design || !["template", "frame"].includes(values.mode) ||
     (allRows ? Boolean(values.selector || values.name || frame || values.check) :
       !values.selector || values["require-logical"] || !/^[a-z][a-z0-9-]*$/u.test(values.name ?? ""))) {
-  throw Error("Supply --design ID [--entry KEY] [--state ID] and either --all-rows or --selector SELECTOR --name NAME [--mode frame | --shell] [--check]");
+  throw Error("Supply --design ID [--entry KEY] [--state ID] and either --all-rows or --selector SELECTOR --name NAME [--mode frame | --shell | --stop-at SELECTOR ...] [--check]");
 }
-const snapshots = await capture({ ...values, allRows, frame, shell });
+const snapshots = await capture({ ...values, allRows, frame, shell, stopAt });
 const output = path.join(REPOSITORY_ROOT, "packages/project-service-host/browser/next");
 const write = async (file, contents) => {
   if (values.check) {
