@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, URL */
+/* global document, getComputedStyle, URL, location */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -51,6 +51,10 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
         variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
         editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
         contrast: contrast(el),
+        whitespace: getComputedStyle(el).getPropertyValue("white-space-collapse"),
+        whitespaceRuns: [...el.querySelectorAll("span")].flatMap(span =>
+          [...span.childNodes].filter(node => node.nodeType === 3 && /[\t\n ]/u.test(node.textContent))
+            .map(node => ({ text: node.textContent, collapse: getComputedStyle(span).getPropertyValue("white-space-collapse") }))),
         runContrasts: [...el.querySelectorAll("span")].filter(span =>
           [...span.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()))
           .map(span => contrast(span)),
@@ -65,6 +69,10 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     const observed = actual[index];
     assert.equal(observed.readOnly, "true");
     assert.equal(observed.editable, false);
+    assert.ok(["preserve", "break-spaces"].includes(observed.whitespace), "saved paragraph whitespace " + row.id);
+    for (const run of observed.whitespaceRuns) {
+      assert.ok(["preserve", "break-spaces"].includes(run.collapse), "saved whitespace run " + row.id + ": " + JSON.stringify(run));
+    }
     if (row.text.trim()) {
       assert.ok(observed.contrast >= 4.5, "readable prose surface " + row.id);
       assert.ok(observed.runContrasts.length > 0, "actual text runs " + row.id);
@@ -79,6 +87,54 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
       assert.equal(observed.words[i].style, token.spoken === false ? "italic" : "normal", token.id);
       assert.equal(observed.words[i].weight, token.spoken !== false && expectedCamera.has(token.id) ? "700" : "400", token.id);
     }
+  }
+}
+
+// Exercise the real renderer with a transient synthetic saved-text row. The
+// actual Harbor Lights receipt is never changed, and the probe is removed
+// before regional measurement. DOM equality alone cannot detect collapsed CSS.
+async function assertWhitespaceLayout(next, viewport) {
+  const observed = await next.evaluate(async (size) => {
+    const { renderNarration, narrationTemplate } = await import("/next/narration-region.js");
+    const mount = document.createElement("div");
+    document.querySelector("#next-narration").append(mount);
+    const text = "A  B\nC";
+    try {
+      const tokens = ["A", "B", "C"].map((value, index) => {
+        const startOffset = [0, 3, 5][index];
+        return { id: "probe-" + index, value, startOffset, endOffset: startOffset + 1, spoken: true };
+      });
+      renderNarration(mount, { activeDraft: { blocks: [
+        { type: "narration", id: "whitespace-probe", text, tokens },
+        { type: "direction", id: "direction-probe", text },
+      ] } }, size, narrationTemplate(new URL(location.href).searchParams));
+      return [...mount.querySelectorAll("[data-prose]")].map(paragraph => {
+        const characters = [];
+        const leaves = [...paragraph.querySelectorAll("span")].flatMap(span =>
+          [...span.childNodes].filter(node => node.nodeType === 3));
+        for (const leaf of leaves) {
+          for (let offset = 0; offset < leaf.length; offset++) {
+            const range = document.createRange();
+            range.setStart(leaf, offset);
+            range.setEnd(leaf, offset + 1);
+            const rect = range.getBoundingClientRect();
+            characters.push({ text: leaf.data[offset], width: rect.width, top: rect.top,
+              collapse: getComputedStyle(leaf.parentElement).getPropertyValue("white-space-collapse") });
+          }
+        }
+        return { text: paragraph.textContent, characters };
+      });
+    } finally { mount.remove(); }
+  }, viewport);
+  assert.equal(observed.length, 2);
+  for (const row of observed) {
+    assert.equal(row.text, "A  B\nC");
+    assert.equal(row.characters.map(character => character.text).join(""), row.text);
+    for (const character of row.characters.filter(character => /\s/u.test(character.text))) {
+      assert.ok(["preserve", "break-spaces"].includes(character.collapse), JSON.stringify(character));
+    }
+    assert.ok(row.characters[1].width > 0 && row.characters[2].width > 0, "both literal spaces occupy layout width");
+    assert.ok(row.characters[5].top > row.characters[3].top, "literal newline moves following text onto another line");
   }
 }
 
@@ -109,6 +165,7 @@ export default {
         await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
         await next.evaluate(() => document.fonts.ready);
         await assertSavedProse(next, saved, camera, state, viewport);
+        await assertWhitespaceLayout(next, viewport);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
         assert.deepEqual(receipt.head, saved);
       }
