@@ -20,6 +20,11 @@ test("current region styles preserve the original independent cascade", async ()
     ...["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"].map(v => "z20-" + v + ".generated.css"),
   ];
   assert.deepEqual(orderedStyles(regions).filter(file => originalStyles.includes(file)), originalStyles);
+  // The side panel column's shells come first in Z12, before the scroller they sit beside.
+  const ordered = orderedStyles(regions);
+  const row = ordered.indexOf("dfz-body-row.generated.css");
+  assert.deepEqual(ordered.slice(row, row + 4),
+    ["dfz-body-row.generated.css", "dfz-side-divider.generated.css", "dfz-side-panel.generated.css", "dfz-page-scroller.generated.css"]);
   for (const file of orderedStyles(regions)) {
     assert.ok((await readFile(new URL("../../packages/project-service-host/browser/next/" + file, import.meta.url))).length);
   }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createFooter, footerBindings, spokenWordCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
+import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
 import { instantiate as instantiateFooter, variants as footerVariants } from "../../packages/project-service-host/browser/next/dfz-footer.generated.js";
 
 const narration = (tokens, extra = {}) => ({ type: "narration", state: "active", tokens, ...extra });
@@ -79,5 +80,22 @@ test("page scroller retains five nested locked shells, real labels and an empty 
       assert.deepEqual(rowMount.children, []);
       assert.equal(elements.at(-1), rowMount);
     }
+  }
+});
+
+test("body row is the locked flex parent with an empty splitter and side panel shell, no children, real labels", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const { row, splitter, panel } = createBodyRow(draftDom, viewport);
+    assert.deepEqual([row, splitter, panel].map((item) => item.attrs["data-df-lift"]),
+      ["dfz-body-row", "dfz-side-divider", "dfz-side-panel"]);
+    assert.ok([row, splitter, panel].every((item) => item.attrs["data-df-variant"] === viewport));
+    assert.deepEqual([row.tag, splitter.tag, panel.tag], ["div", "span", "aside"]);
+    assert.equal(row.attrs.id, "next-body-row");
+    assert.equal(splitter.attrs.role, "separator");
+    assert.equal(splitter.attrs["aria-orientation"], "vertical");
+    assert.equal(panel.attrs.id, "next-side-panel");
+    assert.equal(panel.attrs["data-cmt-sidebar"], "1");
+    for (const item of [row, splitter, panel]) assert.deepEqual(item.children, []);
+    assert.doesNotMatch(JSON.stringify([row, splitter, panel]), /Library|cmt-sidebar"[^,]*sidebar/);
   }
 });

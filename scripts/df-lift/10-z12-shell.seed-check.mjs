@@ -24,6 +24,20 @@ async function assertRegions(next, saved, viewport, projectId) {
   // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here.
   assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)), ["z20-script"]);
   assert.equal(await next.locator("#next-status").innerText(), "");
+  // The locked default: the scroller, a splitter and an empty side panel shell share one flex row.
+  const row = next.locator("#next-body-row");
+  assert.equal(await row.count(), 1);
+  assert.deepEqual(await row.evaluate((el) => [...el.children].map((child) => child.id || child.getAttribute("role"))),
+    ["next-page-scroller", "separator", "next-side-panel"]);
+  assert.equal(await row.getAttribute("data-df-variant"), viewport);
+  assert.equal(await next.locator("#next-side-panel").evaluate((el) => el.children.length), 0, "side panel shell is empty");
+  assert.equal(await next.locator("#next-frame > #next-body-row + #next-footer").count(), 1, "footer follows the body row");
+  const [scrollerBox, panelBox, splitterBox] = await Promise.all([
+    scroller.boundingBox(), next.locator("#next-side-panel").boundingBox(), next.locator("#next-body-row > [role=separator]").boundingBox()]);
+  const locked = viewport === "1280x800" ? { scroller: 933, panel: 340 } : { scroller: 717, panel: 300 };
+  assert.equal(Math.round(scrollerBox.width), locked.scroller, "page scroller has the locked design width");
+  assert.equal(Math.round(panelBox.width), locked.panel, "side panel column has the locked design width");
+  assert.equal(Math.round(splitterBox.width), 5);
   const [outer, middle, bottom] = await Promise.all([next.locator("#next-frame").boundingBox(), scroller.boundingBox(), footer.boundingBox()]);
   assert.ok(outer && middle && bottom);
   assert.ok(middle.width > 0 && middle.height > 0 && bottom.height > 0);
