@@ -121,7 +121,9 @@ test("every family file a region or template names exists, and a delta file exis
 // State names come from the manifest, so the test cannot drift from what is generated.
 async function familyStates(family) {
   const regionFile = { "z10-header": "z10", "z11-row2": "z11", "z21-prose": "z21" }[family];
-  const { commands: [entry] } = JSON.parse(await readFile(new URL("./regions/" + regionFile + ".lift.json", import.meta.url), "utf8"));
+  const { commands } = JSON.parse(await readFile(new URL("./regions/" + regionFile + ".lift.json", import.meta.url), "utf8"));
+  // A region may also list stateless lifts (such as the Z10 shell) beside its family.
+  const entry = commands.find(command => command.family === family);
   const states = {};
   for (const state of entry.states) {
     const css = await readFile(new URL(family + "-" + state.name + ".generated.css", next), "utf8").catch(() => null);
