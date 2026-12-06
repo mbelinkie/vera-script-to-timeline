@@ -463,3 +463,104 @@ and row gaps.
 npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-nav="1"]' --shell --name z10-header-shell
 node scripts/df-lift/regenerate.mjs --region z10 --check
 ```
+
+## DFZ Z33 (Graphic and overlay card)
+
+The inventory was settled using the existing locked renderer at
+`f9cc19f7e095f87eae60fca51e7b5bd422c8195c`, Node 24.19.0,
+Playwright 1.63.0, and bundled Inter. S03 r36 carries the r29 graphic
+authority. The whole card, not its anchor wrapper or any insertion gap,
+is uniquely selected at both sizes by:
+
+```css
+[data-scroller] [data-occ][data-logical="c3"] [data-rowid] > [data-anchor] > [data-slot$="-c3ov"]
+```
+
+The complete card is the `data-slot` div: two children (header and
+body), including number, type pill, action menu when present, thumbnail
+role/label and title. The wrapper `data-anchor` also contains a preceding
+empty insertion zone; the strip, lanes, still card, insertion zones and
+add zone are owned by other regions. The actual order in the right cell
+is strip, two lanes, still anchor, graphic anchor, add zone. Z20 already
+provides the right cell and its strip; Z21 prose mounts in the left cell.
+Do not duplicate either, or move them to reproduce the graphic.
+
+All following rects are settled, document viewport-relative CSS pixels
+(x, y, width, height), rounded to 0.01; the very large y coordinates
+are because the card is initially deep inside the script scroller.
+
+| State | 1280×800 | 1024×768 | Whole-card elements |
+| --- | --- | --- | --- |
+| s03.default | 768.19, 10293.70, 296.81, 105.31 | 759.39, 11544.81, 225.61, 91.86 | 15 |
+| s03.role-viewer | 768.19, 10280.89, 296.81, 105.31 | 759.39, 11560.00, 225.61, 91.86 | 14 |
+| s03.audio-visual-only | 768.19, 10323.70, 296.81, 105.31 | 759.39, 11574.81, 225.61, 91.86 | 15 |
+
+At both sizes, `s03.role-producer`, `s03.thumbs-off`,
+`s03.text-small`, `s03.card-menu`, `s03.add-menu`,
+`s03.add-visual`, `s03.file-needed` and `s03.image-needed`
+had the same root rect, descendant sizes, tags, non-style attributes,
+display and text as default. The audio-visual-only example moves the
+row 30px without changing that card subtree inventory. The viewer
+removes its menu; it is the distinct card shape. These observations are
+DOM/geometry inventory, not a pixel comparison of all those states.
+The Footage menu and other examples are not graphic-specific variants.
+No other graphic occurrence was found in the inspected right-cell
+data attributes. Both default and viewer have identical respective
+tree/slot paths across the two sizes, but their computed styles differ
+at each size.
+
+The family in [z33.lift.json](regions/z33.lift.json) uses the existing
+recursive emitter with a common base and two state deltas, not two
+full CSS copies. A direct card clip fails because its settled y
+coordinate is outside the page screenshot. The recipe uses the existing
+`--setup` focus of the unrelated View button to settle the outer frame
+instead; no card interaction, sample data mutation, synthetic graphic
+state or gate change is made. The card selector still has to be unique
+and the complete subtree is captured. This is a lift-only setup, not a
+substitute for the whole-card comparison. Phase 3 must establish
+legitimate scrolling of the actual reference and app card before
+measurement; the current measure helper does not itself scroll either
+card into view. Do not treat a clipped-area error as a measured result
+or narrow the region to evade it.
+
+Bindings at both sizes (the viewer omits the four menu slots):
+
+| Slot key | Caller-supplied meaning |
+| --- | --- |
+| `0:data-slot` | Actual saved occurrence ID |
+| `0:aria-label` | Saved card/row accessible description |
+| `0.0.0.0.0:text` | Occurrence display number, derived from saved order |
+| `0.0.1.0.0:text` | Graphic type label |
+| `0.0.3:data-vmore` | Actual saved occurrence ID (default only) |
+| `0.0.3:aria-haspopup` | Inert menu chrome (default only) |
+| `0.0.3:aria-label` | Inert action label (default only) |
+| `0.0.3.0:text` | Inert action glyph (default only) |
+| `0.1.0:aria-label` | Honest graphic label |
+| `0.1.0:media` | Semantic preview diagnostic; not an embedded source or an instantiated attribute |
+| `0.1.0.0.0.0:text` | Preview label from saved graphic |
+| `0.1.1.0.0.0:text` | Saved graphic title/type label |
+
+The preview in the reference is a role=img span with a text label, not
+an actual image source. Keep it as truthful saved graphic/type text;
+do not manufacture or import a design thumbnail. The generator reports
+16 unresolved font-family custom properties on each variant and an
+unsupported button `type` attribute on default; no unsupported
+elements. Those are lift diagnostics, not acceptance proof.
+
+The actual seed path is `writeGraphicLayer` in
+`scripts/seed-design-script.mjs`: c3 has a primary still and an
+independent graphic overlay with word start/end anchors, pinned EV24
+revision, values and source graphic revision. The deterministic seed
+row ID is `5f3effa5-d8d8-5842-9810-252582cf134b`, event ID
+`4262333a-16ba-5b1e-a1cd-7eb3ce99677a` and payload ID
+`56b702cd-b1c8-58ec-9ce3-3b4b53f8d30f` (the real saved receipt must
+be checked in seeded acceptance). These are fixture identities, not
+runtime selectors for which rows to render. Use the saved event identity
+and actual payload independently; no sample project is embedded.
+Phase 1 intentionally does not register/mount the card or add pending
+measurement entries; those belong to phases 2 and 3.
+
+```sh
+node scripts/df-lift/family.mjs --family "$(node -p 'JSON.stringify(require("./scripts/df-lift/regions/z33.lift.json").commands[0])')"
+node scripts/df-lift/regenerate.mjs --region z33 --check
+```
