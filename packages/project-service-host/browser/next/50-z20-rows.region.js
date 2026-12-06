@@ -11,6 +11,11 @@ export default {
     "z20-rowstrip-viewer.generated.css",
   ],
   mount(ctx) {
-    ctx.defer(mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document));
+    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document);
+    ctx.defer(() => {
+      ctx.slots.delete("z20Root");
+      dispose();
+    });
+    ctx.slots.set("z20Root", root);
   },
 };

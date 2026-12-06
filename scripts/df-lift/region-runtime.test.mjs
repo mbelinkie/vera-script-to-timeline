@@ -5,7 +5,7 @@ import { regions } from "../../packages/project-service-host/browser/next/region
 import { createRegionRuntime, loadStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
 test("current region styles preserve the original independent cascade", async () => {
-  const originalIds = ["z10-header", "z11-row2", "z21-narration", "z12-shell", "z20-rows"];
+  const originalIds = ["z10-header", "z11-row2", "z12-shell", "z20-rows", "z21-narration"];
   assert.deepEqual(regions.map(r => r.id).filter(id => originalIds.includes(id)), originalIds);
   const originalStyles = [
     "dfz-page-scroller.generated.css", "dfz-change-shell.generated.css", "dfz-tabpanel-shell.generated.css",
@@ -55,9 +55,9 @@ test("prepared anchors preserve idle DOM order before any saved mount", () => {
   const env = fixture();
   const runtime = createRegionRuntime(env, regions);
   runtime.prepare();
-  const original = ["next-z10-header", "next-status", "next-z11-row2", "next-narration"];
+  const original = ["next-z10-header", "next-status", "next-z11-row2"];
   assert.deepEqual(env.children.map(node => node.id).filter(id => original.includes(id)), original);
-  assert.equal(env.document.getElementById("next-narration")["aria-label"], "Saved script narration");
+  assert.equal(env.document.getElementById("next-narration"), undefined);
 });
 
 test("mount uses explicit slots, resizes in registration order and cleans in reverse", () => {

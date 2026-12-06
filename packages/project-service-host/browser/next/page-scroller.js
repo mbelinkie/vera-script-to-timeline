@@ -19,6 +19,7 @@ export function createPageScroller(document, viewport, savedProject) {
     "0:aria-labelledby": "next-script-change",
   });
   const sheet = page(document, viewport, {});
+  sheet.id = "next-narration";
   const rowMount = body(document, viewport, {});
   rowMount.id = "next-doc-body";
   sheet.append(rowMount);

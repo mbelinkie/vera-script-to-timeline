@@ -69,7 +69,9 @@ test("page scroller retains five nested locked shells, real labels and an empty 
         "dfz-page-scroller", "dfz-change-shell", "dfz-tabpanel-shell", "dfz-page-shell", "dfz-doc-body-shell",
       ]);
       assert.ok(elements.every((item) => item.attrs["data-df-variant"] === viewport));
-      const [, section, panel] = elements;
+      const [, section, panel, sheet] = elements;
+      assert.equal(sheet.attrs.id, "next-narration");
+      assert.deepEqual(sheet.children, [rowMount]);
       assert.equal(section.attrs["data-change"], "synthetic-project");
       assert.equal(section.attrs["aria-label"], document.title + " — Draft");
       assert.equal(panel.attrs["aria-labelledby"], section.attrs.id);

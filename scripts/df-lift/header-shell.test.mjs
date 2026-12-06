@@ -35,8 +35,7 @@ test("header shell composes stable prepared anchors, changes variant, and restor
   const header = new Node("div", "next-z10-header");
   const status = new Node("p", "next-status");
   const row2 = new Node("div", "next-z11-row2");
-  const narration = new Node("section", "next-narration");
-  frame.append(header, status, row2, narration);
+  frame.append(header, status, row2);
   let viewport = "1280x800", resize;
   const disposals = [];
   const slots = new Map([["header", header], ["row2", row2]]);
@@ -48,7 +47,7 @@ test("header shell composes stable prepared anchors, changes variant, and restor
     onResize: fn => { resize = fn; disposals.push(() => { resize = undefined; }); },
   };
   const shell = mountHeaderShell(ctx);
-  assert.deepEqual(frame.children, [shell, status, narration]);
+  assert.deepEqual(frame.children, [shell, status]);
   assert.deepEqual(shell.children, [header, row2]);
   assert.equal(shell.attrs["data-product-nav"], "1");
   assert.equal(shell.attrs["data-df-variant"], viewport);
@@ -60,7 +59,7 @@ test("header shell composes stable prepared anchors, changes variant, and restor
   resize();
   assert.equal(shell.attrs["data-df-variant"], viewport);
   while (disposals.length) disposals.pop()();
-  assert.deepEqual(frame.children, [header, status, row2, narration]);
+  assert.deepEqual(frame.children, [header, status, row2]);
   assert.equal(resize, undefined);
   assert.equal(shell.parentNode, undefined);
   assert.deepEqual(shell.children, []);
