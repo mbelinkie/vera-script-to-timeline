@@ -2906,6 +2906,102 @@
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
       "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+    },
+    {
+      "id": "s03.dfz-z32-still.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-0-s01-s01v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Whole first saved still in s01; actual occurrence identity verified against the saved receipt, not a prototype slot ID."
+    },
+    {
+      "id": "s03.dfz-z32-still.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-0-s01-s01v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Viewer reference shape; no query may impersonate an authorized viewer. Explicitly unreachable in the enrolled default seed."
+    },
+    {
+      "id": "s03.dfz-z32-unpicked.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"need-to-find\"]:nth-child(1 of [data-z32-kind=\"need-to-find\"])"
+      },
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is Need to Find. Measure this actual semantic mismatch, never recategorize the saved card."
+    },
+    {
+      "id": "s03.dfz-z32-hold.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-22-c2-c2v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"89006a15-f926-5f14-a8ef-ddf960c0f834\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Same logical Harbor door: reference standalone Hold, saved seed uses blank narration. Measure actual saved card without inventing hold."
     }
   ]
 }
