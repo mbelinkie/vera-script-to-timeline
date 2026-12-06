@@ -3,6 +3,7 @@ import "./narration-data.test.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
+import "./z11-row2.test.mjs";
 import { resolveInput } from "./capture.mjs";
 import { normalize, auditSnapshots } from "./normalize.mjs";
 import { emitFrame, emitTemplate } from "./emit.mjs";
@@ -166,3 +167,5 @@ test("Z21 generated captures contain repeatable normal, on-camera and direction 
     }
   }
 });
+// Keep Z10 pure binding regression tests in the existing fidelity suite.
+import "./z10-header.test.mjs";
