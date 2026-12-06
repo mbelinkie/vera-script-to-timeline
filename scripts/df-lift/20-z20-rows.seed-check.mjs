@@ -64,7 +64,7 @@ export default {
       const measurement = await capture(item);
       await writeFile(path.join(evidence, item.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
       console.log("Seeded Z20 region measurement:", JSON.stringify({ ...measurement,
-        structure: { ...structure, differences: structure.differences.slice(0, 10) } }));
+        structure: { ...measurement.structure, differences: measurement.structure.differences.slice(0, 10) } }));
     }
   },
 

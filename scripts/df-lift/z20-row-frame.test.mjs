@@ -109,3 +109,29 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
     }
   }
 });
+
+test("Z20 seeded measurement logs bounded differences and preserves full evidence", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { default: owner } = await import("./20-z20-rows.seed-check.mjs");
+  const evidence = await mkdtemp(join(tmpdir(), "df-z20-measure-"));
+  t.after(() => rm(evidence, { recursive: true, force: true }));
+  const viewport = "1280x800";
+  const regions = [{ id: "section" }, { id: "row-frame" }];
+  const differences = Array.from({ length: 12 }, (_, index) => ({ index }));
+  const capture = async (region) => ({
+    region: region.id, viewport, structure: { differenceCount: differences.length, differences },
+    pixels: { geometryMatch: false, pixelIdentical: false },
+  });
+  const log = t.mock.method(console, "log", () => {});
+  await owner.measureDefault({ capture, viewport, evidence }, { z20Regions: regions });
+  assert.equal(log.mock.callCount(), regions.length);
+  for (const [index, region] of regions.entries()) {
+    const expected = await capture(region);
+    assert.deepEqual(JSON.parse(await readFile(join(evidence, region.id + "-" + viewport + ".json"), "utf8")), expected);
+    const [label, body] = log.mock.calls[index].arguments;
+    assert.equal(label, "Seeded Z20 region measurement:");
+    assert.deepEqual(JSON.parse(body), { ...expected, structure: { ...expected.structure, differences: differences.slice(0, 10) } });
+  }
+});
