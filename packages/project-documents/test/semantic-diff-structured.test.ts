@@ -132,10 +132,14 @@ describe("structured History comparison", () => {
     const a = row(1), b = row(2);
     const before = doc(a, b);
     const saved = apply(before, { kind: "stash_rows", rowIds: [a.id], bundleId: id(70) });
-    expect(entity(compare(before, saved), a.id)).toMatchObject({ kinds: expect.arrayContaining(["moved"]),
+    const stashedChange = entity(compare(before, saved), a.id);
+    expect(stashedChange.kinds).toContain("moved");
+    expect(stashedChange).toMatchObject({
       before: { area: "draft", parentId: null }, after: { area: "stash", parentId: id(70) } });
     const restored = apply(saved, { kind: "restore_stash", bundleId: id(70), destination: gap(null, null, b.id) });
-    expect(entity(compare(saved, restored), a.id)).toMatchObject({ kinds: expect.arrayContaining(["moved"]),
+    const restoredChange = entity(compare(saved, restored), a.id);
+    expect(restoredChange.kinds).toContain("moved");
+    expect(restoredChange).toMatchObject({
       before: { area: "stash" }, after: { area: "draft" } });
     expectMirror(before, saved);
     expectMirror(saved, restored);
