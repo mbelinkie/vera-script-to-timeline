@@ -25,17 +25,39 @@ export async function enrolledContext(browser, page) {
     deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
 }
 
+// The only plan fields that reach measureReference.
+export const planHooks = ({ prepareDesign, prepareCapture }) => ({ prepareDesign, prepareCapture });
+
 // Open a fresh locked reference for each comparison, so repeated settling
 // cannot advance one region's state into a later region's measurement.
-export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture }) {
-  const { openDesign } = await import("../visual-fidelity-capture.mjs");
+export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture,
+  prepareDesign, prepareCapture, deps }) {
+  const { openDesign, settle, measure = measureCapturedRegion, STAGING_ROOT } = deps ?? await import("../visual-fidelity-capture.mjs");
+  const side = designSideOf(region, inputs.states);
+  // A caller may stage only the design it expected; a region re-pointed to
+  // another locked design (TL1104 r2 header row 1) is staged here on first use.
+  if (staged && !staged.has(side.design)) {
+    const design = inputs.references.designs.find(item => item.id === side.design);
+    assert.ok(design, "unknown design " + side.design + " for region " + region.id);
+    staged.set(side.design, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
+  }
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
-      designSideOf(region, inputs.states), viewport, stateFrame ?? region.design.selector);
-    return await measureCapturedRegion({ designPage: opened.page, appPage: page, region, viewport, fixture,
+      side, viewport, stateFrame ?? region.design.selector);
+    // Optional region-owner hooks to bring an offscreen crop into view. The
+    // capture itself still settles and compares the whole-region selectors.
+    if (prepareDesign) {
+      if (!stateFrame) throw Error("Design navigation requires a named state frame: " + region.id);
+      if (!(await settle(opened.page, stateFrame)).stable) throw Error("Locked design screen does not settle: " + region.id);
+      await prepareDesign({ page: opened.page, viewport });
+    }
+    const verifyPosition = await prepareCapture?.({ designPage: opened.page, appPage: page, region, stateFrame });
+    const result = await measure({ designPage: opened.page, appPage: page, region, viewport, fixture,
       designReadySelector: stateFrame });
+    await verifyPosition?.();
+    return result;
   } finally {
     // openDesign can throw before returning its context.
     for (const context of browser.contexts()) if (!existing.has(context)) await context.close();
@@ -85,7 +107,8 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               await next.goto(url.href);
               await assertReceipt(next, projectId, saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
-                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label,
+                  ...planHooks(plan) }));
               await assertReceipt(next, projectId, saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin),
                 "next loads only same-origin GETs");

@@ -200,6 +200,10 @@ test("every exception needs the Producer's recorded approval, linked", () => {
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, approval: { by: "Producer" } }] }, map), /link to the Producer's comment/);
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, approval: { by: "Codex", link: exception.approval.link } }] }, map), /Producer's approval/);
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, region: "nope" }] }, map), /unknown region/);
+  assert.doesNotThrow(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "1024x768" }] }, map));
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "1280x80" }] }, map),
+    /exception x1 \(region s03\.row\): viewport "1280x80" is not an allowed size \(1280x800, 1024x768\)/);
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "" }] }, map), /not an allowed size/);
   assert.deepEqual(exceptionsFor({ exceptions: [exception] }, "s03.row", "1280x800"),
     { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], ids: ["x1"] });
 });
@@ -249,6 +253,8 @@ test("state book: every state names an accepted design, an entry, the design tha
     /table-card was not designed at 1024x768/);
   assert.throws(() => validateStateBook(book([bookState({ query: "?a=<script>" })]), references), /URL options/);
   assert.throws(() => validateStateBook(book([bookState({ name: "" })]), references), /plain name/);
+  assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [{ action: "select", value: "a", target: { selector: "select" } }] })]), references));
+  assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "select", target: { selector: "select" } }] })]), references), /select needs the option value/);
   assert.throws(() => validateStateBook(book([bookState({ window: { width: 1.5, height: 2 } })]), references), /whole width/);
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
 });

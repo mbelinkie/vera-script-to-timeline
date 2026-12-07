@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mountZ32Cards } from "../../packages/project-service-host/browser/next/z32-card-mounts.js";
+import { createZ20Block } from "../../packages/project-service-host/browser/next/z20-row-frame.js";
+import region from "../../packages/project-service-host/browser/next/72-z32-cards.region.js";
+import { z32Rows } from "../../packages/project-service-host/browser/next/z32-card-model.js";
+import { z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
+
+class Element {
+  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.attrs = {}; this.nodes = []; }
+  get children() { return this.nodes.filter(n => n instanceof Element); }
+  setAttribute(key, value) { this.attrs[key] = value; }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
+  append(...children) {
+    for (const child of children) {
+      child.parent = this;
+      this.nodes.push(child);
+    }
+  }
+  remove() {
+    if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = null; }
+  }
+  querySelector(selector) {
+    const match = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector);
+    assert.ok(match, selector);
+    for (const child of this.children) {
+      if (child.hasAttribute(match[1]) && (match[2] === undefined || child.getAttribute(match[1]) === match[2])) return child;
+      const found = child.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
+  }
+}
+const document = { baseURI: "http://localhost/next/",
+  createElementNS: (_, tag) => new Element(document, tag), createTextNode: text => ({ text }) };
+const still = payloadId => ({ kind: "visual", payloadId, pictureKind: "image",
+  source: { kind: "media_reference", mediaReferenceId: "same-source" }, researchStill: { title: "Same still" } });
+const visual = (payloadId, pictureKind, source) => ({ kind: "visual", payloadId, pictureKind, source });
+const slot = (id, payload) => ({ kind: "content", id, payload });
+function fixture() {
+  const saved = { activeDraft: { blocks: [
+    { type: "narration", id: "r1", primaryVisualSequence: { slots: [
+      slot("s1", still("p1")), slot("oc", {kind:"on_camera"}), slot("s2", still("p2")),
+      slot("capture", visual("p3", "capture", {kind:"capture_revision",captureId:"c",revisionId:"v"})),
+      slot("placeholder", visual("p4", "intentional_placeholder", {kind:"intentional_placeholder",text:"literal"})),
+      slot("need", visual("p5", "unresolved_visual", {kind:"unresolved_visual",description:"search"})),
+      slot("undefined", {kind:"undefined",payloadId:"p6"}),
+    ] }, unattachedVisuals:[{slotId:"waiting",payload:visual("p7","unresolved_visual",{kind:"unresolved_visual",wantedPictureKind:"image"})}] },
+    { type: "visual_only", id: "r2", payload: still("p8") },
+  ] } };
+  const root = new Element(document, "div"); root.id = "z20-script";
+  // Deliberately different DOM order: joins must use the row identity.
+  for (const b of [...saved.activeDraft.blocks].reverse()) {
+    root.append(createZ20Block(document, { id:b.id, type:b.type, kind:"row", label:b.id, sectionId:null }, "1280x800"));
+  }
+  const r1 = root.children[1], r2 = root.children[0];
+  const sibling = new Element(document,"div"); sibling.setAttribute("data-sibling", "1");
+  r1.children[1].append(sibling);
+  return {root,saved,r1,r2,sibling};
+}
+const cards = right => right.children.filter(el => el.hasAttribute("data-z32-occurrence"));
+test("mount joins exact saved rows, preserves siblings, all kinds, identity through resize and cleanup", () => {
+  const {root,saved,r1,r2,sibling} = fixture();
+  const before = JSON.stringify(saved);
+  const mounted = mountZ32Cards(root,saved,"1280x800","producer");
+  const right = r1.children[1], other = r2.children[1];
+  assert.equal(right.children[1], sibling);
+  assert.equal(right.children[0].getAttribute("data-rowstrip"), "r1");
+  assert.deepEqual(cards(right).map(el=>el.getAttribute("data-z32-occurrence")), ["s1","s2","capture","placeholder","need","undefined","waiting"]);
+  assert.deepEqual(cards(other).map(el=>el.getAttribute("data-z32-occurrence")), ["p8"]);
+  assert.equal(cards(r1.children[0]).length,0);
+  const all = [...cards(right),...cards(other)];
+  assert.equal(new Set(all.map(el=>el.getAttribute("data-z32-payload"))).size, 8);
+  assert.throws(()=>mountZ32Cards(root,saved,"1280x800","producer"), /already populated/);
+  mounted.resize("1024x768");
+  assert.deepEqual([...cards(right),...cards(other)],all);
+  assert.ok(all.every(el=>el.getAttribute("data-df-variant")==="1024x768"));
+  mounted.resize("1280x800");
+  assert.ok(all.every(el=>el.getAttribute("data-df-variant")==="1280x800"));
+  assert.throws(()=>mounted.resize("bad"), /Unsupported/);
+  mounted.dispose(); mounted.dispose();
+  assert.equal(right.children.length,2);
+  assert.equal(right.children[1],sibling);
+  assert.equal(other.children.length,1);
+  assert.equal(JSON.stringify(saved),before);
+});
+test("preflight rejects missing/mismatched or duplicate joins before publishing any cards", () => {
+  for (const mutate of [
+    ({r1})=>r1.remove(),
+    ({r1})=>r1.children[1].setAttribute("data-rowid","wrong"),
+    ({r2})=>r2.children[0].setAttribute("data-leftcell","wrong"),
+    ({r1})=>r1.children[1].children[0].setAttribute("data-rowstrip","wrong"),
+    ({r2})=>r2.setAttribute("data-z20-block","r1"),
+  ]) {
+    const f=fixture(); mutate(f);
+    assert.throws(()=>mountZ32Cards(f.root,f.saved,"1280x800","producer"), /Z32|Z20/);
+    assert.equal(f.root.querySelector("[data-z32-occurrence]"),null);
+  }
+});
+test("rollback removes owned mounts after publication error without disturbing siblings", () => {
+  const f=fixture();
+  f.r2.children[1].append=()=>{throw Error("append failed");};
+  assert.throws(()=>mountZ32Cards(f.root,f.saved,"1280x800","producer"), /append failed/);
+  assert.equal(f.root.querySelector("[data-z32-occurrence]"),null);
+  assert.equal(f.r1.children[1].children[1],f.sibling);
+});
+test("responsive template trees and slots agree, family delta selected only by authorized role", () => {
+  const {saved}=fixture();
+  for (const role of ["producer","viewer",null]) {
+    const ctx={savedProject:{head:{document:saved},headerContext:{role}}};
+    const templates=region.styleStates(ctx);
+    assert.deepEqual(templates.map(t=>t.name), [role==="producer"?"z32-still-default":"z32-still-viewer"]);
+    for(const card of z32Rows(saved).flatMap(r=>r.cards)) {
+      const t=z32Template(card,role);
+      assert.deepEqual(t.variants["1280x800"].tree,t.variants["1024x768"].tree);
+      assert.deepEqual(t.variants["1280x800"].slots,t.variants["1024x768"].slots);
+    }
+  }
+});

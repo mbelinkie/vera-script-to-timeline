@@ -46,12 +46,12 @@
       "id": "s03.header-row1.default",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.default",
+      "state": "tl1104.authoring-editor",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -153,12 +153,12 @@
       "id": "s03.header-row1.role-producer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.role-producer",
+      "state": "tl1104.authoring-producer",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -191,12 +191,12 @@
       "id": "s03.header-row1.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.role-viewer",
+      "state": "tl1104.authoring-viewer",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -249,12 +249,12 @@
       "id": "s03.header-row1.sync-offline",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.sync-offline",
+      "state": "tl1104.signin-unavailable-in-app",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -268,12 +268,12 @@
       "id": "s03.header-row1.sync-hold",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.sync-hold",
+      "state": "tl1104.signin-reconnect-checking",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -287,12 +287,12 @@
       "id": "s03.header-row1.presence-jonah",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.presence-jonah",
+      "state": "tl1104.authoring-producer",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -306,12 +306,12 @@
       "id": "s03.header-row1.long-title",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.long-title",
+      "state": "tl1104.authoring-long-name",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -325,56 +325,18 @@
       "id": "s03.header-row1.made-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.made-viewer",
+      "state": "tl1104.other-demoted",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
         "selector": "[data-topline1]"
-      },
-      "app": null
-    },
-    {
-      "id": "s03.app-menu.app-menu",
-      "kind": "region",
-      "status": "pending",
-      "authority": "s03-r36",
-      "reference": {
-        "design": "s03-r36",
-        "entry": "default"
-      },
-      "state": "s03.app-menu",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "design": {
-        "selector": "[data-r35suite-menu]"
-      },
-      "app": null
-    },
-    {
-      "id": "s03.project-menu.project-menu",
-      "kind": "region",
-      "status": "pending",
-      "authority": "s03-r36",
-      "reference": {
-        "design": "s03-r36",
-        "entry": "default"
-      },
-      "state": "s03.project-menu",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "design": {
-        "selector": "[data-r35proj-menu]"
       },
       "app": null
     },
@@ -977,25 +939,6 @@
         "entry": "default"
       },
       "state": "s03.library-unavailable",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "design": {
-        "selector": "[data-cmt-sidebar]"
-      },
-      "app": null
-    },
-    {
-      "id": "s03.library.library-denied",
-      "kind": "region",
-      "status": "pending",
-      "authority": "s03-r30",
-      "reference": {
-        "design": "s03-r36",
-        "entry": "default"
-      },
-      "state": "s03.library-denied",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2553,12 +2496,12 @@
       "id": "s03.dfz-z10.header-row1.default",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.default",
+      "state": "tl1104.authoring-editor",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2577,12 +2520,12 @@
       "id": "s03.dfz-z10.header-row1.role-producer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.role-producer",
+      "state": "tl1104.authoring-producer",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2601,12 +2544,12 @@
       "id": "s03.dfz-z10.header-row1.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.role-viewer",
+      "state": "tl1104.authoring-viewer",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2625,12 +2568,12 @@
       "id": "s03.dfz-z10.header-row1.sync-offline",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.sync-offline",
+      "state": "tl1104.signin-unavailable-in-app",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2649,12 +2592,12 @@
       "id": "s03.dfz-z10.header-row1.sync-hold",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.sync-hold",
+      "state": "tl1104.signin-reconnect-checking",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2673,12 +2616,12 @@
       "id": "s03.dfz-z10.header-row1.presence-jonah",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.presence-jonah",
+      "state": "tl1104.authoring-producer",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2697,12 +2640,12 @@
       "id": "s03.dfz-z10.header-row1.long-title",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.long-title",
+      "state": "tl1104.authoring-long-name",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -2721,12 +2664,12 @@
       "id": "s03.dfz-z10.header-row1.made-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r36",
+      "authority": "tl1104-shell-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "tl1104-shell-r2",
         "entry": "default"
       },
-      "state": "s03.made-viewer",
+      "state": "tl1104.other-demoted",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -3026,6 +2969,1474 @@
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-addzone=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
       "note": "Whole add zone including its trailing spacer. Inert highlighted trigger only; action menu portal is outside draft scope."
+    },
+    {
+      "id": "s03.dfz-z33-graphic.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3ov\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]"
+      },
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes."
+    },
+    {
+      "id": "s03.dfz-z33-graphic.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3ov\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Viewer"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]"
+      },
+      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes."
+    },
+    {
+      "id": "s03.dfz-z22-annotations.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"][data-z22-row]"
+      },
+      "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
+    },
+    {
+      "id": "s03.dfz-z22-annotations.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.text-small",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"][data-z22-row]"
+      },
+      "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
+    },
+    {
+      "id": "s03.dfz-z22-annotations.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.thumbs-off",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"][data-z22-row]"
+      },
+      "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-open.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-close.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-open.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-close.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-open.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-close.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z30-oc-wide.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]"
+      },
+      "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35. Standalone s03.default replay uses the same viewport controls, then focuses the whole Wide card to reveal it in the scroll pane for design self-capture."
+    },
+    {
+      "id": "s03.dfz-z30-oc-tight.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7a\"][aria-label=\"On Camera\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"956467ec-6f14-5788-bd31-fa183e71a7be:0\"]"
+      },
+      "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35."
+    },
+    {
+      "id": "s03.dfz-z30-oc-wide.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Viewer"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]"
+      },
+      "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35. Standalone s03.role-viewer replay uses the same viewport and Viewer controls, then focuses the whole Wide card to reveal it in the scroll pane for design self-capture."
+    },
+    {
+      "id": "s03.dfz-z30-oc-tight.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7a\"][aria-label=\"On Camera\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"956467ec-6f14-5788-bd31-fa183e71a7be:0\"]"
+      },
+      "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35."
+    },
+    {
+      "id": "s03.dfz-z32-still.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-0-s01-s01v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Whole first saved still in s01; actual occurrence identity verified against the saved receipt, not a prototype slot ID."
+    },
+    {
+      "id": "s03.dfz-z32-still.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-0-s01-s01v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Viewer reference shape; no query may impersonate an authorized viewer. Explicitly unreachable in the enrolled default seed."
+    },
+    {
+      "id": "s03.dfz-z32-unpicked.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"need-to-find\"]:nth-child(1 of [data-z32-kind=\"need-to-find\"])"
+      },
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is Need to Find. Measure this actual semantic mismatch, never recategorize the saved card."
+    },
+    {
+      "id": "s03.dfz-z32-hold.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-22-c2-c2v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-slot=\"PILOT-newer-22-c2-c2v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"89006a15-f926-5f14-a8ef-ddf960c0f834\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Same logical Harbor door: reference standalone Hold, saved seed uses blank narration. Measure actual saved card without inventing hold."
+    },
+    {
+      "id": "s03.dfz-z31-nrq30.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-k1.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card."
+    },
+    {
+      "id": "s03.dfz-z31-k2.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"k2\"] [data-anchor] > [data-slot$=\"-k2v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"k2\"] [data-anchor] > [data-slot$=\"-k2v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"527\"][data-z31-repeat-count=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card."
+    },
+    {
+      "id": "s03.dfz-z31-fpr1.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-fpr2.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr2\"] [data-anchor] > [data-slot$=\"-fpv2\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr2\"] [data-anchor] > [data-slot$=\"-fpv2\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"2\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-fpr3.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr3\"] [data-anchor] > [data-slot$=\"-fpv3\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr3\"] [data-anchor] > [data-slot$=\"-fpv3\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"3\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-nrq30.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.thumbs-off",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-fpr1.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-nrq30.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.text-small",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-fpr1.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence."
+    },
+    {
+      "id": "s03.dfz-z31-nrq30.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
+    },
+    {
+      "id": "s03.dfz-z31-k1.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Viewer"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
+    },
+    {
+      "id": "s03.dfz-z31-fpr1.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Viewer"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
+    },
+    {
+      "id": "s03.dfz-z31-nrq30.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.made-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
+    },
+    {
+      "id": "s03.dfz-z31-k1.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Dana makes you a Viewer"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
+    },
+    {
+      "id": "s03.dfz-z31-fpr1.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Dana makes you a Viewer"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]"
+      },
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
     }
   ]
 }
