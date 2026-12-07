@@ -14,6 +14,10 @@ const BROWSER = "packages/project-service-host/browser/";
 const BROWSER_NEXT = "packages/project-service-host/browser/next/";
 const HOST_SRC = "packages/project-service-host/src/";
 const SEED_SCRIPT = "scripts/seed-design-script.mjs";
+// #1261: the df-lift measurement tool is shared; a draft may only add or edit
+// region-owned files there (see scripts/df-lift/README.md "Adding a browser region").
+const DF_LIFT = "scripts/df-lift/";
+const DF_LIFT_REGION_OWNED = /^scripts\/df-lift\/(?:regions\/[^/]+\.lift\.json|README\.md|[^/]+\.(?:seed-check|measure-state)\.mjs|[^/]+-test-fixtures\.mjs|(?!next-seed\.test\.mjs$)[^/]+\.test\.mjs)$/;
 const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bundledDependencies", "bundleDependencies", "overrides", "resolutions", "workspaces"];
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock"]);
 // Keys that would loosen the gate: masks, tolerances, ignored properties.
@@ -82,6 +86,7 @@ export function checkDiff({ files = [], regionsBefore = null, regionsAfter = nul
     else if (file.startsWith(".github/")) violations.push(`${file}: .github/ may not change`);
     else if (LOCKFILES.has(base(file))) violations.push(`${file}: lockfiles may not change`);
     else if (base(file) === "package.json") violations.push(...checkPackage(file, packagesBefore[file], packagesAfter[file]));
+    else if (file.startsWith(DF_LIFT) && !DF_LIFT_REGION_OWNED.test(file)) violations.push(`${file}: the shared df-lift measurement tool may not change; only region-owned files (regions/*.lift.json, *.seed-check.mjs, *.measure-state.mjs, *.test.mjs other than next-seed.test.mjs, README.md)`);
     else if (file.startsWith(BROWSER) && !file.startsWith(BROWSER_NEXT)) violations.push(`${file}: the old app (browser/) may not change, only browser/next/`);
     else if ((file.startsWith(HOST_SRC) || file === SEED_SCRIPT) && !foundation) violations.push(`${file}: only the df-draft-foundation ticket may change this`);
   }

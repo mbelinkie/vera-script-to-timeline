@@ -41,10 +41,21 @@ test("new regions must be pending with no masks, tolerance or ignored properties
 });
 
 test("the gate, exceptions, .github/ and lockfiles are off limits", () => {
-  for (const file of ["scripts/visual-fidelity.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/visual-fidelity.test.mjs", "design/fidelity/exceptions.json", "x/exceptions.json", ".github/workflows/validate.yml", "package-lock.json", "uv.lock", "scripts/df-draft-guard.mjs"]) {
+  for (const file of ["scripts/df-draft-guard.test.mjs", "scripts/visual-fidelity.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/visual-fidelity.test.mjs", "design/fidelity/exceptions.json", "x/exceptions.json", ".github/workflows/validate.yml", "package-lock.json", "uv.lock", "scripts/df-draft-guard.mjs"]) {
     assert.equal(check({ files: [file] }).length, 1, file);
   }
   assert.deepEqual(check({ files: ["scripts/visual-fidelity-notes.md", "docs/a.md"] }), []);
+});
+
+test("df-lift: the shared measurement tool is off limits, region-owned files are not", () => {
+  const shared = ["measure.mjs", "measure-region.mjs", "measure-seed.mjs", "seed-measure.mjs", "capture.mjs", "normalize.mjs", "seed-dispatch.mjs", "test-discovery.mjs", "cli.mjs", "next-seed.test.mjs", "new-helper.mjs", "regions/z99.mjs", "lib/measure.mjs"];
+  for (const name of shared) assert.match(check({ files: [`scripts/df-lift/${name}`] }).join("\n"), /shared df-lift measurement tool/, name);
+  const owned = ["regions/z99.lift.json", "60-z99-panel.seed-check.mjs", "z99-panel.measure-state.mjs", "z99-test-fixtures.mjs", "z99-panel.test.mjs", "z99-gate.test.mjs", "README.md"];
+  assert.deepEqual(check({ files: owned.map((name) => `scripts/df-lift/${name}`) }), []);
+  // Deleting the tool is a change too, and a non-draft PR may still change it.
+  assert.equal(check({ files: ["scripts/df-lift/measure.mjs", "scripts/df-draft-guard.mjs"] }).length, 2);
+  assert.deepEqual(checkDiff({ files: ["scripts/df-lift/measure.mjs"], labels: ["type:implementation"] }), []);
+  assert.equal(checkDiff({ files: ["scripts/df-lift/measure.mjs"], labels: ["df-draft-foundation"] }).length, 1);
 });
 
 test("package.json: dependency sections may not change, other fields may", () => {
