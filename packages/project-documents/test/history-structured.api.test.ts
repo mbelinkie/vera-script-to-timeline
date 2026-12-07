@@ -76,10 +76,12 @@ it("compares saved checkpoints against the same head, with structured changes an
     const bundleId = randomUUID(), addedId = randomUUID();
     let mixed = apply(initial.document, { kind: "edit_narration_text", rowId: a.id,
       startOffset: 6, endOffset: 11, insertedText: "reader", editId: randomUUID() });
-    mixed = apply(mixed, { kind: "stash_rows", rowIds: [b.id], bundleId });
+    // Finish Draft edits before capturing the Stash bundle's restore gap.
+    // Deleting c after stashing b would invalidate that saved boundary.
     mixed = apply(mixed, { kind: "delete_rows", rowIds: [c.id] });
     mixed = apply(mixed, { kind: "split_row", rowId: d.id, newRowId: addedId,
       at: { beforeTokenId: d.tokens[1]!.id } });
+    mixed = apply(mixed, { kind: "stash_rows", rowIds: [b.id], bundleId });
     await save(0, mixed);
     const second = await checkpoint(1);
     const restored = apply(mixed, { kind: "restore_stash", bundleId,
