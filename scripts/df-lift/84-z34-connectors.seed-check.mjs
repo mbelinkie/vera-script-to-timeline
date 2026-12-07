@@ -1,7 +1,9 @@
-/* global document */
+/* global document, requestAnimationFrame */
 import assert from "node:assert/strict";
+import { URL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { matchesZ34, z34Plan } from "./z34-connectors.measure-state.mjs";
 import { savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 function canonical(saved) {
@@ -62,6 +64,14 @@ async function assertLive({ next, saved, viewport }, ranges) {
       size: el.getAttribute("data-df-variant"), inert: el.getAttribute("aria-disabled"),
       text: el.textContent, visible: el.getBoundingClientRect().width > 0,
     }));
+    const endpoints = ranges.map(range => {
+      const block = row(range.rowId);
+      const left = [...block.children].find(el => el.getAttribute("data-z20-mount") === "left");
+      const words = [...left.querySelectorAll("[data-prose] [data-w]")];
+      return { id: range.occurrenceId,
+        first: words.filter(word => word.getAttribute("data-w") === range.startTokenId).length,
+        last: words.filter(word => word.getAttribute("data-w") === range.lastTokenId).length };
+    });
     const expectedLanes = ranges.flatMap(range => {
       const block = row(range.rowId);
       const right = [...block.children].find(el => el.getAttribute("data-z20-mount") === "right");
@@ -79,9 +89,11 @@ async function assertLive({ next, saved, viewport }, ranges) {
       appearance: el.getAttribute("data-z34-appearance"),
       text: el.textContent, children: el.children.length, width: el.getBoundingClientRect().width,
     }));
-    return { projection: savedConnectors(savedDocument), cap, lane, expectedLanes };
+    return { projection: savedConnectors(savedDocument), cap, lane, expectedLanes, endpoints };
   }, { savedDocument: saved.document, ranges });
   assert.deepEqual(actual.projection, ranges, "real browser projection from all saved rows");
+  assert.deepEqual(actual.endpoints, ranges.map(range => ({ id: range.occurrenceId, first: 1, last: 1 })),
+    "all saved ranges resolve to unique real rendered words in the matching row");
   const expectedCaps = ranges.filter(r => r.kind === "overlay").flatMap(r => [
     { id: r.occurrenceId, token: r.startTokenId, edge: "open", row: r.rowId, size: viewport,
       inert: "true", text: "│" + r.ordinal, visible: true },
@@ -110,9 +122,49 @@ export default {
     return { ranges };
   },
   async afterLoad(context, { ranges }) { await assertLive(context, ranges); },
-  async beforeResize() {},
-  async resized(context, { ranges }) { await assertLive(context, ranges); },
-  async afterResize() {},
+  async beforeResize({ next }) {
+    return next.locator("#z20-script").elementHandle();
+  },
+  async resized(context, { ranges }, root) {
+    assert.ok(await root.evaluate(node => node.isConnected && node === document.getElementById("z20-script")));
+    await assertLive(context, ranges);
+  },
+  async afterResize(_context, _state, root) { await root.dispose(); },
+  async perViewportStates(context, { ranges }) {
+    const { next, saved, inputs, viewport, url, frame, requests, origin } = context;
+    const owned = inputs.regions.regions.filter(region => matchesZ34(region));
+    assert.equal(owned.length, 6, "complete Z34 cap/state matrix");
+    try {
+      for (const state of ["default", "text-small", "thumbs-off"]) {
+        const regions = owned.filter(region => region.state === "s03." + state);
+        assert.equal(regions.length, 2);
+        const plan = z34Plan(regions[0]);
+        assert.ok(plan);
+        const target = new URL(url);
+        for (const [key, value] of Object.entries(plan.query)) target.searchParams.set(key, value);
+        requests.length = 0;
+        for (const reload of [false, true]) {
+          if (reload) await next.reload();
+          else await next.goto(target.href);
+          await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+          await assertLive(context, ranges);
+          for (const region of regions) {
+            assert.equal(region.status, "pending");
+            assert.equal(await next.locator(region.app.selector).count(), 1);
+            await z34Plan(region).verify({ page: next, viewport });
+          }
+          const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+          assert.deepEqual(receipt.head, saved);
+          assert.ok(await next.locator('[data-prose][data-df-lift="z21-prose-' + state + '"]').count() > 0,
+            "the real narration state, not merely a cap template");
+        }
+        assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
+      }
+    } finally {
+      await next.goto(url);
+      await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    }
+  },
   async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane]").count(), 0); },
   async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane]").count(), 0); },
 };
