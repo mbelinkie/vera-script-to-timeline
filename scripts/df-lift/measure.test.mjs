@@ -265,11 +265,11 @@ test("measurePairs reports viewer pairs not reachable without opening a page", a
   assert.deepEqual(calls, []);
 });
 
-const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, cropCount = 1, reveal } = {}) => {
+const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, reveal } = {}) => {
   const calls = [];
   const deps = {
     openDesign: async (_b, _s, _r, _st, side, _v, wait) => { calls.push(["open", side.key, wait]);
-      return { page: { locator: () => ({ count: async () => cropCount }) } }; },
+      return { page: "design" }; },
     settle: async () => { calls.push(["settle"]); return { stable }; },
     reveal: reveal ?? (async (_page, selector, side) => { calls.push(["reveal", side, selector]);
       return async () => { calls.push(["still", side]); }; }),
@@ -283,16 +283,16 @@ const referenceRun = async ({ frame = "#frame", stable = true, state = region.st
 };
 
 test("every region is revealed whole on both sides around one shared capture", async () => {
-  assert.deepEqual(await referenceRun(), { result: "result", calls: [["open", region.state, "#frame"],
+  assert.deepEqual(await referenceRun(), { result: "result", calls: [["open", region.state, "#frame"], ["settle"],
     ["reveal", "design", "main"], ["reveal", "app", "#region"], ["measure"], ["still", "design"], ["still", "app"]] });
   // A region with no named state opens its own design window and setup, never throws.
   const stateless = await referenceRun({ state: null });
   assert.equal(stateless.result, "result");
   assert.deepEqual(stateless.calls[0], ["open", region.id, "main"]);
-  // The startup replay may create the crop only once the state screen settles.
-  const late = await referenceRun({ cropCount: 0 });
-  assert.deepEqual(late.calls.slice(0, 2), [["open", region.state, "#frame"], ["settle"]]);
-  assert.match((await referenceRun({ cropCount: 0, stable: false })).result, /does not settle/);
+  // The state screen settles before any scroll, so its startup replay cannot move the crop.
+  const unstable = await referenceRun({ stable: false });
+  assert.match(unstable.result, /does not settle/);
+  assert.deepEqual(unstable.calls, [["open", region.state, "#frame"], ["settle"]]);
   const moved = await referenceRun({ reveal: async () => async () => { throw Error("crop moved"); } });
   assert.equal(moved.result, "crop moved");
   const unreachable = await referenceRun({ reveal: async () => { throw Error("not inside"); } });
