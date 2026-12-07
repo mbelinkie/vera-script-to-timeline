@@ -601,3 +601,21 @@ the manifest or the earlier reference inventory.
 npm run df:next-acceptance
 node scripts/df-lift/measure.mjs --region s03.dfz-z33-graphic.default,s03.dfz-z33-graphic.role-viewer --viewport 1280x800,1024x768
 ```
+
+## Seeded `/next/` acceptance: phase vs final
+
+`npm run df:next-acceptance` runs every region's seed check (about 15 minutes) and
+stays unchanged. For a phase check, run only your own region(s):
+
+```sh
+npm run df:next-acceptance:only -- z35            # short form: the part before the first dash
+npm run df:next-acceptance:only -- z35-visual-chrome z20-rows   # full seed-check ids, several allowed
+```
+
+The filter still composes the full `/next/` page, still runs `assertSeedOwners` on
+the full set and loads and asserts the seed; it only skips the hooks of seed checks
+you did not name. An unknown, ambiguous or missing name exits non-zero. The log
+lists the loaded checks.
+
+**Rule: phase handoffs declare `npm run df:next-acceptance:only -- <own region ids>`;
+the final handoff declares the full `npm run df:next-acceptance`.**
