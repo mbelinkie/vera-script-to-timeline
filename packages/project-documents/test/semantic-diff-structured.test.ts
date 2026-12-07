@@ -1,0 +1,210 @@
+import { describe, expect, it } from "vitest";
+import { applyRowEditV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2-rows";
+import type { ContentSlot, NarrationBlockV2, RowAudioSourceV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+
+import { compareDocumentsStructured, type StructuredChange } from "../src/semantic-diff.js";
+import { documentFor } from "./helpers.js";
+
+const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+function row(n: number): NarrationBlockV2 {
+  return {
+    type: "narration", id: id(n), orderKey: `row-${n}`, text: "Hello world",
+    tokens: [
+      { id: id(n + 1000), value: "Hello", startOffset: 0, endOffset: 5 },
+      { id: id(n + 2000), value: "world", startOffset: 6, endOffset: 11 },
+    ],
+    primaryVisualSequence: { id: id(n + 3000), version: 1, slots: [{
+      id: id(n + 4000), kind: "content", relation: { kind: "base" },
+      boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+      playoutPolicy: "match_structural_interval", version: 1,
+    }] },
+    overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1,
+  };
+}
+const section = (n: number) => ({ type: "section" as const, id: id(n), orderKey: `section-${n}`, title: `Section ${n}`, version: 1 });
+const doc = (...blocks: ScriptDocumentV2["activeDraft"]["blocks"]): ScriptDocumentV2 => ({
+  ...documentFor(id(9000), id(9001)), activeDraft: { blocks, supportingItems: [] },
+});
+const gap = (sectionId: string | null, afterRowId: string | null, beforeRowId: string | null) =>
+  ({ sectionId, afterRowId, beforeRowId });
+const source: RowAudioSourceV2 = { mediaReferenceId: id(9100), artifactId: id(9101), artifactVersion: 1,
+  contentHash: "sha256:" + "b".repeat(64) };
+function apply(before: ScriptDocumentV2, command: RowEditCommandV2): ScriptDocumentV2 {
+  const result = applyRowEditV2(before, before.rowEditRevision ?? 0, command,
+    undefined, undefined, [source], undefined, (_document, divider, settings) => ({
+      ok: true, settings: settings ?? { durationFrames: 24, alignment: divider.fromRowId ? "center" : "right" },
+    }));
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  return result.document;
+}
+function entity(changes: StructuredChange[], entityId: string) {
+  const found = changes.find(change => change.entityId === entityId);
+  expect(found).toBeDefined();
+  return found!;
+}
+const compare = compareDocumentsStructured;
+function shuffled(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(shuffled);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, shuffled(item)]));
+  }
+  return value;
+}
+function expectMirror(before: ScriptDocumentV2, after: ScriptDocumentV2) {
+  const forward = compare(before, after);
+  const backward = compare(after, before);
+  expect(backward).toHaveLength(forward.length);
+  for (const change of forward) {
+    expect(entity(backward, change.entityId)).toEqual({
+      ...change, before: change.after, after: change.before,
+      kinds: change.kinds.map(kind => kind === "added" ? "removed" : kind === "removed" ? "added" : kind),
+    });
+  }
+}
+
+describe("structured History comparison", () => {
+  it("returns no changes for itself and ignores only collaboration and entity bookkeeping", () => {
+    const before = doc(row(1));
+    const after = structuredClone(before);
+    after.liveHeadSequence++;
+    after.liveStateVector = "YQ==";
+    after.liveContentHash = "sha256:" + "b".repeat(64);
+    after.rowEditRevision = 9;
+    after.activeDraft.blocks[0]!.version++;
+    after.activeDraft.blocks[0]!.orderKey = "new-key";
+    expect(compare(before, before)).toEqual([]);
+    expect(compare(before, after)).toEqual([]);
+  });
+
+  it("reports a command-produced prose edit without duplicating the visual, preserves input and canonicalizes output", () => {
+    const a = row(1);
+    const before = doc(a);
+    const after = apply(before, { kind: "edit_narration_text", rowId: a.id, startOffset: 6,
+      endOffset: 11, insertedText: "reader", editId: id(500) });
+    const snapshots = [structuredClone(before), structuredClone(after)];
+    const changes = compare(before, after);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ surface: "row", entityId: a.id, kinds: ["edited"],
+      fields: ["text", "tokens"], before: { content: { text: "Hello world" } },
+      after: { content: { text: "Hello reader" } } });
+    expect(compare(shuffled(before) as ScriptDocumentV2, shuffled(after) as ScriptDocumentV2)).toEqual(changes);
+    expect(JSON.stringify(compare(shuffled(before) as ScriptDocumentV2, shuffled(after) as ScriptDocumentV2)))
+      .toBe(JSON.stringify(changes));
+    expectMirror(before, after);
+    expect([before, after]).toEqual(snapshots);
+  });
+
+  it("reports split and join by stable row identity", () => {
+    const a = row(1);
+    const before = doc(a);
+    const split = apply(before, { kind: "split_row", rowId: a.id, newRowId: id(50),
+      at: { beforeTokenId: a.tokens[1]!.id } });
+    expect(entity(compare(before, split), a.id).kinds).toContain("edited");
+    expect(entity(compare(before, split), id(50)).kinds).toEqual(["added"]);
+    const joined = apply(split, { kind: "join_rows", rowId: id(50), direction: "previous",
+      destinationRowId: a.id, words: null });
+    expect(entity(compare(split, joined), id(50)).kinds).toEqual(["removed"]);
+    expect(entity(compare(split, joined), a.id).kinds).toContain("edited");
+    expectMirror(before, split);
+    expectMirror(split, joined);
+  });
+
+  it("marks the minimum moved siblings; moving a heading does not move its contained rows", () => {
+    const [a, b, c] = [row(1), row(2), row(3)] as const;
+    const [s1, s2, s3] = [section(10), section(11), section(12)] as const;
+    const before = doc(s1, a, b, c, s2, row(4), s3, row(5));
+    const moved = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s1.id, c.id, null) });
+    expect(compare(before, moved).map(change => [change.entityId, change.kinds])).toEqual([[a.id, ["moved"]]]);
+    const movedSection = apply(before, { kind: "move_section", sectionId: s1.id,
+      destination: { afterSectionId: s3.id, beforeSectionId: null } });
+    expect(compare(before, movedSection).map(change => [change.entityId, change.kinds])).toEqual([[s1.id, ["moved"]]]);
+    const across = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s2.id, id(4), null) });
+    expect(entity(compare(before, across), a.id)).toMatchObject({ kinds: ["moved"],
+      before: { parentId: s1.id }, after: { parentId: s2.id } });
+    expectMirror(before, moved);
+    expectMirror(before, movedSection);
+  });
+
+  it("does not misclassify a stash move as removal/addition, and distinguishes deletion", () => {
+    const a = row(1), b = row(2);
+    const before = doc(a, b);
+    const saved = apply(before, { kind: "stash_rows", rowIds: [a.id], bundleId: id(70) });
+    expect(entity(compare(before, saved), a.id)).toMatchObject({ kinds: expect.arrayContaining(["moved"]),
+      before: { area: "draft", parentId: null }, after: { area: "stash", parentId: id(70) } });
+    const restored = apply(saved, { kind: "restore_stash", bundleId: id(70), destination: gap(null, null, b.id) });
+    expect(entity(compare(saved, restored), a.id)).toMatchObject({ kinds: expect.arrayContaining(["moved"]),
+      before: { area: "stash" }, after: { area: "draft" } });
+    expectMirror(before, saved);
+    expectMirror(saved, restored);
+    const deleted = apply(before, { kind: "delete_rows", rowIds: [a.id] });
+    expect(compare(before, deleted).map(change => [change.entityId, change.kinds])).toEqual([
+      [a.id, ["removed"]], [a.primaryVisualSequence!.slots[0]!.id, ["removed"]],
+    ]);
+  });
+
+  it("owns visual and overlay edits at the child entity, and notes/citations separately", () => {
+    const a = row(1);
+    const payload = { kind: "visual" as const, payloadId: id(700), pictureKind: "image" as const,
+      source: { kind: "media_reference" as const, mediaReferenceId: id(701) },
+      sourceUsage: null, audioPolicy: "mute" as const };
+    const anchor = (index: number) => ({ blockId: a.id, tokenId: a.tokens[index]!.id,
+      affinity: "before" as const, quotedWord: a.tokens[index]!.value, anchorVersion: 1 });
+    a.overlayEvents = [{ id: id(702), payload, version: 1, timing: { kind: "timed",
+      start: { kind: "word", anchor: anchor(0) }, end: { kind: "word", anchor: anchor(1) } } }];
+    const before = doc(a);
+    const edited = structuredClone(a);
+    const slot = edited.primaryVisualSequence!.slots[0] as ContentSlot;
+    slot.payload = { kind: "on_camera", presenterChoiceId: null, framing: "tight" };
+    edited.overlayEvents[0]!.payload.displayName = "New overlay";
+    const after = apply(before, { kind: "edit_row", rowId: a.id, row: edited });
+    expect(compare(before, after).map(change => [change.surface, change.entityId, change.fields])).toEqual([
+      ["visual", slot.id, ["payload"]], ["overlay", id(702), ["payload"]],
+    ]);
+    for (const [index, role] of (["editor_note", "citation"] as const).entries()) {
+      const itemId = id(710 + index);
+      const created = apply(after, { kind: "create_draft_supporting_item", itemId, role, orderKey: "note",
+        content: "Evidence", placement: { kind: "unplaced", reason: "Choose anchor" } });
+      expect(entity(compare(after, created), itemId)).toMatchObject({ surface: "supporting_item", kinds: ["added"] });
+      const changed = apply(created, { kind: "edit_draft_supporting_item", itemId, expectedItemVersion: 1, content: "Updated" });
+      expect(entity(compare(created, changed), itemId)).toMatchObject({ kinds: ["edited"], fields: ["content"] });
+      expectMirror(created, changed);
+    }
+  });
+
+  it("compares accepted transition and audio-cue changes", () => {
+    const a = row(1), b = row(2);
+    const root = a.primaryVisualSequence!.slots[0] as ContentSlot;
+    root.payload = { kind: "visual", payloadId: id(800), pictureKind: "clip",
+      source: { kind: "media_reference", mediaReferenceId: id(801) }, sourceUsage: { sourceInFrame: 12 }, audioPolicy: "mute" };
+    const before = doc(a, b);
+    const transition = apply(before, { kind: "add_row_transition", transitionId: id(802),
+      toRowId: a.id, expectedToVersion: a.version });
+    expect(entity(compare(before, transition), id(802))).toMatchObject({ surface: "transition", kinds: ["added"] });
+    const cue = apply(transition, { kind: "create_row_audio_span", cueId: id(803), rowId: b.id,
+      expectedRowVersion: transition.activeDraft.blocks[1]!.version, source });
+    expect(entity(compare(transition, cue), id(803))).toMatchObject({ surface: "audio_cue", kinds: ["added"] });
+    const removed = apply(cue, { kind: "delete_row_audio_span", cueId: id(803) });
+    expect(entity(compare(cue, removed), id(803)).kinds).toEqual(["removed"]);
+    expectMirror(before, cue);
+  });
+
+  it("assigns every document field to an entity or the explicit ignore list", () => {
+    // A contract field added later must be classified here AND in the implementation.
+    const ownership = {
+      schemaVersion: "document", id: "identity", projectId: "identity", title: "document",
+      scriptSettings: "document", activeDraft: "children", stash: "children", stashSections: "children",
+      stashOutline: "document", stashGroups: "document", stashResearchItems: "children",
+      rowTransitions: "children", rowAudioSpans: "children", rowReferences: "children",
+      ideaOutline: "ignored", extras: "ignored", liveHeadSequence: "ignored", liveStateVector: "ignored",
+      liveContentHash: "ignored", rowEditRevision: "ignored",
+    } satisfies Record<keyof ScriptDocumentV2, string>;
+    expect(Object.keys(ownership)).toHaveLength(20);
+    const before = doc(row(1));
+    const after: ScriptDocumentV2 = { ...before, title: "New", scriptSettings: { transitionMenu: [] },
+      stashSections: [{ id: id(90), title: "Saved", rowIds: [] }],
+      rowReferences: [{ id: id(91), rowId: id(1), kind: "reference", anchor: {} }] };
+    expect(compare(before, after).map(change => [change.surface, change.fields])).toEqual([
+      ["document", ["scriptSettings", "title"]], ["section", []], ["reference", []],
+    ]);
+  });
+});

@@ -112,3 +112,212 @@ export function compareDocuments(before: ScriptDocumentV2, after: ScriptDocument
       before.activeDraft.supportingItems, after.activeDraft.supportingItems),
   ];
 }
+
+export type StructuredSurface = "document" | "section" | "row" | "visual" | "overlay" | "supporting_item"
+  | "transition" | "audio_cue" | "reference" | "stash_item";
+export type StructuredKind = "added" | "removed" | "moved" | "edited";
+export interface StructuredSide {
+  readonly area: "draft" | "stash" | "document";
+  readonly parentId: string | null;
+  readonly index: number;
+  readonly content: unknown;
+}
+export interface StructuredChange {
+  readonly surface: StructuredSurface;
+  readonly entityId: string;
+  readonly kinds: readonly StructuredKind[];
+  readonly before: StructuredSide | null;
+  readonly after: StructuredSide | null;
+  readonly fields: readonly string[];
+}
+
+const surfaces: readonly StructuredSurface[] = [
+  "document", "section", "row", "visual", "overlay", "supporting_item",
+  "transition", "audio_cue", "reference", "stash_item",
+];
+
+// Exhaustive at compile time: every newly added document field needs an explicit owner.
+const documentFieldOwners = {
+  schemaVersion: "document", id: "document", projectId: "document", title: "document",
+  scriptSettings: "document", activeDraft: "children",
+  ideaOutline: "ignored", extras: "ignored", liveHeadSequence: "ignored",
+  liveStateVector: "ignored", liveContentHash: "ignored", rowEditRevision: "ignored",
+  stash: "children", stashSections: "children", stashOutline: "document", stashGroups: "document",
+  stashResearchItems: "children", rowTransitions: "children", rowAudioSpans: "children",
+  rowReferences: "children",
+} as const satisfies Record<keyof ScriptDocumentV2, "document" | "children" | "ignored">;
+
+type OwnContent = Record<string, unknown>;
+type Entity = StructuredSide & { surface: StructuredSurface; entityId: string; content: OwnContent };
+
+// Canonicalize the returned content as well as comparisons. Do not strip nested
+// source/anchor version evidence: only the entity's own bookkeeping is ignored.
+function canonicalContent(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalContent);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => byCodeUnit(a, b))
+      .map(([key, item]) => [key, canonicalContent(item)]));
+  }
+  return value;
+}
+
+function ownContent(value: object, excluded: readonly string[] = []): OwnContent {
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => key !== "version" && key !== "orderKey" && !excluded.includes(key))
+    .sort(([a], [b]) => byCodeUnit(a, b))
+    .map(([key, item]) => [key, canonicalContent(item)]));
+}
+
+function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
+  const table = new Map<string, Entity>();
+  const add = (surface: StructuredSurface, entityId: string, area: StructuredSide["area"],
+    parentId: string | null, index: number, content: OwnContent): void => {
+    const key = JSON.stringify([surface, entityId]);
+    if (table.has(key)) throw new ProjectDocumentInputError("Duplicate semantic identity.");
+    table.set(key, { surface, entityId, area, parentId, index, content });
+  };
+  const documentContent = Object.fromEntries(Object.entries(document).filter(([key]) =>
+    documentFieldOwners[key as keyof ScriptDocumentV2] === "document"));
+  // Bundle metadata has no independent display surface. Preserve it without
+  // copying the rows or supporting items that have their own identities.
+  const gaps = (document.stash ?? []).flatMap(bundle => bundle.originalGap === undefined ? [] :
+    [{ id: bundle.id, originalGap: bundle.originalGap }]);
+  if (gaps.length) documentContent.stash = gaps;
+  add("document", document.id, "document", null, 0, ownContent(documentContent));
+
+  type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
+  const row = (block: Exclude<Block, { type: "section" }>, area: "draft" | "stash",
+    parentId: string | null, index: number): void => {
+    const content = ownContent(block, block.type === "narration"
+      ? ["primaryVisualSequence", "overlayEvents", "unattachedVisuals"] : []);
+    if (block.type === "narration") {
+      const sequence = block.primaryVisualSequence;
+      if (sequence) {
+        // Return chips are structural parts of the row rather than separate
+        // content cards. Preserve their position relative to content slots.
+        content.primaryVisualSequence = ownContent(sequence, ["slots"]);
+        const returns = sequence.slots.flatMap((slot, slotIndex) => slot.kind === "return"
+          ? [{ index: slotIndex, ...ownContent(slot) }] : []);
+        if (returns.length) content.returnSlots = returns;
+        sequence.slots.forEach((slot, slotIndex) => {
+          if (slot.kind === "content") add("visual", slot.id, area, block.id, slotIndex, ownContent(slot));
+        });
+      }
+      (block.unattachedVisuals ?? []).forEach((visual, slotIndex) =>
+        add("visual", visual.slotId, area, block.id, (sequence?.slots.length ?? 0) + slotIndex,
+          ownContent(visual)));
+      block.overlayEvents.forEach((overlay, overlayIndex) =>
+        add("overlay", overlay.id, area, block.id, overlayIndex, ownContent(overlay)));
+    }
+    add("row", block.id, area, parentId, index, content);
+  };
+  let sectionId: string | null = null;
+  document.activeDraft.blocks.forEach((block, index) => {
+    if (block.type === "section") {
+      sectionId = block.id;
+      add("section", block.id, "draft", null, index, ownContent(block));
+    } else row(block, "draft", sectionId, index);
+  });
+  document.activeDraft.supportingItems.forEach((item, index) =>
+    add("supporting_item", item.id, "draft", null, index, ownContent(item)));
+  let stashIndex = 0;
+  let supportIndex = 0;
+  for (const bundle of document.stash ?? []) {
+    bundle.rows.forEach(block => row(block, "stash", bundle.id, stashIndex++));
+    bundle.supportingItems.forEach(item =>
+      add("supporting_item", item.id, "stash", null, supportIndex++, ownContent(item)));
+  }
+  (document.stashSections ?? []).forEach((section, index) =>
+    add("section", section.id, "stash", null, index, ownContent(section)));
+  (document.stashResearchItems ?? []).forEach((item, index) =>
+    add("stash_item", item.id, "stash", null, index, ownContent(item)));
+  for (const [surface, items] of [
+    ["transition", document.rowTransitions ?? []],
+    ["audio_cue", document.rowAudioSpans ?? []],
+    ["reference", document.rowReferences ?? []],
+  ] as const) {
+    items.forEach((item, index) => add(surface, item.id, "draft", null, index, ownContent(item)));
+  }
+  return table;
+}
+
+function sameParent(a: Entity, b: Entity): boolean {
+  return a.area === b.area && a.parentId === b.parentId;
+}
+
+/** Keep a maximum common subsequence within each retained sibling group.
+ * Orient the two sequences lexicographically to make tie choices symmetric
+ * when the comparison direction is reversed. */
+function movedWithinParents(left: Map<string, Entity>, right: Map<string, Entity>): Set<string> {
+  const groups = new Map<string, string[]>();
+  for (const [key, a] of left) {
+    const b = right.get(key);
+    if (!b || !sameParent(a, b)) continue;
+    const group = JSON.stringify([a.surface, a.area, a.parentId]);
+    const members = groups.get(group) ?? [];
+    members.push(key);
+    groups.set(group, members);
+  }
+  const moved = new Set<string>();
+  for (const members of groups.values()) {
+    const ordered = (table: Map<string, Entity>) => [...members].sort((a, b) =>
+      table.get(a)!.index - table.get(b)!.index || byCodeUnit(a, b));
+    let first = ordered(left);
+    let second = ordered(right);
+    if (byCodeUnit(JSON.stringify(first), JSON.stringify(second)) > 0) [first, second] = [second, first];
+    const positions = new Map(first.map((key, index) => [key, index]));
+    const tails: number[] = [];
+    const previous: number[] = [];
+    second.forEach((key, index) => {
+      const position = positions.get(key)!;
+      let low = 0;
+      let high = tails.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (positions.get(second[tails[mid]!]!)! < position) low = mid + 1;
+        else high = mid;
+      }
+      previous[index] = low === 0 ? -1 : tails[low - 1]!;
+      tails[low] = index;
+    });
+    const kept = new Set<string>();
+    for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]!) kept.add(second[index]!);
+    for (const key of members) if (!kept.has(key)) moved.add(key);
+  }
+  return moved;
+}
+
+function structuredSide(entity: Entity | undefined): StructuredSide | null {
+  if (!entity) return null;
+  const { area, parentId, index, content } = entity;
+  return { area, parentId, index, content };
+}
+
+/** Stable surface order, then after position (before position for removals),
+ * then code-unit ID order. Never mutate either saved snapshot. */
+export function compareDocumentsStructured(before: ScriptDocumentV2, after: ScriptDocumentV2): StructuredChange[] {
+  if (before.id !== after.id || before.projectId !== after.projectId) {
+    throw new ProjectDocumentInputError("Cannot compare different documents.");
+  }
+  const left = entityTable(before);
+  const right = entityTable(after);
+  const reordered = movedWithinParents(left, right);
+  const changes: StructuredChange[] = [];
+  for (const key of new Set([...left.keys(), ...right.keys()])) {
+    const a = left.get(key);
+    const b = right.get(key);
+    const entity = (b ?? a)!;
+    const kinds: StructuredKind[] = [];
+    const fields = a && b ? changedFields(a.content, b.content) : [];
+    if (!a) kinds.push("added");
+    else if (!b) kinds.push("removed");
+    else {
+      if (!sameParent(a, b) || reordered.has(key)) kinds.push("moved");
+      if (fields.length) kinds.push("edited");
+    }
+    if (kinds.length) changes.push({ surface: entity.surface, entityId: entity.entityId,
+      kinds, before: structuredSide(a), after: structuredSide(b), fields });
+  }
+  return changes.sort((a, b) => surfaces.indexOf(a.surface) - surfaces.indexOf(b.surface) ||
+    (a.after ?? a.before)!.index - (b.after ?? b.before)!.index || byCodeUnit(a.entityId, b.entityId));
+}
