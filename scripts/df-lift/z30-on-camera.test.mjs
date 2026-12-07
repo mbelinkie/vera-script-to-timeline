@@ -76,6 +76,9 @@ test("stale anchors and missing returns never imply camera; empty saved base rem
   assert.deepEqual(fullCameraCards(r), [expected("oc","wide",0,2)]);
   cut.boundaryBefore.anchor.quotedWord = "stale";
   assert.deepEqual(fullCameraCards(r), []);
+  // A valid return does not establish coverage across an unresolved cutaway start.
+  r.primaryVisualSequence.slots = [root, cut, { id: "return", kind: "return", parentSlotId: "oc", inpoint: anchor(r, 4) }];
+  assert.deepEqual(fullCameraCards(r), []);
   r.primaryVisualSequence.slots = [root, root];
   assert.throws(() => fullCameraCards(r), /identity/);
   const empty = row("empty","");
