@@ -56,7 +56,8 @@ test("the seeded script matches the design's full inventory", { timeout: 900_000
     const changed = kinds.design.flatMap((value, index) => (value === kinds.app[index] ? [] : [[index, value, kinds.app[index]]]));
     assert.deepEqual(changed, [[13, "oc still oc", "oc still"]]);
     for (const item of ["Footage-only rows", "Music beds", "Music bed rows and track", "Contributions: author, time, kind",
-      "Library clips", "Comment threads (open, resolved)", "Rendered rows", "Rendered section headings"]) {
+      "Library clips", "Comment threads (open, resolved)", "Rendered rows", "Rendered section headings",
+      "Picture-less Still Image (Blank slate sign)"]) {
       assert.equal(report.inventory.find((line) => line.item === item)?.status, "match", item);
     }
   } finally {
