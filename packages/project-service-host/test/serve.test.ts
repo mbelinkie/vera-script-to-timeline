@@ -11,10 +11,10 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
 import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
-import { singleTable, tableRows, wordAnchor } from "../../contracts/test/table-fixtures.js";
+import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
 import { checkTable } from "../browser/table-paste.js";
 import type { TableLimits } from "../browser/table-paste.js";
-import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
@@ -612,6 +612,114 @@ async function commandResult(response: Response): Promise<CommandResult> {
   expect(response.status).toBe(200);
   return await response.json() as CommandResult;
 }
+
+it("routes Table highlight edits only through the authorized exact revisioned command", async () => {
+  const document = tableDocument({ ...singleTable(), highlightRows: [] });
+  const { request, authorized, projects } = await authoringRequests();
+  const command: TableHighlightCommandV2 = {
+    kind: "edit_table_highlights", rowId: tableIds.row, overlayId: tableIds.overlay,
+    expectedRowVersion: 1, expectedOverlayVersion: 1, edit: { kind: "set_rows", rows: [5, 2] },
+  };
+  const envelope = { document, command, expectedRowEditRevision: 0 };
+  expect((await request("command", envelope)).status).toBe(401);
+  expect((await authorized("command", envelope, { session: "f".repeat(64) })).status).toBe(401);
+  expect((await authorized("command", envelope, { origin: "http://127.0.0.1:38430" })).status).toBe(403);
+  expect((await authorized("command", envelope, { site: "cross-site" })).status).toBe(403);
+  for (const bad of [
+    { ...envelope, expectedRowEditRevision: undefined },
+    { ...envelope, expectedRowEditRevision: -1 },
+    { ...envelope, expectedRowEditRevision: 1.5 },
+    { ...envelope, splitProof: "unexpected" },
+    { ...envelope, command: { ...command, extra: true } },
+    { ...envelope, command: { ...command, rowId: "not-uuid" } },
+    { ...envelope, command: { ...command, overlayId: "not-uuid" } },
+    { ...envelope, command: { ...command, expectedOverlayVersion: 0 } },
+    { ...envelope, command: { ...command, expectedRowVersion: "1" } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [2, 2] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [0] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [1.5] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: ["2"] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [2], extra: true } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_word", tokenId: "not-uuid" } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_word", tokenId: tokenId(2), quotedWord: "gamma" } } },
+    { ...envelope, command: { ...command, edit: { kind: "clear_word", tokenId: tokenId(2) } } },
+    { ...envelope, command: { ...command, edit: { kind: "unknown" } } },
+  ]) {
+    const response = await authorized("command", bad);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_command" });
+  }
+
+  const selected = await commandResult(await authorized("command", envelope));
+  expect(selected.ok, JSON.stringify(selected.diagnostics)).toBe(true);
+  expect(selected.document).toEqual(applyRowEditV2(document, 0, command).document);
+  expect(selected.document.rowEditRevision).toBe(1);
+  expect(selected.document.activeDraft.blocks[0]).toMatchObject({
+    version: 1, overlayEvents: [{ version: 2, table: { values: { highlightRows: [2, 5] } } }],
+  });
+  const wordCommand: TableHighlightCommandV2 = {
+    ...command, expectedOverlayVersion: 2, edit: { kind: "set_word", tokenId: tokenId(2) },
+  };
+  const next = { document: selected.document, command: wordCommand, expectedRowEditRevision: 1 };
+  for (const { input, code } of [
+    { input: { ...next, expectedRowEditRevision: 0 }, code: "ROW_REVISION_STALE" },
+    { input: { ...next, command: { ...wordCommand, expectedRowVersion: 2 } }, code: "TABLE_HIGHLIGHT_STALE" },
+    { input: { ...next, command: { ...wordCommand, expectedOverlayVersion: 1 } }, code: "TABLE_HIGHLIGHT_STALE" },
+    { input: { ...next, command: { ...wordCommand, overlayId: randomUUID() } }, code: "TABLE_HIGHLIGHT_TARGET_INVALID" },
+    { input: { ...next, command: { ...wordCommand, edit: { kind: "set_word", tokenId: tokenId(4) } } }, code: "TABLE_HIGHLIGHT_WORD_INVALID" },
+    { input: { ...next, command: { ...wordCommand, edit: { kind: "set_rows", rows: [6] } } }, code: "TABLE_HIGHLIGHT_ROW_INVALID" },
+  ]) {
+    const refused = await commandResult(await authorized("command", input));
+    expect(refused).toMatchObject({ ok: false, document: selected.document });
+    expect(refused.diagnostics.map((item) => item.code)).toContain(code);
+  }
+  const word = await commandResult(await authorized("command", next));
+  expect(word.ok, JSON.stringify(word.diagnostics)).toBe(true);
+  expect(word.document).toEqual(applyRowEditV2(selected.document, 1, wordCommand).document);
+  expect(word.document.rowEditRevision).toBe(2);
+  expect(word.document.activeDraft.blocks[0]).toMatchObject({
+    version: 1, overlayEvents: [{ version: 3, table: { values: {
+      highlightRows: [2, 5], highlightWord: wordAnchor(2),
+    } } }],
+  });
+  expect(projects).not.toHaveBeenCalled();
+});
+
+it("checks current account membership before computing a Table highlight candidate", async () => {
+  const document = tableDocument({ ...singleTable(), highlightRows: [] });
+  const origin = "http://127.0.0.1:38429";
+  let role = "viewer";
+  const projects = vi.fn((request: Request) => {
+    expect(request.method).toBe("GET");
+    expect(request.url).toBe(`${origin}/v1/projects/${document.projectId}/access`);
+    return Promise.resolve(Response.json({ role }));
+  });
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, true);
+  const command: TableHighlightCommandV2 = {
+    kind: "edit_table_highlights", rowId: tableIds.row, overlayId: tableIds.overlay,
+    expectedRowVersion: 1, expectedOverlayVersion: 1, edit: { kind: "set_rows", rows: [2] },
+  };
+  const post = async () => {
+    const response = await host.handle(new Request(`${origin}/authoring/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: origin },
+      body: JSON.stringify({ document, command, expectedRowEditRevision: 0 }),
+    }));
+    if (!response) throw new Error("Missing account response");
+    return response;
+  };
+  const denied = await post();
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  role = "editor";
+  const accepted = await commandResult(await post());
+  expect(accepted.ok, JSON.stringify(accepted.diagnostics)).toBe(true);
+  expect(accepted.document).toEqual(applyRowEditV2(document, 0, command).document);
+  role = "viewer";
+  expect((await post()).status).toBe(403);
+  expect(projects).toHaveBeenCalledTimes(3);
+});
 
 describe("browser transition commands (#677)", () => {
   it("projects the named pair through the enrolled host and removes only that intent", async () => {
