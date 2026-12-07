@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 export const DRAFT_LABEL = "df-draft";
 export const FOUNDATION_LABEL = "df-draft-foundation";
 export const REGIONS_PATH = "design/fidelity/regions.json";
+export const REGION_FILE = /^design\/fidelity\/regions\/[a-z0-9-]+\.json$/;
 const BROWSER = "packages/project-service-host/browser/";
 const BROWSER_NEXT = "packages/project-service-host/browser/next/";
 const HOST_SRC = "packages/project-service-host/src/";
@@ -62,6 +63,24 @@ function checkRegions(before, after) {
   return violations;
 }
 
+/** A per-ticket region file: new in this PR, and only new pending regions. `taken` holds every id already in use. */
+function checkRegionFile(file, before, after, taken) {
+  if (before !== null) return [`${file}: an existing region file may not change or be deleted`];
+  if (after?.schemaVersion !== 1 || !Array.isArray(after.regions) || !same(Object.keys(after).sort(), ["regions", "schemaVersion"])) {
+    return [`${file}: must be { "schemaVersion": 1, "regions": [...] }`];
+  }
+  const violations = [];
+  for (const entry of after.regions) {
+    const id = entry?.id;
+    if (typeof id !== "string") { violations.push(`${file}: a region has no string id`); continue; }
+    if (taken.has(id)) violations.push(`${file}: region ${id} already exists`);
+    taken.add(id);
+    if (entry.status !== "pending") violations.push(`${file}: new region ${id} has status ${JSON.stringify(entry.status)}, it must be "pending"`);
+    for (const key of looseningKeys(entry)) violations.push(`${file}: new region ${id} carries ${key} (no masks, tolerance or ignored properties)`);
+  }
+  return violations;
+}
+
 function checkPackage(file, before, after) {
   if (before === undefined || after === undefined) return [`${file}: changed (its dependency sections cannot be compared)`];
   return DEPENDENCY_SECTIONS.filter((section) => !same(before?.[section], after?.[section])).map((section) => `${file}: the ${section} section changed`);
@@ -71,15 +90,23 @@ function checkPackage(file, before, after) {
  * Apply the rules to one diff. Returns a list of violation strings, empty when the PR is fine.
  * files: changed paths (renames counted as a delete plus an add).
  * regionsBefore / regionsAfter: parsed regions.json at the merge base and at the head (null when absent).
+ * regionFiles: { path: { before, after } } for changed design/fidelity/regions/*.json files.
+ * takenIds: region ids already in any region file at the merge base.
  * packagesBefore / packagesAfter: optional { path: parsed package.json } for changed package.json files.
  * labels: labels of the linked issue(s). Without df-draft the check is a no-op.
  */
-export function checkDiff({ files = [], regionsBefore = null, regionsAfter = null, labels = [], packagesBefore = {}, packagesAfter = {} }) {
+export function checkDiff({ files = [], regionsBefore = null, regionsAfter = null, labels = [], packagesBefore = {}, packagesAfter = {}, regionFiles = {}, takenIds = [] }) {
   if (!isDraft(labels)) return [];
   const foundation = labels.includes(FOUNDATION_LABEL);
   const violations = [];
+  const idsOf = (book) => (Array.isArray(book?.regions) ? book.regions.map((entry) => entry?.id) : []);
+  const taken = new Set([...takenIds, ...idsOf(regionsBefore), ...idsOf(regionsAfter)]);
   for (const file of files) {
-    if (file.startsWith("design/") && file !== REGIONS_PATH) violations.push(`${file}: nothing under design/ may change except ${REGIONS_PATH}`);
+    if (REGION_FILE.test(file)) {
+      const change = regionFiles[file];
+      violations.push(...(change ? checkRegionFile(file, change.before, change.after, taken) : [`${file}: its content cannot be compared`]));
+    }
+    else if (file.startsWith("design/") && file !== REGIONS_PATH) violations.push(`${file}: nothing under design/ may change except ${REGIONS_PATH} and new design/fidelity/regions/*.json`);
     else if (/^scripts\/visual-fidelity[^/]*\.mjs$/.test(file)) violations.push(`${file}: the fidelity gate may not change`);
     else if (/^scripts\/df-draft-guard[^/]*\.mjs$/.test(file)) violations.push(`${file}: the draft guard may not change`);
     else if (file.startsWith(DF_LIFT) && !DF_LIFT_REGION_OWNED.test(file)) violations.push(`${file}: the shared df-lift measurement tool may not change; only region-owned files (regions/*.lift.json, *.seed-check.mjs, *.measure-state.mjs, *.test.mjs other than next-seed.test.mjs, README.md)`);
@@ -129,8 +156,13 @@ function main() {
   const mergeBase = run("git", ["merge-base", event.pull_request.base.sha, head]).trim();
   const files = run("git", ["diff", "--no-renames", "--name-only", mergeBase, head]).split("\n").filter(Boolean);
   const packages = files.filter((file) => base(file) === "package.json");
+  const regionFiles = Object.fromEntries(files.filter((file) => REGION_FILE.test(file)).map((file) => [file, { before: show(mergeBase, file), after: show(head, file) }]));
+  const atBase = run("git", ["ls-tree", "--name-only", mergeBase, "design/fidelity/regions/"]).split("\n").filter((file) => REGION_FILE.test(file));
+  const takenIds = atBase.flatMap((file) => (show(mergeBase, file)?.regions ?? []).map((entry) => entry?.id));
   const violations = checkDiff({
     files,
+    regionFiles,
+    takenIds,
     labels: [...labels],
     regionsBefore: show(mergeBase, REGIONS_PATH),
     regionsAfter: show(head, REGIONS_PATH),

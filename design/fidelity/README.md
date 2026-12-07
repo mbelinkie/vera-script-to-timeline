@@ -7,6 +7,7 @@ against them. The plan behind it is DESIGN-FIDELITY-PLAN (sections 2, 4, 5 and 9
 | File | What it is |
 | --- | --- |
 | `references.json` | Every accepted design: who accepted it, the link, its role, and the SHA-256 of every file. |
+| `regions/*.json` | More regions, same shape, one file per draft ticket; read together with `regions.json`. |
 | `regions.json` | The region map: each region of the app, the one design that owns it, and how to find it on both sides. |
 | `exceptions.json` | Differences the Producer has accepted. Every entry links to the Producer's comment. |
 | `fonts/Inter.ttc`, `fonts/OFL.txt` | Inter 4.001 (36 static faces) and its licence. Nothing loads Google Fonts. |

@@ -428,6 +428,19 @@ for the lightweight discovery and dispatcher checks.
 
 ## Adding a browser region
 
+Before handing off, run what CI runs (the second command needs the bundled
+Inter installed, and takes your new region ids, comma-separated):
+
+```sh
+node --test scripts/df-lift/lift.test.mjs scripts/visual-fidelity.test.mjs
+node scripts/visual-fidelity.mjs gate --region <ids> --viewport 1280x800,1024x768 --no-app
+```
+
+"Clipped area is either empty" means the region is below the fold. A region
+with a `state` cannot have its own setup, so give it **no** `state`: copy the
+state's window and setup into `design`, then add a `focus` step on the element
+to scroll it into view (see `s03.dfz-z33-graphic.default`).
+
 1. Add a flat `NN-<region-id>.region.js` in
    `packages/project-service-host/browser/next/`, alongside its renderer and
    lifted assets. The two-digit prefix determines mount order; choose it
@@ -440,15 +453,16 @@ for the lightweight discovery and dispatcher checks.
    for all styles and successful mounts before publishing the saved receipt.
 2. Add the region-owned pure tests and matching seeded hook file described
    above. The seed prefix can differ from the mount prefix.
-3. Run `node scripts/df-lift/region-index.mjs` and commit the derived
-   `browser/next/regions-index.js`; verify with the same command plus
-   `--check`. Resolve competing index changes by regenerating from the
-   combined entries, not by hand-merging import numbers.
-4. Add only a new pending entry to `design/fidelity/regions.json` for each
-   new measured region. Do not change existing entries. This manifest is
-   still manually maintained; the generated browser index is the other
-   central artifact. No edits to app.js, index.html, lift.test.mjs or
-   next-seed.test.mjs are needed for a normal new region.
+3. There is no index to regenerate: the host builds `/next/regions-index.js`
+   from the `*.region.js` files, and tests use `loadRegions()` from
+   `region-index.mjs`. Put the region's own assertions in its
+   `zNN-*.test.mjs`, never in `family-styles.test.mjs` or another shared test.
+4. Add new pending entries in your ticket's own file,
+   `design/fidelity/regions/zNN.json`
+   (`{ "schemaVersion": 1, "regions": [...] }`). Do not edit `regions.json`
+   or another ticket's file. Prefix file names and region ids with your `zNN`
+   and use the `styleOrder` your ticket gives. No edits to app.js, index.html,
+   lift.test.mjs or next-seed.test.mjs are needed for a normal new region.
 5. Run the pure and real seeded checks above and the unchanged draft guard
    and local gate. Both locked viewports and the actual saved script remain
    required; a draft comparison with differences is evidence, not a fidelity

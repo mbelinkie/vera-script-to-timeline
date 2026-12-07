@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
-import { regions } from "../../packages/project-service-host/browser/next/regions-index.js";
+import { loadRegions } from "./region-index.mjs";
 import { createRegionRuntime, loadStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+
+const regions = await loadRegions();
 
 test("current region styles preserve the original independent cascade", async () => {
   const originalIds = ["z10-header", "z11-row2", "z12-shell", "z20-rows", "z21-narration"];

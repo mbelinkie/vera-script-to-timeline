@@ -1,13 +1,16 @@
 // The live page loads each family's base plus only the delta of the state it renders,
 // in the position the previous per-state stylesheet held.
+// A new region's own assertions belong in its zNN-*.test.mjs, not in this shared file.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { access, readFile } from "node:fs/promises";
-import { regions } from "../../packages/project-service-host/browser/next/regions-index.js";
+import { access, readdir, readFile } from "node:fs/promises";
+import { loadRegions } from "./region-index.mjs";
 import { createRegionRuntime, loadStateStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import { headerStyleStates } from "../../packages/project-service-host/browser/next/z10-header.js";
 import { row2StyleStates } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import { narrationTemplate } from "../../packages/project-service-host/browser/next/narration-region.js";
+
+const regions = await loadRegions();
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 
@@ -93,7 +96,9 @@ test("each region names the template its live mount renders, with that state's d
   for (const [query, name] of [["", "z21-prose-default"], ["text=small", "z21-prose-text-small"], ["thumbs=0", "z21-prose-thumbs-off"]]) {
     assert.equal(narrationTemplate(new URLSearchParams(query)).name, name);
   }
-  assert.deepEqual(regions.filter(region => region.styleStates).map(region => region.id).sort(), ["z10-header", "z11-row2", "z21-narration", "z22-annotations", "z33-graphics", "z34-connectors", "z35-visual-chrome"]);
+  assert.deepEqual(regions.filter(region => region.styleStates).map(region => region.id),
+    regions.filter(region => region.styles.some(file => file.endsWith("-base.generated.css"))).map(region => region.id),
+    "exactly the regions with a family base choose a state delta");
   const z22 = regions.find(region => region.id === "z22-annotations");
   const capFamilies = ["z22-cap-open", "z22-cap-close", "z22-clip-cap-open", "z22-clip-cap-close"];
   for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "viewer"], [undefined, "default"]]) {
@@ -148,7 +153,8 @@ test("each region names the template its live mount renders, with that state's d
 test("every family file a region or template names exists, and a delta file exists only when named", async () => {
   const expected = new Map();
   for (const region of regions) for (const file of region.styles) if (file.endsWith("-base.generated.css")) expected.set(file, region);
-  assert.deepEqual([...expected.keys()].sort(), ["z10-header-base.generated.css", "z11-row2-base.generated.css", "z21-prose-base.generated.css", "z22-cap-close-base.generated.css", "z22-cap-open-base.generated.css", "z22-clip-cap-close-base.generated.css", "z22-clip-cap-open-base.generated.css", "z33-graphic-base.generated.css", "z34-overlay-close-base.generated.css", "z34-overlay-open-base.generated.css", "z35-addzone-base.generated.css", "z35-return-base.generated.css"]);
+  const families = await manifestFamilies();
+  assert.deepEqual([...expected.keys()].sort(), families.map(entry => entry.family + "-base.generated.css").sort());
   for (const base of expected.keys()) {
     const family = base.replace(/-base\.generated\.css$/u, "");
     await access(new URL(base, next));
@@ -164,11 +170,18 @@ test("every family file a region or template names exists, and a delta file exis
   for (const file of orderedStyles(regions)) await access(new URL(file, next));
 });
 
-// State names come from the manifest, so the test cannot drift from what is generated.
+// Families and their state names come from the manifests, so the test cannot drift from what is generated.
+async function manifestFamilies() {
+  const manifests = new URL("./regions/", import.meta.url);
+  const entries = [];
+  for (const name of (await readdir(manifests)).filter(name => name.endsWith(".lift.json")).sort()) {
+    entries.push(...JSON.parse(await readFile(new URL(name, manifests), "utf8")).commands.filter(entry => entry.family));
+  }
+  return entries;
+}
+
 async function familyStates(family) {
-  const regionFile = { "z10-header": "z10", "z11-row2": "z11", "z21-prose": "z21", "z22-cap-close": "z22", "z22-cap-open": "z22", "z22-clip-cap-close": "z22", "z22-clip-cap-open": "z22", "z33-graphic": "z33", "z34-overlay-close": "z34", "z34-overlay-open": "z34", "z35-addzone": "z35", "z35-return": "z35" }[family];
-  const { commands } = JSON.parse(await readFile(new URL("./regions/" + regionFile + ".lift.json", import.meta.url), "utf8"));
-  const entries = commands.filter(entry => entry.family === family);
+  const entries = (await manifestFamilies()).filter(entry => entry.family === family);
   assert.equal(entries.length, 1, "one manifest entry for " + family);
   const states = {};
   for (const state of entries[0].states) {

@@ -17,6 +17,23 @@ test("a draft that only adds pending regions passes", () => {
   assert.deepEqual(check({ files: [REGIONS_PATH, "packages/project-service-host/browser/next/a.js"], regionsBefore: book(region("a")), regionsAfter: book(region("a"), region("b")) }), []);
 });
 
+test("a per-ticket region file: only a new file of new pending regions", () => {
+  const file = "design/fidelity/regions/z40.json";
+  const run = (before, after, extra = {}) => check({ files: [file], regionFiles: { [file]: { before, after } }, ...extra });
+  assert.deepEqual(run(null, book(region("n"))), []);
+  assert.match(run(book(region("n")), book(region("n", { note: "x" })))[0], /existing region file/);
+  assert.match(run(book(region("n")), null)[0], /existing region file/);
+  assert.match(run(null, null)[0], /schemaVersion/);
+  assert.match(run(null, { ...book(region("n")), defaults: {} })[0], /schemaVersion/);
+  assert.match(run(null, book(region("n", { status: "locked" })))[0], /pending/);
+  assert.match(run(null, book(region("n", { tolerance: 2 })))[0], /tolerance/);
+  assert.match(run(null, book(region("a")), { takenIds: ["a"] })[0], /already exists/);
+  assert.match(run(null, book(region("a")), { files: [file, REGIONS_PATH], regionsBefore: book(region("a")), regionsAfter: book(region("a")) })[0], /already exists/);
+  assert.match(run(null, book(region("n"), region("n")))[0], /already exists/);
+  assert.match(check({ files: [file] })[0], /cannot be compared/);
+  assert.match(check({ files: ["design/fidelity/regions/sub/z40.json"] })[0], /nothing under design/);
+});
+
 test("design/: only regions.json may change", () => {
   assert.deepEqual(check({ files: ["design/fidelity/states.json"] }).length, 1);
   assert.equal(check({ files: ["design/s03-r36/index.html"] }).length, 1);
