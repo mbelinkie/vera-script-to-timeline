@@ -93,3 +93,27 @@ test("a region inside the screen is cut from the settled screen, not rastered ag
   assert.deepEqual([0, 4, 8, 12].map((offset) => png.data[offset]), [2, 3, 5, 6]);
   assert.deepEqual([...PNG.sync.read(bytes).data], [...png.data]);
 });
+
+// A busy CI runner can take over a second between installing the page clock and pausing it.
+test("a slow runner does not leave the design's clock past its pause time", async () => {
+  const { openDesign } = await import("./visual-fidelity-capture.mjs");
+  let now = 0;
+  let loadedAt = null;
+  const page = {
+    on: () => {},
+    clock: {
+      install: async ({ time }) => { now = time.getTime(); },
+      pauseAt: async (time) => {
+        now += 5_000;
+        const target = new Date(time).getTime();
+        assert.ok(target >= now, "Cannot fast-forward to the past");
+        now = target;
+      },
+    },
+    goto: async () => { loadedAt = new Date(now).toISOString(); },
+  };
+  const browser = { newContext: async () => ({ route: async () => {}, newPage: async () => page }) };
+  const references = { runtime: {}, designs: [{ id: "d", entries: { default: "index.html" } }] };
+  await openDesign(browser, { baseUrl: "http://127.0.0.1:1" }, references, new Map([["d", "out/d"]]), { design: "d", entry: "default" }, "1280x800");
+  assert.equal(loadedAt, "2026-12-04T15:00:01.000Z", "the design still loads at the same fixed, paused time");
+});
