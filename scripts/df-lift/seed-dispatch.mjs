@@ -43,7 +43,37 @@ function validateChecks(checks) {
   }
 }
 
-export async function loadSeedChecks(directory, browserDirectory) {
+const seedIdOf = name => name.slice(3, -".seed-check.mjs".length);
+
+// Resolve requested names to seed check ids. A name is a full id (z35-visual-chrome) or the
+// short form before the first dash (z35) when that is unambiguous. Unknown or empty -> throws.
+export function resolveSeedSelection(ids, requested) {
+  if (!Array.isArray(requested) || !requested.length || requested.some(name => typeof name !== "string" || !name.trim())) {
+    throw new Error("No seed check names given. Available: " + ids.join(", "));
+  }
+  const selected = new Set();
+  for (const raw of requested) {
+    const name = raw.trim();
+    const matches = ids.includes(name) ? [name] : ids.filter(id => id.split("-")[0] === name);
+    if (matches.length !== 1) {
+      throw new Error((matches.length ? "Ambiguous" : "Unknown") + " seed check name: " + name + ". Available: " + ids.join(", "));
+    }
+    selected.add(matches[0]);
+  }
+  return [...selected];
+}
+
+// Parses the DF_NEXT_ACCEPTANCE_ONLY env value (comma-separated). undefined -> no filter (null).
+export function parseSeedSelection(value) {
+  return value === undefined ? null : value.split(",").map(name => name.trim()).filter(Boolean);
+}
+
+export async function seedCheckIds(directory) {
+  const entries = await readdir(directory);
+  return seedCheckNames(entries).map(seedIdOf);
+}
+
+export async function loadSeedChecks(directory, browserDirectory, { only } = {}) {
   const entries = await readdir(directory, { withFileTypes: true });
   const names = seedCheckNames(entries.map(entry => entry.name));
   if (browserDirectory) assertSeedOwners(names, await readdir(browserDirectory));
@@ -58,7 +88,12 @@ export async function loadSeedChecks(directory, browserDirectory) {
     checks.push(check);
   }
   validateChecks(checks);
-  return checks;
+  if (only == null) return checks;
+  // Filter only after the full owner check and full validation above; drops unnamed checks' hooks.
+  const wanted = new Set(resolveSeedSelection(checks.map(check => check.id), only));
+  const filtered = checks.filter(check => wanted.has(check.id));
+  console.log("Seed checks loaded (filtered): " + filtered.map(check => check.id).join(", "));
+  return filtered;
 }
 
 export function createSeedDispatcher(checks) {

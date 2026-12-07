@@ -242,6 +242,11 @@ The unchanged fidelity gate remains separate; its pending diagnostic is not
 seeded measurement evidence. Keep each actual final-SHA report for the PR and
 apply the draft two-round stop rule when working on visual improvements.
 
+A plan may also set two optional hooks for an offscreen crop: `prepareDesign({ page, viewport })` runs after
+the locked screen settles (the region state needs a named frame), and `prepareCapture({ designPage, appPage,
+region, stateFrame })` may return a check that runs after the capture and rejects the result by throwing.
+Hooks may only scroll or open things; they must not restyle or edit either page.
+
 ## Z20 section and row shells (DF-20 draft)
 
 The five commands in [z20.lift.json](regions/z20.lift.json) use the locked
@@ -463,3 +468,21 @@ and row gaps.
 npm run df:lift -- --design s03-r36 --state s03.default --selector '[data-product-nav="1"]' --shell --name z10-header-shell
 node scripts/df-lift/regenerate.mjs --region z10 --check
 ```
+
+## Seeded `/next/` acceptance: phase vs final
+
+`npm run df:next-acceptance` runs every region's seed check (about 15 minutes) and
+stays unchanged. For a phase check, run only your own region(s):
+
+```sh
+npm run df:next-acceptance:only -- z35            # short form: the part before the first dash
+npm run df:next-acceptance:only -- z35-visual-chrome z20-rows   # full seed-check ids, several allowed
+```
+
+The filter still composes the full `/next/` page, still runs `assertSeedOwners` on
+the full set and loads and asserts the seed; it only skips the hooks of seed checks
+you did not name. An unknown, ambiguous or missing name exits non-zero. The log
+lists the loaded checks.
+
+**Rule: phase handoffs declare `npm run df:next-acceptance:only -- <own region ids>`;
+the final handoff declares the full `npm run df:next-acceptance`.**
