@@ -3131,20 +3131,40 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.default",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]"
       },
-      "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35."
+      "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35. Standalone s03.default replay uses the same viewport controls, then focuses the whole Wide card to reveal it in the scroll pane for design self-capture."
     },
     {
       "id": "s03.dfz-z30-oc-tight.default",

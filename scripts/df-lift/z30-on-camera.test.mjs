@@ -40,29 +40,28 @@ test("Z30 measurement settles the named screen then reveals both exact whole-car
   await assert.rejects(prepareCameraCapture(args, async () => ({ stable: false })), /must settle/);
 });
 
-test("Z30 standalone Wide Viewer replays locked state controls and retains all four seeded measurements", async () => {
+test("Z30 standalone Wide cards replay locked state controls and retain all four seeded measurements", async () => {
   const { regions, states } = await loadFidelityInputs();
   const camera = regions.regions.filter(stateHook.matches);
   assert.equal(camera.length, 4);
-  const viewer = states.states.find(state => state.id === "s03.role-viewer");
-  const standalone = camera.find(region => region.id === "s03.dfz-z30-oc-wide.role-viewer");
-  assert.equal(standalone.state, undefined);
-  assert.equal(standalone.authority, viewer.governing);
-  assert.equal(standalone.reference.design, viewer.design);
-  assert.deepEqual(standalone.design.window, viewer.window);
-  assert.deepEqual(standalone.design.setup, [
-    ...viewer.viewportSetup["1024x768"].map(step => ({ ...step, viewport: "1024x768" })),
-    ...viewer.setup,
-    { action: "focus", target: { selector: standalone.design.selector } },
-  ]);
-  for (const state of ["s03.default", "s03.role-viewer"]) {
-    const matching = camera.filter(region => cameraState(region) === state);
+  for (const name of ["s03.default", "s03.role-viewer"]) {
+    const state = states.states.find(item => item.id === name);
+    const standalone = camera.find(region => region.id === "s03.dfz-z30-oc-wide." + name.slice(4));
+    assert.equal(standalone.state, undefined);
+    assert.equal(standalone.reference.design, state.design);
+    assert.deepEqual(standalone.design.window, state.window);
+    assert.deepEqual(standalone.design.setup, [
+      ...state.viewportSetup["1024x768"].map(step => ({ ...step, viewport: "1024x768" })),
+      ...state.setup,
+      { action: "focus", target: { selector: standalone.design.selector } },
+    ]);
+    const matching = camera.filter(region => cameraState(region) === name);
     assert.equal(matching.length, 2);
     for (const region of matching) {
       const plan = stateHook.plan(region);
-      assert.deepEqual(plan.query, state === viewer.id ? { "z30-state": "role-viewer" } : {});
+      assert.deepEqual(plan.query, name === "s03.role-viewer" ? { "z30-state": "role-viewer" } : {});
       assert.equal(plan.prepareCapture, prepareCameraCapture);
-      if (state === viewer.id) assert.equal(region.authority, viewer.governing);
+      if (name === "s03.role-viewer") assert.equal(region.authority, state.governing);
     }
   }
 });

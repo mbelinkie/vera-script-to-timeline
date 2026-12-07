@@ -4,9 +4,9 @@ import { assertUnique, verifyTemplate } from "./measure-region.mjs";
 // The representative Wide card is several rows below the initial viewport.
 // Scroll the actual card, not a replacement crop, after locked startup replay.
 export async function prepareCameraCapture({ designPage, appPage, region, stateFrame }, settleScreen) {
-  // The standalone Wide Viewer registration replays the named state controls
+  // The standalone Wide registrations replay the named state controls
   // and focuses the card because the fidelity gate cannot scroll a named region.
-  const frame = stateFrame ?? (region.id === "s03.dfz-z30-oc-wide.role-viewer" ? "[data-frame]" : null);
+  const frame = stateFrame ?? (cameraState(region) ? "[data-frame]" : null);
   assert.ok(frame, "Z30 requires the locked design screen");
   if (!settleScreen) {
     const { pauseClock, settle } = await import("../visual-fidelity-capture.mjs");
@@ -39,7 +39,8 @@ export async function prepareCameraCapture({ designPage, appPage, region, stateF
 }
 
 export const cameraState = region => region.state ??
-  (region.id === "s03.dfz-z30-oc-wide.role-viewer" ? "s03.role-viewer" : null);
+  ({ "s03.dfz-z30-oc-wide.default": "s03.default",
+    "s03.dfz-z30-oc-wide.role-viewer": "s03.role-viewer" })[region.id] ?? null;
 
 export const stateHook = {
   matches: region => /^s03\.dfz-z30-oc-(wide|tight)\./u.test(region.id),
