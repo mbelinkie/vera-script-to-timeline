@@ -22,7 +22,7 @@ async function start() {
     if (projectId === null) return;
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    const project = await readProject(projectId, proof, fetch, { includeHeaderContext: true });
+    const project = await readProject(projectId, proof, fetch, { includeHeaderContext: true, includeCommentContext: true });
     await runtime.loadStateStyles(project);
     runtime.mount(project);
     savedProject = project;
