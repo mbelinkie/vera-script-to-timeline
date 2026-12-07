@@ -2516,6 +2516,61 @@ describe("development QA service bootstrap and shutdown", () => {
     }
   }, 90_000);
 
+  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type", async () => {
+    const h = await harness();
+    try {
+      const { document, source } = pictureMoveFixture();
+      await h.service.createProject(h.owner, { projectId: document.projectId, document,
+        title: "Synthetic still", clientRequestId: randomUUID() });
+      const api = createProjectApiHandler({ authorization: h.auth, documents: h.service,
+        identity: { authenticate: () => Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" }) } });
+      const { authorized, host, sessionProof } = await authoringRequests(api);
+      const path = `http://127.0.0.1:38429/authoring/projects/${document.projectId}/document`;
+      const headers = { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: "http://127.0.0.1:38429", "X-VERA-Session": sessionProof };
+      const head = await (await host.handle(new Request(path, { headers })))!.json() as DocumentView;
+      const row = head.document.activeDraft.blocks.find((block) => block.id === source.id) as NarrationBlockV2;
+      const slotId = randomUUID();
+      const payloadId = randomUUID();
+      const added = await commandResult(await authorized("command", { document: head.document,
+        expectedSequenceVersion: row.primaryVisualSequence!.version,
+        command: { kind: "add_visual_on_selection", blockId: row.id, slotId, payloadId,
+          startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[0]!.id, visualType: "need_to_find" } }));
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      const retype = (to: unknown) => ({ document: added.document,
+        expectedSequenceVersion: row.primaryVisualSequence!.version + 1,
+        command: { kind: "change_visual_type", blockId: row.id, slotId, to } });
+      // Every media type that needs a pick is still refused with nothing picked or with a pick
+      // (the media pickers own those); only the picture-less Still Image is let through.
+      const media = { kind: "media_reference", mediaId: randomUUID() };
+      for (const to of [{ type: "footage" }, { type: "web_capture" }, { type: "graphic" },
+        { type: "still_image", source: media }, { type: "footage", source: media },
+        { type: "still_image", extra: true }, { type: "still_image", source: undefined, description: "x" }]) {
+        expect((await authorized("command", retype(to))).status, JSON.stringify(to)).toBe(400);
+      }
+      const still = await commandResult(await authorized("command", retype({ type: "still_image" })));
+      expect(still.ok, JSON.stringify(still.diagnostics)).toBe(true);
+      expect(validateScriptDocumentV2(still.document).valid).toBe(true);
+      const saved = await host.handle(new Request(path, { method: "PUT", headers,
+        body: JSON.stringify({ expectedRevision: head.revision, clientMutationId: randomUUID(), document: still.document }) }));
+      expect(saved?.status).toBe(200);
+      const fresh = await authoringRequests(api);
+      const reloaded = await fresh.host.handle(new Request(path, {
+        headers: { ...headers, "X-VERA-Session": fresh.sessionProof },
+      }));
+      expect(reloaded?.status).toBe(200);
+      const view = await reloaded!.json() as DocumentView;
+      const card = (view.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2)
+        .primaryVisualSequence!.slots.find((slot) => slot.id === slotId);
+      // Still Image, with an empty picture: no media, waiting for an image to be chosen.
+      expect(card).toMatchObject({ kind: "content", payload: { kind: "visual", payloadId, pictureKind: "unresolved_visual",
+        source: { kind: "unresolved_visual", wantedPictureKind: "image" }, sourceUsage: null } });
+      expect(view.document.activeDraft.blocks).toEqual(still.document.activeDraft.blocks);
+    } finally {
+      await h.db.close();
+    }
+  }, 90_000);
+
   it("requires the destination wordless row revision when moving a narrated visual", async () => {
     const { document, source, blank } = pictureMoveFixture();
     const { authorized } = await authoringRequests();
