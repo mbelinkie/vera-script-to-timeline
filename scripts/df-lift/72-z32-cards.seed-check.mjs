@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { stateHook, withState } from "./z32-cards.measure-state.mjs";
+import { stateHook } from "./z32-cards.measure-state.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { measureReference } from "./measure-seed.mjs";
 
@@ -66,7 +66,7 @@ export default {
     assert.equal(new Set(repeated.map(c => c.occurrence)).size, 3);
     // s10's Blank slate sign is a Still Image with no picture chosen (#1131), beside its picked still.
     assert.equal(expected.filter(c => c.row === report.allRows.s10 && c.kind === "still").length, 2, "s10's two Still Image cards");
-    const regions = inputs.regions.regions.filter(region => stateHook.matches(region)).map(withState);
+    const regions = inputs.regions.regions.filter(region => stateHook.matches(region));
     assert.equal(regions.length, 4);
     console.log("Z32 real saved inventory:", JSON.stringify(expected));
     return { expected, regions };
@@ -100,7 +100,7 @@ export default {
       }
       const measurement = await withMeasurementState(plan, { page: next, viewport }, () =>
         measureReference({ browser, server, inputs, staged, page: next, region, viewport,
-          fixture: plan.label, prepareDesign: plan.prepareDesign }));
+          fixture: plan.label }));
       const result = { ...measurement, structure: { ...measurement.structure,
         differences: measurement.structure.differences.slice(0, 10) } };
       await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");

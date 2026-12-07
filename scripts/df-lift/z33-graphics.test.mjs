@@ -168,12 +168,11 @@ test("whole lifted default graphic card mounts in matching right cell; resize an
   assert.deepEqual(f.first.left.children, [f.first.prose]);
 });
 
-test("viewer variant omits menu; query is presentation only, actual viewer remains viewer", () => {
-  const params = new URLSearchParams("z33-state=role-viewer");
-  const viewer = graphicTemplate(params);
+test("viewer variant omits menu and follows only the real role", () => {
+  const viewer = graphicTemplate({ headerContext: { role: "viewer" } });
   assert.equal(viewer.name, "z33-graphic-viewer");
-  assert.equal(graphicTemplate(new URLSearchParams(), { headerContext: { role: "viewer" } }), viewer);
-  assert.equal(graphicTemplate(new URLSearchParams("z33-state=unrecognized")).name, "z33-graphic-default");
+  assert.equal(graphicTemplate({ headerContext: { role: "producer" } }).name, "z33-graphic-default");
+  assert.equal(graphicTemplate(undefined).name, "z33-graphic-default");
   const f = fixture();
   const mounted = mount(f, viewer);
   const card = f.first.right.children[2];
@@ -206,7 +205,7 @@ test("wrong or missing block, cell and strip identities fail before any publicat
 
 test("construction and partial append failure leave no owned cards; empty draft succeeds", () => {
   const f = fixture();
-  const template = graphicTemplate(new URLSearchParams());
+  const template = graphicTemplate();
   // Inject a failure while constructing the second detached card.
   const original = dom.createElementNS;
   let created = 0;

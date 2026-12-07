@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
-import { stateHook, withState } from "./z31-footage.measure-state.mjs";
+import { footageVariant, stateHook } from "./z31-footage.measure-state.mjs";
 import { selectPairs, resolveState } from "./measure-region.mjs";
 
 test("Z31 manifest declares six complete default cards and honest supported/unreachable variants", async () => {
   const { regions: { regions } } = await loadFidelityInputs();
-  const owned = regions.filter(stateHook.matches).map(withState);
+  const owned = regions.filter(stateHook.matches);
   const expected = {
     default: ["nrq30", "k1", "k2", "fpr1", "fpr2", "fpr3"],
     "thumbs-off": ["nrq30", "fpr1"],
@@ -22,11 +22,12 @@ test("Z31 manifest declares six complete default cards and honest supported/unre
     assert.match(r.design.selector, /\[data-anchor\] > \[data-slot\$="-[^"]+"\]$/u);
     assert.match(r.app.selector, /^#z20-script > \[data-z20-kind="row"\] > \[data-z20-mount="right"\] > \[data-z31-footage\]/u);
     const plan = resolveState(r, [stateHook]);
-    if (r.state.endsWith("viewer")) assert.equal(plan, null);
+    const variant = footageVariant(r);
+    if (variant.endsWith("viewer")) assert.equal(plan, null);
     else {
       assert.equal(typeof plan.verify, "function");
-      assert.deepEqual(plan.query, r.state === "s03.thumbs-off" ? { thumbs: "0" }
-        : r.state === "s03.text-small" ? { text: "small" } : {});
+      assert.deepEqual(plan.query, variant === "thumbs-off" ? { thumbs: "0" }
+        : variant === "text-small" ? { text: "small" } : {});
       const template = r.id.includes("-nrq30.") ? "z31-footage-narrated" : "z31-footage-wordless";
       const page = { locator: selector => {
         assert.equal(selector, r.app.selector);
@@ -37,7 +38,7 @@ test("Z31 manifest declares six complete default cards and honest supported/unre
   }
   assert.equal(selectPairs(owned, VIEWPORTS).length, 32);
   for (const state of Object.keys(expected)) {
-    const group = owned.filter(r => r.state === "s03." + state);
+    const group = owned.filter(r => footageVariant(r) === state);
     assert.equal(new Set(group.map(r => r.app.selector)).size, group.length);
     assert.equal(new Set(group.map(r => r.design.selector)).size, group.length);
   }

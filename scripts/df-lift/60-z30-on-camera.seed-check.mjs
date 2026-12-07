@@ -5,7 +5,6 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { measureReference } from "./measure-seed.mjs";
-import { cameraState, prepareCameraCapture } from "./z30-on-camera.measure-state.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 
 function canonical(saved) {
@@ -90,21 +89,21 @@ export default {
   },
   async afterResize(_ctx, _state, handle) { await handle.dispose(); },
   async perViewportStates({ next, url, frame, viewport, saved, requests, origin, browser, server, inputs, staged, evidence }, { expected, regions }) {
-    for (const viewer of [false, true]) {
-      const state = viewer ? "s03.role-viewer" : "s03.default";
+    // Viewer cards follow only the real role; the seeded session is a producer.
+    {
+      const viewer = false;
       requests.length = 0;
       for (const reload of [false, true]) {
         if (reload) await next.reload();
-        else await next.goto(url + (viewer ? "&z30-state=role-viewer" : ""));
+        else await next.goto(url);
         await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
         await assertCards(next, expected, viewport, viewer);
         assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
       }
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
-      for (const region of regions.filter(item => cameraState(item) === state)) {
+      for (const region of regions.filter(item => item.id.endsWith(".default"))) {
         assert.equal(await next.locator(region.app.selector).count(), 1);
-        const result = await measureReference({ browser, server, inputs, staged, page: next, region, viewport,
-          prepareCapture: prepareCameraCapture });
+        const result = await measureReference({ browser, server, inputs, staged, page: next, region, viewport });
         await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
         console.log("Z30 seeded measurement:", JSON.stringify({ ...result, structure: {
           ...result.structure, differences: result.structure.differences.slice(0, 10),
@@ -116,9 +115,4 @@ export default {
   },
   async empty({ next }) { assert.equal(await next.locator("[data-z30-card]").count(), 0); },
   async denied({ denied }) { assert.equal(await denied.locator("[data-z30-card]").count(), 0); },
-  async deniedVariants({ denied, url, frame, assertDenied }) {
-    await denied.goto(url + "&z30-state=role-viewer");
-    await denied.locator(frame + '[data-state="error"]').waitFor();
-    await assertDenied(denied);
-  },
 };

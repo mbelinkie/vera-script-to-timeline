@@ -60,7 +60,8 @@ export default {
   async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame }) {
     // Every lifted state is an explicitly selected presentation, never
     // a permission. Use the same real enrolled browser and saved receipt.
-    for (const state of row2States) {
+    // Viewer chrome needs a real viewer session; the seeded one is a producer.
+    for (const state of row2States.filter((name) => name !== "role-viewer")) {
       const rowRegion = inputs.regions.regions.find((item) =>
         item.id === "s03.dfz-z11-header-row2." + state);
       assert.ok(rowRegion);
@@ -100,9 +101,11 @@ export default {
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
       }
     }
-    await next.goto(url + "&z11-state=administrator");
-    await next.locator(frame + '[data-state="ready"]').waitFor();
-    await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
+    for (const state of ["administrator", "role-viewer"]) {
+      await next.goto(url + "&z11-state=" + state);
+      await next.locator(frame + '[data-state="ready"]').waitFor();
+      await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
+    }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
   },
 

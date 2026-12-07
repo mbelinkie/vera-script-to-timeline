@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
-import { measureCapturedRegion, measurePairs, withMeasurementState } from "./measure-region.mjs";
+import { measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
 
 // The callback must finish before main() closes the isolated synthetic host.
 export async function withSeed(afterSeed) {
@@ -25,14 +25,14 @@ export async function enrolledContext(browser, page) {
     deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
 }
 
-// The only plan fields that reach measureReference.
-export const planHooks = ({ prepareDesign, prepareCapture }) => ({ prepareDesign, prepareCapture });
-
 // Open a fresh locked reference for each comparison, so repeated settling
 // cannot advance one region's state into a later region's measurement.
-export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture,
-  prepareDesign, prepareCapture, deps }) {
-  const { openDesign, settle, measure = measureCapturedRegion, STAGING_ROOT } = deps ?? await import("../visual-fidelity-capture.mjs");
+// A region with no named `state` opens its own design window and replays its
+// design.setup (designSideOf, shared with the gate). Every region, on or off
+// screen, is then brought whole into view on both sides by revealWhole.
+export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture, deps }) {
+  const { openDesign, settle, measure = measureCapturedRegion, reveal = revealWhole, STAGING_ROOT } =
+    deps ?? await import("../visual-fidelity-capture.mjs");
   const side = designSideOf(region, inputs.states);
   // A caller may stage only the design it expected; a region re-pointed to
   // another locked design (TL1104 r2 header row 1) is staged here on first use.
@@ -46,17 +46,19 @@ export async function measureReference({ browser, server, inputs, staged, page, 
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
       side, viewport, stateFrame ?? region.design.selector);
-    // Optional region-owner hooks to bring an offscreen crop into view. The
-    // capture itself still settles and compares the whole-region selectors.
-    if (prepareDesign) {
-      if (!stateFrame) throw Error("Design navigation requires a named state frame: " + region.id);
-      if (!(await settle(opened.page, stateFrame)).stable) throw Error("Locked design screen does not settle: " + region.id);
-      await prepareDesign({ page: opened.page, viewport });
+    // openDesign leaves the design clock paused. Settle the state screen before
+    // scrolling: its startup replay may create the crop or scroll the page, and
+    // would otherwise move a revealed crop during the capture's own settle.
+    if (stateFrame && stateFrame !== region.design.selector
+        && !(await settle(opened.page, stateFrame)).stable) {
+      throw Error("locked design screen does not settle: " + region.id);
     }
-    const verifyPosition = await prepareCapture?.({ designPage: opened.page, appPage: page, region, stateFrame });
+    const stillDesign = await reveal(opened.page, region.design.selector, "design");
+    const stillApp = await reveal(page, region.app.selector, "app");
     const result = await measure({ designPage: opened.page, appPage: page, region, viewport, fixture,
       designReadySelector: stateFrame });
-    await verifyPosition?.();
+    await stillDesign();
+    await stillApp();
     return result;
   } finally {
     // openDesign can throw before returning its context.
@@ -72,6 +74,18 @@ async function assertReceipt(page, projectId, saved) {
   const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
   assert.equal(receipt.project.projectId, projectId);
   assert.deepEqual(receipt.head, saved);
+}
+
+// The enrolled session's real project role, read the way the page reads it.
+async function sessionRole(context, origin, projectId, saved) {
+  const page = await context.newPage();
+  try {
+    const url = new URL("/next/", origin);
+    url.searchParams.set("project", projectId);
+    await page.goto(url.href);
+    await assertReceipt(page, projectId, saved);
+    return await page.evaluate(async () => (await import("/next/app.js")).currentProject().headerContext?.role ?? null);
+  } finally { await page.close(); }
 }
 
 export async function measureSeededPairs(inputs, pairs, hooks) {
@@ -94,6 +108,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
       try {
         const context = await enrolledContext(browser, page);
         try {
+          const role = await sessionRole(context, origin, projectId, saved);
           run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
             const next = await context.newPage();
             const requests = [], errors = [];
@@ -107,15 +122,14 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               await next.goto(url.href);
               await assertReceipt(next, projectId, saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
-                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label,
-                  ...planHooks(plan) }));
+                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
               await assertReceipt(next, projectId, saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
               return result;
             } finally { await next.close(); }
-          });
+          }, { role });
           assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
         } finally { await context.close(); }
       } finally { await browser.close(); }

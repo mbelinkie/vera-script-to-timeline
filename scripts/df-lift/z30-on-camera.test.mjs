@@ -3,44 +3,9 @@ import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { mountCamera, cameraViewer } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
-import { cameraState, prepareCameraCapture, stateHook } from "./z30-on-camera.measure-state.mjs";
+import { stateHook } from "./z30-on-camera.measure-state.mjs";
 
-test("Z30 measurement settles the named screen then reveals both exact whole-card roots", async () => {
-  const calls = [];
-  const bounds = { left: 0, top: 50, right: 400, bottom: 350 };
-  const fake = (side, selector, scrollerSelector) => {
-    let top = 3000;
-    const el = {
-      closest: value => { assert.equal(value, scrollerSelector); return { getBoundingClientRect: () => bounds }; },
-      scrollIntoView: options => { assert.deepEqual(options, { block: "center", inline: "nearest", behavior: "instant" });
-        calls.push(side); top = 100; },
-      getBoundingClientRect: () => ({ left: 20, top, right: 220, bottom: top + 100, width: 200, height: 100 }),
-      ownerDocument: { defaultView: { innerWidth: 500, innerHeight: 400 } },
-    };
-    return { move: value => { top = value; }, locator: value => {
-      assert.equal(value, selector);
-      return { count: async () => 1, evaluate: async (fn, args) => fn(el, args) };
-    } };
-  };
-  const region = { id: "s03.dfz-z30-oc-wide.default", state: "s03.default",
-    design: { selector: "#locked-card" }, app: { selector: "#saved-card" } };
-  const designPage = fake("design", "#locked-card", "[data-scroller]");
-  const appPage = fake("app", "#saved-card", "#next-page-scroller");
-  const args = { designPage, appPage, region, stateFrame: "[data-frame]" };
-  assert.equal(stateHook.plan(region).prepareCapture, prepareCameraCapture);
-  const verify = await prepareCameraCapture(args, async (page, selector) => {
-    assert.equal(page, designPage); assert.equal(selector, args.stateFrame);
-    calls.push("settle"); return { stable: true };
-  });
-  assert.deepEqual(calls, ["settle", "design", "app"]);
-  await verify();
-  assert.deepEqual(calls, ["settle", "design", "app"], "verification must not reposition a captured card");
-  designPage.move(300);
-  await assert.rejects(verify, /design Z30 whole card must be inside/);
-  await assert.rejects(prepareCameraCapture(args, async () => ({ stable: false })), /must settle/);
-});
-
-test("Z30 standalone Wide cards replay locked state controls and retain all four seeded measurements", async () => {
+test("Z30 standalone Wide cards replay locked state controls; only the default pair is seeded", async () => {
   const { regions, states } = await loadFidelityInputs();
   const camera = regions.regions.filter(stateHook.matches);
   assert.equal(camera.length, 4);
@@ -55,13 +20,13 @@ test("Z30 standalone Wide cards replay locked state controls and retain all four
       ...state.setup,
       { action: "focus", target: { selector: standalone.design.selector } },
     ]);
-    const matching = camera.filter(region => cameraState(region) === name);
+    const matching = camera.filter(region => region.id.endsWith("." + name.slice(4)));
     assert.equal(matching.length, 2);
     for (const region of matching) {
       const plan = stateHook.plan(region);
-      assert.deepEqual(plan.query, name === "s03.role-viewer" ? { "z30-state": "role-viewer" } : {});
-      assert.equal(plan.prepareCapture, prepareCameraCapture);
-      if (name === "s03.role-viewer") assert.equal(region.authority, state.governing);
+      // Viewer states are measured only from a real viewer session (shared rule).
+      if (name === "s03.role-viewer") { assert.equal(plan, null); assert.equal(region.authority, state.governing); }
+      else assert.deepEqual(Object.keys(plan).sort(), ["label", "query", "verify"]);
     }
   }
 });
@@ -173,8 +138,8 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   assert.equal(f.first.right.children[1].querySelectorAll("button").length,0);
   assert.match(f.first.right.children[1].textContent,/Tight/);
   v.dispose();
-  assert.equal(cameraViewer({headerContext:{role:"viewer"}},new URLSearchParams()),true);
-  assert.equal(cameraViewer({},new URLSearchParams("z30-state=role-viewer")),true);
+  assert.equal(cameraViewer({headerContext:{role:"viewer"}}),true);
+  assert.equal(cameraViewer({headerContext:{role:"producer"}}),false);
 });
 test("identity failure and mount failure roll back all owned cards", () => {
   for (const corrupt of [

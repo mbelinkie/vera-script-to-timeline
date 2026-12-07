@@ -4,8 +4,7 @@ import * as viewerWide from "./z30-oc-viewer-wide.generated.js";
 import * as viewerTight from "./z30-oc-viewer-tight.generated.js";
 import { fullCameraCards } from "./z30-on-camera-data.js";
 
-export const cameraViewer = (savedProject, params) =>
-  savedProject.headerContext?.role === "viewer" || params.get("z30-state") === "role-viewer";
+export const cameraViewer = savedProject => savedProject.headerContext?.role === "viewer";
 export const cameraTemplates = viewer => viewer ? [viewerWide, viewerTight] : [wide, tight];
 
 export function renderCamera(document, viewport, card, viewer) {

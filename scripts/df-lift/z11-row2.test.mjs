@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { row2Bindings, row2State, row2States, savedStashCount } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { row2Bindings, row2Selected, row2State, row2States, savedStashCount } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 
 const base = { schemaVersion: "script-document/v2" };
@@ -114,4 +114,13 @@ test("Z11 mount replaces only its own row on breakpoint changes and releases the
   stop();
   assert.equal(host.children.length, 0);
   assert.equal(listeners.size, 0);
+});
+
+test("Z11 viewer chrome follows only the real role", () => {
+  assert.equal(row2Selected("producer", "role-viewer"), "default");
+  assert.equal(row2Selected(undefined, "role-viewer"), "default");
+  assert.equal(row2Selected("viewer", null), "role-viewer");
+  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  assert.equal(row2Selected("producer", "stash"), "stash");
+  assert.equal(row2Selected("producer", "bogus"), "default");
 });

@@ -242,10 +242,23 @@ The unchanged fidelity gate remains separate; its pending diagnostic is not
 seeded measurement evidence. Keep each actual final-SHA report for the PR and
 apply the draft two-round stop rule when working on visual improvements.
 
-A plan may also set two optional hooks for an offscreen crop: `prepareDesign({ page, viewport })` runs after
-the locked screen settles (the region state needs a named frame), and `prepareCapture({ designPage, appPage,
-region, stateFrame })` may return a check that runs after the capture and rejects the result by throwing.
-Hooks may only scroll or open things; they must not restyle or edit either page.
+**Below-the-fold regions.** `measure.mjs` measures them with no region code.
+A region with no `state` opens its own `design.window` and replays its
+`design.setup` (the gate's own `designSideOf` and `openDesign`). Then, on both
+the locked design and the app, the shared `revealWhole` scrolls the element to
+the centre if it is not already whole on screen, and requires the whole
+element inside every scroller and the viewport before and after the capture.
+A region hook sets only `query`, `label` and `verify` (Z10's synthetic header
+also uses `setup`/`restore`); it never opens a browser or scrolls a page.
+
+**Viewer states.** Every region measures a `role-viewer` or `made-viewer`
+state the same way: only from a real viewer session, read from the seeded
+page's `headerContext.role`. The seed enrolls one producer, so today every
+viewer pair prints `state not reachable`. No query switch makes `browser/next/`
+show viewer chrome to a producer.
+
+`*-test-fixtures.mjs` files hold fixture data for tests, never measurement
+runners.
 
 ## Z20 section and row shells (DF-20 draft)
 
@@ -586,8 +599,8 @@ coverage or dropping graphics. Visual-only base uses row identity;
 additional uses payload identity, consistent with the old renderer.
 The source revision and template revision stay distinct from occurrence
 and payload IDs; raw timing and values remain in the read-only model.
-Only the available title/type slots are filled. Actual viewer access
-or the inert `?z33-state=role-viewer` preview selects viewer chrome.
+Only the available title/type slots are filled. Only actual viewer
+access selects viewer chrome.
 Resize switches the lifted variant in place; cleanup removes only
 owned cards. Exact interleaving with other independently mounted card
 families and shared anchor/connector layout is not implemented here.

@@ -2,10 +2,9 @@ import { savedGraphics } from "./z33-graphics-data.js";
 import * as defaultTemplate from "./z33-graphic-default.generated.js";
 import * as viewerTemplate from "./z33-graphic-viewer.generated.js";
 
-// The explicit state is a read-only presentation preview, not an access role.
-export function graphicTemplate(params, receipt) {
-  return receipt?.headerContext?.role === "viewer" || params.get("z33-state") === "role-viewer"
-    ? viewerTemplate : defaultTemplate;
+// The viewer template follows only the real access role.
+export function graphicTemplate(receipt) {
+  return receipt?.headerContext?.role === "viewer" ? viewerTemplate : defaultTemplate;
 }
 
 export function createGraphicCard(document, graphic, viewport, template = defaultTemplate) {

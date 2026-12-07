@@ -39,7 +39,12 @@ export async function discoverStateHooks(directory = new URL("./", import.meta.u
   return hooks;
 }
 
-export function resolveState(region, hooks) {
+// A viewer state is measured only from a real viewer session (`headerContext.role`).
+// The seeded project enrolls one producer, so today every viewer pair is not reachable.
+export const isViewerState = region => /\.(?:role-viewer|made-viewer)$/u.test(region.id);
+
+export function resolveState(region, hooks, { role } = {}) {
+  if (isViewerState(region) && role !== "viewer") return null;
   const owners = hooks.filter(h => h.matches(region));
   if (owners.length > 1) throw new Error("ambiguous state hook: " + region.id);
   if (owners.length === 1) return owners[0].plan(region);
@@ -74,6 +79,50 @@ export async function verifyTemplate({ page, selector, template, viewport }) {
       || await root.getAttribute("data-df-variant") !== viewport) {
     throw new Error("wrong seeded state/template or viewport: " + template + " " + viewport);
   }
+}
+
+// True when the whole element is inside every clipping ancestor and the viewport.
+// Runs in the page, so it must stay self-contained.
+function wholeElementVisible(element) {
+  const rect = element.getBoundingClientRect();
+  const view = element.ownerDocument.defaultView;
+  let left = 0, top = 0, right = view.innerWidth, bottom = view.innerHeight;
+  for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    const css = view.getComputedStyle(ancestor);
+    const bounds = ancestor.getBoundingClientRect();
+    if (["auto", "scroll", "hidden", "clip"].includes(css.overflowX)) {
+      left = Math.max(left, bounds.left + ancestor.clientLeft);
+      right = Math.min(right, bounds.left + ancestor.clientLeft + ancestor.clientWidth);
+    }
+    if (["auto", "scroll", "hidden", "clip"].includes(css.overflowY)) {
+      top = Math.max(top, bounds.top + ancestor.clientTop);
+      bottom = Math.min(bottom, bounds.top + ancestor.clientTop + ancestor.clientHeight);
+    }
+  }
+  // Whole-pixel edges only, as the capture clip is whole-pixel; not a comparator tolerance.
+  return rect.width > 0 && rect.height > 0 && Math.round(rect.left) >= Math.round(left)
+    && Math.round(rect.top) >= Math.round(top) && Math.round(rect.right) <= Math.round(right)
+    && Math.round(rect.bottom) <= Math.round(bottom);
+}
+
+// The one way any region below the fold is measured: if the whole element is not
+// already visible, scroll it to the centre with native scrolling, then require the
+// whole element inside its scrollers and the viewport. Returns a check that the
+// element is still whole and visible, for after the capture. Never restyles or crops.
+export async function revealWhole(page, selector, side) {
+  await assertUnique(page, selector, side);
+  const element = page.locator(selector);
+  const check = async () => {
+    await assertUnique(page, selector, side);
+    if (!(await element.evaluate(wholeElementVisible))) {
+      throw new Error(side + " whole region is not inside its scroller and the viewport: " + selector);
+    }
+  };
+  if (!(await element.evaluate(wholeElementVisible))) {
+    await element.evaluate(el => el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
+    await check();
+  }
+  return check;
 }
 
 async function captureOperations() {
@@ -128,12 +177,12 @@ export async function measureCapturedRegion({ designPage, appPage, region, viewp
 
 // A failed pair never gets a measured record; unsupported states never open
 // a page. The caller owns navigation, capture and resource cleanup.
-export async function measurePairs(pairs, hooks, capture) {
+export async function measurePairs(pairs, hooks, capture, session = {}) {
   const results = [];
   for (const pair of pairs) {
     const identity = { region: pair.region.id, state: pair.region.state, viewport: pair.viewport };
     try {
-      const plan = resolveState(pair.region, hooks);
+      const plan = resolveState(pair.region, hooks, session);
       if (!plan) {
         results.push({ ...identity, status: "state not reachable" });
         continue;

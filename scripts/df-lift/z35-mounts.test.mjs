@@ -56,7 +56,7 @@ function fixture(name = "tight") {
   root.append(other.node, empty.node, first.node); // deliberately out of saved order
   return { root, saved, first, empty, other, row };
 }
-const select = (role, query = "") => z35Templates({ headerContext: { role } }, new URLSearchParams(query));
+const select = role => z35Templates({ headerContext: { role } });
 const mount = (f, templates = select("editor")) => mountZ35(f.root, f.saved, "1280x800", templates);
 
 test("joins saved right cells; preserves sibling order, owned gap, occurrence and resize identity", () => {
@@ -98,10 +98,10 @@ test("joins saved right cells; preserves sibling order, owned gap, occurrence an
   assert.equal(JSON.stringify(f.saved), before);
 });
 
-test("authoritative viewer and unknown roles cannot acquire editing chrome by query", () => {
-  for (const [role, query] of [["viewer", "z35-state=add-visual"], [null, "z35-state=add-visual"], ["producer", "z35-state=viewer"]]) {
+test("viewer and unknown roles get no editing chrome; only the real role chooses it", () => {
+  for (const role of ["viewer", null]) {
     const f = fixture();
-    const mounted = mount(f, select(role, query));
+    const mounted = mount(f, select(role));
     assert.equal(f.root.querySelectorAll("button").length, 0);
     assert.equal(f.root.querySelector("[data-z35-return]").getAttribute("data-df-lift"), "z35-return-viewer");
     assert.match(f.root.querySelector("[data-z35-return]").textContent, /Framing:Tight/);
@@ -109,12 +109,10 @@ test("authoritative viewer and unknown roles cannot acquire editing chrome by qu
     mounted.dispose();
   }
   const f = fixture();
-  const templates = select("producer", "z35-state=add-visual&z35-row=" + f.row.id);
-  assert.deepEqual(z35StyleStates(templates).map(template => template.name),
-    ["z35-return-default", "z35-addzone-default", "z35-addzone-add-visual"]);
+  const templates = select("producer");
+  assert.deepEqual(z35StyleStates(templates).map(template => template.name), ["z35-return-default", "z35-addzone-default"]);
   const mounted = mount(f, templates);
-  assert.equal(f.first.right.querySelector("[data-z35-addzone]").getAttribute("data-df-lift"), "z35-addzone-add-visual");
-  assert.equal(f.empty.right.querySelector("[data-z35-addzone]").getAttribute("data-df-lift"), "z35-addzone-default");
+  assert.equal(f.first.right.querySelector("[data-z35-addzone]").getAttribute("data-df-lift"), "z35-addzone-default");
   mounted.dispose();
   assert.equal(select("editor").add.name, "z35-addzone-default");
 });
