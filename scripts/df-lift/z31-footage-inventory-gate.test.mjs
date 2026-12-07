@@ -1,3 +1,5 @@
+// Standalone seeded diagnostic: node --import tsx --test scripts/df-lift/z31-footage-inventory-gate.test.mjs
+// The contracts source exports TypeScript with .js specifiers; use the pinned tsx loader.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withSeed } from "./measure-seed.mjs";
