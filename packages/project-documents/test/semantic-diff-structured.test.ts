@@ -5,7 +5,8 @@ import type { ContentSlot, NarrationBlockV2, RowAudioSourceV2, ScriptDocumentV2 
 import { compareDocumentsStructured, type StructuredChange } from "../src/semantic-diff.js";
 import { documentFor } from "./helpers.js";
 
-const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+const id = (n: number): `${string}-${string}-${string}-${string}-${string}` =>
+  `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 function row(n: number): NarrationBlockV2 {
   return {
     type: "narration", id: id(n), orderKey: `row-${n}`, text: "Hello world",
