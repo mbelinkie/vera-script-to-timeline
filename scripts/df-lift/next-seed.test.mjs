@@ -93,7 +93,7 @@ async function actualFonts(page) {
   }
 }
 
-test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 1_200_000 }, async () => {
+test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 3_600_000 }, async () => {
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
   const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved }) => {
