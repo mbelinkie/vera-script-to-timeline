@@ -1,4 +1,4 @@
-import { lstat, open, readFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -16,6 +16,21 @@ const headers = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
+
+const regionEntry = /^\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\.region\.js$/u;
+
+/** The browser's region list, built from the entries present so parallel tickets never edit a shared index. */
+async function regionIndex(directory: URL): Promise<string> {
+  const names = (await readdir(directory, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && regionEntry.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  return [
+    ...names.map((name, i) => `import r${i} from "./${name}";`),
+    `export const regions = Object.freeze([${names.map((_, i) => `r${i}`).join(", ")}]);`,
+    "",
+  ].join("\n");
+}
 
 /** Only public next assets. A single literal basename permits future drafts without host changes. */
 export async function serveNextAsset(request: Request, directory = nextDirectory): Promise<Response | undefined> {
@@ -37,6 +52,9 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
     // A symlink is not a draft asset, even when it targets another public file.
     // O_NOFOLLOW also closes the final-component race between lstat and open.
     if (!(await lstat(resolve(fileURLToPath(directory)))).isDirectory()) return notFound();
+    if (name === "regions-index.js") {
+      return new Response(await regionIndex(directory), { headers: { ...headers, "Content-Type": mime } });
+    }
     const file = new URL(name, directory);
     if (!(await lstat(file)).isFile()) return notFound();
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

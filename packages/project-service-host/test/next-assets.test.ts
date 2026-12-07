@@ -71,3 +71,17 @@ it("permits future safe basenames but refuses symlinked files and directories", 
     expect((await serveNextAsset(request("frame.generated.js"), new URL("linked/", root)))?.status).toBe(404);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
+
+it("builds the region index from the entries present, skipping symlinks", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "next-index-"));
+  try {
+    for (const name of ["20-b.region.js", "10-a.region.js", "other.js"]) await writeFile(join(directory, name), "");
+    await symlink(join(directory, "10-a.region.js"), join(directory, "30-link.region.js"));
+    const response = await serveNextAsset(new Request(origin + "/next/regions-index.js"), pathToFileURL(directory + "/"));
+    expect(response?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(await response?.text()).toBe(
+      'import r0 from "./10-a.region.js";\nimport r1 from "./20-b.region.js";\nexport const regions = Object.freeze([r0, r1]);\n');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

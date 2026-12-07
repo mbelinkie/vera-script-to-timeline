@@ -3,8 +3,10 @@ import { test } from "node:test";
 import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
 import { graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
-import { regions } from "../../packages/project-service-host/browser/next/regions-index.js";
+import { loadRegions } from "./region-index.mjs";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+
+const regions = await loadRegions();
 
 const source = { kind: "graphic_revision", graphicId: "shared-graphic", revisionId: "pinned-revision" };
 const graphic = (payloadId, displayName) => ({ kind: "visual", pictureKind: "graphic", payloadId, source,

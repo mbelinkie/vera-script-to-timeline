@@ -372,7 +372,7 @@ async function writePlacementLayer(writer, seed, script, research, skip = () => 
   return { placed, rows: Object.fromEntries(rowsByKey) };
 }
 
-/** One card on a narrated row, through the Library placement routes (or a Need to Find). */
+/** One card on a narrated row, through the Library placement routes (or a Still Image with no picture). */
 async function placeNarratedVisual(writer, rowKey, rowId, visuals, index, research, placed = {}) {
   const visual = visuals[index];
   const entry = { key: rowKey };
@@ -384,10 +384,11 @@ async function placeNarratedVisual(writer, rowKey, rowId, visuals, index, resear
     const slotId = seedId("slot", entry.key, String(index));
     await writer.visual({ kind: "add_visual_on_selection", blockId: rowId, slotId, payloadId: seedId("payload", entry.key, String(index)),
       ...range, visualType: "need_to_find" });
-    // The host does not yet take a media type with nothing picked ("waits for the media-picker
-    // issues"), so the card is a Need to Find named for the still it waits for.
+    // Named for the still it waits for, then made a Still Image with no picture (#1131): the
+    // card keeps that name and waits for an image to be chosen.
     await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "need_to_find", description: visual.customText } });
-    placed.wanted = (placed.wanted ?? 0) + 1;
+    await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "still_image" } });
+    placed.pictureless = (placed.pictureless ?? 0) + 1;
   } else if (visual.kind === "still") {
     const still = research.stills[visual.customText];
     await writer.research("research-still-insert", { researchProjectId: research.projectId, itemId: still.id, itemVersion: still.version,
