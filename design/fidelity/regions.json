@@ -3150,7 +3150,7 @@
       "id": "s03.dfz-z32-still.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
