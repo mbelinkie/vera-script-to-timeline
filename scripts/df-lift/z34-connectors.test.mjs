@@ -12,6 +12,7 @@ class Node {
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
   setAttribute(key, value) { this.attrs[key] = value; }
   append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+  insertBefore(node, before) { node.parent = this; this.children.splice(this.children.indexOf(before), 0, node); }
   remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } }
   querySelectorAll(selector) {
     const attrs = selector.split(", ").map(s => s.slice(1, -1));
@@ -88,6 +89,20 @@ test("missing, duplicate, foreign and compact targets cannot acquire a lane", ()
     assert.equal(lanes(f).length, 0);
     mounted.dispose();
   }
+});
+
+test("settled lane refresh preserves the later-mounted add-visual zone as last child", () => {
+  const f = fixture();
+  const mounted = mountConnectors(f.root, f.saved, "1280x800");
+  const zone = new Node("div", { "data-addzone": f.band.getAttribute("data-z20-block") });
+  f.right.append(zone);
+  for (const viewport of ["1280x800", "1024x768", "1280x800"]) {
+    mounted.resize(viewport);
+    assert.equal(lanes(f).length, 1);
+    assert.deepEqual(f.right.children, [f.card, lanes(f)[0], zone]);
+  }
+  mounted.dispose();
+  assert.deepEqual(f.right.children, [f.card, zone]);
 });
 
 test("mount publication rolls back only owned nodes when a later append throws", () => {

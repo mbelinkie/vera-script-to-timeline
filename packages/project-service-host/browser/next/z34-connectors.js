@@ -161,7 +161,11 @@ export function mountConnectors(root, saved, viewport, role) {
         const node = makeLane(root.ownerDocument, g.range, size);
         paint(node, g);
         owned.push(node);
-        right.append(node);
+        // A settled or resized row may already have its Z35 add-visual zone.
+        // Keep that flow element last; lanes are absolute-positioned siblings.
+        const addzone = Array.from(right.children).find(child => child.hasAttribute("data-addzone"));
+        if (addzone) right.insertBefore(node, addzone);
+        else right.append(node);
       }
     } catch (error) {
       clear();
