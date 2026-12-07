@@ -27,6 +27,22 @@ function cardKind(payload) {
   return payload.pictureKind ?? payload.kind;
 }
 
+// The design names no role for its four people; all of them edit the script (the
+// contributions), so each joins as an editor, the role the signed-in writer has too.
+export const MEMBER_ROLE = "editor";
+
+/** Distinct source videos among Research's clip items. Every Library item, clips included,
+ * carries a sourceId (packages/contracts/src/research-library-records.ts), and Research keeps
+ * one source per logged video. A clip without one breaks that contract, so it fails here. */
+export function sourceVideos(clipItems) {
+  for (const item of clipItems) {
+    if (typeof item?.sourceId !== "string" || !item.sourceId) {
+      throw new Error(`Research clip item ${item?.id} has no sourceId; the Library contract requires one on every item.`);
+    }
+  }
+  return new Set(clipItems.map((item) => item.sourceId.toLowerCase())).size;
+}
+
 /** Design and app side by side; `status` is match, differs or missing. */
 export async function inventory({ seed, document, research, page, comments, members, timed, rowKeys }) {
   const lines = [];
@@ -103,6 +119,10 @@ export async function inventory({ seed, document, research, page, comments, memb
       comments.threads.reduce((total, thread) => total + (thread.messages?.length ?? 0), 0));
   } else check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded");
   check("People (members)", 4, members ? members.length : null, "Plus the signed-in owner");
+  // Members are actor ids with a role; each name comes from the host account made for that person.
+  const person = (name, role) => `${name}: ${role}`;
+  check("People (names and roles)", Object.values(seed.people.members).map((name) => person(name, MEMBER_ROLE)).sort(),
+    members ? members.map((member) => person(member.name, member.role)).sort() : null);
   if (timed) {
     // Every design contribution, found in the app's History (revision author and time) or,
     // for the comment reply, in the thread's own history (comment times are not served).
