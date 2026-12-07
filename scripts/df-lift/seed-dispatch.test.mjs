@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertSeedOwners, createSeedDispatcher, loadSeedChecks, seedCheckNames } from "./seed-dispatch.mjs";
+import { assertSeedOwners, createSeedDispatcher, loadSeedChecks, parseSeedSelection, resolveSeedSelection, seedCheckIds, seedCheckNames } from "./seed-dispatch.mjs";
 
 test("seed discovery finds flat owners in deterministic order and rejects malformed or missing entries", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "df-seed-checks-"));
@@ -88,4 +88,40 @@ test("dispatcher fails loudly on bad hooks and propagates owner errors", async (
   ]);
   await assert.rejects(checks.run("afterLoad", {}), /owner failed/);
   assert.deepEqual(called, []);
+});
+
+test("region filter selects named checks, rejects unknown or empty, keeps the full owner check, and no filter loads all", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "df-seed-filter-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = pathToFileURL(directory + sep);
+  const browser = await mkdtemp(join(tmpdir(), "df-seed-filter-browser-"));
+  t.after(() => rm(browser, { recursive: true, force: true }));
+  const names = [["10-alpha-one", "alpha-one"], ["20-beta", "beta"], ["30-gamma", "gamma"]];
+  for (const [file, id] of names) {
+    await writeFile(new URL(file + ".seed-check.mjs", url), `export default { id: "${id}", afterLoad() {} };`);
+    await writeFile(join(browser, file + ".region.js"), "");
+  }
+  const ids = checks => checks.map(check => check.id);
+  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep))), ["alpha-one", "beta", "gamma"]);
+  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { only: undefined })), ["alpha-one", "beta", "gamma"]);
+  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { only: ["gamma", "alpha-one"] })), ["alpha-one", "gamma"]);
+  assert.deepEqual(ids(await loadSeedChecks(url, undefined, { only: ["beta"] })), ["beta"]);
+  assert.deepEqual(resolveSeedSelection(["z34-connectors", "z35-visual-chrome"], ["z34"]), ["z34-connectors"]);
+  assert.deepEqual(resolveSeedSelection(["z34-connectors"], ["z34", "z34-connectors"]), ["z34-connectors"]);
+  assert.deepEqual(parseSeedSelection(undefined), null);
+  assert.deepEqual(parseSeedSelection(""), []);
+  assert.deepEqual(parseSeedSelection("a, b"), ["a", "b"]);
+  await assert.rejects(loadSeedChecks(url, undefined, { only: ["nope"] }), /Unknown seed check name: nope/);
+  await assert.rejects(loadSeedChecks(url, undefined, { only: ["alpha-one", "nope"] }), /Unknown/);
+  await assert.rejects(loadSeedChecks(url, undefined, { only: [] }), /No seed check names/);
+  await assert.rejects(loadSeedChecks(url, undefined, { only: parseSeedSelection("") }), /No seed check names/);
+  // Ambiguous short form
+  await writeFile(new URL("40-alpha-two.seed-check.mjs", url), 'export default { id: "alpha-two", afterLoad() {} };');
+  await assert.rejects(loadSeedChecks(url, undefined, { only: ["alpha"] }), /Ambiguous/);
+  // Owner check runs on the full set even when the selection names only a matching check.
+  await assert.rejects(loadSeedChecks(url, pathToFileURL(browser + sep), { only: ["beta"] }), /do not match/);
+  await rm(new URL("40-alpha-two.seed-check.mjs", url));
+  await rm(join(browser, "30-gamma.region.js"));
+  await assert.rejects(loadSeedChecks(url, pathToFileURL(browser + sep), { only: ["beta"] }), /do not match/);
+  assert.deepEqual(await seedCheckIds(url), ["alpha-one", "beta", "gamma"]);
 });

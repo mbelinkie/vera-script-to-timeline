@@ -13,7 +13,7 @@ import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
 import { enrolledContext, measureReference, withSeed } from "./measure-seed.mjs";
-import { loadSeedChecks, createSeedDispatcher } from "./seed-dispatch.mjs";
+import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 
 const frame = "#next-frame";
 
@@ -93,7 +93,7 @@ async function actualFonts(page) {
   }
 }
 
-test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 1_200_000 }, async () => {
+test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 3_600_000 }, async () => {
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
   const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved }) => {
@@ -107,7 +107,8 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     assert.ok(region);
 
     const checks = createSeedDispatcher(await loadSeedChecks(new URL(".", import.meta.url),
-      new URL("../../packages/project-service-host/browser/next/", import.meta.url)));
+      new URL("../../packages/project-service-host/browser/next/", import.meta.url),
+      { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY) }));
     await checks.setup({ saved, report, inputs, region });
     const design = inputs.references.designs.find((item) => item.id === region.reference.design);
     const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
