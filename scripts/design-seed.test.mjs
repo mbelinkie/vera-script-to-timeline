@@ -127,3 +127,34 @@ test("clip occurrences: footage rows by row, narrated clip cards by payload", as
     { owner: { payloadId: "p-1" }, pin, bound: true },
   ]);
 });
+
+// #1130: Research Library items, clips included, always carry a sourceId
+// (packages/contracts/src/research-library-records.ts); one source per logged video.
+test("Library source videos are the distinct sourceIds on Research's clip items, and a clip without one fails", async () => {
+  const { sourceVideos } = await import("./seed-design-inventory.mjs");
+  const a = "11111111-1111-4111-8111-111111111111";
+  const b = "22222222-2222-4222-8222-222222222222";
+  assert.equal(sourceVideos([{ id: "c1", sourceId: a }, { id: "c2", sourceId: a.toUpperCase() }, { id: "c3", sourceId: b }]), 2);
+  assert.equal(sourceVideos([]), 0);
+  assert.throws(() => sourceVideos([{ id: "c1", sourceId: a }, { id: "c2" }]), /clip item c2 has no sourceId/);
+});
+
+test("the inventory checks each member by name and role, not only the count", async () => {
+  const { inventory, MEMBER_ROLE } = await import("./seed-design-inventory.mjs");
+  const document = { title: seed.script.title, activeDraft: { blocks: [] } };
+  const names = Object.values(seed.people.members);
+  const line = async (members) => (await inventory({ seed, document, members })).find((entry) => entry.item === "People (names and roles)");
+  assert.equal(MEMBER_ROLE, "editor");
+  assert.equal((await line(names.map((name) => ({ name, role: "editor" })))).status, "match");
+  assert.equal((await line(names.map((name, index) => ({ name, role: index ? "editor" : "viewer" })))).status, "differs");
+  assert.equal((await line([...names.slice(1), "Someone Else"].map((name) => ({ name, role: "editor" })))).status, "differs");
+  assert.equal((await line(null)).status, "missing");
+  const count = (await inventory({ seed, document, members: names.map((name) => ({ name, role: "editor" })) })).find((entry) => entry.item === "People (members)");
+  assert.equal(count.status, "match");
+});
+
+test("--origin with Research fails loudly instead of silently skipping comments and people", async () => {
+  const { main } = await import("./seed-design-script.mjs");
+  await assert.rejects(main(["--origin", "http://127.0.0.1:9", "--launch-code", "x", "--research-standin", "--media", "/nonexistent"]),
+    /--origin cannot seed the comments and people layers.*--start-host/su);
+});

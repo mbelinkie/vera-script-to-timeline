@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 
 import { ResearchStandin } from "./design-research-standin.mjs";
 import { footageStandins, makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
-import { inventory, inventoryMarkdown } from "./seed-design-inventory.mjs";
+import { inventory, inventoryMarkdown, MEMBER_ROLE, sourceVideos } from "./seed-design-inventory.mjs";
 import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -372,7 +372,7 @@ async function writePlacementLayer(writer, seed, script, research, skip = () => 
   return { placed, rows: Object.fromEntries(rowsByKey) };
 }
 
-/** One card on a narrated row, through the Library placement routes (or a Need to Find). */
+/** One card on a narrated row, through the Library placement routes (or a Still Image with no picture). */
 async function placeNarratedVisual(writer, rowKey, rowId, visuals, index, research, placed = {}) {
   const visual = visuals[index];
   const entry = { key: rowKey };
@@ -384,10 +384,11 @@ async function placeNarratedVisual(writer, rowKey, rowId, visuals, index, resear
     const slotId = seedId("slot", entry.key, String(index));
     await writer.visual({ kind: "add_visual_on_selection", blockId: rowId, slotId, payloadId: seedId("payload", entry.key, String(index)),
       ...range, visualType: "need_to_find" });
-    // The host does not yet take a media type with nothing picked ("waits for the media-picker
-    // issues"), so the card is a Need to Find named for the still it waits for.
+    // Named for the still it waits for, then made a Still Image with no picture (#1131): the
+    // card keeps that name and waits for an image to be chosen.
     await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "need_to_find", description: visual.customText } });
-    placed.wanted = (placed.wanted ?? 0) + 1;
+    await writer.visual({ kind: "change_visual_type", blockId: rowId, slotId, to: { type: "still_image" } });
+    placed.pictureless = (placed.pictureless ?? 0) + 1;
   } else if (visual.kind === "still") {
     const still = research.stills[visual.customText];
     await writer.research("research-still-insert", { researchProjectId: research.projectId, itemId: still.id, itemVersion: still.version,
@@ -554,7 +555,7 @@ async function addMembers(writer, seed, people) {
   for (const key of Object.keys(seed.people.members)) {
     invariant(people[key], `the host has no account for ${key}`);
     if ((await writer.session.request(`/authoring/projects/${writer.projectId}/members`)).members.some((member) => member.actorId === people[key].actorId)) continue;
-    await writer.session.request(`/authoring/projects/${writer.projectId}/members/${people[key].actorId}`, "PATCH", { role: "editor" });
+    await writer.session.request(`/authoring/projects/${writer.projectId}/members/${people[key].actorId}`, "PATCH", { role: MEMBER_ROLE });
   }
 }
 
@@ -787,6 +788,10 @@ export async function main(argv, { afterSeed } = {}) {
   invariant(!(useStandin && researchUrl), "Give --research-url or --research-standin, not both.");
   const mediaDirectory = option(argv, "--media");
   invariant(!(researchUrl || useStandin) || mediaDirectory, "Research needs --media <dir> (cut by design-seed-extract.mjs --media).");
+  // The comments and people layers run as the test host's people accounts; an outside app has none.
+  invariant(argv.includes("--start-host") || !(researchUrl || useStandin),
+    "--origin cannot seed the comments and people layers: they need the test host's people accounts. " +
+    "Use --start-host, or leave out Research to seed the script layer only.");
   const timedRun = argv.includes("--timed");
   invariant(!timedRun || (argv.includes("--start-host") && (researchUrl || useStandin)),
     "--timed needs --start-host and Research (the test host's fixture clock).");
@@ -890,9 +895,7 @@ export async function main(argv, { afterSeed } = {}) {
       const count = async (kind) => (await api.call("alex", `${base}/items?kind=${kind}&limit=100`, { method: "GET" }));
       const clipItems = await count("clip");
       // Source videos as Research reports them, not as the seed sent them.
-      const videoOf = (item) => item.sourceId ?? null; // Research keeps one source per logged video
-      const videos = clipItems.map(videoOf);
-      researchCounts = { clips: clipItems.length, videos: videos.every(Boolean) ? new Set(videos).size : null,
+      researchCounts = { clips: clipItems.length, videos: sourceVideos(clipItems),
         quotes: (await count("quote")).length, stills: (await count("still")).length };
     }
     await page.goto(`${origin}/?project=${projectId}`);
@@ -904,8 +907,10 @@ export async function main(argv, { afterSeed } = {}) {
       const response = await fetch(`${origin}/v1/projects/${projectId}/comments`, { headers: { Authorization: host.people.mira.bearer } });
       invariant(response.ok, `the comments readback failed (${response.status})`);
       comments = await response.json();
-      const actors = new Set(Object.values(host.people).map((person) => person.actorId));
-      members = (await session.request(`/authoring/projects/${projectId}/members`)).members.filter((member) => actors.has(member.actorId));
+      const keyOf = new Map(Object.entries(host.people).map(([key, person]) => [person.actorId, key]));
+      members = (await session.request(`/authoring/projects/${projectId}/members`)).members
+        .filter((member) => keyOf.has(member.actorId))
+        .map((member) => ({ name: seed.people.members[keyOf.get(member.actorId)] ?? null, role: member.role }));
     }
     let timedEvidence = null;
     if (timed) {

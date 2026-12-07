@@ -195,6 +195,9 @@ async function runStep(page, step, side, viewport) {
   if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
+  // A design whose harness picks states from a <select> (TL1104 r2): keys on a
+  // closed <select> behave differently on macOS and Linux, so choose by value.
+  else if (step.action === "select") await locator.selectOption(step.value);
   return "done";
 }
 

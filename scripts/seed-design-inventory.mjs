@@ -22,9 +22,26 @@ function cardKind(payload) {
   if (/Research clip lacks/u.test(payload.source?.description ?? "")) return "clip (no media)";
   if (payload.pictureKind === "image") return "still";
   if (payload.pictureKind === "graphic") return "graphic";
-  // The picture-less Still Image is seeded as a Need to Find, so it must show as a difference.
+  // A Still Image with no picture chosen yet (#1131) is still a Still Image card.
+  if (payload.source?.wantedPictureKind === "image") return "still";
   if (payload.pictureKind === "unresolved_visual") return "need to find";
   return payload.pictureKind ?? payload.kind;
+}
+
+// The design names no role for its four people; all of them edit the script (the
+// contributions), so each joins as an editor, the role the signed-in writer has too.
+export const MEMBER_ROLE = "editor";
+
+/** Distinct source videos among Research's clip items. Every Library item, clips included,
+ * carries a sourceId (packages/contracts/src/research-library-records.ts), and Research keeps
+ * one source per logged video. A clip without one breaks that contract, so it fails here. */
+export function sourceVideos(clipItems) {
+  for (const item of clipItems) {
+    if (typeof item?.sourceId !== "string" || !item.sourceId) {
+      throw new Error(`Research clip item ${item?.id} has no sourceId; the Library contract requires one on every item.`);
+    }
+  }
+  return new Set(clipItems.map((item) => item.sourceId.toLowerCase())).size;
 }
 
 /** Design and app side by side; `status` is match, differs or missing. */
@@ -46,7 +63,7 @@ export async function inventory({ seed, document, research, page, comments, memb
     rows.map((row) => row.tokens?.length ?? 0));
   check("Visual cards", seed.script.rendered.cards, rows.reduce((total, row) => total + rowCards(row).length, 0), RETURN_SLOT);
   check("Cards per row, by kind", designRows.map((row) => row.visuals.map((visual) => visual.kind).join(" ")),
-    rows.map((row) => rowCards(row).map(cardKind).join(" ")), `${RETURN_SLOT}; the Blank slate sign is a Need to Find (DF-32)`);
+    rows.map((row) => rowCards(row).map(cardKind).join(" ")), RETURN_SLOT);
   check("Row 1 On Camera framing", "tight", rows[0]?.primaryVisualSequence?.slots?.[0]?.payload?.framing ?? "wide");
   check("Footage-only rows", 5, rows.filter((row) => row.type === "visual_only" && row.payload.pictureKind === "clip").length,
     "Stand-in footage (DF-82 brings the Producer's files), bound through the research-media worker");
@@ -62,9 +79,8 @@ export async function inventory({ seed, document, research, page, comments, memb
     }) : null, "The design's in and out points go past the clip's logged 2-6.8 s; the app keeps a use inside it");
   // The design draws "Blank slate sign" as a Still Image with no picture chosen.
   const blank = rows.flatMap(rowCards).find((payload) => payload.source?.description === "Blank slate sign");
-  lines.push({ item: "Picture-less Still Image (Blank slate sign)", design: "still, no picture",
-    app: blank ? cardKind(blank) : null, status: blank ? "differs" : "missing",
-    note: "differs: host requires a picked medium; owned by DF-32" });
+  check("Picture-less Still Image (Blank slate sign)", "still, no picture",
+    blank ? `${cardKind(blank)}, ${blank.pictureKind === "unresolved_visual" ? "no picture" : "picture"}` : null);
   // Read the saved document: s07's text must not be on any active row (it was written, then deleted).
   const s07Text = String(seed.script.notShown.s07.words).replace(/\*\*/gu, "");
   check("s07 deleted (Dana)", "absent", rows.some((row) => row.text === s07Text) ? "present" : "absent");
@@ -103,6 +119,10 @@ export async function inventory({ seed, document, research, page, comments, memb
       comments.threads.reduce((total, thread) => total + (thread.messages?.length ?? 0), 0));
   } else check("Comment threads", seed.comments.threads.length, null, "Comments layer not seeded");
   check("People (members)", 4, members ? members.length : null, "Plus the signed-in owner");
+  // Members are actor ids with a role; each name comes from the host account made for that person.
+  const person = (name, role) => `${name}: ${role}`;
+  check("People (names and roles)", Object.values(seed.people.members).map((name) => person(name, MEMBER_ROLE)).sort(),
+    members ? members.map((member) => person(member.name, member.role)).sort() : null);
   if (timed) {
     // Every design contribution, found in the app's History (revision author and time) or,
     // for the comment reply, in the thread's own history (comment times are not served).

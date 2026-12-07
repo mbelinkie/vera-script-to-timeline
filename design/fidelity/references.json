@@ -61,7 +61,7 @@
         "quote": "Check it, and if you like it let's close it."
       },
       "authority": [
-        "Shared header",
+        "Authoring header row 2 (row 1 moved to tl1104-shell-r2 on 2026-12-07)",
         "Roles (Viewer / Editor / Producer)",
         "Collaboration and sync states",
         "History",
@@ -209,6 +209,47 @@
       },
       "entries": {
         "default": "exports/issue-125-r29/S03 Integrated Authoring r29.dc.html"
+      }
+    },
+    {
+      "id": "tl1104-shell-r2",
+      "title": "TL1104 VERA shell r2 (header row 1, Research row 2, account menu, dark panels)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-07",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1104#issuecomment-7488878094",
+        "quote": "Approved by the Producer, 2026-12-07: TL1104 VERA shell r2."
+      },
+      "authority": [
+        "Shared header row 1 in Research and Authoring (lifted once; the same generated piece ships in both apps)",
+        "Research header row 2 (Sources | Library)",
+        "Account menu",
+        "Project settings, New project and account panels (dark)"
+      ],
+      "background": [
+        "S03 r36 keeps Authoring header row 2 and everything below the header",
+        "Home, sign-in, onboarding and members screens are drawn here but stay on their held tickets"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1104/tl1104-shell-r2-approved.zip",
+        "size": 650518,
+        "sha256": "dc9c39fb59f7f8e78c1eb3ec92a476f49cbe0d076802b3ea4bbc818afe6e7483",
+        "members": {
+          "exports/TL1104-ticket/source/TL1104 VERA shell r2.dc.html": {
+            "size": 154471,
+            "sha256": "acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11"
+          },
+          "exports/TL1104-ticket/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/TL1104-ticket/source/TL1104 VERA shell r2.dc.html"
       }
     },
     {
