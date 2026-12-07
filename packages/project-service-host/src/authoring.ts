@@ -519,7 +519,11 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else return null; // Media-bearing type changes wait for the media-picker issues.
+      } else if (to.type === "still_image") {
+        // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
+        // visual that wants an image. Picking the image waits for the media-picker issues.
+        if (!exact(to, ["type"])) return null;
+      } else return null; // Other media-bearing type changes wait for the media-picker issues.
       break;
     }
   }

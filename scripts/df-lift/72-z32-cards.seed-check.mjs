@@ -64,7 +64,8 @@ export default {
     const repeated = expected.filter(card => card.row === report.allRows.s01 && card.kind === "still");
     assert.equal(repeated.length, 3, "all three saved s01 still occurrences");
     assert.equal(new Set(repeated.map(c => c.occurrence)).size, 3);
-    assert.ok(expected.some(c => c.row === report.allRows.s10 && c.kind === "need-to-find"));
+    // s10's Blank slate sign is a Still Image with no picture chosen (#1131), beside its picked still.
+    assert.equal(expected.filter(c => c.row === report.allRows.s10 && c.kind === "still").length, 2, "s10's two Still Image cards");
     const regions = inputs.regions.regions.filter(region => stateHook.matches(region)).map(withState);
     assert.equal(regions.length, 4);
     console.log("Z32 real saved inventory:", JSON.stringify(expected));
