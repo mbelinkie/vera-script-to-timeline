@@ -22,9 +22,8 @@ const KNOWN_DIFFERENCES = {
   "Visual cards": 52,
   "Rendered cards": 52,
   "Rendered cards per row": [2, 3, 3, 1, 1, 3, 3, 1, 3, 1, 3, 1, 2, 2, 1, 3, 1, 3, 1, 3, 1, 3, 1, 1, 2, 1, 1, 1],
-  // That, and the picture-less Still Image is a Need to Find until DF-32.
+  // That return slot, too.
   "Cards per row, by kind": null,
-  "Picture-less Still Image (Blank slate sign)": "need to find",
   // The design trims fpr1-fpr3 past the clip's logged interval; the app keeps the whole logged clip.
   "Footage row source ranges (fpr1-fpr3)": [[0, 4.8], [0, 4.8], [0, 4.8]],
 };
@@ -55,7 +54,7 @@ test("the seeded script matches the design's full inventory", { timeout: 900_000
     }
     const kinds = report.inventory.find((line) => line.item === "Cards per row, by kind");
     const changed = kinds.design.flatMap((value, index) => (value === kinds.app[index] ? [] : [[index, value, kinds.app[index]]]));
-    assert.deepEqual(changed, [[12, "still still", "need to find still"], [13, "oc still oc", "oc still"]]);
+    assert.deepEqual(changed, [[13, "oc still oc", "oc still"]]);
     for (const item of ["Footage-only rows", "Music beds", "Music bed rows and track", "Contributions: author, time, kind",
       "Library clips", "Comment threads (open, resolved)", "Rendered rows", "Rendered section headings"]) {
       assert.equal(report.inventory.find((line) => line.item === item)?.status, "match", item);

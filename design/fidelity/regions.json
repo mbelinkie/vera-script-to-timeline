@@ -3716,9 +3716,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"need-to-find\"]:nth-child(1 of [data-z32-kind=\"need-to-find\"])"
+        "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
       },
-      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is Need to Find. Measure this actual semantic mismatch, never recategorize the saved card."
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it."
     },
     {
       "id": "s03.dfz-z32-hold.default",
