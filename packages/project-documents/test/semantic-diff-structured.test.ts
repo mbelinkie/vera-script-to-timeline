@@ -122,6 +122,14 @@ describe("structured History comparison", () => {
     const across = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s2.id, id(4), null) });
     expect(entity(compare(before, across), a.id)).toMatchObject({ kinds: ["moved"],
       before: { parentId: s1.id }, after: { parentId: s2.id } });
+    const acrossAndEdited = apply(across, { kind: "edit_narration_text", rowId: a.id,
+      startOffset: 6, endOffset: 11, insertedText: "reader", editId: id(501) });
+    const combined = compare(before, acrossAndEdited);
+    expect(combined).toHaveLength(1);
+    expect(combined[0]).toMatchObject({ entityId: a.id, kinds: ["moved", "edited"],
+      fields: ["text", "tokens"], before: { parentId: s1.id, content: { text: "Hello world" } },
+      after: { parentId: s2.id, content: { text: "Hello reader" } } });
+    expectMirror(before, acrossAndEdited);
     const swapped = apply(before, { kind: "move_rows", rowIds: [b.id], destination: gap(s1.id, null, a.id) });
     expect(compare(before, swapped)).toHaveLength(1);
     expectMirror(before, swapped);
