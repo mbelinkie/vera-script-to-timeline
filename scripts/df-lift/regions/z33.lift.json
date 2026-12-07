@@ -1,0 +1,31 @@
+{
+  "commands": [
+    {
+      "family": "z33-graphic",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3ov\"]",
+        "--setup",
+        "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "viewer",
+          "args": [
+            "--state",
+            "s03.role-viewer"
+          ]
+        }
+      ]
+    }
+  ]
+}
