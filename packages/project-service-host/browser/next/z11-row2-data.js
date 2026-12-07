@@ -4,6 +4,12 @@ export function row2State(value) {
   return row2States.includes(value) ? value : "default";
 }
 
+// Viewer chrome follows only the real role; the preview switch can't select it.
+export function row2Selected(role, requested) {
+  if (role === "viewer") return "role-viewer";
+  return requested === "role-viewer" ? "default" : row2State(requested);
+}
+
 // The locked stCount counts saved rows individually (including group members),
 // notes, clip cards and clips attached to notes. The current product additionally
 // counts saved Research items. Legacy documents have rows but no outline.
