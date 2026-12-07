@@ -242,6 +242,11 @@ The unchanged fidelity gate remains separate; its pending diagnostic is not
 seeded measurement evidence. Keep each actual final-SHA report for the PR and
 apply the draft two-round stop rule when working on visual improvements.
 
+A plan may also set two optional hooks for an offscreen crop: `prepareDesign({ page, viewport })` runs after
+the locked screen settles (the region state needs a named frame), and `prepareCapture({ designPage, appPage,
+region, stateFrame })` may return a check that runs after the capture and rejects the result by throwing.
+Hooks may only scroll or open things; they must not restyle or edit either page.
+
 ## Z20 section and row shells (DF-20 draft)
 
 The five commands in [z20.lift.json](regions/z20.lift.json) use the locked
