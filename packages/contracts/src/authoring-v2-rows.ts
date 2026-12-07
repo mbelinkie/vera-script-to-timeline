@@ -3,7 +3,7 @@ import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequence
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
-import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2 } from "./authoring-v2-validation.js";
+import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, type PlaceDirectClipAudioV2 } from "./row-audio-cue.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
@@ -229,7 +229,22 @@ export function transitionUseSnapshotsV2(document: ScriptDocumentV2, menuId: str
   }));
 }
 
+type TableHighlightEditV2 =
+  | { kind: "set_rows"; rows: number[] }
+  | { kind: "set_word"; tokenId: string }
+  | { kind: "clear_word" };
+
+export type TableHighlightCommandV2 = {
+  kind: "edit_table_highlights";
+  rowId: string;
+  overlayId: string;
+  expectedRowVersion: number;
+  expectedOverlayVersion: number;
+  edit: TableHighlightEditV2;
+};
+
 export type RowEditCommandV2 =
+  | TableHighlightCommandV2
   | DraftSupportingItemCommandV2
   | TransitionMenuCommandV2
   | EditSavedRowAudioV2
@@ -376,6 +391,34 @@ function isJsonValue(value: unknown, ancestors = new Set<object>()): boolean {
     ancestors.delete(value);
     return false;
   }
+}
+
+/** Exact gesture payload shared with the revisioned authoring transport. */
+export function validTableHighlightCommandV2(value: unknown): value is TableHighlightCommandV2 {
+  if (!plainObject(value) ||
+      !exactKeys(value, ["kind", "rowId", "overlayId", "expectedRowVersion", "expectedOverlayVersion", "edit"]) ||
+      value.kind !== "edit_table_highlights" ||
+      typeof value.rowId !== "string" || !value.rowId ||
+      typeof value.overlayId !== "string" || !value.overlayId ||
+      typeof value.expectedRowVersion !== "number" || !Number.isSafeInteger(value.expectedRowVersion) || value.expectedRowVersion < 1 ||
+      typeof value.expectedOverlayVersion !== "number" || !Number.isSafeInteger(value.expectedOverlayVersion) || value.expectedOverlayVersion < 1 ||
+      !plainObject(value.edit) || !isJsonValue(value)) return false;
+  const edit = value.edit;
+  if (edit.kind === "set_rows") {
+    if (!exactKeys(edit, ["kind", "rows"]) || !Array.isArray(edit.rows)) return false;
+    const rows = edit.rows;
+    // Require actual JSON array entries, not holes or accessor properties.
+    for (let index = 0; index < rows.length; index++) {
+      const entry = Object.getOwnPropertyDescriptor(rows, String(index));
+      if (!entry?.enumerable || !("value" in entry) || typeof entry.value !== "number" ||
+          !Number.isSafeInteger(entry.value) || entry.value < 1) return false;
+    }
+    return new Set(rows).size === rows.length;
+  }
+  if (edit.kind === "set_word") {
+    return exactKeys(edit, ["kind", "tokenId"]) && typeof edit.tokenId === "string" && edit.tokenId.length > 0;
+  }
+  return edit.kind === "clear_word" && exactKeys(edit, ["kind"]);
 }
 
 function rowPayload(value: unknown): value is Row {
@@ -2134,6 +2177,9 @@ export function applyRowEditV2(
     if (groupKind(command.kind) && !validGroupCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact Stash group command with distinct row IDs and an unambiguous location.");
     if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "create_row" || command.kind === "delete_rows") && !validAuthoredRowCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a complete authored row edit command with exact row IDs and destinations.");
     if ((command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual") && !validVisualOnlyCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact visual order, hold, music cue, audio-match, or wordless picture command.");
+    if (command.kind === "edit_table_highlights" && !validTableHighlightCommandV2(command)) {
+      return refused(document, "ROW_COMMAND_INVALID", "Provide one exact Table highlight change and current occurrence versions.");
+    }
     if (command.kind === "rename_visual_placement" && !validRenameVisualPlacementCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide one visual placement and a text name, with no extra fields.");
     if (draftSectionKind(command.kind) && !validDraftSectionCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact script section command with a valid ID, nonblank title, and current row gap.");
     if ((command.kind === "rename_stash_section" || command.kind === "delete_stash_section") && !validStashSectionChangeCommand(command)) {
@@ -3114,6 +3160,46 @@ export function applyRowEditV2(
     }
     row.version += 1;
     markStashOriginEditedV2(row);
+  } else if (command.kind === "edit_table_highlights") {
+    const row = blocks.find((block): block is NarrationBlockV2 =>
+      block.type === "narration" && block.id === command.rowId &&
+      block.state === "active" && block.plainDirection !== true);
+    const event = row?.overlayEvents.find((item) => item.id === command.overlayId);
+    if (!row || !event?.table) {
+      return refused(document, "TABLE_HIGHLIGHT_TARGET_INVALID", "Choose an existing Table in the active narration.");
+    }
+    if (row.version !== command.expectedRowVersion ||
+        event.version !== command.expectedOverlayVersion || event.version === Number.MAX_SAFE_INTEGER) {
+      return refused(document, "TABLE_HIGHLIGHT_STALE", "The Table or its narration changed. Reopen its fields.");
+    }
+    const values = event.table.values;
+    const edit = command.edit;
+    if (edit.kind === "set_rows") {
+      const rows = [...edit.rows].sort((a, b) => a - b);
+      const beforeRows = [...values.highlightRows].sort((a, b) => a - b);
+      if (rows.length === beforeRows.length && rows.every((n, i) => n === beforeRows[i])) {
+        return refused(document, "ROW_EDIT_NO_CHANGE", "The selected Table rows have not changed.");
+      }
+      values.highlightRows = rows;
+      // Keep the saved anchor dormant when every row is unticked.
+    } else {
+      if (values.highlightRows.length === 0) {
+        return refused(document, "TABLE_HIGHLIGHT_ROWS_REQUIRED", "Highlight at least one data row before changing the highlight word.");
+      }
+      if (edit.kind === "clear_word") {
+        if (!values.highlightWord) return refused(document, "ROW_EDIT_NO_CHANGE", "No Table highlight word is set.");
+        delete values.highlightWord;
+      } else {
+        const anchor = wordAnchorForTokenV2(row, edit.tokenId, row.version, "before");
+        if (!anchor) return refused(document, "TABLE_HIGHLIGHT_WORD_INVALID", "Choose a spoken word inside the Table range.");
+        if (values.highlightWord?.tokenId === anchor.tokenId) {
+          return refused(document, "ROW_EDIT_NO_CHANGE", "This Table highlight word is already selected.");
+        }
+        // The common candidate validator resolves the Table's actual timed range.
+        values.highlightWord = { ...anchor, affinity: "before" };
+      }
+    }
+    event.version += 1;
   } else if (command.kind === "edit_row") {
     const index = blocks.findIndex((block) => block.type !== "section" && block.id === command.rowId);
     if (index < 0) return refused(document, "ROW_NOT_FOUND", "Choose an existing Draft or Stash row to edit.");
@@ -3664,7 +3750,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
