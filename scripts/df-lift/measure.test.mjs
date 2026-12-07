@@ -49,7 +49,7 @@ test("all current manifest states resolve through discovered region owners", asy
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
-      assert.equal(plan.label, r.state === "s03.role-producer" ? "live seeded producer" : "synthetic state on saved seed");
+      assert.equal(plan.label, r.id.endsWith(".role-producer") ? "live seeded producer" : "synthetic state on saved seed");
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     } else if (r.app.selector.includes("z11-row2-")) {
       assert.deepEqual(plan.query, { "z11-state": r.state.slice(4) });
