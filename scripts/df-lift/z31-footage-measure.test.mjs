@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
-import { stateHook } from "./z31-footage.measure-state.mjs";
+import { stateHook, withState } from "./z31-footage.measure-state.mjs";
 import { selectPairs, resolveState } from "./measure-region.mjs";
 
 test("Z31 manifest declares six complete default cards and honest supported/unreachable variants", async () => {
   const { regions: { regions } } = await loadFidelityInputs();
-  const owned = regions.filter(stateHook.matches);
+  const owned = regions.filter(stateHook.matches).map(withState);
   const expected = {
     default: ["nrq30", "k1", "k2", "fpr1", "fpr2", "fpr3"],
     "thumbs-off": ["nrq30", "fpr1"],

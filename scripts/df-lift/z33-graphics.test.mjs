@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
+import { graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
+import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
+import { regions } from "../../packages/project-service-host/browser/next/regions-index.js";
+import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+
+const source = { kind: "graphic_revision", graphicId: "shared-graphic", revisionId: "pinned-revision" };
+const graphic = (payloadId, displayName) => ({ kind: "visual", pictureKind: "graphic", payloadId, source,
+  ...(displayName === undefined ? {} : { displayName }) });
+const still = { kind: "visual", pictureKind: "image", payloadId: "still" };
+const anchor = (blockId, tokenId) => ({ kind: "word", anchor: { blockId, tokenId, affinity: "before" } });
+const event = (id, payload, start, lowerThird) => ({
+  id, payload, timing: { kind: "timed", start, durationMs: 1000 }, lowerThird, version: 1,
+});
+const doc = (...blocks) => ({ activeDraft: { blocks } });
+const lowerThird = { templateRevision: "EV24-revision", values: { country: "otis", topLineOverride: "Saved name" } };
+function narration(id = "narration") {
+  return { id, type: "narration", text: "Saved narration", tokens: [{ id: "first" }, { id: "second" }],
+    primaryVisualSequence: { slots: [
+      { id: "still-slot", kind: "content", payload: still, boundaryBefore: { kind: "row_start" } },
+      { id: "return", kind: "return", parentSlotId: "still-slot" },
+    ] }, overlayEvents: [event("event-id", graphic("payload-id"), anchor(id, "first"), lowerThird)] };
+}
+function wordless() {
+  return { id: "wordless", type: "visual_only", payload: graphic("base-payload", "<saved & title>"),
+    visualOnlyTiming: { kind: "visual_only" }, additionalVisuals: [
+      { payload: still }, { payload: graphic("additional-payload") },
+    ] };
+}
+function deepFreeze(value) {
+  if (value && typeof value === "object") {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+test("saved graphics preserve distinct occurrence, payload, revision, timing and values; numbering includes the underlying still", () => {
+  const row = narration();
+  row.primaryVisualSequence.slots.push({ id: "primary-graphic", kind: "content",
+    payload: graphic("primary-payload", "Primary graphic"), boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: "second" } } });
+  row.overlayEvents.push(event("other-event", graphic("payload-id", "Other placement"), anchor(row.id, "second")),
+    event("unresolved-event", graphic("unresolved-payload"), anchor("different-row", "first")));
+  row.unattachedVisuals = [{ slotId: "waiting", payload: graphic("waiting-payload") }];
+  const saved = deepFreeze(doc(row, wordless()));
+  const cards = savedGraphics(saved);
+  assert.deepEqual(cards.map(c => [c.id, c.payloadId, c.number, c.kind, c.title]), [
+    ["event-id", "payload-id", 2, "overlay", "Lower third"],
+    ["primary-graphic", "primary-payload", 3, "primary", "Primary graphic"],
+    ["other-event", "payload-id", 4, "overlay", "Other placement"],
+    ["unresolved-event", "unresolved-payload", 5, "overlay", "Graphic"],
+    ["waiting", "waiting-payload", 6, "unattached", "Graphic"],
+    ["wordless", "base-payload", 1, "visual_only", "<saved & title>"],
+    ["additional-payload", "additional-payload", 3, "visual_only", "Graphic"],
+  ]);
+  assert.equal(cards[0].timing, row.overlayEvents[0].timing);
+  assert.equal(cards[0].lowerThird, lowerThird);
+  assert.equal(cards[0].source, source);
+  assert.equal(cards[0].rowId, row.id);
+  assert.equal(cards[0].rowText, row.text);
+  assert.deepEqual(savedGraphics(doc({ id: "plain", type: "narration", overlayEvents: [] })), []);
+});
+
+test("rejects duplicate graphic occurrence and saved row IDs, missing payload and event identities", () => {
+  for (const corrupt of [
+    row => row.overlayEvents.push(row.overlayEvents[0]),
+    row => row.overlayEvents[0].id = "",
+    row => row.overlayEvents[0].payload = graphic(""),
+    row => row.id = "",
+  ]) {
+    const row = narration();
+    corrupt(row);
+    assert.throws(() => savedGraphics(doc(row)), /identity/);
+  }
+  assert.throws(() => savedGraphics(doc(narration(), narration())), /duplicate saved graphic row/);
+  assert.throws(() => savedGraphics(doc(narration(), narration("different-row"))), /duplicate saved graphic occurrence/);
+});
+
+class Node {
+  constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.ownerDocument = dom; }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return this.attrs[name] ?? null; }
+  hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
+  append(...children) {
+    for (const child of children) { child.remove(); child.parent = this; this.children.push(child); }
+  }
+  remove() {
+    if (!this.parent) return;
+    this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = undefined;
+  }
+  querySelector(selector) {
+    const attr = selector.slice(1, -1);
+    for (const child of this.children) {
+      if (child.hasAttribute(attr)) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  }
+  get textContent() { return this.text ?? this.children.map(child => child.textContent).join(""); }
+}
+const dom = {
+  createElementNS: (_, tag) => new Node(tag),
+  createTextNode: text => Object.assign(new Node("#text"), { text }),
+};
+
+function fixture() {
+  const a = narration(), b = wordless();
+  const saved = doc(a, b);
+  const root = Object.assign(new Node("div"), { id: "z20-script" });
+  function block(row) {
+    const node = new Node("div", { "data-z20-block": row.id, "data-rowband": row.id,
+      "data-z20-kind": "row", "data-z20-row-kind": row.type });
+    const left = new Node("div", { "data-z20-mount": "left", "data-leftcell": row.id });
+    const right = new Node("div", { "data-z20-mount": "right", "data-rowid": row.id });
+    const strip = new Node("div", { "data-rowstrip": row.id });
+    const sibling = new Node("div", { "data-slot": "other-owner-" + row.id });
+    const prose = new Node("div", { "data-prose": row.id });
+    left.append(prose);
+    right.append(strip, sibling);
+    node.append(left, right);
+    return { node, left, right, strip, sibling, prose };
+  }
+  const first = block(a), second = block(b);
+  // Deliberately reverse saved order in the DOM.
+  root.append(second.node, first.node);
+  return { saved, root, first, second };
+}
+const mount = (f, template) => mountGraphics(f.root, f.saved, "1280x800", template);
+
+test("whole lifted default graphic card mounts in matching right cell; resize and disposal preserve other owners", () => {
+  const f = fixture(), before = JSON.stringify(f.saved);
+  const mounted = mount(f);
+  const card = f.first.right.children[2], base = f.second.right.children[2], extra = f.second.right.children[3];
+  assert.equal(card.getAttribute("data-z33-card"), "event-id");
+  assert.equal(card.getAttribute("data-slot"), "event-id");
+  assert.equal(card.getAttribute("data-z33-payload"), "payload-id");
+  assert.equal(card.getAttribute("data-z33-kind"), "overlay");
+  assert.equal(card.getAttribute("data-z33-graphic"), "shared-graphic");
+  assert.equal(card.getAttribute("data-z33-revision"), "pinned-revision");
+  assert.equal(card.getAttribute("data-z33-template-revision"), "EV24-revision");
+  assert.equal(card.getAttribute("data-df-lift"), "z33-graphic-default");
+  assert.equal(card.textContent, "2Graphic⋯Lower thirdLower third");
+  assert.equal(card.querySelector("[data-vmore]").getAttribute("data-vmore"), "event-id");
+  assert.equal(base.getAttribute("data-z33-card"), "wordless");
+  assert.equal(base.textContent, "1Graphic⋯<saved & title><saved & title>");
+  assert.equal(extra.getAttribute("data-z33-card"), "additional-payload");
+  assert.deepEqual(f.first.left.children, [f.first.prose]);
+  assert.throws(() => mount(f), /already populated/);
+  mounted.resize("1024x768");
+  assert.equal(card.getAttribute("data-df-variant"), "1024x768");
+  assert.equal(f.first.right.children[2], card);
+  assert.equal(extra.getAttribute("data-df-variant"), "1024x768");
+  mounted.resize("1280x800");
+  assert.equal(card.getAttribute("data-df-variant"), "1280x800");
+  assert.equal(JSON.stringify(f.saved), before);
+  const later = new Node("div");
+  f.first.right.append(later);
+  mounted.dispose();
+  mounted.dispose();
+  assert.deepEqual(f.first.right.children, [f.first.strip, f.first.sibling, later]);
+  assert.deepEqual(f.second.right.children, [f.second.strip, f.second.sibling]);
+  assert.deepEqual(f.first.left.children, [f.first.prose]);
+});
+
+test("viewer variant omits menu; query is presentation only, actual viewer remains viewer", () => {
+  const params = new URLSearchParams("z33-state=role-viewer");
+  const viewer = graphicTemplate(params);
+  assert.equal(viewer.name, "z33-graphic-viewer");
+  assert.equal(graphicTemplate(new URLSearchParams(), { headerContext: { role: "viewer" } }), viewer);
+  assert.equal(graphicTemplate(new URLSearchParams("z33-state=unrecognized")).name, "z33-graphic-default");
+  const f = fixture();
+  const mounted = mount(f, viewer);
+  const card = f.first.right.children[2];
+  assert.equal(card.textContent, "2GraphicLower thirdLower third");
+  assert.equal(card.querySelector("[data-vmore]"), null);
+  mounted.resize("1024x768");
+  assert.equal(card.getAttribute("data-df-variant"), "1024x768");
+  mounted.dispose();
+});
+
+test("wrong or missing block, cell and strip identities fail before any publication", () => {
+  for (const corrupt of [
+    f => f.second.node.remove(),
+    f => f.second.node.setAttribute("data-z20-block", "narration"),
+    f => f.second.node.setAttribute("data-rowband", "narration"),
+    f => f.second.node.setAttribute("data-z20-row-kind", "narration"),
+    f => f.second.node.setAttribute("data-z20-kind", "heading"),
+    f => f.second.right.setAttribute("data-rowid", "narration"),
+    f => f.second.left.setAttribute("data-leftcell", "narration"),
+    f => f.second.left.setAttribute("data-z20-mount", "right"),
+    f => f.second.strip.setAttribute("data-rowstrip", "narration"),
+    f => f.second.right.append(new Node("div", { "data-rowstrip": "wordless" })),
+  ]) {
+    const f = fixture();
+    corrupt(f);
+    assert.throws(() => mount(f), /identity|slot|strip/);
+    assert.equal(f.root.querySelector("[data-z33-card]"), null);
+  }
+});
+
+test("construction and partial append failure leave no owned cards; empty draft succeeds", () => {
+  const f = fixture();
+  const template = graphicTemplate(new URLSearchParams());
+  // Inject a failure while constructing the second detached card.
+  const original = dom.createElementNS;
+  let created = 0;
+  dom.createElementNS = (...args) => {
+    if (++created === 16) throw Error("build failed");
+    return original(...args);
+  };
+  try { assert.throws(() => mount(f, template), /build failed/); }
+  finally { dom.createElementNS = original; }
+  assert.equal(f.root.querySelector("[data-z33-card]"), null);
+  const append = f.second.right.append.bind(f.second.right);
+  f.second.right.append = (...children) => { append(...children); throw Error("append failed"); };
+  assert.throws(() => mount(f), /append failed/);
+  assert.deepEqual(f.first.right.children, [f.first.strip, f.first.sibling]);
+  assert.deepEqual(f.second.right.children, [f.second.strip, f.second.sibling]);
+  const empty = Object.assign(new Node("div"), { id: "z20-script" });
+  const mounted = mount({ root: empty, saved: doc() });
+  mounted.resize("1024x768");
+  mounted.dispose();
+  assert.deepEqual(empty.children, []);
+});
+
+test("registered region uses ordered styles and runtime cleanup/resize hooks", () => {
+  assert.ok(regions.indexOf(region) > regions.findIndex(r => r.id === "z20-rows"));
+  assert.ok(orderedStyles(regions).includes("z33-graphic-base.generated.css"));
+  const f = fixture(), cleanups = [], resizes = [];
+  let viewport = "1280x800";
+  const ctx = { params: new URLSearchParams(), savedProject: { head: { document: f.saved } },
+    requireSlot(name) { assert.equal(name, "z20Root"); return f.root; },
+    viewport: () => viewport, defer: fn => cleanups.push(fn), onResize: fn => resizes.push(fn) };
+  assert.equal(region.styleStates(ctx)[0].name, "z33-graphic-default");
+  region.mount(ctx);
+  viewport = "1024x768";
+  resizes[0]();
+  assert.equal(f.first.right.children[2].getAttribute("data-df-variant"), viewport);
+  cleanups[0]();
+  assert.equal(f.root.querySelector("[data-z33-card]"), null);
+});

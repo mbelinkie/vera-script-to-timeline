@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { measureRegions } from "./seed-measure.mjs";
 import { assertUnique, withMeasurementState } from "./measure-region.mjs";
-import { measureFootageReference, stateHook } from "./z31-footage.measure-state.mjs";
+import { measureFootageReference, stateHook, withState } from "./z31-footage.measure-state.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
 // Use the canonical contracts projection as the independent oracle rather
@@ -107,7 +107,7 @@ export default {
     assert.equal(expected.length, 6);
     assert.deepEqual(new Set(expected.map(c => c.rowId)),
       new Set(["nrq30", "k1", "k2", "fpr1", "fpr2", "fpr3"].map(key => report.allRows[key])));
-    const regions = inputs.regions.regions.filter(r => stateHook.matches(r));
+    const regions = inputs.regions.regions.filter(r => stateHook.matches(r)).map(withState);
     assert.equal(regions.length, 16);
     assert.ok(regions.every(r => r.status === "pending"));
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));

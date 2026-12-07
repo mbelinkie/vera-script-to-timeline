@@ -2,10 +2,14 @@ import { verifyTemplate } from "./measure-region.mjs";
 
 const queries = { default: {}, "thumbs-off": { thumbs: "0" }, "text-small": { text: "small" } };
 
+// Some registrations carry no `state`: the gate must scroll the card into view for
+// its design self-capture, so the view variant is read from the id.
+export const withState = region => region.state ? region : { ...region, state: "s03." + region.id.split(".").at(-1) };
+
 export const stateHook = {
   matches: region => region.id.startsWith("s03.dfz-z31-"),
   plan(region) {
-    const state = region.state.slice("s03.".length);
+    const state = withState(region).state.slice("s03.".length);
     // The live seed is enrolled as a producer; a query cannot confer viewer
     // permissions. Do not measure a synthetic or default substitute.
     if (!Object.hasOwn(queries, state)) return null;
@@ -54,7 +58,8 @@ async function assertWholeCardVisible(page, selector, side) {
   if (!geometry.visible) throw new Error(side + " whole footage crop is clipped: " + selector + " " + JSON.stringify(geometry));
 }
 
-export async function measureFootageReference({ browser, server, inputs, staged, page, region, viewport, fixture }) {
+export async function measureFootageReference({ browser, server, inputs, staged, page, region: registered, viewport, fixture }) {
+  const region = withState(registered);
   const { openDesign, pauseClock, settle } = await import("../visual-fidelity-capture.mjs");
   const { designSideOf } = await import("../visual-fidelity.mjs");
   const { measureCapturedRegion } = await import("./measure-region.mjs");

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertUnique, discoverStateHooks, formatMeasurement, measureCapturedRegion,
   measurePairs, resolveState, selectPairs, withMeasurementState } from "./measure-region.mjs";
+import { measureReference, planHooks } from "./measure-seed.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
 const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
@@ -46,6 +47,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(plan, null, r.id);
       continue;
     }
+    if (r.id === "s03.dfz-z32-still.role-viewer") {
+      assert.equal(plan, null, "no authorized viewer fixture for Z32");
+      continue;
+    }
     assert.ok(plan, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
@@ -61,8 +66,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong" }) };
-      await assert.rejects(plan.verify({ page, viewport: sizes[0] }), /wrong seeded state/);
+      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong",
+        evaluate: async () => ({ card: null }) }) };
+      await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
+        ? /expected saved occurrence/ : /wrong seeded state/);
     }
   }
 });
@@ -235,4 +242,45 @@ test("CLI validates arguments before seeding and prints only actual pair results
   assert.equal(await main(["--region", region.id, "--viewport", sizes[0]], failed), 1);
   assert.match(lines[0], /capture failed: test capture failure/);
   assert.doesNotMatch(lines[0], /pixels|Structure differences/);
+});
+
+const hookRun = async ({ frame = "#frame", stable = true, ...hooks }) => {
+  const calls = [];
+  const deps = {
+    openDesign: async () => ({ page: "design" }),
+    settle: async () => { calls.push("settle"); return { stable }; },
+    measure: async () => { calls.push("measure"); return "result"; },
+  };
+  const result = await measureReference({ browser: { contexts: () => [] }, viewport: sizes[0], page: "app", deps,
+    inputs: { states: { states: [{ id: region.state, frame, design: {} }] } },
+    region: { ...region, design: { selector: "main" } }, ...hooks }).then(value => value, error => error.message);
+  return { calls, result };
+};
+
+test("offscreen-crop hooks run in order around the capture and fail closed", async () => {
+  const calls = [];
+  const record = name => async () => { calls.push(name); };
+  const run = hookRun;
+  const plain = await run({});
+  assert.deepEqual(plain, { calls: ["measure"], result: "result" });
+  const order = [];
+  const both = await run({
+    prepareDesign: async () => order.push("design"),
+    prepareCapture: async () => { order.push("capture"); return async () => order.push("verify"); },
+  });
+  assert.deepEqual(both, { calls: ["settle", "measure"], result: "result" });
+  assert.deepEqual(order, ["design", "capture", "verify"]);
+  const moved = await run({ prepareCapture: async () => async () => { throw Error("crop moved"); } });
+  assert.equal(moved.result, "crop moved");
+  const unframed = await run({ frame: null, prepareDesign: record("design") });
+  assert.match(unframed.result, /named state frame/);
+  const unstable = await run({ stable: false, prepareDesign: record("design") });
+  assert.match(unstable.result, /does not settle/);
+  assert.deepEqual(unstable.calls, ["settle"]);
+  assert.deepEqual(calls, []);
+});
+
+test("a measurement plan passes only its two crop hooks through", () => {
+  const prepareDesign = () => {}, prepareCapture = () => {};
+  assert.deepEqual(planHooks({ label: "x", query: {}, prepareDesign, prepareCapture }), { prepareDesign, prepareCapture });
 });

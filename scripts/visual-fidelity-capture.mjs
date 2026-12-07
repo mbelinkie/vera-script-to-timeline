@@ -202,19 +202,33 @@ function regionLocator(page, selector) {
   return selector ? page.locator(selector).first() : null;
 }
 
-export async function screenshotRegion(page, selector) {
-  const options = { animations: "disabled", caret: "hide", scale: "css" };
-  const locator = regionLocator(page, selector);
-  if (!locator) return page.screenshot(options);
+/** The region's box in whole page pixels. */
+async function regionClip(page, selector) {
   // Whole-pixel clip: a design frame placed at a half pixel must not gain a row.
   // Page coordinates, since a full-page clip is measured from the document's corner.
-  const box = await locator.evaluate((element) => {
+  const box = await regionLocator(page, selector).evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return { x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
   });
   invariant(box.width > 0 && box.height > 0, `region ${selector} has no visible box`);
-  const clip = { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+  return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+}
+
+export async function screenshotRegion(page, selector) {
+  const options = { animations: "disabled", caret: "hide", scale: "css" };
+  if (!selector) return page.screenshot(options);
+  const clip = await regionClip(page, selector);
   return page.screenshot({ ...options, clip, fullPage: true });
+}
+
+/** The region's pixels cut from the screen's image, or null when it reaches outside the screen. */
+function cropFromScreen(screenPng, screenClip, clip) {
+  const x = clip.x - screenClip.x;
+  const y = clip.y - screenClip.y;
+  if (x < 0 || y < 0 || x + clip.width > screenPng.width || y + clip.height > screenPng.height) return null;
+  const crop = new PNG({ width: clip.width, height: clip.height });
+  PNG.bitblt(screenPng, crop, x, y, clip.width, clip.height, 0, 0);
+  return crop;
 }
 
 /**
@@ -417,11 +431,16 @@ export async function captureState(page, screenSelector, regions) {
   for (const region of regions) {
     try {
       const selector = region.design.selector ?? null;
-      // The full-screen region is the settled state itself, not another raster
-      // of the same box. Independently rendered states still compare exactly.
-      const bytes = selector === screenSelector ? screen.bytes : await screenshotRegion(page, selector);
+      // The full-screen region is the settled state itself, and a region inside the
+      // screen is cut from it, never rastered again: a second raster of the same page
+      // can decode a thumbnail differently (#1245), and the self-render tie-break only
+      // checks the screen. Independently rendered states still compare exactly.
+      const wholeScreen = selector === screenSelector;
+      const crop = !wholeScreen && screenSelector && selector ?
+        cropFromScreen(screen.png, await regionClip(page, screenSelector), await regionClip(page, selector)) : null;
+      const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) : await screenshotRegion(page, selector);
       captures.set(region.id, {
-        base: { stable: settled.stable, bytes, png: selector === screenSelector ? screen.png : PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
+        base: { stable: settled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
         routes: [],
       });
     } catch (error) {
