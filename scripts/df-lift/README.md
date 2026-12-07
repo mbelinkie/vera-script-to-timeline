@@ -460,8 +460,9 @@ to scroll it into view (see `s03.dfz-z33-graphic.default`).
 4. Add new pending entries in your ticket's own file,
    `design/fidelity/regions/zNN.json`
    (`{ "schemaVersion": 1, "regions": [...] }`). Do not edit `regions.json`
-   or another ticket's file. Prefix file names and region ids with your `zNN`
-   and use the `styleOrder` your ticket gives. No edits to app.js, index.html,
+   or another ticket's file; a follow-up PR adds `zNN-<word>.json`. Every
+   region id in the file must contain your `zNN` (the draft guard checks).
+   Prefix your browser file names with it too, and use the `styleOrder` your ticket gives. No edits to app.js, index.html,
    lift.test.mjs or next-seed.test.mjs are needed for a normal new region.
 5. Run the pure and real seeded checks above and the unchanged draft guard
    and local gate. Both locked viewports and the actual saved script remain

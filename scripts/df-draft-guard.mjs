@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 export const DRAFT_LABEL = "df-draft";
 export const FOUNDATION_LABEL = "df-draft-foundation";
 export const REGIONS_PATH = "design/fidelity/regions.json";
-export const REGION_FILE = /^design\/fidelity\/regions\/[a-z0-9-]+\.json$/;
+export const REGION_FILE = /^design\/fidelity\/regions\/z\d+(?:-[a-z0-9]+)*\.json$/;
 const BROWSER = "packages/project-service-host/browser/";
 const BROWSER_NEXT = "packages/project-service-host/browser/next/";
 const HOST_SRC = "packages/project-service-host/src/";
@@ -69,12 +69,16 @@ function checkRegionFile(file, before, after, taken) {
   if (after?.schemaVersion !== 1 || !Array.isArray(after.regions) || !same(Object.keys(after).sort(), ["regions", "schemaVersion"])) {
     return [`${file}: must be { "schemaVersion": 1, "regions": [...] }`];
   }
+  // Ids carry the ticket's own zNN, so two tickets cannot take the same id in separate files.
+  const ticket = base(file).match(/^z\d+/)[0];
+  const owned = new RegExp(`(?:^|[.-])${ticket}(?:[.-]|$)`);
   const violations = [];
   for (const entry of after.regions) {
     const id = entry?.id;
     if (typeof id !== "string") { violations.push(`${file}: a region has no string id`); continue; }
     if (taken.has(id)) violations.push(`${file}: region ${id} already exists`);
     taken.add(id);
+    if (!owned.test(id)) violations.push(`${file}: region id ${id} must contain ${ticket}`);
     if (entry.status !== "pending") violations.push(`${file}: new region ${id} has status ${JSON.stringify(entry.status)}, it must be "pending"`);
     for (const key of looseningKeys(entry)) violations.push(`${file}: new region ${id} carries ${key} (no masks, tolerance or ignored properties)`);
   }

@@ -522,6 +522,7 @@ export async function loadRegionMap(directory) {
     throw error;
   });
   for (const name of names.filter((entry) => entry.endsWith(".json")).sort()) {
+    invariant(/^z\d+(?:-[a-z0-9]+)*\.json$/.test(name), `regions/${name}: name it zNN.json or zNN-word.json`);
     const extra = await loadJson(path.join(directory, "regions", name));
     invariant(extra?.schemaVersion === 1 && Array.isArray(extra.regions), `regions/${name} needs schemaVersion 1 and a regions list`);
     map.regions.push(...extra.regions);
