@@ -18,6 +18,7 @@
     "test:visual-fidelity": "node --test scripts/visual-fidelity.test.mjs scripts/design-seed.test.mjs scripts/df-lift/seed-anchor.test.mjs scripts/df-lift/lift.test.mjs",
     "df:gate-report": "node scripts/df-lift/gate-report.mjs",
     "df:next-acceptance": "node --test scripts/df-lift/next-seed.test.mjs",
+    "df:next-acceptance:only": "node scripts/df-lift/next-acceptance-only.mjs",
     "df:lift": "node scripts/df-lift/cli.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate --evidence out/fidelity",
