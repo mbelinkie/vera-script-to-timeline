@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { connectorRow, savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
@@ -53,12 +54,22 @@ test("wordless, excluded, direction, stale anchors and ambiguous identities do n
   assert.throws(() => savedConnectors(document), /duplicate/);
 });
 
-test("canonical parity for exact saved structural ranges, separate appearances and timed overlay identities", async () => {
-  const { projectPrimarySequenceV2 } = await import("../../packages/contracts/src/authoring-v2.ts");
-  for (const name of ["root-child-overlay-return", "flat", "narrated-image-still-holds"]) {
+test("canonical parity for exact saved structural ranges, separate appearances and timed overlay identities", () => {
+  const samples = Object.fromEntries(["root-child-overlay-return", "flat", "narrated-image-still-holds"].map(name => {
     const document = fixture(name);
     if (name === "root-child-overlay-return") document.activeDraft.blocks[0] = row();
-    const projected = projectPrimarySequenceV2(document);
+    return [name, document];
+  }));
+  // The canonical projection is TypeScript, so it runs in its own tsx process (as in z35-oracle).
+  const oracle = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
+    import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+    const samples = JSON.parse(readFileSync(0, "utf8"));
+    console.log(JSON.stringify(Object.fromEntries(Object.entries(samples).map(([name, document]) =>
+      [name, projectPrimarySequenceV2(document)]))));
+  `], { input: JSON.stringify(samples), encoding: "utf8" }));
+  for (const [name, document] of Object.entries(samples)) {
+    const projected = oracle[name];
     const actual = savedConnectors(document);
     for (const projectedRow of projected.rows) {
       const observed = actual.filter(r => r.rowId === projectedRow.blockId);
