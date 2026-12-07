@@ -121,6 +121,9 @@ describe("structured History comparison", () => {
     const across = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s2.id, id(4), null) });
     expect(entity(compare(before, across), a.id)).toMatchObject({ kinds: ["moved"],
       before: { parentId: s1.id }, after: { parentId: s2.id } });
+    const swapped = apply(before, { kind: "move_rows", rowIds: [b.id], destination: gap(s1.id, null, a.id) });
+    expect(compare(before, swapped)).toHaveLength(1);
+    expectMirror(before, swapped);
     expectMirror(before, moved);
     expectMirror(before, movedSection);
   });
@@ -202,9 +205,11 @@ describe("structured History comparison", () => {
     const before = doc(row(1));
     const after: ScriptDocumentV2 = { ...before, title: "New", scriptSettings: { transitionMenu: [] },
       stashSections: [{ id: id(90), title: "Saved", rowIds: [] }],
-      rowReferences: [{ id: id(91), rowId: id(1), kind: "reference", anchor: {} }] };
+      rowReferences: [{ id: id(91), rowId: id(1), kind: "reference", anchor: {} }],
+      stashResearchItems: [{ id: id(92), sectionId: id(90), noteRowId: null,
+        kind: "audio", role: "music", source }] };
     expect(compare(before, after).map(change => [change.surface, change.fields])).toEqual([
-      ["document", ["scriptSettings", "title"]], ["section", []], ["reference", []],
+      ["document", ["scriptSettings", "title"]], ["section", []], ["reference", []], ["stash_item", []],
     ]);
   });
 });

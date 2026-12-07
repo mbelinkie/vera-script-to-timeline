@@ -180,9 +180,8 @@ function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
     documentFieldOwners[key as keyof ScriptDocumentV2] === "document"));
   // Bundle metadata has no independent display surface. Preserve it without
   // copying the rows or supporting items that have their own identities.
-  const gaps = (document.stash ?? []).flatMap(bundle => bundle.originalGap === undefined ? [] :
-    [{ id: bundle.id, originalGap: bundle.originalGap }]);
-  if (gaps.length) documentContent.stash = gaps;
+  const bundles = (document.stash ?? []).map(bundle => ownContent(bundle, ["rows", "supportingItems"]));
+  if (bundles.length) documentContent.stash = bundles;
   add("document", document.id, "document", null, 0, ownContent(documentContent));
 
   type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
