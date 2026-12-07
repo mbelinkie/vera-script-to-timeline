@@ -52,7 +52,11 @@ export const stateHook = {
   matches: region => region.design.selector === "[data-topline1]"
     && region.app.selector === "#next-z10-header [data-topline1]",
   plan(region) {
-    const state = region.state.startsWith("s03.") ? region.state.slice(4) : "";
+    // Since 2026-12-07 the Z10 regions measure against TL1104 r2 states; the
+    // draft's fixtures are still keyed by the r36 variant, which the region id keeps.
+    const prefix = "s03.dfz-z10.header-row1.";
+    const state = region.state.startsWith("tl1104.") && region.id.startsWith(prefix) ? region.id.slice(prefix.length)
+      : region.state.startsWith("s03.") ? region.state.slice(4) : "";
     if (!states.has(state)) return null;
     return {
       query: {},

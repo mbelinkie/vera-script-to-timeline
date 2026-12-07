@@ -249,6 +249,8 @@ test("state book: every state names an accepted design, an entry, the design tha
     /table-card was not designed at 1024x768/);
   assert.throws(() => validateStateBook(book([bookState({ query: "?a=<script>" })]), references), /URL options/);
   assert.throws(() => validateStateBook(book([bookState({ name: "" })]), references), /plain name/);
+  assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [{ action: "select", value: "a", target: { selector: "select" } }] })]), references));
+  assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "select", target: { selector: "select" } }] })]), references), /select needs the option value/);
   assert.throws(() => validateStateBook(book([bookState({ window: { width: 1.5, height: 2 } })]), references), /whole width/);
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
 });

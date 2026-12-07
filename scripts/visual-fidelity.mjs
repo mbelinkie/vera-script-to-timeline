@@ -354,7 +354,7 @@ export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot 
 // ---------------------------------------------------------------------------
 // Region map and exception list (plan 5.1)
 
-const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus"]);
+const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
 
 function validateTarget(label, target) {
   invariant(target && typeof target === "object", `${label}: target must be an object`);
@@ -434,6 +434,7 @@ function validateStep(label, step) {
   invariant(ROUTE_ACTIONS.has(step?.action), `${label}: unknown action ${step?.action}`);
   if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
   if (step.action === "press") invariant(typeof step.key === "string", `${label}: press needs a key`);
+  if (step.action === "select") invariant(typeof step.value === "string" && step.value.length > 0, `${label}: select needs the option value`);
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null) validateTarget(`${label} app`, step.app);
   if (step.target !== undefined) validateTarget(label, step.target);
