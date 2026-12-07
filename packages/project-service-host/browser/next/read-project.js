@@ -1,8 +1,10 @@
+import { matchingCommentView } from "./z22-data.js";
+
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false } = {}) {
+export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
@@ -37,7 +39,17 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
       !Array.isArray(document.activeDraft?.blocks) || !Array.isArray(document.activeDraft?.supportingItems)) {
     throw new Error("Invalid saved project.");
   }
-  if (!includeHeaderContext) return { project, head };
+  const result = { project, head };
+  if (includeCommentContext) {
+    result.commentView = null;
+    if (identity.mode === "account") {
+      try {
+        const response = await get(path + "/comments");
+        if (response.ok) result.commentView = matchingCommentView(await response.json(), head);
+      } catch { /* Optional comment evidence is unavailable; preserve the saved snapshot. */ }
+    }
+  }
+  if (!includeHeaderContext) return result;
   const headerContext = { mode: identity.mode, role: null, memberCount: null };
   try {
     const accessResponse = await get(path + "/access");
@@ -65,5 +77,5 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
       }
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
-  return { project, head, headerContext };
+  return { ...result, headerContext };
 }

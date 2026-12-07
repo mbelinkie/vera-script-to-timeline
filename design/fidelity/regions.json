@@ -3123,6 +3123,426 @@
       "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes."
     },
     {
+      "id": "s03.dfz-z22-annotations.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"][data-z22-row]"
+      },
+      "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
+    },
+    {
+      "id": "s03.dfz-z22-annotations.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.text-small",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"][data-z22-row]"
+      },
+      "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
+    },
+    {
+      "id": "s03.dfz-z22-annotations.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.thumbs-off",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"][data-z22-row]"
+      },
+      "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-open.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-close.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-open.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-close.text-small",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-open.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
+      "id": "s03.dfz-z34-overlay-close.thumbs-off",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+      },
+      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+    },
+    {
       "id": "s03.dfz-z30-oc-wide.default",
       "kind": "region",
       "status": "pending",

@@ -2,7 +2,7 @@ import { cameraViewer, cameraTemplates, mountCamera } from "./z30-on-camera.js";
 
 export default {
   id: "z30-on-camera",
-  styleOrder: 60,
+  styleOrder: 70,
   styles: ["z30-oc-base.generated.css"],
   styleStates: ctx => cameraTemplates(cameraViewer(ctx.savedProject, ctx.params)),
   mount(ctx) {

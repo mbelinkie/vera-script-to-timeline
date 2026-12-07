@@ -67,3 +67,29 @@ test("a whole-screen region uses each independently settled screen, not an extra
   assert.equal(compareRgba(first, repeat).changedPixels, 0);
   assert.equal(compareRgba(first, changed).changedPixels, 1, "actual differences across independent renders still fail exact comparison");
 });
+
+// #1245: a thumbnail can raster two ways. The tie-break only checks the screen, so a region
+// inside the screen must be cut from that screen, never screenshotted a second time.
+test("a region inside the screen is cut from the settled screen, not rastered again", async () => {
+  const { captureState } = await import("./visual-fidelity-capture.mjs");
+  const { PNG } = await import("pngjs");
+  const screenPng = PNG.sync.write({ width: 3, height: 2, data: Buffer.from([1, 2, 3, 4, 5, 6].flatMap((red) => [red, 0, 0, 255])) });
+  const boxes = {
+    "#screen": { x: 10, y: 20, width: 3, height: 2 },
+    "#inside": { x: 11, y: 20, width: 2, height: 2 },
+  };
+  let screenshots = 0;
+  const page = {
+    clock: { pauseAt: async () => {}, runFor: async () => {} },
+    evaluate: async (_fn, args) => args ? [] : 0,
+    waitForTimeout: async () => {},
+    locator: (selector) => ({ first: () => ({ evaluate: async () => boxes[selector] }) }),
+    screenshot: async () => { screenshots += 1; return screenPng; },
+  };
+  const result = await captureState(page, "#screen", [{ id: "inside", design: { selector: "#inside" } }]);
+  assert.equal(screenshots, 2, "only the two settling screenshots");
+  const { png, bytes } = result.captures.get("inside").base;
+  assert.deepEqual([png.width, png.height], [2, 2]);
+  assert.deepEqual([0, 4, 8, 12].map((offset) => png.data[offset]), [2, 3, 5, 6]);
+  assert.deepEqual([...PNG.sync.read(bytes).data], [...png.data]);
+});
