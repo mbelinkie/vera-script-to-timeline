@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { measureReference } from "./measure-seed.mjs";
-import { prepareCameraCapture } from "./z30-on-camera.measure-state.mjs";
+import { cameraState, prepareCameraCapture } from "./z30-on-camera.measure-state.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 
 function canonical(saved) {
@@ -101,7 +101,7 @@ export default {
         assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
       }
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
-      for (const region of regions.filter(item => item.state === state)) {
+      for (const region of regions.filter(item => cameraState(item) === state)) {
         assert.equal(await next.locator(region.app.selector).count(), 1);
         const result = await measureReference({ browser, server, inputs, staged, page: next, region, viewport,
           prepareCapture: prepareCameraCapture });

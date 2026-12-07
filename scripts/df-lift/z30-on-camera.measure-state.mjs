@@ -4,7 +4,10 @@ import { assertUnique, verifyTemplate } from "./measure-region.mjs";
 // The representative Wide card is several rows below the initial viewport.
 // Scroll the actual card, not a replacement crop, after locked startup replay.
 export async function prepareCameraCapture({ designPage, appPage, region, stateFrame }, settleScreen) {
-  assert.ok(stateFrame, "Z30 requires the named design screen");
+  // The standalone Wide Viewer registration replays the named state controls
+  // and focuses the card because the fidelity gate cannot scroll a named region.
+  const frame = stateFrame ?? (region.id === "s03.dfz-z30-oc-wide.role-viewer" ? "[data-frame]" : null);
+  assert.ok(frame, "Z30 requires the locked design screen");
   if (!settleScreen) {
     const { pauseClock, settle } = await import("../visual-fidelity-capture.mjs");
     settleScreen = async (page, selector) => {
@@ -12,7 +15,7 @@ export async function prepareCameraCapture({ designPage, appPage, region, stateF
       return settle(page, selector);
     };
   }
-  assert.ok((await settleScreen(designPage, stateFrame)).stable, "Z30 locked screen must settle before scrolling");
+  assert.ok((await settleScreen(designPage, frame)).stable, "Z30 locked screen must settle before scrolling");
   const sides = [[designPage, region.design.selector, "design", "[data-scroller]"],
     [appPage, region.app.selector, "app", "#next-page-scroller"]];
   const position = async scroll => {
@@ -35,10 +38,13 @@ export async function prepareCameraCapture({ designPage, appPage, region, stateF
   return () => position(false);
 }
 
+export const cameraState = region => region.state ??
+  (region.id === "s03.dfz-z30-oc-wide.role-viewer" ? "s03.role-viewer" : null);
+
 export const stateHook = {
   matches: region => /^s03\.dfz-z30-oc-(wide|tight)\./u.test(region.id),
   plan(region) {
-    const state = region.state;
+    const state = cameraState(region);
     if (!["s03.default", "s03.role-viewer"].includes(state)) return null;
     const viewer = state === "s03.role-viewer";
     const framing = region.id.includes("-tight.") ? "tight" : "wide";
