@@ -13,7 +13,7 @@ import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
 import { enrolledContext, measureReference, withSeed } from "./measure-seed.mjs";
-import { loadSeedChecks, createSeedDispatcher } from "./seed-dispatch.mjs";
+import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 
 const frame = "#next-frame";
 
@@ -107,7 +107,8 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     assert.ok(region);
 
     const checks = createSeedDispatcher(await loadSeedChecks(new URL(".", import.meta.url),
-      new URL("../../packages/project-service-host/browser/next/", import.meta.url)));
+      new URL("../../packages/project-service-host/browser/next/", import.meta.url),
+      { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY) }));
     await checks.setup({ saved, report, inputs, region });
     const design = inputs.references.designs.find((item) => item.id === region.reference.design);
     const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
