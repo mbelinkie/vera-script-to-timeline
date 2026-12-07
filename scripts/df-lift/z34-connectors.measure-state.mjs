@@ -5,9 +5,12 @@ import { assertUnique, measureCapturedRegion, verifyTemplate } from "./measure-r
 
 const queries = { default: {}, "text-small": { text: "small" }, "thumbs-off": { thumbs: "0" } };
 export const matchesZ34 = region => /^s03\.dfz-z34-overlay-(open|close)\./u.test(region.id);
+// The registrations carry no `state`: the gate must scroll C3 into view for its
+// design self-capture, so the view variant is read from the id.
+export const z34State = region => "s03." + region.id.split(".").at(-1);
 export function z34Plan(region) {
   const match = /^s03\.dfz-z34-overlay-(open|close)\.(default|text-small|thumbs-off)$/u.exec(region.id);
-  if (!match || region.state !== "s03." + match[2]) return null;
+  if (!match) return null;
   return {
     query: { ...queries[match[2]] },
     label: "live seeded Z34 " + match[2],
@@ -58,11 +61,12 @@ export async function measureZ34({ browser, server, inputs, staged, next, viewpo
   const { openDesign, settle } = await import("../visual-fidelity-capture.mjs");
   const plan = z34Plan(region);
   assert.ok(plan);
-  const frame = inputs.states.states.find(state => state.id === region.state).frame;
+  const state = z34State(region);
+  const frame = inputs.states.states.find(item => item.id === state).frame;
   const existing = new Set(browser.contexts());
   try {
     const opened = await openDesign(browser, server, inputs.references, staged,
-      designSideOf(region, inputs.states), viewport, frame);
+      designSideOf({ state }, inputs.states), viewport, frame);
     assert.ok((await settle(opened.page, frame)).stable, "locked design frame settles before scrolling");
     await plan.verify({ page: next, viewport });
     await reveal(opened.page, region.design.selector, "design");

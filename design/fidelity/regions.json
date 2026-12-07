@@ -3203,13 +3203,33 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.default",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
@@ -3227,13 +3247,33 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.default",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
@@ -3251,13 +3291,54 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.text-small",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
@@ -3275,13 +3356,54 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.text-small",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topaa=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
@@ -3299,13 +3421,54 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.thumbs-off",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"open\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
@@ -3323,13 +3486,54 @@
         "design": "s03-r36",
         "entry": "default"
       },
-      "state": "s03.thumbs-off",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]"
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-leftcell] [data-prose] [data-cap][data-overlay-cap=\"close\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "View settings"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Home",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Escape",
+            "target": {
+              "selector": "input[data-topthumb=\"1\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
       },
       "app": {
         "state": "next-project",
