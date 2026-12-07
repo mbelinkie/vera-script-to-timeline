@@ -6,5 +6,6 @@ import r3 from "./50-z20-rows.region.js";
 import r4 from "./60-z21-narration.region.js";
 import r5 from "./65-z22-annotations.region.js";
 import r6 from "./83-z33-graphics.region.js";
-import r7 from "./95-z35-visual-chrome.region.js";
-export const regions = Object.freeze([r0, r1, r2, r3, r4, r5, r6, r7]);
+import r7 from "./84-z34-connectors.region.js";
+import r8 from "./95-z35-visual-chrome.region.js";
+export const regions = Object.freeze([r0, r1, r2, r3, r4, r5, r6, r7, r8]);
