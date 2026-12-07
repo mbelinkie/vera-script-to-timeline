@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { stateHook } from "./z32-cards.measure-state.mjs";
+import { stateHook, withState } from "./z32-cards.measure-state.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { measureReference } from "./measure-seed.mjs";
 
@@ -65,7 +65,7 @@ export default {
     assert.equal(repeated.length, 3, "all three saved s01 still occurrences");
     assert.equal(new Set(repeated.map(c => c.occurrence)).size, 3);
     assert.ok(expected.some(c => c.row === report.allRows.s10 && c.kind === "need-to-find"));
-    const regions = inputs.regions.regions.filter(region => stateHook.matches(region));
+    const regions = inputs.regions.regions.filter(region => stateHook.matches(region)).map(withState);
     assert.equal(regions.length, 4);
     console.log("Z32 real saved inventory:", JSON.stringify(expected));
     return { expected, regions };

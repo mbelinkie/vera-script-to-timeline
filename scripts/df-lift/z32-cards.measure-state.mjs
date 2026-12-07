@@ -38,9 +38,14 @@ export async function revealWholeCard(page, selector, scrollerSelector) {
   }, scrollerSelector);
 }
 
+// Some registrations carry no `state`: the gate must scroll the card into view for
+// its design self-capture, so the view variant is read from the id.
+export const withState = region => region.state ? region : { ...region, state: "s03." + region.id.split(".").at(-1) };
+
 export const stateHook = {
   matches: region => region.id.startsWith("s03.dfz-z32-"),
-  plan(region) {
+  plan(registered) {
+    const region = withState(registered);
     const entry = cases.get(region.id);
     if (!entry || region.state !== "s03.default") return null;
     const [kind, detail] = entry;

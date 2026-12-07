@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { revealWholeCard, stateHook } from "./z32-cards.measure-state.mjs";
+import { revealWholeCard, stateHook, withState } from "./z32-cards.measure-state.mjs";
 import { selectPairs, resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const regions = JSON.parse(readFileSync(new URL("../../design/fidelity/regions.json",import.meta.url))).regions;
-const owned = regions.filter(stateHook.matches);
+const owned = regions.filter(stateHook.matches).map(withState);
 test("Z32 measures actual whole roots in both sizes; viewer state explicitly unreachable", () => {
   assert.equal(owned.length,4);
   const pairs=selectPairs(owned,{"1280x800":{},"1024x768":{}},{regions:owned.map(r=>r.id)});
