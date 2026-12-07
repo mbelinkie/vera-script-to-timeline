@@ -1,9 +1,9 @@
-import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2, OverlayEventV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
-import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2 } from "./authoring-v2-validation.js";
+import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, type PlaceDirectClipAudioV2 } from "./row-audio-cue.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
@@ -2139,6 +2139,55 @@ function editSavedRowAudioV2(document: ScriptDocumentV2, expectedRevision: numbe
     : fail("ROW_CONTENT_INVALID", "The audio edit cannot be saved without changing other intent.");
 }
 
+/** Refresh only changed, surviving spoken identities used by a Table highlight or its range.
+ * Lost identities remain invalid, so the existing candidate validator refuses the edit. */
+function refreshTableTextAnchors(current: NarrationBlockV2, row: NarrationBlockV2): boolean {
+  const events = new Map(row.overlayEvents.map((event) => [event.id, event]));
+  const changed = new Set<OverlayEventV2>();
+  const refresh = (event: OverlayEventV2, anchor: Parameters<typeof isWordAnchorCurrentV2>[0]) => {
+    if (!isWordAnchorCurrentV2(anchor, current)) return;
+    const next = wordAnchorForTokenV2(row, anchor.tokenId, row.version, anchor.affinity);
+    if (!next || next.quotedWord === anchor.quotedWord) return;
+    anchor.quotedWord = next.quotedWord;
+    anchor.anchorVersion = next.anchorVersion;
+    changed.add(event);
+  };
+  const visited = new Set<string>();
+  const refreshEdge = (event: OverlayEventV2, edge: "start" | "end") => {
+    // Follow only the bounds on which the Table depends, including duration-derived edges.
+    let owner: OverlayEventV2 | undefined = event;
+    while (owner) {
+      const key = `${owner.id}:${edge}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      const point: OverlayEventV2["timing"]["start"] = owner.timing[edge];
+      if (!point) {
+        const other = edge === "start" ? "end" : "start";
+        if (!(owner.timing.durationMs && owner.timing.durationMs > 0 && owner.timing[other])) return;
+        edge = other;
+      } else if (point.kind === "event_edge") {
+        owner = events.get(point.eventId);
+        edge = point.edge;
+      } else {
+        if (point.kind === "word" || point.kind === "audible_word_end") refresh(owner, point.anchor);
+        return;
+      }
+    }
+  };
+  for (const event of row.overlayEvents) {
+    const word = event.table?.values.highlightWord;
+    if (!word) continue;
+    refresh(event, word);
+    refreshEdge(event, "start");
+    refreshEdge(event, "end");
+  }
+  for (const event of changed) {
+    if (!Number.isSafeInteger(event.version) || event.version === Number.MAX_SAFE_INTEGER) return false;
+    event.version += 1;
+  }
+  return true;
+}
+
 /** One immutable local transaction. A refusal returns the original input object. */
 export function applyRowEditV2(
   document: ScriptDocumentV2, expectedRevision: number, command: RowEditCommandV2,
@@ -2851,6 +2900,9 @@ export function applyRowEditV2(
       };
       if (coverage.unattachedVisuals.length > 0) row.unattachedVisuals = coverage.unattachedVisuals;
       else delete row.unattachedVisuals;
+      if (!refreshTableTextAnchors(current, row)) {
+        return refused(document, "TABLE_HIGHLIGHT_STALE", "The Table or its range overlay version cannot advance.");
+      }
       blocks[index] = row;
     }
     const lostIds = new Set([...splice.deletedTokenIds, ...splice.reshapedTokenIds.keys()]);

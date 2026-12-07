@@ -174,6 +174,76 @@ describe("Table highlight backend", () => {
     }
   });
 
+  it.each([false, true])("refreshes a rewritten highlight and both range edges, including dormant=%s", (dormant) => {
+    const initial = tableDocument({ ...singleTable(), highlightWord: wordAnchor(2), highlightRows: dormant ? [] : [2] });
+    const session = createRowEditSessionV2(initial);
+    for (const [index, replacement] of [[2, "Gamma,"], [1, "Beta"], [3, "delta!"]] as const) {
+      const before = session.document;
+      const { row, event } = occurrence(before);
+      const token = row.tokens.find((item) => item.id === tokenId(index))!;
+      const depth = session.undoDepth;
+      const result = session.apply({ kind: "edit_narration_text", rowId: row.id,
+        startOffset: token.startOffset, endOffset: token.endOffset, insertedText: replacement,
+        editId: "00000000-0000-4000-8000-0000000b0001" });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      const next = session.document;
+      const updated = occurrence(next);
+      const expectedAnchor = { ...wordAnchor(index), quotedWord: replacement, anchorVersion: updated.row.version };
+      expect(updated.row.tokens.find((item) => item.id === tokenId(index))?.value).toBe(replacement);
+      if (index === 2) expect(updated.values.highlightWord).toEqual(expectedAnchor);
+      if (index === 1) expect(updated.event.timing.start).toEqual({ kind: "word", anchor: expectedAnchor });
+      if (index === 3) expect(updated.event.timing.end).toEqual({ kind: "audible_word_end", anchor: { ...expectedAnchor, affinity: "after" } });
+      expect(updated.values.highlightRows).toEqual(dormant ? [] : [2]);
+      expect(updated.event.version).toBe(event.version + 1);
+      expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(next))).toEqual({ ok: true, document: next });
+      expect(session.undoDepth).toBe(depth + 1);
+      expect(session.undo().ok).toBe(true);
+      expect(session.document).toEqual({ ...before, rowEditRevision: session.revision });
+      expect(session.redo().ok).toBe(true);
+      expect(session.document).toEqual({ ...next, rowEditRevision: session.revision });
+    }
+    expect(occurrence(session.document).values.highlightWord?.quotedWord).toBe("Gamma,");
+  });
+
+  it("refuses anchor refresh atomically when an overlay version cannot advance", () => {
+    const doc = tableDocument({ ...singleTable(), highlightWord: wordAnchor(2) });
+    const { row, event } = occurrence(doc);
+    event.version = Number.MAX_SAFE_INTEGER;
+    const before = structuredClone(doc);
+    const token = row.tokens[2]!;
+    const session = createRowEditSessionV2(doc);
+    const result = session.apply({ kind: "edit_narration_text", rowId: row.id,
+      startOffset: token.endOffset, endOffset: token.endOffset, insertedText: ",",
+      editId: "00000000-0000-4000-8000-0000000b0001" });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map((item) => item.code)).toContain("TABLE_HIGHLIGHT_STALE");
+    expect(session.document).toEqual(before);
+    expect(doc).toEqual(before);
+    expect(session.undoDepth).toBe(0);
+  });
+
+  it("refreshes the surviving word at a referenced Table range edge without retargeting the edge", () => {
+    const doc = tableDocument({ ...singleTable(), highlightWord: wordAnchor(2) });
+    const { row, event } = occurrence(doc);
+    const sibling = { ...structuredClone(event), id: "00000000-0000-4000-8000-0000000a0020",
+      payload: { ...event.payload, payloadId: "00000000-0000-4000-8000-0000000a0021" } };
+    delete sibling.table;
+    row.overlayEvents.push(sibling);
+    event.timing.end = { kind: "event_edge", eventId: sibling.id, edge: "end" };
+    const token = row.tokens[3]!;
+    const result = applyRowEditV2(doc, 0, { kind: "edit_narration_text", rowId: row.id,
+      startOffset: token.endOffset, endOffset: token.endOffset, insertedText: "!",
+      editId: "00000000-0000-4000-8000-0000000b0001" });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const updated = occurrence(result.document);
+    expect(updated.event.timing.end).toEqual(event.timing.end);
+    expect(updated.values.highlightWord).toEqual(wordAnchor(2));
+    expect(updated.row.overlayEvents[1]!.timing.end).toEqual({ kind: "audible_word_end",
+      anchor: { ...wordAnchor(3), affinity: "after", quotedWord: "delta!", anchorVersion: updated.row.version } });
+    expect(updated.row.overlayEvents[1]!.version).toBe(sibling.version + 1);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document)).ok).toBe(true);
+  });
+
   it.each([false, true])("preserves token identity through text edits, including dormant=%s", (dormant) => {
     const session = createRowEditSessionV2(tableDocument());
     expect(session.apply(command(session.document, { kind: "set_word", tokenId: tokenId(2) })).ok).toBe(true);
