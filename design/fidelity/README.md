@@ -118,8 +118,9 @@ render the region's reference design and entry at each of its viewports. S03
 region ids are `s03.<part>.<state>`.
 
 `app: null` means the screen is not in the app yet; the gate still checks the
-design against itself. Step actions are `click`, `hover`, `press` (with `key`)
-and `focus`. Targets are `{ "selector" }` or `{ "role", "name", "nth" }`.
+design against itself. Step actions are `click`, `hover`, `press` (with `key`),
+`focus` and `select` (with `value`: picks a `<select>` option by value, for
+harnesses that choose states from a list). Targets are `{ "selector" }` or `{ "role", "name", "nth" }`.
 
 An exception (`exceptions.json`):
 

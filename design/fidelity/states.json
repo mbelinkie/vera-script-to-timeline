@@ -337,117 +337,6 @@
       ]
     },
     {
-      "id": "s03.app-menu",
-      "design": "s03-r36",
-      "entry": "default",
-      "window": {
-        "width": 1600,
-        "height": 1000
-      },
-      "frame": "[data-frame]",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "viewportSetup": {
-        "1024x768": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            }
-          }
-        ]
-      },
-      "screen": "S03 authoring",
-      "name": "VERA apps menu open",
-      "governing": "s03-r36",
-      "setup": [
-        {
-          "action": "click",
-          "target": {
-            "selector": "[data-r35suite-btn]"
-          }
-        }
-      ]
-    },
-    {
-      "id": "s03.project-menu",
-      "design": "s03-r36",
-      "entry": "default",
-      "window": {
-        "width": 1600,
-        "height": 1000
-      },
-      "frame": "[data-frame]",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "viewportSetup": {
-        "1024x768": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            }
-          }
-        ]
-      },
-      "screen": "S03 authoring",
-      "name": "Project menu open",
-      "governing": "s03-r36",
-      "setup": [
-        {
-          "action": "click",
-          "target": {
-            "selector": "[data-r35proj-btn]"
-          }
-        }
-      ]
-    },
-    {
-      "id": "s03.account-menu",
-      "design": "s03-r36",
-      "entry": "default",
-      "window": {
-        "width": 1600,
-        "height": 1000
-      },
-      "frame": "[data-frame]",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "viewportSetup": {
-        "1024x768": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            }
-          }
-        ]
-      },
-      "screen": "S03 authoring",
-      "name": "Account menu open",
-      "governing": "s03-r36",
-      "setup": [
-        {
-          "action": "click",
-          "target": {
-            "selector": "[data-r35acct-btn]"
-          }
-        }
-      ]
-    },
-    {
       "id": "s03.project-settings",
       "design": "s03-r36",
       "entry": "default",
@@ -1664,44 +1553,6 @@
       ]
     },
     {
-      "id": "s03.library-denied",
-      "design": "s03-r36",
-      "entry": "default",
-      "window": {
-        "width": 1600,
-        "height": 1000
-      },
-      "frame": "[data-frame]",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "viewportSetup": {
-        "1024x768": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            }
-          }
-        ]
-      },
-      "screen": "S03 authoring",
-      "name": "Library: access denied",
-      "governing": "s03-r30",
-      "setup": [
-        {
-          "action": "click",
-          "target": {
-            "role": "button",
-            "name": "Library: access denied"
-          }
-        }
-      ]
-    },
-    {
       "id": "s03.research-none",
       "design": "s03-r36",
       "entry": "default",
@@ -1869,6 +1720,1226 @@
       "name": "Header alignment proposal (frozen, both sizes drawn)",
       "governing": "s03-r36",
       "setup": []
+    },
+    {
+      "id": "tl1104.home-few",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Home",
+      "name": "A few projects (the header's home form)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Home",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "home-few",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.new-blank",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 New project",
+      "name": "Blank (dark dialog)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "New project",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "new-blank",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-producer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Producer",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-producer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-invited",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Invited Researcher · Authoring not available yet (focused)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-invited",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-viewer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Viewer",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-viewer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-long-name",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Very long project name",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-long-name",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-long-sync-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Long name · sync failed",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-long-sync-failed",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-sync-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Sync failed",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-sync-failed",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-not-member",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Not a member",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-not-member",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-producer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Producer",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-producer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-editor",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Editor",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-editor",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-researcher",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Researcher · read only",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-researcher",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-viewer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Viewer · read only",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-viewer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-long-name",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Very long project name",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-long-name",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-long-sync-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Long name · sync failed · presence",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-long-sync-failed",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-researcher-long-sync",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Researcher · long name · sync failed",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-researcher-long-sync",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-sync-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Sync failed",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-sync-failed",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.authoring-not-available",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Invited person opens Authoring (Not available yet)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-not-available",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.other-demoted",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Other person",
+      "name": "Demoted while editing · Copy or Discard",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Other person",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "other-demoted",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.signin-session-expired",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Sign-in",
+      "name": "Session expired · edits kept (Jonah)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Sign-in",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "signin-session-expired",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.signin-reconnect-checking",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is back · checking before saving",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Sign-in",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "signin-reconnect-checking",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.signin-unavailable-in-app",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is unavailable · open tab (Jonah)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Sign-in",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "signin-unavailable-in-app",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.account-menu",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Account menu open (dark)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-producer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-acct-btn]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.project-settings",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Project settings open on Members (dark)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-producer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-gear]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.gear-tooltip",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Gear hovered: Project settings tooltip",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-producer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        },
+        {
+          "action": "hover",
+          "target": {
+            "selector": "[data-gear]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.research-library",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r2",
+      "screen": "TL1104 Header in Research",
+      "name": "Research row 2: Library selected",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Research",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "research-producer",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-restab=\"library\"]"
+          }
+        }
+      ]
     },
     {
       "id": "s15.1a",

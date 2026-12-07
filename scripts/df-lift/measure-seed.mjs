@@ -32,12 +32,20 @@ export const planHooks = ({ prepareDesign, prepareCapture }) => ({ prepareDesign
 // cannot advance one region's state into a later region's measurement.
 export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture,
   prepareDesign, prepareCapture, deps }) {
-  const { openDesign, settle, measure = measureCapturedRegion } = deps ?? await import("../visual-fidelity-capture.mjs");
+  const { openDesign, settle, measure = measureCapturedRegion, STAGING_ROOT } = deps ?? await import("../visual-fidelity-capture.mjs");
+  const side = designSideOf(region, inputs.states);
+  // A caller may stage only the design it expected; a region re-pointed to
+  // another locked design (TL1104 r2 header row 1) is staged here on first use.
+  if (staged && !staged.has(side.design)) {
+    const design = inputs.references.designs.find(item => item.id === side.design);
+    assert.ok(design, "unknown design " + side.design + " for region " + region.id);
+    staged.set(side.design, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
+  }
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
-      designSideOf(region, inputs.states), viewport, stateFrame ?? region.design.selector);
+      side, viewport, stateFrame ?? region.design.selector);
     // Optional region-owner hooks to bring an offscreen crop into view. The
     // capture itself still settles and compares the whole-region selectors.
     if (prepareDesign) {

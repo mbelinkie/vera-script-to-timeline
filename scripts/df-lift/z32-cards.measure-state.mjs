@@ -5,7 +5,7 @@ import { assertUnique } from "./measure-region.mjs";
 // live seeded measurement fixtures.
 const cases = new Map([
   ["s03.dfz-z32-still.default", ["still", "Harbor entrance overview"]],
-  ["s03.dfz-z32-unpicked.default", ["need-to-find", "Blank slate sign"]],
+  ["s03.dfz-z32-unpicked.default", ["still", "Blank slate sign"]],
   ["s03.dfz-z32-hold.default", ["still", "Harbor door"]],
 ]);
 

@@ -195,6 +195,9 @@ async function runStep(page, step, side, viewport) {
   if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
+  // A design whose harness picks states from a <select> (TL1104 r2): keys on a
+  // closed <select> behave differently on macOS and Linux, so choose by value.
+  else if (step.action === "select") await locator.selectOption(step.value);
   return "done";
 }
 
@@ -394,7 +397,9 @@ export async function openDesign(browser, server, references, staged, side, view
   await routeDesignNetwork(context, references, log);
   const page = await context.newPage();
   watchPage(page, log);
-  await installClock(page);
+  // The clock runs until it is paused, and pauseAt refuses a time in the past, so
+  // install it a minute early: a busy machine can take over a second to get here.
+  await page.clock.install({ time: new Date(FIXED_TIME.getTime() - 60_000) });
   // Pause before the design loads, so none of its start-up timers fire on the real
   // clock. On a busy machine a real-time start-up runs further before the pause, and
   // r36's start-up scrolls then landed in a different order (the script page was left
