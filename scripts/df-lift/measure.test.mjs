@@ -40,6 +40,12 @@ test("all current manifest states resolve through discovered region owners", asy
   assert.ok(regions.length > 0);
   for (const r of regions) {
     const plan = resolveState(r, hooks);
+    // Z31 has registered viewer crops but no genuine enrolled viewer fixture.
+    // Assert the exact new unsupported cases; all existing regions must resolve.
+    if (/^s03\.dfz-z31-(?:nrq30|k1|fpr1)\.(?:role-viewer|made-viewer)$/u.test(r.id)) {
+      assert.equal(plan, null, r.id);
+      continue;
+    }
     assert.ok(plan, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
