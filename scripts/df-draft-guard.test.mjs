@@ -48,7 +48,10 @@ test("the gate, exceptions, .github/ and lockfiles are off limits", () => {
 });
 
 test("df-lift: the shared measurement tool is off limits, region-owned files are not", () => {
-  const shared = ["measure.mjs", "measure-region.mjs", "measure-seed.mjs", "seed-measure.mjs", "capture.mjs", "normalize.mjs", "seed-dispatch.mjs", "test-discovery.mjs", "cli.mjs", "next-seed.test.mjs", "new-helper.mjs", "regions/z99.mjs", "lib/measure.mjs"];
+  const shared = ["package.json", "package-lock.json", "measure.mjs", "measure-region.mjs", "measure-seed.mjs", "seed-measure.mjs", "capture.mjs", "normalize.mjs", "seed-dispatch.mjs", "test-discovery.mjs", "cli.mjs", "next-seed.test.mjs", "new-helper.mjs", "regions/z99.mjs", "lib/measure.mjs"];
+  // A df-lift package.json (e.g. an imports map) would redirect the tool, so it is refused even with no dependency change.
+  const manifest = { "scripts/df-lift/package.json": { private: true, type: "module" } };
+  assert.match(check({ files: ["scripts/df-lift/package.json"], packagesBefore: {}, packagesAfter: manifest }).join("\n"), /shared df-lift measurement tool/);
   for (const name of shared) assert.match(check({ files: [`scripts/df-lift/${name}`] }).join("\n"), /shared df-lift measurement tool/, name);
   const owned = ["regions/z99.lift.json", "60-z99-panel.seed-check.mjs", "z99-panel.measure-state.mjs", "z99-test-fixtures.mjs", "z99-panel.test.mjs", "z99-gate.test.mjs", "README.md"];
   assert.deepEqual(check({ files: owned.map((name) => `scripts/df-lift/${name}`) }), []);

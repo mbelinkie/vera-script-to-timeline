@@ -82,11 +82,11 @@ export function checkDiff({ files = [], regionsBefore = null, regionsAfter = nul
     if (file.startsWith("design/") && file !== REGIONS_PATH) violations.push(`${file}: nothing under design/ may change except ${REGIONS_PATH}`);
     else if (/^scripts\/visual-fidelity[^/]*\.mjs$/.test(file)) violations.push(`${file}: the fidelity gate may not change`);
     else if (/^scripts\/df-draft-guard[^/]*\.mjs$/.test(file)) violations.push(`${file}: the draft guard may not change`);
+    else if (file.startsWith(DF_LIFT) && !DF_LIFT_REGION_OWNED.test(file)) violations.push(`${file}: the shared df-lift measurement tool may not change; only region-owned files (regions/*.lift.json, *.seed-check.mjs, *.measure-state.mjs, *.test.mjs other than next-seed.test.mjs, README.md)`);
     else if (base(file) === "exceptions.json") violations.push(`${file}: exceptions may not change`);
     else if (file.startsWith(".github/")) violations.push(`${file}: .github/ may not change`);
     else if (LOCKFILES.has(base(file))) violations.push(`${file}: lockfiles may not change`);
     else if (base(file) === "package.json") violations.push(...checkPackage(file, packagesBefore[file], packagesAfter[file]));
-    else if (file.startsWith(DF_LIFT) && !DF_LIFT_REGION_OWNED.test(file)) violations.push(`${file}: the shared df-lift measurement tool may not change; only region-owned files (regions/*.lift.json, *.seed-check.mjs, *.measure-state.mjs, *.test.mjs other than next-seed.test.mjs, README.md)`);
     else if (file.startsWith(BROWSER) && !file.startsWith(BROWSER_NEXT)) violations.push(`${file}: the old app (browser/) may not change, only browser/next/`);
     else if ((file.startsWith(HOST_SRC) || file === SEED_SCRIPT) && !foundation) violations.push(`${file}: only the df-draft-foundation ticket may change this`);
   }
