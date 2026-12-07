@@ -9,7 +9,7 @@ import { Buffer } from "node:buffer";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -519,11 +519,28 @@ export async function loadJson(file) {
   return JSON.parse(await readFile(file, "utf8"));
 }
 
+/** regions.json plus every regions/*.json (one per draft ticket, so parallel tickets never edit the same file). */
+export async function loadRegionMap(directory) {
+  const map = await loadJson(path.join(directory, "regions.json"));
+  invariant(Array.isArray(map.regions), "regions.json needs a regions list");
+  const names = await readdir(path.join(directory, "regions")).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names.filter((entry) => entry.endsWith(".json")).sort()) {
+    invariant(/^z\d+(?:-[a-z0-9]+)*\.json$/.test(name), `regions/${name}: name it zNN.json or zNN-word.json`);
+    const extra = await loadJson(path.join(directory, "regions", name));
+    invariant(extra?.schemaVersion === 1 && Array.isArray(extra.regions), `regions/${name} needs schemaVersion 1 and a regions list`);
+    map.regions.push(...extra.regions);
+  }
+  return map;
+}
+
 export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
   const directory = path.join(root, FIDELITY_DIRECTORY);
   const references = validateReferences(await loadJson(path.join(directory, "references.json")));
   const states = validateStateBook(await loadJson(path.join(directory, "states.json")), references);
-  const regions = validateRegionMap(await loadJson(path.join(directory, "regions.json")), references, states);
+  const regions = validateRegionMap(await loadRegionMap(directory), references, states);
   const exceptions = validateExceptions(await loadJson(path.join(directory, "exceptions.json")), regions);
   return { references, states, regions, exceptions };
 }
