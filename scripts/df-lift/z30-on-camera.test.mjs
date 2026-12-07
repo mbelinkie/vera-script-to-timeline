@@ -2,6 +2,42 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { mountCamera, cameraViewer } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
+import { prepareCameraCapture, stateHook } from "./z30-on-camera.measure-state.mjs";
+
+test("Z30 measurement settles the named screen then reveals both exact whole-card roots", async () => {
+  const calls = [];
+  const bounds = { left: 0, top: 50, right: 400, bottom: 350 };
+  const fake = (side, selector, scrollerSelector) => {
+    let top = 3000;
+    const el = {
+      closest: value => { assert.equal(value, scrollerSelector); return { getBoundingClientRect: () => bounds }; },
+      scrollIntoView: options => { assert.deepEqual(options, { block: "center", inline: "nearest", behavior: "instant" });
+        calls.push(side); top = 100; },
+      getBoundingClientRect: () => ({ left: 20, top, right: 220, bottom: top + 100, width: 200, height: 100 }),
+      ownerDocument: { defaultView: { innerWidth: 500, innerHeight: 400 } },
+    };
+    return { move: value => { top = value; }, locator: value => {
+      assert.equal(value, selector);
+      return { count: async () => 1, evaluate: async (fn, args) => fn(el, args) };
+    } };
+  };
+  const region = { id: "s03.dfz-z30-oc-wide.default", state: "s03.default",
+    design: { selector: "#locked-card" }, app: { selector: "#saved-card" } };
+  const designPage = fake("design", "#locked-card", "[data-scroller]");
+  const appPage = fake("app", "#saved-card", "#next-page-scroller");
+  const args = { designPage, appPage, region, stateFrame: "[data-frame]" };
+  assert.equal(stateHook.plan(region).prepareCapture, prepareCameraCapture);
+  const verify = await prepareCameraCapture(args, async (page, selector) => {
+    assert.equal(page, designPage); assert.equal(selector, args.stateFrame);
+    calls.push("settle"); return { stable: true };
+  });
+  assert.deepEqual(calls, ["settle", "design", "app"]);
+  await verify();
+  assert.deepEqual(calls, ["settle", "design", "app"], "verification must not reposition a captured card");
+  designPage.move(300);
+  await assert.rejects(verify, /design Z30 whole card must be inside/);
+  await assert.rejects(prepareCameraCapture(args, async () => ({ stable: false })), /must settle/);
+});
 
 function row(id = "row", words = "a b c d e f") {
   let offset = 0;

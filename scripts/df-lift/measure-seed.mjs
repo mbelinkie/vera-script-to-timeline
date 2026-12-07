@@ -27,15 +27,18 @@ export async function enrolledContext(browser, page) {
 
 // Open a fresh locked reference for each comparison, so repeated settling
 // cannot advance one region's state into a later region's measurement.
-export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture }) {
+export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture, prepareCapture }) {
   const { openDesign } = await import("../visual-fidelity-capture.mjs");
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
       designSideOf(region, inputs.states), viewport, stateFrame ?? region.design.selector);
-    return await measureCapturedRegion({ designPage: opened.page, appPage: page, region, viewport, fixture,
+    const verifyPosition = await prepareCapture?.({ designPage: opened.page, appPage: page, region, stateFrame });
+    const result = await measureCapturedRegion({ designPage: opened.page, appPage: page, region, viewport, fixture,
       designReadySelector: stateFrame });
+    await verifyPosition?.();
+    return result;
   } finally {
     // openDesign can throw before returning its context.
     for (const context of browser.contexts()) if (!existing.has(context)) await context.close();
@@ -85,7 +88,8 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               await next.goto(url.href);
               await assertReceipt(next, projectId, saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
-                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label,
+                  prepareCapture: plan.prepareCapture }));
               await assertReceipt(next, projectId, saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin),
                 "next loads only same-origin GETs");
