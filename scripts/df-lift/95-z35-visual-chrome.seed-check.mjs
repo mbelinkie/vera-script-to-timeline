@@ -49,7 +49,9 @@ const labelFor = (block, card) => {
   return "↩ " + name + (card.ordinal === null ? "" : " " + card.ordinal) + " RESUMES";
 };
 
-async function assertChrome(next, saved, expected, viewport, variant = "default", highlight = null) {
+// The seeded session is a producer, so the chrome is the editable default.
+async function assertChrome(next, saved, expected, viewport) {
+  const variant = "default";
   const actual = await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="right"]').evaluateAll(cells =>
     cells.map(cell => {
       const direct = [...cell.children];
@@ -99,7 +101,7 @@ async function assertChrome(next, saved, expected, viewport, variant = "default"
   assert.equal(await next.locator(owned).count(), expected.reduce((sum, row) => sum + 1 + row.cards.length, 0));
   assert.equal(await next.locator('[data-z20-mount="left"] :is([data-z35-return], [data-z35-addzone])').count(), 0);
   const keys = new Set();
-  const editable = variant !== "viewer";
+  const editable = true;
   const assertInert = buttons => {
     for (const button of buttons) {
       assert.equal(button.type, "button");
@@ -125,7 +127,7 @@ async function assertChrome(next, saved, expected, viewport, variant = "default"
     assert.equal(zone.bound, row.id);
     assert.equal(zone.last, true);
     assert.equal(zone.variant, viewport);
-    assert.equal(zone.template, "z35-addzone-" + (!editable ? "viewer" : highlight === row.id ? "add-visual" : "default"));
+    assert.equal(zone.template, "z35-addzone-default");
     assert.equal(zone.visible, true);
     assert.equal(zone.controls.length, editable ? 1 : 0);
     assert.equal(zone.buttonRow, editable ? row.id : null);
@@ -221,7 +223,7 @@ export default {
     for (const handle of handles) await handle.dispose();
   },
   async perViewportStates({ next, saved, viewport, url, frame, requests, origin,
-    browser, server, inputs, staged, evidence }, { expected, regions, first }) {
+    browser, server, inputs, staged, evidence }, { expected, regions }) {
     const capture = region => measureReference({ browser, server, inputs, staged,
       page: next, region, viewport, fixture: stateHook.plan(region).label });
     try {
@@ -232,7 +234,9 @@ export default {
         await ready(next, frame);
         await assertChrome(next, saved, expected, viewport);
       }
-      for (const state of ["default", "role-viewer", "add-visual"]) {
+      // Viewer chrome follows only the real role (the seed is a producer), and
+      // add-visual has no seeded way to reach it, so only the default is live.
+      for (const state of ["default"]) {
         const selected = regions.filter(region => region.state === "s03." + state);
         const plan = stateHook.plan(selected[0]);
         const target = new URL(url);
@@ -242,11 +246,8 @@ export default {
           if (reload) await next.reload();
           else await next.goto(target.href);
           await ready(next, frame);
-          const variant = state === "role-viewer" ? "viewer" : "default";
-          const highlight = state === "add-visual" ? first : null;
-          await assertChrome(next, saved, expected, viewport, variant, highlight);
-          if (variant === "viewer") assert.equal(await next.locator("[data-addvisual], [data-z35-return] button").count(), 0);
-          else await assertInertClicks(next, requests);
+          await assertChrome(next, saved, expected, viewport);
+          await assertInertClicks(next, requests);
           const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
         }

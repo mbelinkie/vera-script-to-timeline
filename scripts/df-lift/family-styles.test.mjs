@@ -112,13 +112,14 @@ test("each region names the template its live mount renders, with that state's d
   }
   const camera = regions.find(region => region.id === "z30-on-camera");
   for (const [role, prefix] of [["editor", "z30-oc-"], ["viewer", "z30-oc-viewer-"]]) {
-    assert.deepEqual(camera.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams() })
+    assert.deepEqual(camera.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams("z30-state=role-viewer") })
       .map(template => template.name), [prefix + "wide", prefix + "tight"]);
   }
   const z33 = regions.find(region => region.id === "z33-graphics");
   for (const [role, query, name] of [
     ["editor", "", "z33-graphic-default"],
-    ["producer", "z33-state=role-viewer", "z33-graphic-viewer"],
+    // The old preview query no longer switches chrome; only the real role does.
+    ["producer", "z33-state=role-viewer", "z33-graphic-default"],
     ["viewer", "", "z33-graphic-viewer"],
     ["viewer", "z33-state=default", "z33-graphic-viewer"],
   ]) {
@@ -143,8 +144,8 @@ test("each region names the template its live mount renders, with that state's d
   const z35 = regions.find(region => region.id === "z35-visual-chrome");
   for (const [role, query, names] of [
     ["editor", "", ["z35-return-default", "z35-addzone-default"]],
-    ["producer", "z35-state=add-visual&z35-row=row1", ["z35-return-default", "z35-addzone-default", "z35-addzone-add-visual"]],
-    ["editor", "z35-state=viewer", ["z35-return-viewer", "z35-addzone-viewer"]],
+    ["producer", "z35-state=add-visual&z35-row=row1", ["z35-return-default", "z35-addzone-default"]],
+    ["editor", "z35-state=viewer", ["z35-return-default", "z35-addzone-default"]],
     ["viewer", "z35-state=add-visual&z35-row=row1", ["z35-return-viewer", "z35-addzone-viewer"]],
     [undefined, "", ["z35-return-viewer", "z35-addzone-viewer"]],
   ]) {

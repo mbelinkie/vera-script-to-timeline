@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
-import { assertUnique, discoverStateHooks, formatMeasurement, measureCapturedRegion,
-  measurePairs, resolveState, selectPairs, withMeasurementState } from "./measure-region.mjs";
-import { measureReference, planHooks } from "./measure-seed.mjs";
+import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, measureCapturedRegion,
+  measurePairs, resolveState, revealWhole, selectPairs, withMeasurementState } from "./measure-region.mjs";
+import { measureReference } from "./measure-seed.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
 const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
@@ -41,17 +41,16 @@ test("all current manifest states resolve through discovered region owners", asy
   assert.ok(regions.length > 0);
   for (const r of regions) {
     const plan = resolveState(r, hooks);
-    // Z31 has registered viewer crops but no genuine enrolled viewer fixture.
-    // Assert the exact new unsupported cases; all existing regions must resolve.
-    if (/^s03\.dfz-z31-(?:nrq30|k1|fpr1)\.(?:role-viewer|made-viewer)$/u.test(r.id)) {
+    // Viewer states need a real viewer session; the seeded producer reaches none.
+    // Z35's add-visual hover state has no seeded way to reach it.
+    if (isViewerState(r) || r.id === "s03.dfz-z35-addzone.add-visual") {
       assert.equal(plan, null, r.id);
       continue;
     }
-    if (r.id === "s03.dfz-z32-still.role-viewer") {
-      assert.equal(plan, null, "no authorized viewer fixture for Z32");
-      continue;
-    }
     assert.ok(plan, r.id);
+    // Hooks only choose the query and verify the seeded state; the shared tool scrolls.
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore"].includes(key)), [], r.id);
+    if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
@@ -244,43 +243,92 @@ test("CLI validates arguments before seeding and prints only actual pair results
   assert.doesNotMatch(lines[0], /pixels|Structure differences/);
 });
 
-const hookRun = async ({ frame = "#frame", stable = true, ...hooks }) => {
-  const calls = [];
-  const deps = {
-    openDesign: async () => ({ page: "design" }),
-    settle: async () => { calls.push("settle"); return { stable }; },
-    measure: async () => { calls.push("measure"); return "result"; },
-  };
-  const result = await measureReference({ browser: { contexts: () => [] }, viewport: sizes[0], page: "app", deps,
-    inputs: { states: { states: [{ id: region.state, frame, design: {} }] } },
-    region: { ...region, design: { selector: "main" } }, ...hooks }).then(value => value, error => error.message);
-  return { calls, result };
-};
+test("viewer states resolve only for a real viewer session, through every owner", () => {
+  const owned = { matches: () => true, plan: () => ({ label: "owned", query: {} }) };
+  for (const id of ["s03.dfz-any.role-viewer", "s03.dfz-z10.header-row1.made-viewer"]) {
+    const viewer = { ...region, id, state: "s03.role-viewer" };
+    assert.ok(isViewerState(viewer));
+    assert.equal(resolveState(viewer, [owned]), null);
+    assert.equal(resolveState(viewer, [owned], { role: "producer" }), null);
+    assert.equal(resolveState(viewer, [owned], { role: "viewer" }).label, "owned");
+  }
+  assert.equal(isViewerState(region), false);
+  assert.equal(resolveState(region, [owned], { role: "producer" }).label, "owned");
+});
 
-test("offscreen-crop hooks run in order around the capture and fail closed", async () => {
+test("measurePairs reports viewer pairs not reachable without opening a page", async () => {
+  const viewer = { ...region, id: "s03.dfz-future.role-viewer" };
   const calls = [];
-  const record = name => async () => { calls.push(name); };
-  const run = hookRun;
-  const plain = await run({});
-  assert.deepEqual(plain, { calls: ["measure"], result: "result" });
-  const order = [];
-  const both = await run({
-    prepareDesign: async () => order.push("design"),
-    prepareCapture: async () => { order.push("capture"); return async () => order.push("verify"); },
-  });
-  assert.deepEqual(both, { calls: ["settle", "measure"], result: "result" });
-  assert.deepEqual(order, ["design", "capture", "verify"]);
-  const moved = await run({ prepareCapture: async () => async () => { throw Error("crop moved"); } });
-  assert.equal(moved.result, "crop moved");
-  const unframed = await run({ frame: null, prepareDesign: record("design") });
-  assert.match(unframed.result, /named state frame/);
-  const unstable = await run({ stable: false, prepareDesign: record("design") });
-  assert.match(unstable.result, /does not settle/);
-  assert.deepEqual(unstable.calls, ["settle"]);
+  const run = await measurePairs([{ region: viewer, viewport: sizes[0] }], [], pair => { calls.push(pair); },
+    { role: "producer" });
+  assert.deepEqual(run.results.map(r => r.status), ["state not reachable"]);
   assert.deepEqual(calls, []);
 });
 
-test("a measurement plan passes only its two crop hooks through", () => {
-  const prepareDesign = () => {}, prepareCapture = () => {};
-  assert.deepEqual(planHooks({ label: "x", query: {}, prepareDesign, prepareCapture }), { prepareDesign, prepareCapture });
+const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, cropCount = 1, reveal } = {}) => {
+  const calls = [];
+  const deps = {
+    openDesign: async (_b, _s, _r, _st, side, _v, wait) => { calls.push(["open", side.key, wait]);
+      return { page: { locator: () => ({ count: async () => cropCount }) } }; },
+    settle: async () => { calls.push(["settle"]); return { stable }; },
+    reveal: reveal ?? (async (_page, selector, side) => { calls.push(["reveal", side, selector]);
+      return async () => { calls.push(["still", side]); }; }),
+    measure: async () => { calls.push(["measure"]); return "result"; },
+  };
+  const result = await measureReference({ browser: { contexts: () => [] }, viewport: sizes[0], page: "app", deps,
+    inputs: { states: { states: [{ id: region.state, frame, design: "d" }] } },
+    region: { ...region, state, reference: { design: "d", entry: "e" }, design: { selector: "main", setup: [] } },
+  }).then(value => value, error => error.message);
+  return { calls, result };
+};
+
+test("every region is revealed whole on both sides around one shared capture", async () => {
+  assert.deepEqual(await referenceRun(), { result: "result", calls: [["open", region.state, "#frame"],
+    ["reveal", "design", "main"], ["reveal", "app", "#region"], ["measure"], ["still", "design"], ["still", "app"]] });
+  // A region with no named state opens its own design window and setup, never throws.
+  const stateless = await referenceRun({ state: null });
+  assert.equal(stateless.result, "result");
+  assert.deepEqual(stateless.calls[0], ["open", region.id, "main"]);
+  // The startup replay may create the crop only once the state screen settles.
+  const late = await referenceRun({ cropCount: 0 });
+  assert.deepEqual(late.calls.slice(0, 2), [["open", region.state, "#frame"], ["settle"]]);
+  assert.match((await referenceRun({ cropCount: 0, stable: false })).result, /does not settle/);
+  const moved = await referenceRun({ reveal: async () => async () => { throw Error("crop moved"); } });
+  assert.equal(moved.result, "crop moved");
+  const unreachable = await referenceRun({ reveal: async () => { throw Error("not inside"); } });
+  assert.equal(unreachable.result, "not inside");
+});
+
+// A minimal page whose element sits in a scroller, for the shared reveal check.
+function scrollPage({ count = 1, top = 900, height = 100, scrollerHeight = 400 } = {}) {
+  const scroller = { scrollTop: 0, clientTop: 0, clientLeft: 0, clientWidth: 800, clientHeight: scrollerHeight,
+    parentElement: null, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  const element = {
+    parentElement: scroller,
+    getBoundingClientRect: () => { const y = top - scroller.scrollTop;
+      return { left: 10, right: 210, top: y, bottom: y + height, width: 200, height }; },
+    scrollIntoView() { scroller.scrollTop = Math.max(0, top + height / 2 - scrollerHeight / 2); },
+  };
+  const view = { innerWidth: 1280, innerHeight: 800, getComputedStyle: el =>
+    el === scroller ? { overflowX: "hidden", overflowY: "auto" } : { overflowX: "visible", overflowY: "visible" } };
+  element.ownerDocument = { defaultView: view };
+  const scrolls = [];
+  const page = { locator: () => ({ count: async () => count,
+    evaluate: async fn => { const before = scroller.scrollTop; const value = fn(element);
+      if (scroller.scrollTop !== before) scrolls.push(scroller.scrollTop); return value; } }) };
+  return { page, scroller, scrolls };
+}
+
+test("revealWhole scrolls an off-screen element whole into view and leaves visible ones alone", async () => {
+  const below = scrollPage();
+  const still = await revealWhole(below.page, "#card", "app");
+  assert.deepEqual(below.scrolls, [750]);
+  await still();
+  below.scroller.scrollTop = 0;
+  await assert.rejects(still(), /whole region is not inside/);
+  const visible = scrollPage({ top: 50 });
+  await revealWhole(visible.page, "#card", "app");
+  assert.deepEqual(visible.scrolls, []);
+  await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
+  await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
 });

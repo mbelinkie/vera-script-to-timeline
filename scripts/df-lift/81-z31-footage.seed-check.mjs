@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { measureRegions } from "./seed-measure.mjs";
 import { assertUnique, withMeasurementState } from "./measure-region.mjs";
-import { measureFootageReference, stateHook, withState } from "./z31-footage.measure-state.mjs";
+import { measureReference } from "./measure-seed.mjs";
+import { footageVariant, stateHook } from "./z31-footage.measure-state.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
 // Use the canonical contracts projection as the independent oracle rather
@@ -107,7 +108,7 @@ export default {
     assert.equal(expected.length, 6);
     assert.deepEqual(new Set(expected.map(c => c.rowId)),
       new Set(["nrq30", "k1", "k2", "fpr1", "fpr2", "fpr3"].map(key => report.allRows[key])));
-    const regions = inputs.regions.regions.filter(r => stateHook.matches(r)).map(withState);
+    const regions = inputs.regions.regions.filter(r => stateHook.matches(r));
     assert.equal(regions.length, 16);
     assert.ok(regions.every(r => r.status === "pending"));
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
@@ -154,7 +155,7 @@ export default {
   async perViewportStates({ next, saved, viewport, url, frame, requests, origin, browser, server, inputs, staged, evidence },
     { expected, regions, allRows }) {
     for (const state of ["default", "thumbs-off", "text-small", "role-viewer", "made-viewer"]) {
-      const selected = regions.filter(r => r.state === "s03." + state);
+      const selected = regions.filter(r => footageVariant(r) === state);
       assert.ok(selected.length, state);
       const plan = stateHook.plan(selected[0]);
       if (!plan) {
@@ -178,7 +179,7 @@ export default {
         assert.equal(await card.getAttribute("data-z31-placement"), oracle.placementId);
         const ownPlan = stateHook.plan(region);
         return withMeasurementState(ownPlan, { page: next, viewport }, () =>
-          measureFootageReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: ownPlan.label }));
+          measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: ownPlan.label }));
       };
       await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
       assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));

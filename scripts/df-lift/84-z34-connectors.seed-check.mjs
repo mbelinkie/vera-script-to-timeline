@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
-import { matchesZ34, z34Plan, z34State } from "./z34-connectors.measure-state.mjs";
+import { matchesZ34, z34Plan, z34Variant } from "./z34-connectors.measure-state.mjs";
 import { savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 function canonical(saved) {
@@ -136,7 +136,7 @@ export default {
     assert.equal(owned.length, 6, "complete Z34 cap/state matrix");
     try {
       for (const state of ["default", "text-small", "thumbs-off"]) {
-        const regions = owned.filter(region => z34State(region) === "s03." + state);
+        const regions = owned.filter(region => z34Variant(region) === state);
         assert.equal(regions.length, 2);
         const plan = z34Plan(regions[0]);
         assert.ok(plan);

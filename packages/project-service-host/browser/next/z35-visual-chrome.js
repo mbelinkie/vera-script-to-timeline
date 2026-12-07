@@ -2,19 +2,15 @@ import * as returnDefault from "./z35-return-default.generated.js";
 import * as returnViewer from "./z35-return-viewer.generated.js";
 import * as addDefault from "./z35-addzone-default.generated.js";
 import * as addViewer from "./z35-addzone-viewer.generated.js";
-import * as addVisual from "./z35-addzone-add-visual.generated.js";
 import { compactReturns, eligibleVisualRow, projectReturnCards } from "./z35-data.js";
 import { z20Blocks } from "./z20-model.js";
 
-// A query may reduce the visible chrome or select an inert hover presentation;
-// it never confers permissions when the authoritative role is absent or viewer.
-export function z35Templates(receipt, params) {
-  const editable = ["producer", "editor"].includes(receipt.headerContext?.role) &&
-    params.get("z35-state") !== "viewer";
+// Editing chrome follows only the authoritative role; no query changes it.
+export function z35Templates(receipt) {
+  const editable = ["producer", "editor"].includes(receipt.headerContext?.role);
   return {
     returned: editable ? returnDefault : returnViewer,
     add: editable ? addDefault : addViewer,
-    highlightedRow: editable && params.get("z35-state") === "add-visual" ? params.get("z35-row") : null,
     editable,
   };
 }
@@ -87,11 +83,11 @@ export function createReturn(document, viewport, item, templates) {
 }
 
 export function z35StyleStates(templates) {
-  return [templates.returned, templates.add, ...(templates.highlightedRow ? [addVisual] : [])];
+  return [templates.returned, templates.add];
 }
 
 export function createAddzone(document, viewport, row, templates) {
-  const template = templates.highlightedRow === row.id ? addVisual : templates.add;
+  const template = templates.add;
   const root = template.instantiate(document, viewport, {
     "0:data-addzone": row.id,
     "0.0:data-addvisual": row.id,

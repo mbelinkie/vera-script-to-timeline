@@ -5,7 +5,6 @@ import path from "node:path";
 import { seedId } from "../seed-design-script.mjs";
 import { measureReference } from "./measure-seed.mjs";
 import { formatMeasurement } from "./measure-region.mjs";
-import { graphicStates, revealGraphic } from "./z33-graphics.measure-state.mjs";
 
 const selector = "[data-z33-card]";
 const prefix = "s03.dfz-z33-graphic.";
@@ -87,6 +86,8 @@ async function assertGraphic(next, expected, viewport, state) {
   assert.equal(await next.locator('[data-z20-mount="left"] ' + selector).count(), 0);
 }
 
+// Viewer graphics follow only the real role; the seeded session is a producer.
+const graphicStates = [{ name: "default", query: {}, template: "z33-graphic-default" }];
 const defaultState = graphicStates[0];
 export default {
   id: "z33-graphics",
@@ -126,7 +127,6 @@ export default {
         await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
         await next.evaluate(() => document.fonts.ready);
         await assertGraphic(next, expected, viewport, state);
-        await revealGraphic(next, regions[index].app.selector);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
         assert.deepEqual(receipt.head, saved);
       }
@@ -144,7 +144,6 @@ export default {
         }
         assert.equal(requests.length, beforeResize);
       } finally { await handle.dispose(); }
-      await revealGraphic(next, regions[index].app.selector);
       const beforeClick = requests.length;
       // Real inert control click, never a forced click or a synthetic write.
       if (state.name === "default") await next.locator(selector + " [data-vmore]").click();
@@ -156,7 +155,6 @@ export default {
       // Fresh reload prevents focus/hover from the inert click affecting capture.
       await next.reload();
       await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-      await revealGraphic(next, regions[index].app.selector);
       const measurement = await measureReference({ browser, server, inputs, staged,
         page: next, region: regions[index], viewport, fixture: "s03." + state.name });
       const result = { ...measurement, structure: { ...measurement.structure,
@@ -172,10 +170,5 @@ export default {
   },
   async denied({ denied }) {
     assert.equal(await denied.locator(selector).count(), 0);
-  },
-  async deniedVariants({ denied, url, frame, assertDenied }) {
-    await denied.goto(url + "&z33-state=role-viewer");
-    await denied.locator(frame + '[data-state="error"]').waitFor();
-    await assertDenied(denied);
   },
 };
