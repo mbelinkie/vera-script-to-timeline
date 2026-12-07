@@ -1,0 +1,8 @@
+/* The lifted inline cap's glyph is display chrome, not saved narration text.
+   Native inline layout follows the real token edge at every wrap and resize. */
+[data-z22-cap]::after { content: attr(data-z22-glyph); }
+[data-z22-cap][data-z22-slot][data-df-family],
+[data-z22-cap][data-z22-slot][data-df-family]::before,
+[data-z22-highlight][data-cmt-hl][data-df-lift] { cursor: default; }
+[data-z22-cap][data-z22-slot][data-df-family],
+[data-z22-cap][data-z22-slot][data-df-family]::before { pointer-events: none; user-select: none; }

@@ -2,7 +2,7 @@
 // module copies are changed; the tracked reader and its tests stay intact.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,6 +58,10 @@ test("Z10 new context guards preserve authorization and saved data; disposable m
     ["roster actor version", "member.membershipVersion === access.membershipVersion", "true"],
   ];
   try {
+    // Keep the reader's real, unmodified relative dependencies alongside each mutant.
+    for (const dependency of ["z22-data.js", "narration-data.js"]) {
+      await copyFile(new URL(dependency, reader), path.join(scratch, dependency));
+    }
     for (const [index, [name, original, replacement]] of mutations.entries()) {
       assert.equal(source.split(original).length, 2, "unique mutation target: " + name);
       const file = path.join(scratch, "mutant-" + index + ".mjs");
