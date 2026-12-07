@@ -1,0 +1,55 @@
+import { z32Rows } from "./z32-card-model.js";
+import { createZ32Card } from "./z32-card-renderer.js";
+
+export function mountZ32Cards(root, savedDocument, viewport, role) {
+  const rows = z32Rows(savedDocument);
+  const expected = new Map(rows.map(row => [row.id, row]));
+  if (root.id !== "z20-script" || root.querySelector("[data-z32-occurrence]")) {
+    throw Error("Invalid or already populated Z32 root");
+  }
+  const seen = new Set(), joined = new Map();
+  for (const block of root.children) {
+    const id = block.getAttribute("data-z20-block");
+    if (!id || seen.has(id)) throw Error("Invalid or duplicate Z20 block identity");
+    seen.add(id);
+    const type = block.getAttribute("data-z20-row-kind");
+    const eligible = block.getAttribute("data-z20-kind") === "row" &&
+      ["narration", "visual_only"].includes(type);
+    if (!eligible && !expected.has(id)) continue;
+    const row = expected.get(id);
+    const cells = side => [...block.children].filter(node => node.getAttribute("data-z20-mount") === side);
+    const lefts = cells("left"), rights = cells("right");
+    if (!eligible || !row || row.type !== type || block.getAttribute("data-rowband") !== id ||
+        lefts.length !== 1 || lefts[0].getAttribute("data-leftcell") !== id ||
+        rights.length !== 1 || rights[0].getAttribute("data-rowid") !== id) {
+      throw Error("Invalid Z32 row slot: " + id);
+    }
+    const right = rights[0];
+    const strips = [...right.children].filter(node => node.hasAttribute("data-rowstrip"));
+    if (strips.length !== 1 || strips[0].getAttribute("data-rowstrip") !== id) {
+      throw Error("Invalid Z32 row strip: " + id);
+    }
+    joined.set(id, right);
+  }
+  if (joined.size !== expected.size) throw Error("Missing Z32 row slot");
+
+  // Construct every root off-DOM first, then publish only our owned children.
+  const mounts = rows.flatMap(row => row.cards.map(card => ({
+    right: joined.get(row.id), element: createZ32Card(root.ownerDocument, card, viewport, role),
+  })));
+  const dispose = () => { for (const { element } of mounts) element.remove(); };
+  try {
+    for (const { right, element } of mounts) right.append(element);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return {
+    dispose,
+    resize(size) {
+      if (!["1280x800", "1024x768"].includes(size)) throw Error("Unsupported Z32 viewport");
+      // Captured tree and binding schemas are identical across both sizes.
+      for (const { element } of mounts) element.setAttribute("data-df-variant", size);
+    },
+  };
+}

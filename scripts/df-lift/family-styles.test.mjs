@@ -110,6 +110,11 @@ test("each region names the template its live mount renders, with that state's d
       assert.equal(template.styleFiles.delta, template.name + ".generated.css");
     }
   }
+  const camera = regions.find(region => region.id === "z30-on-camera");
+  for (const [role, prefix] of [["editor", "z30-oc-"], ["viewer", "z30-oc-viewer-"]]) {
+    assert.deepEqual(camera.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams() })
+      .map(template => template.name), [prefix + "wide", prefix + "tight"]);
+  }
   const z33 = regions.find(region => region.id === "z33-graphics");
   for (const [role, query, name] of [
     ["editor", "", "z33-graphic-default"],

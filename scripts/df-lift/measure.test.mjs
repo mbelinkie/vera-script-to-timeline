@@ -41,6 +41,16 @@ test("all current manifest states resolve through discovered region owners", asy
   assert.ok(regions.length > 0);
   for (const r of regions) {
     const plan = resolveState(r, hooks);
+    // Z31 has registered viewer crops but no genuine enrolled viewer fixture.
+    // Assert the exact new unsupported cases; all existing regions must resolve.
+    if (/^s03\.dfz-z31-(?:nrq30|k1|fpr1)\.(?:role-viewer|made-viewer)$/u.test(r.id)) {
+      assert.equal(plan, null, r.id);
+      continue;
+    }
+    if (r.id === "s03.dfz-z32-still.role-viewer") {
+      assert.equal(plan, null, "no authorized viewer fixture for Z32");
+      continue;
+    }
     assert.ok(plan, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
@@ -56,8 +66,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong" }) };
-      await assert.rejects(plan.verify({ page, viewport: sizes[0] }), /wrong seeded state/);
+      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong",
+        evaluate: async () => ({ card: null }) }) };
+      await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
+        ? /expected saved occurrence/ : /wrong seeded state/);
     }
   }
 });
