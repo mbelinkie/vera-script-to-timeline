@@ -453,6 +453,11 @@ export function validateExceptions(list, map) {
     invariant(typeof exception.id === "string" && !ids.has(exception.id), `${label}: needs a unique id`);
     ids.add(exception.id);
     invariant(regions.has(exception.region), `${label}: unknown region ${exception.region}`);
+    // An exception with no viewport applies at every size; a mistyped one would silently apply nowhere.
+    if (exception.viewport !== undefined) {
+      invariant(Object.hasOwn(VIEWPORTS, exception.viewport),
+        `${label} (region ${exception.region}): viewport ${JSON.stringify(exception.viewport)} is not an allowed size (${Object.keys(VIEWPORTS).join(", ")})`);
+    }
     invariant(typeof exception.difference === "string" && exception.difference.length > 0, `${label}: say exactly what differs`);
     invariant(typeof exception.reason === "string" && exception.reason.length > 0, `${label}: needs a reason`);
     invariant(exception.approval?.by === "Producer", `${label}: needs the Producer's approval`);
