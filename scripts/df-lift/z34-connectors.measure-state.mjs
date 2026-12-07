@@ -20,7 +20,7 @@ export const stateHook = {
     const plan = z34Plan(region);
     if (!plan) return null;
     return { ...plan, setup() {
-      throw Error("C3 is outside the initial scroll clip; use node scripts/df-lift/z34-connectors.measure.mjs for visible full-region comparison");
+      throw Error("C3 is outside the initial scroll clip; use node scripts/df-lift/z34-connectors-measure-test-fixtures.mjs for visible full-region comparison");
     } };
   },
 };
