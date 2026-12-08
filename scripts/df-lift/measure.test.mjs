@@ -39,19 +39,11 @@ test("all current manifest states resolve through discovered region owners", asy
   const inputs = await loadFidelityInputs();
   const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-") && r.app.state === "next-project");
   assert.ok(regions.length > 0);
-  // Read-only Z40 controls cannot reach these states.
-  const z40Unreachable = new Set([
-    "s03.dfz-z40-library.library-quotes",
-    "s03.dfz-z40-library.library-footage",
-    "s03.dfz-z40-library.library-empty",
-    "s03.dfz-z40-library.library-unavailable",
-    "s03.dfz-z40-library.research-none",
-  ]);
   for (const r of regions) {
     const plan = resolveState(r, hooks);
-    // Viewer states need a real viewer session; other unreachable states are declared in
-    // their own manifest entry, or explicitly excepted for the read-only Z40 draft.
-    if (isViewerState(r) || unreachableReason(r) || z40Unreachable.has(r.id)) {
+    // Viewer states need a real viewer session; the seeded producer reaches none. Any other
+    // state the seed cannot reach is declared in its own manifest entry (`app.unreachable`).
+    if (isViewerState(r) || unreachableReason(r)) {
       assert.equal(plan, null, r.id);
       continue;
     }

@@ -45,7 +45,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel"
+        "selector": "#next-side-panel",
+        "unreachable": "The read-only kind filter cannot select Quotes in the seeded default project."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -69,7 +70,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel"
+        "selector": "#next-side-panel",
+        "unreachable": "The read-only kind filter cannot select Footage in the seeded default project."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -93,7 +95,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel"
+        "selector": "#next-side-panel",
+        "unreachable": "No authorized catalog is loaded, so the seeded project cannot prove an empty Library."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -117,7 +120,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel"
+        "selector": "#next-side-panel",
+        "unreachable": "No authorized catalog request runs, so the seeded project cannot prove media unavailability."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -141,7 +145,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel"
+        "selector": "#next-side-panel",
+        "unreachable": "The saved Script receipt cannot establish that the Research project has no footage."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     }
