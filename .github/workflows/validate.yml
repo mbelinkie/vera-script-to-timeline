@@ -167,7 +167,8 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Shard 1/3 also runs the seeded test, which grows with each /next/ region (#1220).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
