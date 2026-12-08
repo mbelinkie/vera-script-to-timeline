@@ -28,7 +28,10 @@ export function resolveInput({ references, states }, { design: requested, entry 
     validateStateBook({ schemaVersion: 1, states: [extended] }, references);
     side.setup = extended.setup;
   }
-  return { design, entry, state, side };
+  // A design is captured only at the sizes it was designed at (Table: 1280x800).
+  const viewports = design.viewports ?? Object.keys(VIEWPORTS);
+  if (!viewports.length || viewports.some((viewport) => !Object.hasOwn(VIEWPORTS, viewport))) throw Error("Unknown design viewport");
+  return { design, entry, state, side, viewports };
 }
 
 // Keep the trial's typed layout values rather than freezing used track sizes.
@@ -128,7 +131,7 @@ export async function capture(options) {
     const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
     try {
       const snapshots = [];
-      for (const viewport of Object.keys(VIEWPORTS)) {
+      for (const viewport of resolved.viewports) {
         const side = resolved.side;
         // r29 has no named state book entry; its original prototype has the same
         // explicit size switch as r36, not an outer browser resize.

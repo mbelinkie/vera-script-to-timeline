@@ -59,9 +59,9 @@ function moduleSource(name, variants, { family, styleFiles } = {}) {
     source + "\n";
 }
 
-export function emitTemplate(name, snapshots) {
+export function emitTemplate(name, snapshots, { rules = 1 } = {}) {
   validateName(name);
-  const variants = Object.fromEntries(snapshots.map(({ viewport, root }) => [viewport, normalize(root)]));
+  const variants = Object.fromEntries(snapshots.map(({ viewport, root }) => [viewport, normalize(root, { rules })]));
   const css = Object.entries(variants).map(([viewport, data]) => templateRule(name, viewport, data.tree, hasBoundary(data.tree))).join("");
   return { css: header + css, js: moduleSource(name, variants) };
 }
@@ -72,19 +72,19 @@ export function emitTemplate(name, snapshots) {
 // never both, so base plus delta equals the member's full copy exactly and the
 // cascade order between them cannot matter. A member with nothing left over has
 // no delta (css null, styleFiles.delta null).
-export function emitFamily(family, members) {
+export function emitFamily(family, members, { rules = 1 } = {}) {
   validateName(family);
   if (!Array.isArray(members) || members.length < 2) throw Error("A family needs at least two states");
   const parsed = members.map(({ name, snapshots }) => {
     validateName(name);
-    const variants = Object.fromEntries(snapshots.map(({ viewport, root }) => [viewport, normalize(root)]));
-    const rules = new Map();
+    const variants = Object.fromEntries(snapshots.map(({ viewport, root }) => [viewport, normalize(root, { rules })]));
+    const rules_ = new Map();
     for (const [viewport, data] of Object.entries(variants)) {
       for (const [suffix, styles, pseudo] of templateEntries(data.tree, hasBoundary(data.tree))) {
-        rules.set(viewport + "\n" + suffix, { viewport, suffix, styles, pseudo });
+        rules_.set(viewport + "\n" + suffix, { viewport, suffix, styles, pseudo });
       }
     }
-    return { name, variants, rules };
+    return { name, variants, rules: rules_ };
   });
   if (new Set(parsed.map((member) => member.name)).size !== parsed.length) throw Error("Duplicate family state");
   // A base rule applies wherever its node exists. A state without the node is
@@ -122,6 +122,68 @@ export function emitFamily(family, members) {
       };
     }),
   };
+}
+
+// DF-05 (#1136): the page structure of a whole screen. An outline line is an
+// element's depth, tag (SVG prefixed), its data-* attribute names (values are
+// project data) and its role. It is computed twice: from the design's live DOM
+// as captured, and from the markup the generated template actually builds. The
+// output is written only when the two are equal, so a construct the lift drops
+// or cannot build fails generation instead of silently changing the page.
+function outlineLine(depth, tag, namespace, names, role) {
+  const data = names.filter((key) => /^data-/u.test(key) && !/^data-(?:df-|dc-tpl$)/u.test(key)).sort();
+  return "  ".repeat(depth) + (namespace === "http://www.w3.org/2000/svg" ? "svg:" : "") + tag +
+    (data.length ? " [" + data.join("][") + "]" : "") + (role ? " role=" + role : "");
+}
+export function outlineOfRaw(node, depth = 0, out = []) {
+  if (!node.tag) return out;
+  out.push(outlineLine(depth, node.tag, node.namespace, Object.keys(node.attrs ?? {}), node.attrs?.role));
+  for (const child of node.children ?? []) outlineOfRaw(child, depth + 1, out);
+  return out;
+}
+export function outlineOfBuilt(element, depth = 0, out = []) {
+  if (!element.localName) return out;
+  out.push(outlineLine(depth, element.localName, element.namespaceURI, Object.keys(element.attributes), element.attributes.role));
+  for (const child of element.children) outlineOfBuilt(child, depth + 1, out);
+  return out;
+}
+// Just enough DOM for instantiate(): elements keep attributes and children.
+const outlineDocument = {
+  createTextNode: (text) => ({ text }),
+  createElementNS: (namespaceURI, localName) => ({ namespaceURI, localName, attributes: {}, children: [],
+    setAttribute(key, value) { this.attributes[key] = value; }, append(child) { this.children.push(child); } }),
+};
+
+// A structure-only module: no styles and no bindings, only the outline the
+// generated markup reproduces, grouped by viewports that share it. Always uses
+// the current rule set, since it exists to prove the tool covers a design.
+export function emitStructure(name, snapshots, { rules = 2 } = {}) {
+  validateName(name);
+  const groups = [], constructs = new Set(), diagnostics = new Set();
+  let nodeCount;
+  for (const { viewport, root } of snapshots) {
+    const data = normalize(root, { rules });
+    const build = new Function("variants", "name", "return " + instantiate.toString())({ [viewport]: data }, name);
+    const values = Object.fromEntries(data.slots.map(({ key }) => [key, "x"]));
+    const lines = outlineOfBuilt(build(outlineDocument, viewport, values));
+    const design = outlineOfRaw(root);
+    if (lines.join("\n") !== design.join("\n")) {
+      const at = design.findIndex((line, index) => line !== lines[index]);
+      throw Error("Generated markup does not match the design at " + viewport + ", line " + (at + 1) + ": " + design[at] + " / " + lines[at]);
+    }
+    const same = groups.find((group) => group.lines.join("\n") === lines.join("\n"));
+    if (same) same.viewports.push(viewport); else groups.push({ viewports: [viewport], lines });
+    data.constructs.forEach((item) => constructs.add(item));
+    data.diagnostics.forEach((item) => diagnostics.add(item));
+    if (nodeCount !== undefined && nodeCount !== data.nodeCount && groups.length === 1) throw Error("Inconsistent structure");
+    nodeCount = Math.max(nodeCount ?? 0, data.nodeCount);
+  }
+  return { js: "// Generated by df-lift (structure mode). The design's element outline, reproduced by the generated markup.\n" +
+    "export const name = " + JSON.stringify(name) + ";\n" +
+    "export const nodeCount = " + nodeCount + ";\n" +
+    "export const constructs = " + JSON.stringify([...constructs].sort()) + ";\n" +
+    "export const diagnostics = " + JSON.stringify([...diagnostics].sort(), null, 2) + ";\n" +
+    "export const outlines = " + JSON.stringify(groups, null, 1) + ";\n" };
 }
 
 function validateName(name) {

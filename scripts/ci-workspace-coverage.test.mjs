@@ -36,9 +36,15 @@ test("every workspace with a test script is covered by exactly one CI job group"
 
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard\]/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift\]/);
   assert.match(job("result"), /\[ "\$SERVICE_HOST" = success \]/);
-  assert.match(job("result"), /\[ "\$REVISIONS" = success \] && \[ "\$C0" = success \]/);
+  assert.match(job("result"), /\[ "\$REVISIONS" = success \] && \[ "\$C0" = success \] && \[ "\$LIFT" = success \]/);
+});
+
+test("the lift drift check regenerates every recipe with the bundled Inter (DF-05)", () => {
+  assert.match(job("df-lift-drift"), /chromium: "true"/);
+  assert.match(job("df-lift-drift"), /cp design\/fidelity\/fonts\/Inter\.ttc/);
+  assert.match(job("df-lift-drift"), /node scripts\/df-lift\/regenerate\.mjs --check --ci/);
 });
 
 test("the draft guard runs on pull requests only, and result fails if it fails or is skipped on a PR", () => {
