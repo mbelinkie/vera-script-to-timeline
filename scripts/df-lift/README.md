@@ -441,6 +441,12 @@ for the lightweight discovery and dispatcher checks.
 
 ## Adding a browser region
 
+If the seeded project cannot reach a region's state (for example an empty or denied state in the
+populated seed), declare it in the region's own manifest entry instead of writing a state hook:
+`"app": { "unreachable": "<specific reason, 20+ characters>", ... }`. `measure.mjs` then reports the
+pair as not reachable and never measures it. A state hook that does reach a declared region is an
+error, and so is a vague reason. Say in the PR which regions you declared and why.
+
 Before handing off, run what CI runs (the second command needs the bundled
 Inter installed, and takes your new region ids, comma-separated):
 
