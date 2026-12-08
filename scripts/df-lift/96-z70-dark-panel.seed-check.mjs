@@ -9,7 +9,7 @@ async function assertPanel(next, viewport, cue) {
   assert.equal(await root.count(), 1);
   assert.ok(await root.isVisible());
   assert.equal(await root.getAttribute("data-z70-dark-panel"), cue.id);
-  assert.equal(await root.getAttribute("data-df-lift"), "z70-floating-base");
+  assert.equal(await root.getAttribute("data-df-lift"), "z70-floating-shell");
   assert.equal(await root.getAttribute("data-df-variant"), viewport);
   assert.equal(await root.locator("h3").innerText(), cue.source.researchSelection.title);
   assert.equal(await root.getAttribute("aria-labelledby"), await root.locator("h3").getAttribute("id"));

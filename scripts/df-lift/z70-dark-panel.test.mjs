@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import * as floating from "../../packages/project-service-host/browser/next/z70-floating-base.generated.js";
-import * as side from "../../packages/project-service-host/browser/next/z70-side-base.generated.js";
+import * as floating from "../../packages/project-service-host/browser/next/z70-floating-shell.generated.js";
+import * as side from "../../packages/project-service-host/browser/next/z70-side-shell.generated.js";
 import * as header from "../../packages/project-service-host/browser/next/z70-side-header.generated.js";
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
@@ -155,6 +155,10 @@ test("floating and reusable side base bind heading and inert close at both sizes
 test("region mounts only an owned floating panel, resizes and disposes without disturbing shell", () => {
   assert.equal(descriptor.styleOrder, 170);
   assert.equal(descriptor.mount, mountZ70);
+  assert.deepEqual(descriptor.styles, [floating.name + ".generated.css", side.name + ".generated.css",
+    header.name + ".generated.css", "z70-dark-panel.css"]);
+  assert.ok(descriptor.styles.every(file => !file.endsWith("-base.generated.css")),
+    "standalone lifts must not use the reserved family base suffix");
   const frame = fakeElement("main");
   const row = fakeElement("div"), scroller = fakeElement("section"), panel = fakeElement("aside");
   row.append(scroller, panel);

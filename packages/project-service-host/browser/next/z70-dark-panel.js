@@ -1,5 +1,5 @@
-import { instantiate as floating } from "./z70-floating-base.generated.js";
-import { instantiate as side } from "./z70-side-base.generated.js";
+import { instantiate as floating } from "./z70-floating-shell.generated.js";
+import { instantiate as side } from "./z70-side-shell.generated.js";
 import { instantiate as header } from "./z70-side-header.generated.js";
 import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
 

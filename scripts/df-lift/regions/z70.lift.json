@@ -1,7 +1,7 @@
 {
   "commands": [
-    ["--design","s17-r10","--state","s17.1b","--selector","[data-f=\"float\"], [data-f=\"panel\"]","--name","z70-floating-base","--stop-at","[data-f=\"float\"] > :nth-child(2)"],
-    ["--design","s17-r10","--state","s17.3a","--selector","[data-f=\"panel\"]","--name","z70-side-base","--shell"],
+    ["--design","s17-r10","--state","s17.1b","--selector","[data-f=\"float\"], [data-f=\"panel\"]","--name","z70-floating-shell","--stop-at","[data-f=\"float\"] > :nth-child(2)"],
+    ["--design","s17-r10","--state","s17.3a","--selector","[data-f=\"panel\"]","--name","z70-side-shell","--shell"],
     ["--design","s17-r10","--state","s17.3a","--selector","[data-f=\"panel\"] > :first-child","--name","z70-side-header"]
   ]
 }
