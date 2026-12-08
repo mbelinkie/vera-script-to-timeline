@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mountZ35, z35Templates, z35StyleStates } from "../../packages/project-service-host/browser/next/z35-visual-chrome.js";
+import { insertCard, cardOwner } from "../../packages/project-service-host/browser/next/z20-card-order.js";
 import { cases, rowOf } from "./z35-test-fixtures.mjs";
 
 class Node {
@@ -62,8 +63,9 @@ const mount = (f, templates = select("editor")) => mountZ35(f.root, f.saved, "12
 test("joins saved right cells; preserves sibling order, owned gap, occurrence and resize identity", () => {
   const f = fixture("repeated");
   const before = JSON.stringify(f.saved);
-  const sibling = new Node("div", { "data-start-token-index": "3" });
-  f.first.right.append(sibling);
+  const sibling = new Node("div");
+  const later = f.row.primaryVisualSequence.slots[3];
+  insertCard(f.first.right, f.saved, cardOwner(later.payload), later.id, sibling);
   const mounted = mount(f);
   const [one, two] = f.root.querySelectorAll("[data-z35-return]");
   const add = f.first.right.querySelector("[data-z35-addzone]");

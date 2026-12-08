@@ -1,3 +1,4 @@
+import { insertCard } from "./z20-card-order.js";
 import { footageOccurrences } from "./z31-footage-model.js";
 import * as narrated from "./z31-footage-narrated.generated.js";
 import * as viewerNarrated from "./z31-footage-viewer-narrated.generated.js";
@@ -104,11 +105,11 @@ export function mountFootage(root, savedDocument, viewport, role, commentCounts)
     joined.set(id, right[0]);
   }
   if (joined.size !== expected.size) throw new Error("Missing Z20 footage slot");
-  const mounts = cards.map(card => ({ cell: joined.get(card.rowId),
+  const mounts = cards.map(card => ({ card, cell: joined.get(card.rowId),
     node: createFootageCard(root.ownerDocument, card, viewport, role) }));
   const dispose = () => { for (const { node } of mounts) node.remove(); };
   try {
-    for (const { cell, node } of mounts) cell.append(node);
+    for (const { cell, card, node } of mounts) insertCard(cell, savedDocument, "z31", card.placementId, node);
   } catch (error) {
     dispose();
     throw error;
