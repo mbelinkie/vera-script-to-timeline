@@ -193,6 +193,8 @@ function stashRowPlacements(document: ScriptDocumentV2): Map<string, { parentId:
   const counts = new Map<string | null, number>();
   const result = new Map<string, { parentId: string | null; index: number }>();
   for (const entry of ordered) {
+    // Known gap, cut to #1297: unsectioned rows stashed in separate actions sit under different
+    // bundles, so reordering them is reported only as a stashOutline edit, not a row move.
     const parentId = entry.parentRowId ?? entry.sectionId ?? bundleOf.get(entry.rowId)!;
     const index = counts.get(parentId) ?? 0;
     counts.set(parentId, index + 1);
