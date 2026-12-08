@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z40-library.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel"
+      },
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+    },
+    {
+      "id": "s03.dfz-z40-library.library-quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-quotes",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel"
+      },
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+    },
+    {
+      "id": "s03.dfz-z40-library.library-footage",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-footage",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel"
+      },
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+    },
+    {
+      "id": "s03.dfz-z40-library.library-empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel"
+      },
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+    },
+    {
+      "id": "s03.dfz-z40-library.library-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-unavailable",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel"
+      },
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+    },
+    {
+      "id": "s03.dfz-z40-library.research-none",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.research-none",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel"
+      },
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+    }
+  ]
+}

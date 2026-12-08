@@ -74,6 +74,42 @@
       "--shell",
       "--name",
       "z40-library-footage-list"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.library-empty",
+      "--selector",
+      "[data-q30state=\"empty\"]",
+      "--name",
+      "z40-library-empty",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"role\":\"button\",\"name\":\"Library: empty\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.library-unavailable",
+      "--selector",
+      "[data-q30state=\"media\"]",
+      "--name",
+      "z40-library-media",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"role\":\"button\",\"name\":\"Library: media unavailable\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.research-none",
+      "--selector",
+      "[data-fp-empty]",
+      "--name",
+      "z40-library-no-footage",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"role\":\"button\",\"name\":\"Research: none logged\"}}]"
     ]
   ]
 }
