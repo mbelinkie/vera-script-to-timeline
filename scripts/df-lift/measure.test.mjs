@@ -39,11 +39,19 @@ test("all current manifest states resolve through discovered region owners", asy
   const inputs = await loadFidelityInputs();
   const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-") && r.app.state === "next-project");
   assert.ok(regions.length > 0);
+  // Read-only Z40 controls cannot reach these states.
+  const z40Unreachable = new Set([
+    "s03.dfz-z40-library.library-quotes",
+    "s03.dfz-z40-library.library-footage",
+    "s03.dfz-z40-library.library-empty",
+    "s03.dfz-z40-library.library-unavailable",
+    "s03.dfz-z40-library.research-none",
+  ]);
   for (const r of regions) {
     const plan = resolveState(r, hooks);
     // Viewer states need a real viewer session; the seeded producer reaches none.
     // Z35's add-visual hover state has no seeded way to reach it.
-    if (isViewerState(r) || r.id === "s03.dfz-z35-addzone.add-visual") {
+    if (isViewerState(r) || r.id === "s03.dfz-z35-addzone.add-visual" || z40Unreachable.has(r.id)) {
       assert.equal(plan, null, r.id);
       continue;
     }
