@@ -46,11 +46,11 @@ export async function measureReference({ browser, server, inputs, staged, page, 
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
     const opened = await openDesign(browser, server, inputs.references, staged,
       side, viewport, stateFrame ?? region.design.selector);
-    // openDesign leaves the design clock paused. Settle the state screen before
-    // scrolling: its startup replay may create the crop or scroll the page, and
+    // openDesign leaves the design clock paused. Settle the state screen (or, with
+    // no named state, the crop itself) before scrolling: its startup replay may create the crop or scroll the page, and
     // would otherwise move a revealed crop during the capture's own settle.
-    if (stateFrame && stateFrame !== region.design.selector
-        && !(await settle(opened.page, stateFrame)).stable) {
+    if (stateFrame !== region.design.selector
+        && !(await settle(opened.page, stateFrame ?? region.design.selector)).stable) {
       throw Error("locked design screen does not settle: " + region.id);
     }
     const stillDesign = await reveal(opened.page, region.design.selector, "design");

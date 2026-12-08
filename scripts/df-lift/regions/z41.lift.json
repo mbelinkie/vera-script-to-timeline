@@ -1,0 +1,112 @@
+{
+  "commands": [
+    {
+      "family": "z41-footage",
+      "args": [
+        "--design",
+        "s03-r36"
+      ],
+      "states": [
+        {
+          "name": "used-multiple-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"harbor\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "used-single-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"blink\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"blink\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "used-single-plain-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"k2\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"k2\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "unused-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"sensor\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"sensor\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "unlabeled-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"horizon\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"horizon\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "unlabeled-plain-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"ctk\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"ctk\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "multiple-labels-default",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"ferry\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"ferry\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "used-multiple-library-footage",
+          "args": [
+            "--state",
+            "s03.library-footage",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"harbor\\\"] [data-ftitle]\"}}]"
+          ]
+        },
+        {
+          "name": "unused-library-footage",
+          "args": [
+            "--state",
+            "s03.library-footage",
+            "--selector",
+            "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"sensor\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [role=\\\"list\\\"][aria-label=\\\"Project footage\\\"] > [role=\\\"listitem\\\"][data-fitem=\\\"sensor\\\"] [data-ftitle]\"}}]"
+          ]
+        }
+      ]
+    }
+  ]
+}
