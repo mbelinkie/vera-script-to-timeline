@@ -1,6 +1,7 @@
+import { cardOwner } from "./z20-card-order.js";
 // Read-only saved occurrence projection. Graphic source/revision IDs are not
 // placement identities: several placements can refer to the same graphic.
-const isGraphic = payload => payload?.kind === "visual" && payload.pictureKind === "graphic";
+const isGraphic = payload => cardOwner(payload) === "z33";
 const validId = id => typeof id === "string" && id.length > 0;
 
 function startIndex(row, boundary) {

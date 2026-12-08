@@ -1,3 +1,4 @@
+import { insertCard } from "./z20-card-order.js";
 import * as wide from "./z30-oc-wide.generated.js";
 import * as tight from "./z30-oc-tight.generated.js";
 import * as viewerWide from "./z30-oc-viewer-wide.generated.js";
@@ -26,7 +27,6 @@ export function renderCamera(document, viewport, card, viewer) {
   });
   root.setAttribute("data-z30-card", key);
   root.setAttribute("data-z30-framing", card.framing);
-  root.setAttribute("data-next-card-start", String(card.startTokenIndex));
   root.setAttribute("data-z30-end", String(card.endTokenIndexExclusive));
   // Preserve lifted layout and selection while not offering a working action.
   for (const control of [root, ...root.querySelectorAll("button")]) {
@@ -68,9 +68,7 @@ export function mountCamera(root, savedDocument, viewport, viewer) {
   const dispose = () => { for (const { element } of mounts) element.remove(); };
   try {
     for (const { right, card, element } of mounts) {
-      const later = [...right.children].find(child => child.hasAttribute("data-next-card-start") &&
-        Number(child.getAttribute("data-next-card-start")) > card.startTokenIndex);
-      right.insertBefore(element, later ?? null);
+      insertCard(right, savedDocument, "z30", card.slotId, element);
     }
   } catch (error) { dispose(); throw error; }
   return { dispose, resize(size) {

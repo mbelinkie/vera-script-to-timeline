@@ -2964,6 +2964,7 @@
         "selector": "[data-occ][data-logical=\"nrq30\"] [data-addzone=\"nrq30\"]"
       },
       "app": {
+        "unreachable": "the + Visual type menu opens only on hover; the seeded project has no saved way to reach it",
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-addzone=\"6935a008-6127-5892-81f6-f49e614efb86\"]"

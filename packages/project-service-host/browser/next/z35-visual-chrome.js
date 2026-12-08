@@ -1,3 +1,4 @@
+import { insertCard, insertRightChrome } from "./z20-card-order.js";
 import * as returnDefault from "./z35-return-default.generated.js";
 import * as returnViewer from "./z35-return-viewer.generated.js";
 import * as addDefault from "./z35-addzone-default.generated.js";
@@ -138,17 +139,10 @@ export function mountZ35(root, savedDocument, viewport, templates) {
   const dispose = () => { for (const { nodes } of mounts) for (const node of nodes) node.remove(); };
   try {
     for (const { right, nodes } of mounts) {
-      // No sibling full-card anchors exist on the retained base. If a card
-      // owner provides its real start index, insert before the next appearance;
-      // otherwise keep owned returns ordered after the strip, addzone last.
       for (const node of nodes) {
-        const start = node.getAttribute("data-z35-start");
-        const next = start === null ? undefined : [...right.children].find(child => {
-          const value = child.getAttribute("data-start-token-index");
-          return value !== null && /^\d+$/u.test(value) && Number(value) > Number(start);
-        });
-        if (next) right.insertBefore(node, next);
-        else right.append(node);
+        if (node.hasAttribute("data-z35-return")) insertCard(right, savedDocument, "z35",
+          node.getAttribute("data-z35-slot"), node, Number(node.getAttribute("data-z35-start")));
+        else insertRightChrome(right, node);
       }
     }
   } catch (error) {

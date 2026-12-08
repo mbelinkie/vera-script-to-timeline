@@ -1,3 +1,4 @@
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -41,7 +42,8 @@ function fixture() {
   band.append(left, right);
   root.append(band);
   const ranges = savedConnectors(saved), range = ranges.find(r => r.kind === "footage");
-  const card = new Node("div", { "data-slot": range.occurrenceId, "data-next-card-payload": range.payloadId }, { left: 370, top: 80, width: 100, height: 60 });
+  const card = new Node("div", { "data-slot": range.occurrenceId, "data-next-card-slot": range.occurrenceId,
+    "data-next-card-owner": "z31", "data-next-card-start": String(range.start), "data-next-card-payload": range.payloadId }, { left: 370, top: 80, width: 100, height: 60 });
   right.append(card);
   return { saved, root, band, left, right, prose, ranges, range, card };
 }
@@ -74,10 +76,10 @@ test("actual lifted lane and caps bind saved ids, measure live geometry, resize 
 test("missing, duplicate, foreign and compact targets cannot acquire a lane", () => {
   for (const corrupt of [
     f => f.card.remove(),
-    f => f.right.append(new Node("div", { "data-slot": f.range.occurrenceId })),
+    f => f.right.append(new Node("div", { "data-next-card-slot": f.range.occurrenceId })),
     f => f.card.setAttribute("data-next-card-payload", "foreign"),
     f => f.card.setAttribute("data-next-card-start", "2"),
-    f => f.card.setAttribute("data-z35-return", "yes"),
+    f => f.card.setAttribute("data-next-card-owner", "z35"),
     f => { f.card.remove(); f.left.append(f.card); },
     f => f.prose.append(new Node("span", { "data-w": f.range.startTokenId })),
     f => f.right.setAttribute("data-rowid", "foreign"),

@@ -545,6 +545,8 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type TableHighlightCommandV2,
+  validTableHighlightCommandV2,
   transitionUseSnapshotsV2,
   type TransitionMenuCommandV2,
   type TransitionChoiceV2,

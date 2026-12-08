@@ -9,8 +9,9 @@ const selector = "#z20-script [data-z32-occurrence]";
 function expectedCards(saved) {
   const cards = [];
   for (const block of saved.document.activeDraft.blocks) {
-    const add = (id, payload, order, placement) => {
-      if (payload?.researchQuotePicture) return;
+    const add = (id, payload, order, placement, pin = payload?.researchClip) => {
+      if (payload?.researchQuotePicture || payload?.pictureKind === "unresolved_visual" &&
+          pin?.researchProjectId && pin?.clipId) return;
       let kind;
       if (payload?.kind === "undefined") kind = "undefined";
       else if (payload?.kind === "visual") {
@@ -27,7 +28,7 @@ function expectedCards(saved) {
       slots.forEach((slot, i) => { if (slot.kind === "content") add(slot.id, slot.payload, i, "content"); });
       (block.unattachedVisuals ?? []).forEach((item, i) => add(item.slotId, item.payload, slots.length + i, "waiting"));
     } else if (block.type === "visual_only") {
-      [block, ...(block.additionalVisuals ?? [])].forEach((item, i) => add(item.payload?.payloadId, item.payload, i, "standalone"));
+      [block, ...(block.additionalVisuals ?? [])].forEach((item, i) => add(item.payload?.payloadId, item.payload, i, "standalone", item.researchClip));
     }
   }
   return cards;

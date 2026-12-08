@@ -119,7 +119,7 @@ function fixture() {
 }
 test("mount uses saved identity, sorted sibling cue order, inert framing, stable resize and owned disposal", () => {
   const f = fixture();
-  const sibling = new Node("div",{"data-next-card-start":"4"});
+  const sibling = new Node("div",{"data-next-card-order":"99"});
   f.second.right.append(sibling);
   const m = mountCamera(f.root,f.saved,"1280x800",false);
   const a = f.first.right.children[1], b = f.second.right.children[1];

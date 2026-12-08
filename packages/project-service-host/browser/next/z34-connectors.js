@@ -1,3 +1,4 @@
+import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
 import { savedConnectors } from "./z34-connector-data.js";
 import * as primary from "./z34-lane-primary.generated.js";
 import * as footage from "./z34-lane-footage.generated.js";
@@ -29,18 +30,7 @@ export function connectorTargets(root, range) {
   if (!prose) return null;
   const first = byAttr(prose, "data-w", range.startTokenId), last = byAttr(prose, "data-w", range.lastTokenId);
   if (!first || !last) return null;
-  const cards = [...right.children].filter(node => node.getAttribute("data-slot") === range.occurrenceId);
-  let card = cards.length === 1 ? cards[0] : null;
-  if (card) {
-    for (const attr of ["data-z32-payload", "data-z33-payload", "data-z31-payload", "data-next-card-payload"]) {
-      const payload = card.getAttribute(attr);
-      if (payload !== null && payload !== range.payloadId) card = null;
-      if (!card) break;
-    }
-  }
-  if (card && (card.getAttribute("data-z32-row") ?? range.rowId) !== range.rowId) card = null;
-  if (card && (card.getAttribute("data-next-card-start") ?? String(range.start)) !== String(range.start)) card = null;
-  if (card && card.hasAttribute("data-z35-return")) card = null;
+  const card = fullCardTarget(right, range.occurrenceId, range.payloadId, range.start);
   // Primary bracket owner may expose the cap id; if missing use the actual
   // exact first word, not a fabricated cap or an approximate media time.
   const cap = [...prose.querySelectorAll("[data-cap]")].filter(node =>
@@ -163,9 +153,7 @@ export function mountConnectors(root, saved, viewport, role) {
         owned.push(node);
         // A settled or resized row may already have its Z35 add-visual zone.
         // Keep that flow element last; lanes are absolute-positioned siblings.
-        const addzone = Array.from(right.children).find(child => child.hasAttribute("data-addzone"));
-        if (addzone) right.insertBefore(node, addzone);
-        else right.append(node);
+        insertRightChrome(right, node);
       }
     } catch (error) {
       clear();

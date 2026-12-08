@@ -1,5 +1,5 @@
+import { savedOccurrences, compareSavedStarts } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges } from "./z22-data.js";
-import { spokenBoundary } from "./narration-data.js";
 import * as open from "./z22-cap-open-default.generated.js";
 import * as close from "./z22-cap-close-default.generated.js";
 import * as clipOpen from "./z22-clip-cap-open-default.generated.js";
@@ -18,39 +18,9 @@ export const capTemplates = role => role === "viewer"
 // Same untimed occurrence ordering as projectPrimarySequenceV2: overlays
 // occupy ordinal positions but never get primary caps. No timing estimates.
 export function primaryOrdinals(row, savedDocument) {
-  const edge = anchor => {
-    const index = spokenBoundary(row, anchor);
-    return index === null ? null : index - (anchor.affinity === "after" ? 0.5 : 0);
-  };
-  const events = new Map((row.overlayEvents ?? []).map(event => [event.id, event]));
-  const pointOrder = event => {
-    let point = event.timing.start;
-    const seen = new Set();
-    if (point?.kind === "event_edge" && point.eventId === event.id) return null;
-    while (point?.kind === "event_edge") {
-      const key = point.eventId + ":" + point.edge;
-      if (seen.has(key)) return null;
-      seen.add(key);
-      point = events.get(point.eventId)?.timing[point.edge];
-    }
-    if (point?.kind === "word" || point?.kind === "audible_word_end") return edge(point.anchor);
-    if (point?.kind === "between_blocks") {
-      const blocks = savedDocument.activeDraft.blocks;
-      const index = blocks.findIndex(block => block.id === row.id);
-      const before = blocks.findIndex(block => block.id === point.beforeBlockId);
-      const after = blocks.findIndex(block => block.id === point.afterBlockId);
-      if (before === index - 1 && after === index) return 0;
-      if (before === index && after === index + 1) return row.tokens.filter(token => token.spoken !== false).length;
-    }
-    return null;
-  };
-  const candidates = (row.primaryVisualSequence?.slots ?? []).flatMap(slot =>
-    slot.kind !== "content" || slot.payload.kind === "on_camera" ? [] : [{
-      id: slot.id, primary: true, start: slot.boundaryBefore.kind === "row_start" ? 0 : edge(slot.boundaryBefore.anchor),
-    }]);
-  for (const event of events.values()) candidates.push({ id: event.id, primary: false, start: pointOrder(event) });
-  const sorted = candidates.filter(item => item.start !== null).sort((a, b) =>
-    a.start - b.start || Number(b.primary) - Number(a.primary) || a.id.localeCompare(b.id));
+  const sorted = savedOccurrences(row, savedDocument).filter(item => item.start !== null &&
+    (!item.primary || item.slot.kind === "content" && item.slot.payload.kind !== "on_camera"))
+    .sort(compareSavedStarts);
   return new Map(sorted.flatMap((item, index) => item.primary ? [[item.id, index + 1]] : []));
 }
 
