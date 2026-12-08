@@ -12,7 +12,7 @@ import { loadFidelityInputs, stageDesign,
 import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
-import { enrolledContext, measureReference, withSeed } from "./measure-seed.mjs";
+import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 
 const frame = "#next-frame";
@@ -119,25 +119,26 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
       const context = await enrolledContext(browser, page);
       try {
         const next = await context.newPage();
-        const requests = [];
+        const { requests, frames, settled } = recordNextRequests(next, origin);
         const responses = [];
-        next.on("request", (req) => requests.push({ url: req.url(), method: req.method() }));
         next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
         const errors = [];
         next.on("pageerror", (error) => errors.push(error.message));
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-          browser, server, staged, evidence, requests, responses, frame };
+          browser, server, staged, evidence, requests, frames, responses, frame };
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           const size = { width, height };
           await next.setViewportSize({ width, height });
           for (const reload of [false, true]) {
             requests.length = 0;
+            frames.length = 0;
             responses.length = 0;
             if (reload) await next.reload();
             else await next.goto(url);
             await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+            await settled();
             const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
             assert.equal(receipt.project.projectId, projectId);
             assert.equal(receipt.project.title, saved.document.title);
@@ -158,12 +159,14 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           // Resize the same page without refetching or replacing a child mount.
           const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
           const beforeResize = requests.length;
+          const framesBeforeResize = frames.length;
           await checks.aroundResize({ ...ctx, viewport, size }, async (resized) => {
             await next.setViewportSize(VIEWPORTS[alternate]);
             await resized({ ...ctx, viewport: alternate, size: VIEWPORTS[alternate] });
             await next.setViewportSize(size);
             await resized({ ...ctx, viewport, size });
             assert.equal(requests.length, beforeResize, "resize performs no requests");
+            assert.equal(frames.length, framesBeforeResize, "resize performs no frame reads");
           });
           const fonts = await actualFonts(next);
           assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
@@ -199,6 +202,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           await next.setViewportSize({ width, height });
           requests.length = 0;
+          frames.length = 0;
           await next.goto(origin + "/next/?project=" + emptyId);
           await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
           const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
@@ -206,6 +210,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
 
           await checks.run("empty", { ...ctx, emptySaved, viewport, emptyId });
           assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+          assert.equal(frames.length, 0, "empty project reads no frames");
           assert.deepEqual(await fixtureRequest(page, emptyPath + "/document"), emptySaved);
           console.log("Seeded empty saved project verified:", viewport);
         }

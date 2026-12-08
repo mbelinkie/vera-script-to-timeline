@@ -3,9 +3,48 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
 import { measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
+
+// /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
+// TL#1289): the read-only first-frame POST behind footage card pictures.
+export function isNextFrameRequest(request, origin) {
+  if (request.method() !== "POST" || request.url() !== origin + "/authoring/research-media") return false;
+  try { return JSON.parse(request.postData())?.action === "frame"; } catch { return false; }
+}
+
+const recorders = new WeakMap();
+
+// Records a /next/ page's traffic. Only the frame read above goes to `frames`;
+// every other request stays in `requests` for the GET-only assertions.
+export function recordNextRequests(page, origin) {
+  const requests = [], frames = [], pending = new Set();
+  page.on("request", request => {
+    // A navigation drops the old document's reads.
+    if (request.isNavigationRequest()) pending.clear();
+    const entry = { url: request.url(), method: request.method() };
+    if (!isNextFrameRequest(request, origin)) { requests.push(entry); return; }
+    frames.push(entry);
+    pending.add(request);
+  });
+  page.on("requestfinished", request => pending.delete(request));
+  page.on("requestfailed", request => pending.delete(request));
+  // Wait for card pictures to arrive and paint before anything is measured.
+  const settled = async () => {
+    const deadline = Date.now() + 60_000;
+    while (pending.size) {
+      assert.ok(Date.now() < deadline, "next frame reads did not finish");
+      await delay(50);
+    }
+    await page.evaluate(() => new Promise(resolve =>
+      globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+  };
+  const recorder = { requests, frames, settled };
+  recorders.set(page, recorder);
+  return recorder;
+}
 
 // The callback must finish before main() closes the isolated synthetic host.
 export async function withSeed(afterSeed) {
@@ -41,6 +80,7 @@ export async function measureReference({ browser, server, inputs, staged, page, 
     assert.ok(design, "unknown design " + side.design + " for region " + region.id);
     staged.set(side.design, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
   }
+  await recorders.get(page)?.settled();
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
@@ -111,8 +151,8 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
           const role = await sessionRole(context, origin, projectId, saved);
           run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
             const next = await context.newPage();
-            const requests = [], errors = [];
-            next.on("request", req => requests.push({ url: req.url(), method: req.method() }));
+            const { requests } = recordNextRequests(next, origin);
+            const errors = [];
             next.on("pageerror", error => errors.push(error.message));
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);

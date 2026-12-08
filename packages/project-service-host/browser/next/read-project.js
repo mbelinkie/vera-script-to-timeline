@@ -4,7 +4,7 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includeCommentPanel = false, includeLibraryFootage = false, includeLibraryStatus = false } = {}) {
+export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includeCommentPanel = false, includeLibraryFootage = false, includeLibraryStatus = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
@@ -40,6 +40,8 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
     throw new Error("Invalid saved project.");
   }
   const result = { project, head };
+  // Card pictures reuse exactly the verified headers of this read.
+  if (includePictureHeaders) result.pictureHeaders = { ...headers };
   if (includeLibraryFootage) {
     // Only readers requesting the optional footage projection need its module.
     const { readFootageCatalog } = await import("./z41-library-data.js");

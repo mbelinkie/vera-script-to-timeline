@@ -46,8 +46,17 @@ function expectedCards(saved) {
   return JSON.parse(output);
 }
 
+// The host can read a first frame for the visual-only row itself and for
+// primary or waiting narrated footage; every other card makes no request.
+const hasFrame = card => card.kind === "visual_only"
+  ? card.placementId === card.rowId : ["primary", "unattached"].includes(card.kind);
+
 async function assertCards(next, saved, viewport, expected) {
   await next.locator('[data-z31-footage][data-df-variant="' + viewport + '"]').first().waitFor();
+  for (const card of expected.filter(hasFrame)) {
+    await next.locator('[data-z31-footage][data-z31-placement="' + card.placementId + '"][data-z31-media="frame"]')
+      .waitFor({ timeout: 60_000 });
+  }
   const actual = await next.locator("[data-z31-footage]").evaluateAll(elements => elements.map(el => ({
     rowId: el.getAttribute("data-z31-row"), placementId: el.getAttribute("data-z31-placement"),
     payloadId: el.getAttribute("data-z31-payload"), kind: el.getAttribute("data-z31-kind"),
@@ -68,13 +77,15 @@ async function assertCards(next, saved, viewport, expected) {
     slot: el.getAttribute("data-slot"), right: el.parentElement.getAttribute("data-rowid"),
     mount: el.parentElement.getAttribute("data-z20-mount"), variant: el.getAttribute("data-df-variant"),
     media: el.getAttribute("data-z31-media"),
+    paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
+      style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
     inert: el.getAttribute("aria-disabled") === "true" &&
       [...el.querySelectorAll("button")].every(b => b.type === "button" && b.getAttribute("aria-disabled") === "true"),
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
     strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
   })));
   assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, remote, strip,
-    body, rangeLabel, sound, thumbnail, template, label, buttons, box, ...fields }) => fields),
+    body, rangeLabel, sound, thumbnail, template, label, buttons, box, paint, ...fields }) => fields),
   expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
@@ -82,7 +93,7 @@ async function assertCards(next, saved, viewport, expected) {
     assert.equal(card.body, standalone ? oracle.transcript : oracle.title);
     assert.equal(card.rangeLabel, "Selected: " + oracle.duration + " frames");
     assert.equal(card.sound, standalone ? null : oracle.audio);
-    assert.equal(card.thumbnail, "Thumbnail unavailable: " + oracle.title);
+    assert.equal(card.thumbnail, (hasFrame(oracle) ? "Footage frame: " : "Thumbnail unavailable: ") + oracle.title);
     assert.ok(card.label.startsWith("Footage: " + oracle.title + " · Frames "));
     assert.equal(card.template, "z31-footage-" + (standalone ? "wordless" : "narrated"));
     assert.equal(card.buttons, 1, "producer overflow, no fabricated comment count");
@@ -92,7 +103,8 @@ async function assertCards(next, saved, viewport, expected) {
     assert.equal(card.strip, card.rowId);
     assert.equal(card.mount, "right");
     assert.equal(card.variant, viewport);
-    assert.equal(card.media, "unavailable");
+    assert.equal(card.media, hasFrame(oracle) ? "frame" : "unavailable");
+    if (hasFrame(oracle)) assert.deepEqual(card.paint, ["rgb(15, 17, 22)", true, "cover", "50% 50%"]);
     assert.equal(card.inert, true);
     assert.equal(card.remote, false);
   }
@@ -114,10 +126,11 @@ export default {
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
     return { expected, regions, allRows: report.allRows };
   },
-  async afterLoad({ next, saved, viewport, requests }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests, frames }, { expected }) {
     await assertCards(next, saved, viewport, expected);
     const cards = next.locator("[data-z31-footage]");
     const before = requests.length;
+    const framesBefore = frames.length;
     const url = next.url();
     const markup = await cards.evaluateAll(elements => elements.map(el => el.outerHTML));
     const scroller = next.locator("#next-page-scroller");
@@ -139,6 +152,7 @@ export default {
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
     assert.equal(requests.length, before, "inert pointer and keyboard controls perform no requests");
+    assert.equal(frames.length, framesBefore, "inert controls perform no frame reads");
     assert.deepEqual(await cards.evaluateAll(elements => elements.map(el => el.outerHTML)), markup);
     await assertCards(next, saved, viewport, expected);
   },

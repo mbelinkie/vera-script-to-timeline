@@ -23,5 +23,6 @@ export function readProject(projectId: string | null, sessionProof: string,
   request: typeof fetch | undefined, options: { includeCommentContext: true; includeHeaderContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean }):
   Promise<SavedProject & { headerContext?: HeaderContext; commentView: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
 export function readProject(projectId: string | null, sessionProof: string,
-  request?: typeof fetch, options?: { includeHeaderContext?: boolean; includeCommentContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean }):
-  Promise<SavedProject & { headerContext?: HeaderContext; commentView?: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
+  request?: typeof fetch, options?: { includeHeaderContext?: boolean; includeCommentContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean; includePictureHeaders?: boolean }):
+  Promise<SavedProject & { headerContext?: HeaderContext; commentView?: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null;
+    pictureHeaders?: Record<string, string> }>;
