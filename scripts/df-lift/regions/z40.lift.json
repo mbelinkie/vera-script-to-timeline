@@ -20,6 +20,38 @@
       "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])",
       "--name",
       "z40-library-header"
-    ]
+    ],
+    {
+      "family": "z40-library-controls",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-fpanel] > div:has(> [data-q30kinds])"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "quotes",
+          "args": [
+            "--state",
+            "s03.library-quotes"
+          ]
+        },
+        {
+          "name": "footage",
+          "args": [
+            "--state",
+            "s03.library-footage"
+          ]
+        }
+      ]
+    }
   ]
 }
