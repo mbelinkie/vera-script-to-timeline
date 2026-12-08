@@ -1,6 +1,9 @@
 /* The draft is a read-only preview, not an active modal or a second column.
-   Do not intercept the existing composed app's pointer interactions. */
+   Do not intercept the existing composed app's pointer interactions.
+   Lifted descendants have increasingly specific selectors and explicit
+   pointer-events: auto. Override only this owned preview's hit testing,
+   regardless of the generated node depth. */
 [data-z70-dark-panel][data-df-lift][data-df-variant][data-df-node],
 [data-z70-dark-panel][data-df-lift][data-df-variant] [data-df-node] {
-  pointer-events: none;
+  pointer-events: none !important;
 }

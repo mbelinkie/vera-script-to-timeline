@@ -20,6 +20,9 @@ async function assertPanel(next, viewport, cue) {
   assert.equal(await close.getAttribute("tabindex"), "-1");
   assert.equal(await close.isDisabled(), true);
   assert.equal(await close.evaluate(el => getComputedStyle(el).pointerEvents), "none");
+  assert.deepEqual(await root.locator("[data-df-node]").evaluateAll(nodes =>
+    nodes.filter(el => getComputedStyle(el).pointerEvents !== "none")
+      .map(el => el.getAttribute("data-df-node"))), [], "all lifted descendants must be pointer-transparent");
   assert.equal(await root.locator('[data-df-node="0.1"]').evaluate(el => el.children.length), 0);
   assert.equal(await next.locator("#next-frame > " + selector).count(), 1);
   assert.deepEqual(await next.locator("#next-body-row").evaluate(el =>
