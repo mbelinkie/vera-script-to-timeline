@@ -113,7 +113,8 @@ test("Z72 lifts the whole dialog or alert, with explicit required bindings and n
 });
 
 const { savedLowerThirds, lowerThirdFields, selectedLowerThird } = await import(new URL("z72-lower-third-model.js", next));
-const { createLowerThirdPanel, lowerThirdTemplate, mountLowerThird } = await import(new URL("z72-lower-third.js", next));
+const { createLowerThirdPanel, lowerThirdTemplate, mountLowerThirdAlert } = await import(new URL("z72-lower-third.js", next));
+const { mountZ70 } = await import(new URL("z70-dark-panel.js", next));
 const { default: region } = await import(new URL("98-z72-lower-third.region.js", next));
 const pinned = {
   revision: "template-rev", values: { properties: { country: { enum: ["otis", "france", "spain", "italy", "germany", "ukraine", "sweden"] },
@@ -273,23 +274,68 @@ test("real lifted controls bind saved and verified values, option selection and 
   }
 });
 
-test("region owns only its panel; responsive resize, cleanup, duplicate guard, and sibling preservation", () => {
+test("Z70 alone mounts requested floating panels; Z72 mounts only inline alerts", () => {
   const frame = new FakeNode("main"), side = new FakeNode("aside"), sibling = new FakeNode("div"), card = new FakeNode("div");
   side.append(sibling); frame.append(card, side);
+  const saved = receipt(savedRow());
+  saved.head.document.rowAudioSpans = [{ id: "music", role: "music", source: {} }];
   const fields = fieldsFor();
-  const mounted = mountLowerThird(frame, side, fields, viewports[0]);
-  const root = frame.querySelector("[data-z72-panel]");
-  assert.equal(root.parent, frame);
-  assert.throws(() => mountLowerThird(frame, side, fields, viewports[0]), /Duplicate/);
-  mounted.resize(viewports[1]);
-  assert.equal(frame.querySelector("[data-z72-panel]"), root);
-  assert.equal(root.getAttribute("data-df-variant"), viewports[1]);
-  assert.throws(() => mounted.resize("bad"), /Unknown/);
-  mounted.dispose();
-  assert.deepEqual(frame.children, [card, side]);
-  const alertMount = mountLowerThird(frame, side, fieldsFor(savedRow(), { ...pinned, revision: "other" }), viewports[0]);
+  let size = viewports[0];
+  const disposals = [], resizes = [];
+  const ctx = {
+    frame, document: fakeDom, savedProject: saved, viewport: () => size,
+    params: new URLSearchParams(), requireSlot: () => side,
+    defer: fn => disposals.push(fn), onResize: fn => resizes.push(fn),
+  };
+  const roots = () => frame.querySelectorAll('[data-f="float"]');
+  for (const [query, marker] of [["", null], ["float=unknown", null],
+    ["float=music", "data-z70-dark-panel"], ["float=lower-third", "data-z72-panel"]]) {
+    ctx.params = new URLSearchParams(query);
+    region.mount(ctx);
+    mountZ70(ctx, pinned);
+    assert.equal(roots().length, marker ? 1 : 0);
+    if (marker) {
+      const root = roots()[0];
+      assert.equal(root.getAttribute(marker), marker === "data-z72-panel" ? "event" : "music");
+      assert.equal(root.getAttribute(marker === "data-z72-panel" ? "data-z70-dark-panel" : "data-z72-panel"), null);
+      assert.ok(root.querySelectorAll("input, select, button").every(node => node.getAttribute("disabled") === ""));
+      assert.throws(() => mountZ70(ctx, pinned), /Duplicate/);
+      size = viewports[1];
+      resizes.forEach(fn => fn());
+      assert.equal(roots().length, 1);
+      assert.equal(roots()[0].getAttribute("data-df-variant"), size);
+      if (marker === "data-z72-panel") assert.equal(roots()[0], root);
+    }
+    disposals.splice(0).forEach(fn => fn());
+    resizes.length = 0;
+    size = viewports[0];
+    assert.deepEqual(frame.children, [card, side]);
+    assert.deepEqual(side.children, [sibling]);
+  }
+  ctx.params = new URLSearchParams("float=lower-third");
+  const ambiguous = savedRow();
+  const second = structuredClone(ambiguous.overlayEvents[0]);
+  second.id = "second"; second.payload.payloadId = "second-payload";
+  ambiguous.overlayEvents.push(second);
+  for (const absent of [undefined, receipt(), receipt(ambiguous),
+    { ...saved, headerContext: { role: "viewer" } }]) {
+    ctx.savedProject = absent;
+    mountZ70(ctx, pinned);
+    assert.equal(roots().length, 0);
+  }
+  ctx.savedProject = saved;
+  const mismatch = { ...pinned, revision: "other" };
+  mountZ70(ctx, mismatch);
+  assert.equal(roots().length, 0);
+  mountLowerThirdAlert(frame, side, fields, viewports[0]).dispose();
+  assert.deepEqual(side.children, [sibling]);
+  const alertFields = fieldsFor(savedRow(), mismatch);
+  const alertMount = mountLowerThirdAlert(frame, side, alertFields, viewports[0]);
   const alertNode = frame.querySelector("[data-z72-template-missing]");
   assert.equal(alertNode.parent, side);
+  assert.equal(roots().length, 0);
+  assert.throws(() => mountLowerThirdAlert(frame, side, alertFields, viewports[0]), /Duplicate/);
+  assert.throws(() => alertMount.resize("bad"), /Unknown/);
   const replacement = new FakeNode("aside");
   replacement.append(...side.children);
   side.remove(); frame.append(replacement);
@@ -298,7 +344,7 @@ test("region owns only its panel; responsive resize, cleanup, duplicate guard, a
   assert.equal(alertNode.getAttribute("data-df-variant"), viewports[1]);
   alertMount.dispose();
   assert.deepEqual(replacement.children, [sibling]);
-  mountLowerThird(frame, replacement, null, viewports[0]).dispose();
+  mountLowerThirdAlert(frame, replacement, null, viewports[0]).dispose();
   assert.deepEqual(frame.children, [card, replacement]);
   assert.equal(region.id, "z72-lower-third");
   assert.equal(region.styleOrder, 172);

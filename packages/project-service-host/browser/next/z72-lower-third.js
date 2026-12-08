@@ -98,21 +98,19 @@ export function createLowerThirdPanel(document, fields, viewport, template = low
   return root;
 }
 
-// Dialog is a floating sibling of the body row, not a child of its positioned
-// side panel. The missing-template alert belongs to the existing side slot.
-export function mountLowerThird(frame, sidePanel, fields, viewport) {
-  if (!fields) return { dispose() {}, resize() {} };
+// Only the missing-template alert belongs to Z72's existing side slot.
+// Floating dialogs are appended exclusively by the Z70 owner.
+export function mountLowerThirdAlert(frame, sidePanel, fields, viewport) {
+  if (!fields || fields.schemaStatus !== "revision-mismatch") return { dispose() {}, resize() {} };
   const template = lowerThirdTemplate(fields);
-  const host = template === missingTemplate ? sidePanel : frame;
-  if (frame.querySelector("[data-z72-panel], [data-z72-template-missing]")) throw Error("Duplicate Z72 panel");
+  if (frame.querySelector("[data-z72-template-missing]")) throw Error("Duplicate Z72 alert");
   const root = createLowerThirdPanel(frame.ownerDocument, fields, viewport, template);
-  host.append(root);
+  sidePanel.append(root);
   return {
     dispose() { root.remove(); },
     resize(size) {
       if (!Object.hasOwn(template.variants, size)) throw Error("Unknown Z72 viewport");
-      // The lifted variants have identical trees; Z12 moves existing side
-      // children on resize. Keep this exact node and all sibling owners.
+      // Z12 moves existing side children on resize; preserve the alert node.
       root.setAttribute("data-df-variant", size);
     },
   };
