@@ -1,24 +1,12 @@
+import { z32Kind } from "./z20-card-order.js";
+export { z32Kind };
 // Read-only projection of saved occurrences, not of timing or design samples.
 const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
-const picture = new Map([
-  ["image", "still"], ["capture", "web-capture"],
-  ["intentional_placeholder", "placeholder"], ["unresolved_visual", "need-to-find"],
-]);
 const text = value => typeof value === "string" && value.trim() ? value : null;
 const validId = id => typeof id === "string" && id.length > 0;
 
-export function z32Kind(payload) {
-  if (payload?.kind === "undefined") return "undefined";
-  if (payload?.kind !== "visual" || payload.researchQuotePicture) return null;
-  if (payload.pictureKind === "unresolved_visual" && payload.source?.kind === "unresolved_visual" &&
-      payload.source.wantedPictureKind !== undefined) {
-    return wanted.get(payload.source.wantedPictureKind) ?? null;
-  }
-  return picture.get(payload.pictureKind) ?? null;
-}
-
-export function z32CardData(payload) {
-  const kind = z32Kind(payload);
+export function z32CardData(payload, pin) {
+  const kind = z32Kind(payload, pin);
   if (kind === null) return null;
   const source = payload.source;
   const pending = payload.pictureKind === "unresolved_visual" &&
@@ -68,9 +56,9 @@ export function z32Rows(document) {
       if (!validId(id) || seen.has(id)) throw Error("Invalid or duplicate Z32 occurrence identity");
       seen.add(id);
     }
-    function add(id, payload, ordinal, placement, displayOrdinal, timing) {
+    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin) {
       reserve(id);
-      const model = z32CardData(payload);
+      const model = z32CardData(payload, pin);
       if (!model) return;
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
       cards.push({
@@ -93,7 +81,7 @@ export function z32Rows(document) {
         add(item.slotId, item.payload, slots.length + i, "waiting", null));
     } else {
       [block, ...(block.additionalVisuals ?? [])].forEach((item, i) =>
-        add(item.payload?.payloadId, item.payload, i, "standalone", null, item.visualOnlyTiming));
+        add(item.payload?.payloadId, item.payload, i, "standalone", null, item.visualOnlyTiming, item.researchClip));
     }
     rows.push({ id: block.id, type: block.type, cards });
   }

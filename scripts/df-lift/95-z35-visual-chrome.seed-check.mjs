@@ -35,7 +35,89 @@ function oracle(saved) {
     if (eligible) result.push({ id: block.id, cards });
     else assert.equal(cards.length, 0, "ineligible row cannot own a resumption");
   }
-  return result;
+  return { expected: result, cardOrder: expectedCardOrder(blocks, byId) };
+}
+
+// Independent saved-document oracle: use canonical appearances for camera
+// coalescing and returns, and canonical primary/overlay positions for order.
+function expectedCardOrder(blocks, byId) {
+  const owner = (payload, pin = payload?.researchClip, event) => {
+    if (payload?.kind === "on_camera") return event ? null : "z30";
+    if (payload?.kind === "undefined") return event ? null : "z32";
+    if (payload?.kind !== "visual") return null;
+    if (payload.pictureKind === "graphic") return "z33";
+    if (event && (event.lowerThird || event.quoteBox || event.table)) return null;
+    if (payload.pictureKind === "clip" || payload.pictureKind === "unresolved_visual" &&
+        pin?.researchProjectId && pin?.clipId) return "z31";
+    if (event || payload.researchQuotePicture) return null;
+    if (payload.pictureKind === "unresolved_visual" && payload.source?.kind === "unresolved_visual" &&
+        payload.source.wantedPictureKind !== undefined) {
+      return ["image", "capture"].includes(payload.source.wantedPictureKind) ? "z32" : null;
+    }
+    return ["image", "capture", "intentional_placeholder", "unresolved_visual"].includes(payload.pictureKind) ? "z32" : null;
+  };
+  return blocks.filter(block => ["narration", "visual_only"].includes(block.type)).map(block => {
+    const cards = [];
+    if (block.type === "visual_only") {
+      [block, ...(block.additionalVisuals ?? [])].forEach((item, index) => {
+        const kind = owner(item.payload, item.researchClip);
+        if (kind) cards.push({ id: index ? item.payload.payloadId : block.id, owner: kind });
+      });
+    } else {
+      const canonical = byId.get(block.id);
+      const slots = block.primaryVisualSequence.slots;
+      const positioned = [];
+      for (const card of canonical?.cards ?? []) {
+        const slot = slots.find(item => item.id === card.slotId);
+        if (!slot || card.startTokenIndex === null) continue;
+        const kind = card.compact ? "z35" : owner(slot.payload);
+        if (!kind) continue;
+        const resumption = card.compact && canonical.returns.find(item =>
+          item.parentSlotId === card.slotId && item.startTokenIndex === card.startTokenIndex);
+        const anchor = resumption ? slots.find(item => item.id === resumption.returnSlotId)?.inpoint : slot.boundaryBefore?.anchor;
+        positioned.push({ id: resumption ? resumption.returnSlotId : slot.id, owner: kind,
+          order: card.startTokenIndex - (anchor?.affinity === "after" ? 0.5 : 0), primary: true });
+      }
+      for (const event of block.overlayEvents ?? []) {
+        const kind = owner(event.payload, event.payload?.researchClip, event);
+        if (!kind) continue;
+        const projected = canonical?.overlays.find(item => item.overlayEventId === event.id);
+        assert.ok(Number.isInteger(projected?.startTokenIndex), "seeded overlay has a canonical word start: " + event.id);
+        positioned.push({ id: event.id, owner: kind, primary: false,
+          order: projected.startTokenIndex + (event.timing.start.anchor?.affinity === "after" ? 0.5 : 0) });
+      }
+      positioned.sort((a, b) => a.order - b.order || Number(b.primary) - Number(a.primary) || a.id.localeCompare(b.id));
+      cards.push(...positioned.map(({ id, owner }) => ({ id, owner })));
+      for (const item of block.unattachedVisuals ?? []) {
+        const kind = owner(item.payload);
+        if (kind) cards.push({ id: item.slotId, owner: kind });
+      }
+    }
+    return { id: block.id, cards };
+  });
+}
+
+async function assertRightOrder(next, expected, viewport) {
+  const actual = await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="right"]').evaluateAll(cells =>
+    cells.map(cell => ({
+      id: cell.getAttribute("data-rowid"),
+      cards: [...cell.children].filter(node => node.hasAttribute("data-slot") ||
+        node.hasAttribute("data-z35-return") || node.hasAttribute("data-next-card-slot")).map(node => ({
+        id: node.getAttribute("data-next-card-slot"),
+        owner: node.hasAttribute("data-z30-card") ? "z30" : node.hasAttribute("data-z31-footage") ? "z31" :
+          node.hasAttribute("data-z32-occurrence") ? "z32" : node.hasAttribute("data-z33-card") ? "z33" :
+          node.hasAttribute("data-z35-return") ? "z35" : null,
+        declared: node.getAttribute("data-next-card-owner"),
+      })),
+    })));
+  const byId = new Map(expected.map(row => [row.id, row.cards]));
+  assert.ok(expected.every(row => actual.some(cell => cell.id === row.id)), "every saved visual row is mounted");
+  for (const row of actual) {
+    assert.equal(new Set(row.cards.map(card => card.id)).size, row.cards.length, "no duplicate slot: " + row.id);
+    assert.ok(row.cards.every(card => card.id && card.owner === card.declared), "every card has its single owner: " + row.id);
+    assert.deepEqual(row.cards.map(({ id, owner }) => ({ id, owner })), byId.get(row.id) ?? [], "saved card order: " + row.id);
+  }
+  console.log("Z20 shared card order verified:", viewport, actual.length, "rows,", actual.reduce((n, row) => n + row.cards.length, 0), "cards");
 }
 
 const labelFor = (block, card) => {
@@ -90,8 +172,8 @@ async function assertChrome(next, saved, expected, viewport) {
           visible: visual(node), controls: controls(node), last: direct.at(-1) === node,
           buttonRow: node.querySelector("button")?.getAttribute("data-addvisual") ?? null,
         })),
-        anchors: direct.flatMap((node, index) => node.hasAttribute("data-start-token-index")
-          ? [{ start: Number(node.getAttribute("data-start-token-index")), index }] : []),
+        anchors: direct.flatMap((node, index) => node.hasAttribute("data-next-card-start") && !node.hasAttribute("data-z35-return")
+          ? [{ start: Number(node.getAttribute("data-next-card-start")), index }] : []),
       };
     }));
   const expectedById = new Map(expected.map(row => [row.id, row]));
@@ -120,7 +202,7 @@ async function assertChrome(next, saved, expected, viewport) {
       continue;
     }
     assert.deepEqual(row.returns.map(({ slot, kind, framing, start, end }) => ({ slot, kind, framing, start, end })),
-      reference.cards.map(({ ordinal: _ordinal, ...card }) => card), row.id);
+      reference.cards.map(({ slot, kind, framing, start, end }) => ({ slot, kind, framing, start, end })), row.id);
     assert.equal(row.zones.length, 1, row.id);
     const zone = row.zones[0];
     assert.equal(zone.row, row.id);
@@ -188,7 +270,7 @@ async function ready(next, frame) {
 export default {
   id: "z35-visual-chrome",
   async setup({ saved, report, inputs }) {
-    const expected = oracle(saved);
+    const { expected, cardOrder } = oracle(saved);
     const first = expected.find(row => row.id === report.allRows.nrq30);
     assert.equal(first?.id, seedId("row", "nrq30"));
     assert.equal(first.cards.length, 1, "real first-row cutaway has exactly one compact resumption");
@@ -202,22 +284,24 @@ export default {
     ].map(id => z35RegionPrefix + id));
     assert.ok(regions.every(region => region.status === "pending"));
     console.log("Z35 canonical saved all-row compact appearances:", JSON.stringify(expected));
-    return { expected, regions, first: first.id };
+    return { expected, cardOrder, regions, first: first.id };
   },
-  async afterLoad({ next, saved, viewport, requests, receipt }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests, receipt }, { expected, cardOrder }) {
     assert.ok(["producer", "editor"].includes(receipt.headerContext.role));
     await assertChrome(next, saved, expected, viewport);
+    await assertRightOrder(next, cardOrder, viewport);
     await assertInertClicks(next, requests);
     await assertChrome(next, saved, expected, viewport);
   },
   async beforeResize({ next }) {
     return next.locator(owned).elementHandles();
   },
-  async resized({ next, saved, viewport }, { expected }, handles) {
+  async resized({ next, saved, viewport }, { expected, cardOrder }, handles) {
     await next.locator('[data-z35-return][data-df-variant="' + viewport + '"]').first().waitFor();
     for (const handle of handles) assert.ok(await handle.evaluate(node => node.isConnected &&
       node.parentElement.getAttribute("data-z20-mount") === "right"));
     await assertChrome(next, saved, expected, viewport);
+    await assertRightOrder(next, cardOrder, viewport);
   },
   async afterResize(_context, _state, handles) {
     for (const handle of handles) await handle.dispose();
