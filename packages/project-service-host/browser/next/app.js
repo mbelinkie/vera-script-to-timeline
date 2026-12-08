@@ -27,10 +27,11 @@ async function start() {
     const { pictureHeaders, ...project } = await readProject(projectId, proof, fetch, { includeHeaderContext: true, includeCommentContext: true, includePictureHeaders: true, includeCommentPanel: params.get("z11-state") === "comments", includeLibraryFootage: regions.some(region => region.id === "z40-library"), includeLibraryStatus: regions.some(region => region.id === "z43-library-states") });
     pictures = createCardPictures({ headers: pictureHeaders });
     await runtime.loadStateStyles(project);
-    runtime.mount({ ...project, pictures });
+    const settled = runtime.mount({ ...project, pictures });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
+    await settled;
     status.textContent = "";
     frame.dataset.state = "ready";
   } catch {
