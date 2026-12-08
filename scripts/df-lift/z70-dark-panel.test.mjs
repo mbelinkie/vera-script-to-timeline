@@ -83,3 +83,108 @@ test("Z70 variants retain dark surfaces and require all caller-owned values with
     }
   }
 });
+
+import { firstSavedMusicPanel, savedMusicPanels } from "../../packages/project-service-host/browser/next/z70-dark-panel-model.js";
+import { createFloatingPanel, createSidePanel, mountZ70 } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
+import descriptor from "../../packages/project-service-host/browser/next/96-z70-dark-panel.region.js";
+
+function fakeElement(tag) {
+  return {
+    tag, attrs: {}, children: [], parent: null,
+    setAttribute(key, value) { this.attrs[key] = value; },
+    append(...children) {
+      for (const child of children) {
+        child.parent = this;
+        this.children.push(child);
+      }
+    },
+    querySelector(tag) { return elements(this).find(node => node.tag === tag); },
+    remove() {
+      if (this.parent) {
+        this.parent.children.splice(this.parent.children.indexOf(this), 1);
+        this.parent = null;
+      }
+    },
+  };
+}
+const runtimeDocument = {
+  createElementNS(_namespace, tag) { return fakeElement(tag); },
+  createTextNode(value) { return { text: value }; },
+};
+
+test("saved music model excludes nonmusic and binds real titles literally without mutating data", () => {
+  const doc = { rowAudioSpans: [
+    { id: "fx", role: "sound_effect", source: { researchSelection: { title: "FX" } } },
+    { id: "music-a", source: { researchSelection: { title: "Saved <literal> & title" } } },
+    { id: "music-b", role: "music", source: {} },
+    { id: "", role: "music" },
+    null,
+  ] };
+  const before = structuredClone(doc);
+  assert.deepEqual(savedMusicPanels(doc), [
+    { id: "music-a", title: "Saved <literal> & title" },
+    { id: "music-b", title: "Saved music cue" },
+  ]);
+  assert.deepEqual(firstSavedMusicPanel(doc), { id: "music-a", title: "Saved <literal> & title" });
+  assert.deepEqual(doc, before);
+  for (const input of [undefined, {}, { rowAudioSpans: [] }, { rowAudioSpans: [doc.rowAudioSpans[0]] }]) {
+    assert.equal(firstSavedMusicPanel(input), null);
+  }
+});
+
+test("floating and reusable side base bind heading and inert close at both sizes", () => {
+  for (const viewport of viewports) {
+    const cue = { id: "saved-music-id", title: "Music <literal>" };
+    for (const root of [createFloatingPanel(runtimeDocument, viewport, cue),
+      createSidePanel(runtimeDocument, viewport, cue.title)]) {
+      const h3 = root.querySelector("h3"), close = root.querySelector("button");
+      assert.equal(text(h3), cue.title);
+      assert.equal(root.attrs["aria-labelledby"], h3.attrs.id);
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(close.attrs["aria-disabled"], "true");
+      assert.equal(close.attrs.tabindex, "-1");
+      assert.equal(close.attrs.disabled, "");
+      assert.equal(close.attrs.type, "button");
+      assert.equal(text(close), "✕");
+      assert.ok(elements(root).every(node => !Object.keys(node.attrs).some(key => key.startsWith("on"))));
+    }
+    assert.equal(createFloatingPanel(runtimeDocument, viewport, cue).attrs["data-z70-dark-panel"], cue.id);
+  }
+});
+
+test("region mounts only an owned floating panel, resizes and disposes without disturbing shell", () => {
+  assert.equal(descriptor.styleOrder, 170);
+  assert.equal(descriptor.mount, mountZ70);
+  const frame = fakeElement("main");
+  const row = fakeElement("div"), scroller = fakeElement("section"), panel = fakeElement("aside");
+  row.append(scroller, panel);
+  frame.append(row);
+  const disposals = [], resizes = [];
+  let viewport = viewports[0];
+  const ctx = {
+    frame, document: runtimeDocument, viewport: () => viewport,
+    savedProject: { head: { document: { rowAudioSpans: [
+      { id: "actual", role: "music", source: { researchSelection: { title: "Actual track" } } },
+    ] } } },
+    requireSlot(name) { assert.equal(name, "sidePanel"); return panel; },
+    defer(fn) { disposals.push(fn); },
+    onResize(fn) { resizes.push(fn); },
+  };
+  mountZ70(ctx);
+  assert.equal(frame.children.length, 2);
+  const old = frame.children[1];
+  assert.equal(old.attrs["data-z70-dark-panel"], "actual");
+  assert.equal(old.attrs["data-df-variant"], viewport);
+  viewport = viewports[1];
+  resizes[0]();
+  assert.equal(old.parent, null);
+  assert.equal(frame.children.length, 2);
+  assert.equal(frame.children[1].attrs["data-df-variant"], viewport);
+  assert.deepEqual(row.children, [scroller, panel]);
+  assert.equal(panel.children.length, 0);
+  disposals[0]();
+  assert.deepEqual(frame.children, [row]);
+  ctx.savedProject = { head: { document: { rowAudioSpans: [] } } };
+  mountZ70(ctx);
+  assert.deepEqual(frame.children, [row]);
+});

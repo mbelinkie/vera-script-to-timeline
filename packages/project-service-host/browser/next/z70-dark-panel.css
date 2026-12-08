@@ -1,0 +1,6 @@
+/* The draft is a read-only preview, not an active modal or a second column.
+   Do not intercept the existing composed app's pointer interactions. */
+[data-z70-dark-panel][data-df-lift][data-df-variant][data-df-node],
+[data-z70-dark-panel][data-df-lift][data-df-variant] [data-df-node] {
+  pointer-events: none;
+}
