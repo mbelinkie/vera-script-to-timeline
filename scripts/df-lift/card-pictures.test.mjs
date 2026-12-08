@@ -4,22 +4,15 @@ import { createCardPictures } from "../../packages/project-service-host/browser/
 
 const body = { timelineProjectId: "p", payloadId: "x", action: "frame", frame: 5 };
 const png = (type = "image/png") => new Response(new Blob([new Uint8Array([1, 2, 3])]), { headers: { "Content-Type": type } });
-function urls() {
-  let next = 0;
-  const created = [], revoked = [];
-  return { created, revoked,
-    createObjectURL(blob) { created.push(blob); return "blob:pic-" + ++next; },
-    revokeObjectURL(url) { revoked.push(url); } };
-}
+const dataUrl = (type = "image/png") => `data:${type};base64,AQID`;
 
-test("posts the saved occurrence once with the verified headers and returns an object URL", async () => {
+test("posts the saved occurrence once with the verified headers and returns a data URL", async () => {
   const calls = [];
-  const objectUrls = urls();
   const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1", "X-VERA-Session": "a".repeat(64) },
-    request: async (path, init) => { calls.push({ path, init }); return png(); }, urls: objectUrls });
+    request: async (path, init) => { calls.push({ path, init }); return png(); } });
   const [a, b] = await Promise.all([pictures.load("/authoring/research-media", body),
     pictures.load("/authoring/research-media", { ...body })]);
-  assert.equal(a, "blob:pic-1");
+  assert.equal(a, dataUrl(), "the exact bytes and type");
   assert.equal(b, a, "deduped while pending");
   assert.equal(await pictures.load("/authoring/research-media", body), a, "cached afterwards");
   assert.equal(calls.length, 1);
@@ -33,26 +26,22 @@ test("posts the saved occurrence once with the verified headers and returns an o
   assert.equal(init.redirect, "error");
   assert.deepEqual(JSON.parse(init.body), body);
   assert.ok(init.signal instanceof AbortSignal);
-  assert.equal(objectUrls.created.length, 1);
 });
 
 test("account mode forwards the CSRF header exactly", async () => {
   let seen;
   const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1", "X-VERA-CSRF": "t" },
-    request: async (_, init) => { seen = init.headers; return png("image/webp"); }, urls: urls() });
-  assert.equal(await pictures.load("/authoring/research-media", body), "blob:pic-1");
+    request: async (_, init) => { seen = init.headers; return png("image/webp"); } });
+  assert.equal(await pictures.load("/authoring/research-media", body), dataUrl("image/webp"));
   assert.deepEqual(seen, { "X-VERA-Authoring": "1", "X-VERA-CSRF": "t", "Content-Type": "application/json" });
 });
 
 test("accepts only png, jpeg and webp; everything else is null", async () => {
   for (const [type, ok] of [["image/png", true], ["image/jpeg", true], ["image/webp; charset=binary", true],
     ["image/svg+xml", false], ["image/gif", false], ["text/html", false], ["application/json", false], ["", false]]) {
-    const objectUrls = urls();
-    const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" },
-      request: async () => png(type), urls: objectUrls });
+    const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, request: async () => png(type) });
     const result = await pictures.load("/authoring/research-media", body);
-    assert.equal(result !== null, ok, type);
-    assert.equal(objectUrls.created.length, ok ? 1 : 0, type);
+    assert.equal(result, ok ? dataUrl(type.split(";")[0]) : null, type);
   }
 });
 
@@ -67,20 +56,20 @@ test("denied, changed, unconfigured, errors and empty bodies resolve to null", a
     () => Promise.reject(new Error("boom")),
   ];
   for (const reply of replies) {
-    const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, request: async () => reply(), urls: urls() });
+    const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, request: async () => reply() });
     assert.equal(await pictures.load("/authoring/research-media", body), null);
   }
 });
 
 test("a timeout resolves to null", async () => {
-  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, timeoutMs: 10, urls: urls(),
+  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, timeoutMs: 10,
     request: (_, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))) });
   assert.equal(await pictures.load("/authoring/research-media", body), null);
 });
 
 test("rejects paths outside the authoring host and non-object bodies without a request", async () => {
   let calls = 0;
-  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, request: async () => { calls++; return png(); }, urls: urls() });
+  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, request: async () => { calls++; return png(); } });
   for (const path of ["https://example.com/authoring/research-media", "//evil/authoring/x", "/next/x", "/authoring/../x"]) {
     assert.equal(await pictures.load(path, body), null, path);
   }
@@ -88,24 +77,29 @@ test("rejects paths outside the authoring host and non-object bodies without a r
   assert.equal(calls, 0);
 });
 
-test("dispose aborts pending requests, revokes object URLs and refuses later loads", async () => {
-  const objectUrls = urls();
+test("a large picture is encoded whole", async () => {
+  const bytes = Uint8Array.from({ length: 100_000 }, (_, i) => i % 256);
+  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" },
+    request: async () => new Response(bytes, { headers: { "Content-Type": "image/jpeg" } }) });
+  assert.equal(await pictures.load("/authoring/research-media", body),
+    "data:image/jpeg;base64," + Buffer.from(bytes).toString("base64"));
+});
+
+test("dispose aborts pending requests, drops the cache and refuses later loads", async () => {
   const signals = [];
   let release;
-  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, urls: objectUrls,
+  const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" },
     request: (path, init) => {
       signals.push(init.signal);
       if (path.endsWith("done")) return Promise.resolve(png());
       return new Promise(resolve => { release = () => resolve(png()); });
     } });
-  const done = await pictures.load("/authoring/done", body);
+  assert.equal(await pictures.load("/authoring/done", body), dataUrl());
   const pending = pictures.load("/authoring/pending", body);
   pictures.dispose();
   assert.equal(signals[1].aborted, true);
   release();
-  assert.equal(await pending, null);
-  assert.deepEqual(objectUrls.revoked, [done]);
-  assert.equal(objectUrls.created.length, 1, "a late reply after dispose never creates a URL");
+  assert.equal(await pending, null, "a late reply after dispose yields no picture");
   assert.equal(await pictures.load("/authoring/done", body), null);
   assert.equal(signals.length, 2);
 });

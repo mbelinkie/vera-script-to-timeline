@@ -4,9 +4,8 @@
 const pictureTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const authoringPath = /^\/authoring\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u;
 
-export function createCardPictures({ headers, request = fetch, urls = URL, timeoutMs = 45_000 }) {
+export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000 }) {
   const cache = new Map();
-  const objectUrls = new Set();
   const controller = new AbortController();
   async function fetchPicture(path, body) {
     try {
@@ -19,15 +18,19 @@ export function createCardPictures({ headers, request = fetch, urls = URL, timeo
       if (!response.ok || !pictureTypes.has(type)) return null;
       const blob = await response.blob();
       if (controller.signal.aborted || blob.size === 0) return null;
-      const url = urls.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
-      objectUrls.add(url);
-      return url;
+      // A data: URL, not a blob: URL: painting a blob: background shows up as a
+      // request, and /next/ keeps its requests to the ones it really makes.
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (controller.signal.aborted) return null;
+      let binary = "";
+      for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+      return `data:${type};base64,${btoa(binary)}`;
     } catch {
       return null;
     }
   }
   return {
-    /** Resolves to an object URL for an allowed image, otherwise null. Never throws. */
+    /** Resolves to a data: URL for an allowed image, otherwise null. Never throws. */
     load(path, body) {
       if (controller.signal.aborted || typeof path !== "string" || !authoringPath.test(path) ||
           !body || typeof body !== "object" || Array.isArray(body)) return Promise.resolve(null);
@@ -38,8 +41,6 @@ export function createCardPictures({ headers, request = fetch, urls = URL, timeo
     dispose() {
       controller.abort();
       cache.clear();
-      for (const url of objectUrls) urls.revokeObjectURL(url);
-      objectUrls.clear();
     },
   };
 }

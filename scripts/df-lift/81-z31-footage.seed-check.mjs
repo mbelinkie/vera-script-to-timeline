@@ -77,7 +77,7 @@ async function assertCards(next, saved, viewport, expected) {
     slot: el.getAttribute("data-slot"), right: el.parentElement.getAttribute("data-rowid"),
     mount: el.parentElement.getAttribute("data-z20-mount"), variant: el.getAttribute("data-df-variant"),
     media: el.getAttribute("data-z31-media"),
-    paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("blob:'),
+    paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
       style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
     inert: el.getAttribute("aria-disabled") === "true" &&
       [...el.querySelectorAll("button")].every(b => b.type === "button" && b.getAttribute("aria-disabled") === "true"),

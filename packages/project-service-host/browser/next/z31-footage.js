@@ -92,7 +92,7 @@ function mediaSlot(node) {
 // Paint exactly as S03 r36 draws a clip thumbnail, into the captured slot only.
 export function paintFootageFrame(element, card, url) {
   const slot = mediaSlot(element);
-  if (!slot || typeof url !== "string" || !url.startsWith("blob:")) return false;
+  if (!slot || typeof url !== "string" || !url.startsWith("data:image/")) return false;
   Object.assign(slot.style, { backgroundColor: "#0f1116", backgroundImage: `url("${url}")`,
     backgroundSize: "cover", backgroundPosition: "center" });
   slot.setAttribute("aria-label", "Footage frame: " + card.title);

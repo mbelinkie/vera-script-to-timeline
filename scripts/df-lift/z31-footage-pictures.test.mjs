@@ -78,7 +78,7 @@ test("a loaded frame is painted only into the captured media slot, as r36 does",
     const { root, saved } = fixture();
     const asked = [];
     const mounted = mountFootage(root, saved, size, "producer", undefined,
-      card => { asked.push(card.placementId); return Promise.resolve("blob:frame-" + card.placementId); });
+      card => { asked.push(card.placementId); return Promise.resolve("data:image/png;base64," + card.placementId); });
     await tick();
     assert.deepEqual(asked.sort(), ["b", "p-extra", "slot"]);
     const cards = root.querySelectorAll("[data-z31-footage]");
@@ -91,7 +91,7 @@ test("a loaded frame is painted only into the captured media slot, as r36 does",
       assert.equal(node.getAttribute("data-df-lift"), footageTemplate(card, "producer").name);
       const painted = all(node).filter(n => Object.keys(n.style).length);
       assert.deepEqual(painted.map(n => n.getAttribute("data-df-node")), ["0.1.0"]);
-      assert.deepEqual(painted[0].style, { backgroundColor: "#0f1116", backgroundImage: `url("blob:frame-${id}")`,
+      assert.deepEqual(painted[0].style, { backgroundColor: "#0f1116", backgroundImage: `url("data:image/png;base64,${id}")`,
         backgroundSize: "cover", backgroundPosition: "center" });
       assert.equal(painted[0].getAttribute("role"), "img");
       assert.equal(painted[0].getAttribute("aria-label"), "Footage frame: " + card.title);
@@ -109,7 +109,7 @@ test("paints through browser-style child collections (no array methods)", () => 
   const collections = n => { const kids = n.children; for (const kid of kids) collections(kid);
     Object.defineProperty(n, "children", { get: () => ({ length: kids.length, [Symbol.iterator]: () => kids[Symbol.iterator]() }) }); };
   collections(node);
-  assert.equal(paintFootageFrame(node, card, "blob:x"), true);
+  assert.equal(paintFootageFrame(node, card, "data:image/png;base64,x"), true);
   assert.equal(node.getAttribute("data-z31-media"), "frame");
 });
 
@@ -144,7 +144,7 @@ test("no loader means no request; a frame arriving after dispose is never painte
   const nodes = late.root.querySelectorAll("[data-z31-footage]");
   await tick();
   mounted.dispose();
-  release("blob:late");
+  release("data:image/png;base64,late");
   await tick();
   for (const node of nodes) assert.equal(all(node).some(n => Object.keys(n.style).length), false);
 });
