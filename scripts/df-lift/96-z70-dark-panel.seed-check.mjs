@@ -93,7 +93,7 @@ export default {
       for (const [query, side] of [
         ["float=unknown", "#next-side-panel > [data-fpanel]"],
         ["z11-state=stash", "#next-side-panel > [data-cmt-stash]"],
-        ["z11-state=comments", "#next-side-panel [data-z45-comments-panel]"],
+        ["z11-state=comments", "#next-side-panel[data-z45-comments-panel]"],
       ]) {
         await next.goto(url + "&" + query);
         await ready(next, frame, saved);
