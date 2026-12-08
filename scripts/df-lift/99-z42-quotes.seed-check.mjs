@@ -87,11 +87,6 @@ export default {
     assert.deepEqual(receipt.head, saved);
     assert.ok(requests.every(r => r.method === "GET" && new URL(r.url).origin === origin));
   },
-  // Earlier checks reload the page and wait only for the frame. Let the quote read
-  // finish here, or the shell's resize check counts its requests as its own.
-  async afterAllViewports({ next }) {
-    await ready(next);
-  },
   async resized({ next, viewport }, state) {
     await assertCards(next, viewport, state.expected);
   },

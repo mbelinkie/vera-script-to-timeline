@@ -133,8 +133,12 @@ export function createRegionRuntime({ document, frame, status, compact, params }
       if (mounted) throw new Error("Regions already mounted");
       ctx.savedProject = savedProject;
       compact.addEventListener("change", resize);
+      // A region whose content arrives after its own reads returns their promise.
+      // The page is ready only when all of them settle, so a reload never leaves
+      // reads in flight after ready (a failed read is that region's own state).
+      const reads = [];
       try {
-        for (const region of regions) region.mount(ctx);
+        for (const region of regions) reads.push(region.mount(ctx));
         mounted = true;
       } catch (error) {
         try { dispose(); } catch (cleanupError) {
@@ -142,6 +146,7 @@ export function createRegionRuntime({ document, frame, status, compact, params }
         }
         throw error;
       }
+      return Promise.allSettled(reads).then(() => undefined);
     },
     dispose,
   };
