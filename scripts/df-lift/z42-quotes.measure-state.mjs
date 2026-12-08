@@ -9,10 +9,10 @@ export const stateHook = {
       label: "live authorized saved quote (picture not loaded in draft)",
       async verify({ page, viewport }) {
         const root = page.locator(region.app.selector);
-        await root.waitFor({ timeout: 30_000 });
+        if (root.waitFor) await root.waitFor({ timeout: 30_000 });
         if (await root.count() !== 1 || await root.getAttribute("data-df-variant") !== viewport ||
             !await root.getAttribute("data-z42-project") || !await root.getAttribute("data-z42-card")) {
-          throw Error("Z42 expected unique authorized quote in the live viewport");
+          throw Error("wrong seeded state: Z42 authorized quote or viewport");
         }
       },
     };
