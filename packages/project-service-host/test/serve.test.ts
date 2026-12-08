@@ -3223,9 +3223,13 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
     const config = await setup();
     const h = infra();
     const fake = fakeResearchCatalog();
+    const f = fixture();
+    const row = { document_id: f.head.document.id, revision: String(f.head.revision),
+      document_json: JSON.stringify(f.head.document), content_digest: f.head.digest };
     const member = h.query.getMockImplementation()!;
     h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
-      rows: [{ id: randomUUID(), role: "viewer", active: true, version: 1, disabled_at: null }] }) : member(sql));
+      rows: [{ id: randomUUID(), role: "viewer", active: true, version: 1, disabled_at: null }] })
+      : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [row] as never[] }) : member(sql));
     const pending = vi.spyOn(ProjectCollaborationService.prototype, "hasPending").mockReturnValue(true);
     const flush = vi.spyOn(ProjectCollaborationService.prototype, "flush").mockResolvedValue(null);
     try {
@@ -3236,8 +3240,10 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
       const { sessionProof } = await (await fetch(`${origin}/authoring/session`, { method: "POST",
         headers: { ...headers, "X-VERA-Launch": server.authoringLaunchCode! } })).json() as { sessionProof: string };
       const session = { ...headers, "X-VERA-Session": sessionProof };
-      await fetch(`${origin}/authoring/research-footage-overlap`, { method: "POST", headers: session,
-        body: JSON.stringify(fixture().body) });
+      const counted = await fetch(`${origin}/authoring/research-footage-overlap`, { method: "POST", headers: session,
+        body: JSON.stringify(f.body) });
+      expect(counted.status).toBe(200);
+      expect(await counted.json()).toMatchObject({ basis: { revision: f.head.revision, digest: f.head.digest } });
       expect(h.query.mock.calls.some(([sql]) => /stt_documents|document_json/u.test(sql))).toBe(true);
       expect(flush).not.toHaveBeenCalled();
       // Control: an ordinary document read through the same server flushes the pending edit.
