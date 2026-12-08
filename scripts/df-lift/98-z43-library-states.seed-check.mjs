@@ -58,6 +58,52 @@ const snapshot = next => next.evaluate(() => ({
   url: location.href, local: JSON.stringify(localStorage), session: JSON.stringify(sessionStorage),
 }));
 
+async function activateFixtureButton(button) {
+  // The explicit Library fixture is not a live selection. Other draft owners
+  // may have floating panels above the real side slot (e.g. Z72). Keep the
+  // actual mounted root and its button, but give this interaction-only fixture
+  // its own temporary non-modal top layer. Do not hide or edit other owners,
+  // force clicks, or change the product renderer or its measured geometry.
+  const handle = await button.evaluateHandle(element => {
+    const root = element.closest("[data-z43-status]");
+    const width = root.getBoundingClientRect().width;
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("popover", "manual");
+    wrapper.style.cssText = "padding:0;border:0;background:transparent;overflow:visible;width:" + width + "px";
+    root.before(wrapper);
+    wrapper.append(root);
+    const clicks = [];
+    const record = event => clicks.push({ trusted: event.isTrusted, detail: event.detail });
+    element.addEventListener("click", record);
+    try {
+      wrapper.showPopover();
+    } catch (error) {
+      element.removeEventListener("click", record);
+      wrapper.replaceWith(root);
+      throw error;
+    }
+    return { root, wrapper, element, record, clicks };
+  });
+  try {
+    await button.click();
+    await button.press("Enter");
+    await button.press("Space");
+    assert.deepEqual(await handle.evaluate(value => value.clicks), [
+      { trusted: true, detail: 1 },
+      { trusted: true, detail: 0 },
+      { trusted: true, detail: 0 },
+    ], "real pointer and keyboard activations reached the inert Research button");
+  } finally {
+    try {
+      await handle.evaluate(({ root, wrapper, element, record }) => {
+        element.removeEventListener("click", record);
+        wrapper.hidePopover();
+        wrapper.replaceWith(root);
+      });
+    } finally { await handle.dispose(); }
+  }
+}
+
 export default {
   id: "z43-library-states",
   async afterLoad({ next, receipt, saved }) {
@@ -101,9 +147,8 @@ export default {
           const button = next.locator(selector + " button");
           assert.equal(await button.getAttribute("type"), "button");
           assert.equal(await button.getAttribute("data-fp-research"), "1");
-          await button.click();
-          await button.press("Enter");
-          await button.press("Space");
+          await activateFixtureButton(button);
+          await inspect(next, viewport, fixture);
         }
         assert.deepEqual(await snapshot(next), before, "no navigation or storage change");
         assert.equal(requests.length, requestCount, "no requests from fixture or inert button");
