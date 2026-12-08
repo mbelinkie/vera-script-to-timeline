@@ -52,6 +52,28 @@
           ]
         }
       ]
-    }
+    },
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-q30list]",
+      "--shell",
+      "--name",
+      "z40-library-quotes-list"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-fpanel] > [role=list][aria-label=\"Project footage\"]",
+      "--shell",
+      "--name",
+      "z40-library-footage-list"
+    ]
   ]
 }
