@@ -30,7 +30,7 @@ const receipt = (rows = [], role = "producer") => ({
   headerContext: { role },
   head: { document: { schemaVersion: "script-document/v2", stash: rows.length ? [{ rows }] : [] } },
 });
-const rows = [{ id: "saved-first" }, { id: "saved-second" }];
+const rows = [{ id: "saved-first", text: "First saved text" }, { id: "saved-second", text: "Second saved text" }];
 const sizes = ["1280x800", "1024x768"];
 
 test("both settled family variants expose full reusable control, tree, section and row parts", () => {
@@ -65,9 +65,11 @@ test("shell binds actual count or true empty state, not prototype data; controls
     assert.equal(z44Template(saved, "stash"), populated);
     const root = renderZ44Shell(dom, viewport, saved, populated);
     assert.equal(root.getAttribute("data-df-variant"), viewport);
-    assert.equal(root.querySelectorAll("[data-breakdown]")[0].textContent, "2 items");
+    assert.equal(root.querySelectorAll("[data-breakdown]")[0].textContent, "2 items · 0 notes · 0 clips · 2 saved rows");
     assert.equal(root.querySelectorAll("[data-empty]").length, 0);
-    assert.equal(root.querySelectorAll("[data-sitem]").length, 0, "phase one does not mount design sample items");
+    assert.deepEqual(root.querySelectorAll("[data-sitem]").map(node => node.getAttribute("data-sitem")), ["saved-first", "saved-second"]);
+    assert.match(root.textContent, /First saved text/);
+    assert.match(root.textContent, /Second saved text/);
     assert.equal(root.querySelectorAll("[data-tree]")[0].getAttribute("role"), "tree");
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.getAttribute("type"), "button");
@@ -94,6 +96,7 @@ test("shell binds actual count or true empty state, not prototype data; controls
   assert.equal(z44Template(receipt(rows), "comments"), null);
   assert.equal(z44Template(receipt(rows, "viewer"), "stash"), null);
   assert.equal(z44Template(null, "stash"), null);
+  assert.equal(z44Template(receipt(rows, null), "stash"), null);
   assert.equal(z44Template(receipt([{ id: "duplicate" }, { id: "duplicate" }]), "stash"), null);
 });
 
@@ -131,4 +134,53 @@ test("descriptor owns only its mounted root; resize follows sidePanel and cleanu
     assert.deepEqual(item.viewports, sizes);
   }
   assertSeedOwners(await readdir(new URL(".", import.meta.url)), await readdir(new URL("../../packages/project-service-host/browser/next/", import.meta.url)));
+});
+
+test("lifted saved section, note, attached clip, nested completion, group and research render at both sizes", () => {
+  const saved = receipt([
+    { id: "parent", text: "Actual parent", attachedFootage: { clip: { id: "attached", researchClip: {
+      video: { title: "Actual attached clip" }, loggedSelection: { exportStartMs: 0, exportEndMs: 2000 },
+    } } } },
+    { id: "child", text: "Actual child", stashChecklist: { completed: true } },
+    { id: "clip", researchClip: { video: { title: "Actual standalone clip" } } },
+    { id: "first", text: "Actual member one" }, { id: "second", text: "Actual member two" },
+  ]);
+  const document = saved.head.document;
+  document.stashSections = [{ id: "section", title: "Actual section", rowIds: [] }, { id: "empty", title: "Actual empty", rowIds: [] }];
+  document.stashOutline = [
+    ["parent", "note", null], ["child", "note", "parent"], ["clip", "clip", "child"],
+    ["first", "row", null], ["second", "row", null],
+  ].map(([rowId, kind, parentRowId]) => ({ rowId, kind, parentRowId, sectionId: "section" }));
+  document.stashGroups = [{ id: "group", rowIds: ["first", "second"] }];
+  document.stashResearchItems = [{ id: "quote", kind: "quote", sectionId: "section", noteRowId: "child",
+    quote: { displayText: "Actual saved quote" } }];
+  const original = JSON.stringify(saved);
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated);
+    const items = root.querySelectorAll("[data-sitem]");
+    assert.deepEqual(items.map(node => node.getAttribute("data-sitem")), ["parent", "child", "clip", "first", "second"]);
+    assert.deepEqual(items.map(node => node.getAttribute("aria-level")), ["1", "2", "3", "1", "1"]);
+    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0].checked), [false, true, false, false, false]);
+    assert.equal(root.querySelectorAll("[data-foottitle]")[0].textContent, "Actual attached clip2.0 s");
+    assert.match(root.querySelectorAll("[data-clipopen]")[0].textContent, /Actual standalone clip.*Logged range unavailable/);
+    assert.equal(root.querySelectorAll("[data-unavail]").length, 0);
+    assert.equal(root.querySelectorAll("[data-z44-group]").length, 1);
+    assert.equal(root.querySelectorAll("[data-z44-group]")[0].querySelectorAll("[data-sitem]").length, 2);
+    assert.match(items[1].querySelectorAll("[data-z44-research-id]")[0].textContent, /Actual saved quote/);
+    assert.deepEqual(root.querySelectorAll("[data-z44-section-index]").map(node => node.getAttribute("data-z44-section-index")), ["1", "2"]);
+    assert.deepEqual(root.querySelectorAll("[data-sechead]").map(node => node.textContent), ["▾Actual section7", "▾Actual empty0"]);
+    assert.match(root.textContent, /No items in this section/);
+    assert.equal(JSON.stringify(saved), original);
+  }
+});
+
+test("a genuine empty Stash retains saved headings without manufacturing items", () => {
+  const saved = receipt();
+  saved.head.document.stashSections = [{ id: "heading", title: "Retained heading", rowIds: [] }];
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, empty);
+    assert.equal(root.querySelectorAll("[data-sitem]").length, 0);
+    assert.match(root.querySelectorAll("[data-empty]")[0].textContent, /Stash is empty/);
+    assert.match(root.querySelectorAll("[data-sechead]")[0].textContent, /Retained heading/);
+  }
 });
