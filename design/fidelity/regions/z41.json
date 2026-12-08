@@ -41,9 +41,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Harbor mouth, tide running out\"]"
+        "selector": "[data-z41-card][data-z41-title=\"harbour-mouth-wide_0812.mov\"][data-z41-start-ms=\"2000\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-used-single.default",
@@ -85,9 +85,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Channel light, second flash\"]"
+        "selector": "[data-z41-card][data-z41-title=\"channel-light-dusk_0809.mov\"][data-z41-start-ms=\"8000\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-used-single-plain.default",
@@ -129,9 +129,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Workshop recording\"]"
+        "selector": "[data-z41-card][data-z41-title=\"workshop-recording_fixture.mov\"][data-z41-start-ms=\"0\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-unused.default",
@@ -173,9 +173,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Sensor housing at the waterline\"]"
+        "selector": "[data-z41-card][data-z41-title=\"sensor-housing-cu_0812.mov\"][data-z41-start-ms=\"800\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-unlabeled.default",
@@ -217,9 +217,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Marker buoy on a settled afternoon\"]"
+        "selector": "[data-z41-card][data-z41-title=\"horizon-steady_0805.mov\"][data-z41-start-ms=\"400\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-unlabeled-plain.default",
@@ -261,9 +261,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Caretaker on the schedule (timed transcript)\"]"
+        "selector": "[data-z41-card][data-z41-title=\"caretaker-schedule_timed_fixture.mov\"][data-z41-start-ms=\"0\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-multiple-labels.default",
@@ -305,9 +305,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Channel light at dusk, ferry short of the gap\"]"
+        "selector": "[data-z41-card][data-z41-title=\"channel-light-dusk_0809.mov\"][data-z41-start-ms=\"1200\"]"
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-used-multiple.library-footage",
@@ -355,10 +355,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Harbor mouth, tide running out\"]",
+        "selector": "[data-z41-card][data-z41-title=\"harbour-mouth-wide_0812.mov\"][data-z41-start-ms=\"2000\"]",
         "unreachable": "The read-only Z40 draft does not activate the Footage filter; the live seed stays in All."
       },
-      "note": "Whole Library footage card from s03.library-footage. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.library-footage. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     },
     {
       "id": "s03.dfz-z41-footage-unused.library-footage",
@@ -406,10 +406,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z41-card][data-z41-title=\"Sensor housing at the waterline\"]",
+        "selector": "[data-z41-card][data-z41-title=\"sensor-housing-cu_0812.mov\"][data-z41-start-ms=\"800\"]",
         "unreachable": "The read-only Z40 draft does not activate the Footage filter; the live seed stays in All."
       },
-      "note": "Whole Library footage card from s03.library-footage. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the actual saved catalog note title, not a prototype key."
+      "note": "Whole Library footage card from s03.library-footage. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
     }
   ]
 }

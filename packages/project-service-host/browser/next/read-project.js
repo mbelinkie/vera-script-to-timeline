@@ -1,10 +1,11 @@
+import { readFootageCatalog } from "./z41-library-data.js";
 import { matchingCommentView } from "./z22-data.js";
 
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false } = {}) {
+export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includeLibraryFootage = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
@@ -40,6 +41,7 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
     throw new Error("Invalid saved project.");
   }
   const result = { project, head };
+  if (includeLibraryFootage) result.libraryFootage = await readFootageCatalog(get, projectId, document);
   if (includeCommentContext) {
     result.commentView = null;
     if (identity.mode === "account") {

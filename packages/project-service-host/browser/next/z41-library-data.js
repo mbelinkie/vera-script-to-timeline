@@ -1,0 +1,116 @@
+// The catalog, not a saved placement or design fixture, authorizes each card.
+const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
+const key = value => value.toLowerCase();
+const text = value => typeof value === "string" ? value.trim() : "";
+const unavailable = () => ({ status: "unavailable", projectId: null, cards: null });
+const same = (a, b) => a === b || Boolean(a && b && typeof a === "object" && typeof b === "object" &&
+  Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
+  Object.keys(a).every(k => Object.hasOwn(b, k) && same(a[k], b[k])));
+
+// Same structural owners as the saved Research usage index, including audio
+// and Stash. An attached owner is counted once if exactly mirrored in primary.
+function exactMirror(row) {
+  const clip = row.attachedFootage?.clip;
+  const slots = row.primaryVisualSequence?.slots;
+  const slot = slots?.length === 1 ? slots[0] : undefined;
+  if (!clip || slot?.kind !== "content" || slot.payload?.kind !== "visual") return false;
+  const p = slot.payload, c = clip.payload, range = clip.visualOnlyTiming?.selectedSourceRange;
+  return c && p.pictureKind === c.pictureKind && p.framingPolicy === c.framingPolicy &&
+    p.audioPolicy === (c.audioPolicy === "quiet" ? "quiet" : "mute") &&
+    same(p.source, c.source) && same(p.researchClip, clip.researchClip) &&
+    same(p.frameBinding, clip.frameBinding) && same(p.selectedSourceRange, range) &&
+    same(p.sourceUsage, range ? { sourceInFrame: range.startFrame } : null);
+}
+
+export function savedLibraryUses(document) {
+  const uses = [];
+  function add(pin, row, placement, surface) {
+    if (!pin) return;
+    uses.push({ projectId: pin.researchProjectId, clipId: pin.clipId, version: pin.clipVersion,
+      rowId: row.id, placementId: placement, surface });
+  }
+  function visit(row, surface) {
+    const visual = (owner, placement) => {
+      const p = owner.payload;
+      if (p && p.pictureKind !== "wall_of_text" && p.source?.kind !== "wall_of_text") {
+        add(owner.researchClip ?? p.researchClip, row, placement, surface);
+      }
+    };
+    if (row.type === "visual_only") {
+      visual(row, row.id);
+      for (const extra of row.additionalVisuals ?? []) visual(extra, extra.payload?.payloadId);
+    } else if (row.type === "narration") {
+      for (const slot of row.primaryVisualSequence?.slots ?? []) {
+        if (slot.kind === "content" && slot.payload?.kind === "visual") visual(slot, slot.id);
+      }
+      for (const overlay of row.overlayEvents ?? []) visual(overlay, overlay.id);
+      for (const loose of row.unattachedVisuals ?? []) visual(loose, loose.slotId);
+      if (row.attachedFootage?.clip && !exactMirror(row)) visual(row.attachedFootage.clip, row.attachedFootage.clip.id);
+    }
+  }
+  const rows = document.activeDraft.blocks;
+  for (const row of rows) visit(row, "script");
+  for (const bundle of document.stash ?? []) for (const row of bundle.rows ?? []) visit(row, "stash");
+  for (const span of document.rowAudioSpans ?? []) {
+    const row = rows.find(r => r.id === span.startRowId && r.type !== "section");
+    if (row) add(span.source?.researchClipAudio?.snapshot, row, span.id, "script");
+  }
+  return uses;
+}
+
+export function selectLibraryProject(projects, activeProjectIds) {
+  if (!Array.isArray(projects) || !projects.every(p => validId(p?.id)) ||
+      !Array.isArray(activeProjectIds) || !activeProjectIds.every(validId)) return null;
+  const ids = new Set(projects.map(p => key(p.id)));
+  if (ids.size !== projects.length) return null;
+  const active = new Set(activeProjectIds.map(key));
+  if (active.size) return active.size === 1 && ids.has([...active][0]) ? [...active][0] : null;
+  return ids.size === 1 ? [...ids][0] : null;
+}
+
+export function footageCatalogCards(projectId, clips, uses = []) {
+  if (!validId(projectId) || !Array.isArray(clips)) return null;
+  const seen = new Set(), cards = [];
+  for (const clip of clips) {
+    if (!validId(clip?.id) || !validId(clip.projectId) || key(clip.projectId) !== key(projectId) ||
+        !Number.isSafeInteger(clip.version) || clip.version < 1 || seen.has(key(clip.id))) return null;
+    const clipId = key(clip.id);
+    seen.add(clipId);
+    const matching = uses.filter(u => validId(u.projectId) && validId(u.clipId) &&
+      key(u.projectId) === key(projectId) && key(u.clipId) === clipId);
+    const { exportStartMs: start, exportEndMs: end } = clip.selection ?? {};
+    const created = typeof clip.createdAt === "string" ? Date.parse(clip.createdAt) : NaN;
+    const validRange = Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end > start;
+    cards.push({
+      projectId: key(projectId), clipId, clipVersion: clip.version,
+      title: text(clip.video?.title) || "Saved footage",
+      transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
+      startMs: validRange ? start : null, endMs: validRange ? end : null,
+      loggedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
+      scriptCount: matching.filter(u => u.surface === "script").length,
+      stashCount: matching.filter(u => u.surface === "stash").length,
+      mediaUnavailable: true,
+    });
+  }
+  // Z40 displays newest logged first. Unknown dates sort last; ties use real identity.
+  return cards.sort((a, b) => (b.loggedAt ?? "").localeCompare(a.loggedAt ?? "") ||
+    a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || a.clipId.localeCompare(b.clipId));
+}
+
+export async function readFootageCatalog(get, timelineId, document) {
+  if (!validId(timelineId) || document?.projectId !== timelineId) return unavailable();
+  const base = "/authoring/research/" + timelineId + "/projects";
+  try {
+    const uses = savedLibraryUses(document);
+    const response = await get(base);
+    if (!response.ok) return unavailable();
+    const { projects } = await response.json();
+    const projectId = selectLibraryProject(projects, uses.filter(u => u.surface === "script").map(u => u.projectId));
+    if (!projectId) return unavailable();
+    const clipsResponse = await get(base + "/" + projectId + "/clips");
+    if (!clipsResponse.ok) return unavailable();
+    const { clips } = await clipsResponse.json();
+    const cards = footageCatalogCards(projectId, clips, uses);
+    return cards === null ? unavailable() : { status: "available", projectId, cards };
+  } catch { return unavailable(); }
+}
