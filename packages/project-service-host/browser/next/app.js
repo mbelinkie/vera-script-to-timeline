@@ -24,8 +24,7 @@ async function start() {
     if (projectId === null) return;
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    const { pictureHeaders, ...project } = await readProject(projectId, proof, fetch,
-      { includeHeaderContext: true, includeCommentContext: true, includePictureHeaders: true });
+    const { pictureHeaders, ...project } = await readProject(projectId, proof, fetch, { includeHeaderContext: true, includeCommentContext: true, includePictureHeaders: true, includeCommentPanel: params.get("z11-state") === "comments", includeLibraryFootage: regions.some(region => region.id === "z40-library"), includeLibraryStatus: regions.some(region => region.id === "z43-library-states") });
     pictures = createCardPictures({ headers: pictureHeaders });
     await runtime.loadStateStyles(project);
     runtime.mount({ ...project, pictures });

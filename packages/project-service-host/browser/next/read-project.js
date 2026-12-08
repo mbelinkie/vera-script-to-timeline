@@ -4,7 +4,7 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includePictureHeaders = false } = {}) {
+export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includeCommentPanel = false, includeLibraryFootage = false, includeLibraryStatus = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
@@ -42,12 +42,31 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
   const result = { project, head };
   // Card pictures reuse exactly the verified headers of this read.
   if (includePictureHeaders) result.pictureHeaders = { ...headers };
-  if (includeCommentContext) {
-    result.commentView = null;
+  if (includeLibraryFootage) {
+    // Only readers requesting the optional footage projection need its module.
+    const { readFootageCatalog } = await import("./z41-library-data.js");
+    result.libraryFootage = await readFootageCatalog(get, projectId, document);
+  }
+  if (includeLibraryStatus) {
+    // Library-wide empty / pictures-unavailable evidence from the same authorized catalog.
+    const { readLibraryStatus } = await import("./z43-library-state-data.js");
+    result.libraryStatus = await readLibraryStatus(get, projectId, result.libraryFootage);
+  }
+  if (includeCommentContext || includeCommentPanel) {
+    if (includeCommentContext) result.commentView = null;
+    if (includeCommentPanel) result.commentPanelView = null;
     if (identity.mode === "account") {
       try {
         const response = await get(path + "/comments");
-        if (response.ok) result.commentView = matchingCommentView(await response.json(), head);
+        if (response.ok) {
+          const view = await response.json();
+          if (includeCommentContext) result.commentView = matchingCommentView(view, head);
+          if (includeCommentPanel) {
+            // Only account readers requesting this optional projection need its module.
+            const { commentPanelView } = await import("./z45-comments-model.js");
+            result.commentPanelView = commentPanelView(view, head);
+          }
+        }
       } catch { /* Optional comment evidence is unavailable; preserve the saved snapshot. */ }
     }
   }

@@ -307,6 +307,9 @@ test("every region is revealed whole on both sides around one shared capture", a
   const stateless = await referenceRun({ state: null });
   assert.equal(stateless.result, "result");
   assert.deepEqual(stateless.calls[0], ["open", region.id, "main"]);
+  // With no state screen the crop itself settles first: a card on the window's bottom
+  // edge counts as visible, then moves out as the design's startup finishes (TL#1226).
+  assert.deepEqual(stateless.calls.slice(1, 3), [["settle"], ["reveal", "design", "main"]]);
   // The state screen settles before any scroll, so its startup replay cannot move the crop.
   const unstable = await referenceRun({ stable: false });
   assert.match(unstable.result, /does not settle/);

@@ -1,0 +1,32 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--entry",
+      "default",
+      "--state",
+      "s03.library-empty",
+      "--selector",
+      "[data-fpanel] [data-q30state=\"empty\"]",
+      "--name",
+      "z43-empty",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [data-q30state=\\\"empty\\\"]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--entry",
+      "default",
+      "--state",
+      "s03.library-unavailable",
+      "--selector",
+      "[data-fpanel] [data-q30state=\"media\"]",
+      "--name",
+      "z43-media",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-fpanel] [data-q30state=\\\"media\\\"]\"}}]"
+    ]
+  ]
+}
