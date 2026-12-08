@@ -37,6 +37,8 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   assert.equal(cards[1].stashCount,0);
   assert.deepEqual(footageCatalogCards(a,[clip,{...clip,id:d,createdAt:"2026-01-01T12:00:00Z"}]).map(c=>c.clipId),[d,c]);
   assert.equal(footageCatalogCards(a,[clip,{...clip,projectId:b}],uses),null);
+  assert.equal(footageCatalogCards(a,[clip,{...clip,id:d,projectId:b}],uses),null);
+  assert.equal(footageCatalogCards(a,[{...clip,projectId:b}],uses),null);
   assert.equal(footageCatalogCards(a,[clip,clip],uses),null);
   assert.equal(footageCatalogCards(a,[{...clip,version:0}],uses),null);
   assert.equal(footageCatalogCards(a,undefined,uses),null);
