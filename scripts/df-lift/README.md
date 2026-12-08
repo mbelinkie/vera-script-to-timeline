@@ -118,7 +118,8 @@ node scripts/df-lift/regenerate.mjs --region z10 --check
 
 The region keys are manifest filenames without `.lift.json`: [foundation](regions/foundation.lift.json),
 [z10](regions/z10.lift.json), [z11](regions/z11.lift.json), [z12](regions/z12.lift.json),
-[z20](regions/z20.lift.json), and [z21](regions/z21.lift.json).
+[z20](regions/z20.lift.json), [z21](regions/z21.lift.json), and later region recipes
+such as [structure](regions/structure.lift.json).
 The runner discovers recipes automatically, validates ownership in both directions
 for the entire generated JS/CSS inventory even with `--region`, and runs the
 existing lift CLI sequentially. `--check` compares exact bytes without rewriting.
@@ -161,6 +162,50 @@ Run pure tests with `npm run test:visual-fidelity`. Regenerate and use
 `--check` for byte equality, and measure the whole pending region at both
 sizes with the seeded command below. Do not alter the gate, locked references,
 prior regions, exceptions or dependencies.
+
+### Authoring constructs (DF-05, #1136): rule set 2, structure mode, CI drift
+
+**Rule set 2** (`--rules 2`, template mode and families; all states of a family
+use the same rule set) lifts the constructs the S03 r36 designs and the Table
+mockups use that rule set 1 reports as unsupported:
+
+- elements `mark`, `form`, `details`, `summary`, `pre` and `output`;
+- the remaining ARIA roles (`radiogroup`, `alert`, `toolbar`, `slider`, and so on);
+- static attributes with constrained values: input `type` (text-like, number,
+  checkbox, radio, range, search), numeric `min`/`max`/`step`, the booleans
+  `checked`, `open`, `selected`, `readonly` and `multiple`, and `draggable`;
+- root font-stack tokens (`--font-ui`, `--type-*-family`) as declarations;
+- imported components (`dc-import`, rendered as a nested `.sc-host`), whose
+  design name is kept and recorded as the `imported-component` construct. A
+  component whose source is missing is reported as
+  `unresolved-imported-component`.
+
+Rule set 1 stays the default, so every earlier recipe keeps its bytes. Still
+reported and left to the caller by design: media (`background-image`, `src`,
+`href`), `contenteditable` and other active attributes, and unsafe values.
+
+**Structure mode** (`--mode structure`) writes `<name>.generated.js` with the
+screen's element outline: one line per element with its tag, `data-*`
+attribute names and role (no values, text, styles or media). It instantiates
+the generated rule set 2 markup and refuses to write unless that markup's
+outline equals the design's live DOM. Viewports with the same outline are
+grouped. The `structure` recipe checks in the whole r36 frame
+(`s03-frame-structure`, `s03.default`, both sizes) and the Table Paste mockup
+(`table-paste-structure`, root `#dc-root > .sc-host > *`). Capture now follows
+a design's own `viewports`, so Table is lifted at 1280×800 only.
+
+**CI drift check.** The `Design lift drift` job runs
+`node scripts/df-lift/regenerate.mjs --check --ci` on ubuntu with Playwright's
+Chromium and the bundled Inter. It fails on any generated file that does not
+regenerate byte-identical, any file without a recipe, and any structure output
+whose markup no longer matches the design. `--ci` leaves out the regions
+listed in [ci-skip.json](ci-skip.json): their checked-in bytes were generated
+on another platform and differ on Linux (text-derived `transform-origin` and
+widths, z21 prose line wrappers), while Linux output itself is deterministic.
+Regenerate those on Linux in their own ticket and remove them from the list.
+To reproduce CI locally, install `design/fidelity/fonts/Inter.ttc` and use
+Playwright's own Chromium build (a different Chromium version changes the
+captured property list).
 
 ## DFZ Z12 (footer and page shell)
 

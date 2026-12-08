@@ -4,25 +4,28 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { capture } from "./capture.mjs";
 import { auditSnapshots } from "./normalize.mjs";
-import { emitFrame, emitTemplate } from "./emit.mjs";
+import { emitFrame, emitStructure, emitTemplate } from "./emit.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
 const { values } = parseArgs({ options: {
   design: { type: "string" }, entry: { type: "string", default: "default" },
   state: { type: "string", default: "default" }, selector: { type: "string" },
   mode: { type: "string", default: "template" }, name: { type: "string" },
-  setup: { type: "string" },
+  setup: { type: "string" }, rules: { type: "string" },
   shell: { type: "boolean" }, "stop-at": { type: "string", multiple: true },
   "all-rows": { type: "boolean" }, "require-logical": { type: "string", multiple: true }, report: { type: "string" }, check: { type: "boolean" },
 } });
 const allRows = values["all-rows"] ?? false;
 const frame = values.mode === "frame";
+const structure = values.mode === "structure";
+const rules = Number(values.rules ?? "1");
 const stopAt = values["stop-at"] ?? [];
 const shell = values.shell ?? false;
-if (stopAt.some((selector) => !selector.trim()) || (stopAt.length && (allRows || frame)) || (shell && (allRows || frame)) || (allRows && values.setup) || !values.design || !["template", "frame"].includes(values.mode) ||
+if (stopAt.some((selector) => !selector.trim()) || (stopAt.length && (allRows || frame)) || (shell && (allRows || frame)) || (allRows && values.setup) || !values.design || !["template", "frame", "structure"].includes(values.mode) ||
+    (values.rules !== undefined && (!["1", "2"].includes(values.rules) || values.mode !== "template")) || (structure && (shell || stopAt.length || allRows)) ||
     (allRows ? Boolean(values.selector || values.name || frame || values.check) :
       !values.selector || values["require-logical"] || (frame && values.setup) || !/^[a-z][a-z0-9-]*$/u.test(values.name ?? ""))) {
-  throw Error("Supply --design ID [--entry KEY] [--state ID] and either --all-rows or --selector SELECTOR --name NAME [--mode frame | --setup JSON | --shell | --stop-at SELECTOR ...] [--check]");
+  throw Error("Supply --design ID [--entry KEY] [--state ID] and either --all-rows or --selector SELECTOR --name NAME [--mode frame | --mode structure | --rules 2 | --setup JSON | --shell | --stop-at SELECTOR ...] [--check]");
 }
 const snapshots = await capture({ ...values, allRows, frame, shell, stopAt, ...(values.setup === undefined ? {} : { setup: JSON.parse(values.setup) }) });
 const output = path.join(REPOSITORY_ROOT, "packages/project-service-host/browser/next");
@@ -47,10 +50,12 @@ if (allRows) {
     console.log(`${report.design} ${view.viewport}: ${view.occurrenceCount} top-level rows, ${view.bandCount} row bands`);
     for (const row of view.rows) console.log(JSON.stringify(row));
   }
+} else if (structure) {
+  await write(path.join(output, values.name + ".generated.js"), emitStructure(values.name, snapshots).js);
 } else if (frame) {
   await write(path.join(output, values.name + ".generated.css"), emitFrame(snapshots));
 } else {
-  const result = emitTemplate(values.name, snapshots);
+  const result = emitTemplate(values.name, snapshots, { rules });
   await write(path.join(output, values.name + ".generated.css"), result.css);
   await write(path.join(output, values.name + ".generated.js"), result.js);
 }

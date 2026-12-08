@@ -23,19 +23,23 @@ async function read(file) {
 
 export async function emitFromSpec(spec) {
   const snapshots = [];
+  let rules;
   for (const member of familyMembers(spec)) {
     const { values } = parseArgs({ args: member.args, options: {
       design: { type: "string" }, entry: { type: "string", default: "default" },
       state: { type: "string", default: "default" }, selector: { type: "string" },
       name: { type: "string" }, setup: { type: "string" },
-      shell: { type: "boolean" }, "stop-at": { type: "string", multiple: true },
+      shell: { type: "boolean" }, "stop-at": { type: "string", multiple: true }, rules: { type: "string" },
     } });
+    const memberRules = Number(values.rules ?? "1");
+    if (rules !== undefined && rules !== memberRules) throw Error("Family states must share one rule set: " + spec.family);
+    rules = memberRules;
     snapshots.push({ name: member.state, snapshots: await capture({
       ...values, allRows: false, frame: false, shell: values.shell ?? false, stopAt: values["stop-at"] ?? [],
       ...(values.setup === undefined ? {} : { setup: JSON.parse(values.setup) }),
     }) });
   }
-  return emitFamily(spec.family, snapshots);
+  return emitFamily(spec.family, snapshots, { rules });
 }
 
 export async function writeFamily(family, { check = false } = {}) {
