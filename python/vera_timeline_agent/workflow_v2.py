@@ -15,22 +15,27 @@ import platform
 import re
 import stat
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any, TypeGuard, cast
 
-from . import native_image_motion, quote_box_native
+from . import lower_third_native, native_image_motion, quote_box_native
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
     TransitionRefusal,
+    add_edge_wipes_to_otio,
     apply_guarded_transition,
+    is_edge_wipe,
     observe_native_transition,
     validate_signed_transitions,
+    verify_edge_wipe_otio,
 )
 from .workflow_delivery import (
     SUPPORTED_IDENTITIES,
@@ -45,6 +50,9 @@ VIEW_SCHEMA_V2 = "resolve-native-view/v2"
 RECEIPT_SCHEMA_V2 = "v2-package-verification/v1"
 DELIVERY_VERSION = "2"
 SUPPORTED_V2_IDENTITIES = SUPPORTED_IDENTITIES | {("21.2.0", "6")}
+# Qualified native/simple Cross Dissolve builds (#292, #590, #769).
+NATIVE_CROSS_DISSOLVE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
+NATIVE_OPENING_FADE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
 BUILD_FILE_NAMES = (
     "timeline-manifest.json",
     "build-report.json",
@@ -667,6 +675,7 @@ def _validate_view(
         }:
             if isinstance(event, Mapping) and event.get("kind") in {
                 "quote_box",
+                "lower_third",
                 "still_credit",
             }:
                 event_id = event.get("eventId")
@@ -1051,16 +1060,19 @@ def _validate_view(
                     or provenance.get("sourceId") is not None
                 ):
                     raise WorkflowV2Error("still credit identity or values are invalid")
-            elif event_kind == "quote_box":
-                quote_box = original.get("quoteBox")
+            elif event_kind in {"quote_box", "lower_third"}:
+                field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
+                title = original.get(field)
                 if (
                     source_id != event_id
                     or delivery_source.get("kind") != "still"
-                    or not isinstance(quote_box, Mapping)
+                    or not isinstance(title, Mapping)
                     or not isinstance(original.get("provenance"), Mapping)
                     or original["provenance"].get("sourceId") is not None
                 ):
-                    raise WorkflowV2Error("quote box identity or values are invalid")
+                    raise WorkflowV2Error(
+                        f"{event_kind} identity or values are invalid"
+                    )
             elif provenance_source is not None:
                 if (
                     source_id != provenance_source
@@ -1137,6 +1149,7 @@ def _validate_view(
             "source_audio",
             "placeholder",
             "quote_box",
+            "lower_third",
             "still_credit",
             "music",
             "row_audio",
@@ -1212,7 +1225,10 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
     if picture is None:
         return event_kind != "placeholder" and (
             source_kind in {"video", "audio"}
-            or (event_kind in {"quote_box", "still_credit"} and source_kind == "still")
+            or (
+                event_kind in {"quote_box", "lower_third", "still_credit"}
+                and source_kind == "still"
+            )
         )
     if not isinstance(picture, Mapping):
         return False
@@ -1383,6 +1399,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
             else 7,
         ),
         ("quote_box", "video", "V", 4),
+        ("lower_third", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -1421,7 +1438,7 @@ def _native_otio_has_unqualified_plain_stills(view: Mapping[str, Any]) -> bool:
     source_kinds = {source["id"]: source["kind"] for source in view["sources"]}
     return any(
         _uses_still_composition(event, source_kinds[event["sourceId"]])
-        and event.get("kind") not in {"quote_box", "still_credit"}
+        and event.get("kind") not in {"quote_box", "lower_third", "still_credit"}
         and not (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]
@@ -1683,6 +1700,7 @@ def _bind_native_otio_media_to_host(
     signed_otio: Path,
     attestation: Path,
     attestation_sha256: str,
+    edge_wipes: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[Path, str]:
     """Derive one checked host-local OTIO from the unchanged signed package.
 
@@ -1744,6 +1762,55 @@ def _bind_native_otio_media_to_host(
             rebound_events.add(event_id)
     if rebound_events != set(events):
         raise WorkflowV2Error("native OTIO host binding has missing events")
+
+    if edge_wipes:
+        document["metadata"]["Resolve_OTIO"] = {"Resolve OTIO Meta Version": "1.0"}
+        # Resolve reads track order positionally and ignores VERA's track index.
+        tracks = track_stack["children"]
+        audio_index = 0
+        for track in list(tracks):
+            if track["kind"] == "Audio":
+                # Match AppendToTimeline's stereo track and mono narration patch.
+                track["metadata"]["Resolve_OTIO"] = {
+                    "Audio Type": "Stereo",
+                    "Locked": False,
+                    "SoloOn": False,
+                }
+                for clip in track["children"]:
+                    if clip["OTIO_SCHEMA"] == "Clip.2":
+                        clip["metadata"]["Resolve_OTIO"] = {
+                            "Channels": [{"Source Channel ID": 0, "Source Track ID": 0}]
+                        }
+                index = track["metadata"]["vera"]["track_index"]
+                for missing in range(audio_index + 1, index):
+                    padding = deepcopy(track)
+                    padding["name"] = f"Audio {missing}"
+                    del padding["metadata"]["vera"]
+                    padding["children"] = [
+                        {
+                            "OTIO_SCHEMA": "Gap.1",
+                            "name": "",
+                            "metadata": {},
+                            "effects": [],
+                            "markers": [],
+                            "source_range": {
+                                "OTIO_SCHEMA": "TimeRange.1",
+                                "start_time": {
+                                    "OTIO_SCHEMA": "RationalTime.1",
+                                    "rate": 24,
+                                    "value": 0,
+                                },
+                                "duration": {
+                                    "OTIO_SCHEMA": "RationalTime.1",
+                                    "rate": 24,
+                                    "value": package.view["timeline"]["durationFrames"],
+                                },
+                            },
+                        }
+                    ]
+                    tracks.insert(tracks.index(track), padding)
+                audio_index = index
+        add_edge_wipes_to_otio(document, edge_wipes)
 
     content = (
         json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
@@ -2026,6 +2093,28 @@ def _read_track_items(timeline: Any, kind: str, index: int) -> Sequence[Any]:
     return items
 
 
+def _verify_exported_edge_wipes(
+    resolve: Any,
+    timeline: Any,
+    plans: Sequence[Mapping[str, Any]],
+    track_index: int,
+    *,
+    directory: Path | None = None,
+) -> None:
+    try:
+        with TemporaryDirectory(dir=directory, prefix="edge-wipe-readback-") as tmp:
+            path = Path(tmp).resolve(strict=True) / "observed.otio"
+            if not timeline.Export(str(path), resolve.EXPORT_OTIO):
+                raise WorkflowV2Error("Resolve could not export Edge Wipe for readback")
+            document = _strict_object(
+                _read_regular(path, "Edge Wipe export", max_bytes=128 * 1024 * 1024),
+                "Edge Wipe export",
+            )
+            verify_edge_wipe_otio(document, plans, track_index)
+    except (AttributeError, KeyError, OSError, TypeError) as error:
+        raise WorkflowV2Error("Edge Wipe export could not be verified") from error
+
+
 def observe_current_timeline_v2(
     resolve: Any,
     view: Mapping[str, Any],
@@ -2151,7 +2240,7 @@ def observe_current_timeline_v2(
         raise WorkflowV2Error(f"missing TimelineItem events: {', '.join(missing)}")
 
     # A native transition is its own unstamped TimelineItem, not a VERA row
-    # clip. Verify each signed dissolve without permitting extra/missing effects
+    # clip. Verify each signed transition without permitting extra/missing effects
     # or downgrading a changed transition to a mapless structural match.
     if len(live_transitions) != len(applicable_transitions):
         raise WorkflowV2Error("native transition inventory differs from signed plan")
@@ -2221,6 +2310,11 @@ def observe_current_timeline_v2(
             raise WorkflowV2Error(f"timeline marker differs at frame {frame}")
 
     _assert_readback_target(manager, actual_project_uid, actual_timeline_uid)
+    wipes = [plan for plan in applicable_transitions if is_edge_wipe(plan)]
+    if wipes:
+        track_index = next(t["index"] for t in tracks if t["id"] == wipes[0]["trackId"])
+        _verify_exported_edge_wipes(resolve, timeline, wipes, track_index)
+        _assert_readback_target(manager, actual_project_uid, actual_timeline_uid)
     return {
         "projectName": project_name,
         "resolveProjectId": actual_project_uid,
@@ -2264,7 +2358,7 @@ def _native_otio_single_frame_hold(
     return (
         source.get("kind") == "still"
         and (
-            event.get("kind") in {"quote_box", "still_credit"}
+            event.get("kind") in {"quote_box", "lower_third", "still_credit"}
             or (
                 isinstance(picture, Mapping)
                 and isinstance(picture.get("imageMotion"), Mapping)
@@ -2282,6 +2376,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
     """The accepted #109 target guard with v2-only placement and readback."""
 
     _require_existing_timeline = False
+    _v2_transition_plans: tuple[Mapping[str, Any], ...] = ()
 
     def __init__(self, resolve: Any) -> None:
         super().__init__(resolve)
@@ -2296,6 +2391,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties: dict[str, dict[str, Any]] = {}
         self.expected_quote_boxes: dict[str, dict[str, str | int]] = {}
         self.quote_box_setting_path: Path | None = None
+        self.lower_third_setting_path: Path | None = None
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
         self.timeline_marker_stamps: dict[int, str] = {}
@@ -2303,7 +2399,6 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._native_otio_imported = False
         self._capture_row_map = False
         self._reopened_row_items: list[dict[str, Any]] = []
-        self._v2_transition_plans: tuple[Mapping[str, Any], ...] = ()
         self._v2_transition_uids: dict[str, str] = {}
         self._bar_removal_runtime_enabled = False
 
@@ -2375,7 +2470,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
 
     def _verify_v2_transitions(self, discrepancies: list[str]) -> None:
         """Post-reopen readback includes native effects without counting as clips."""
-        if not getattr(self, "_v2_transition_plans", ()):
+        if not self._v2_transition_plans:
             return
         expected = {
             p["id"]: p for p in self._v2_transition_plans if p["disposition"] == "apply"
@@ -2406,6 +2501,46 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 discrepancies.append("transition-readback")
         if any(item.GetUniqueId() not in observed for item in all_transitions):
             discrepancies.append("transition-extra")
+        wipes = [plan for plan in expected.values() if is_edge_wipe(plan)]
+        if wipes:
+            try:
+                self._read_edge_wipe_angles(wipes)
+            except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                discrepancies.append("edge-wipe-angle")
+            self._verify_edge_wipe_audio(discrepancies)
+
+    def _verify_edge_wipe_audio(self, discrepancies: list[str]) -> None:
+        expected = {
+            "embedded_audio_channels": 1,
+            "linked_audio": {},
+            "track_mapping": {"1": {"channel_idx": [1], "mute": False, "type": "mono"}},
+        }
+        try:
+            for index in range(1, self.timeline.GetTrackCount("audio") + 1):
+                if (
+                    self.timeline.GetTrackSubType("audio", index) != "stereo"
+                    or not self.timeline.GetIsTrackEnabled("audio", index)
+                    or any(
+                        json.loads(item.GetSourceAudioChannelMapping()) != expected
+                        for item in self.timeline.GetItemListInTrack("audio", index)
+                    )
+                ):
+                    discrepancies.append("edge-wipe-audio-routing")
+                    return
+        except (AttributeError, TypeError, ValueError):
+            discrepancies.append("edge-wipe-audio-routing")
+
+    def _read_edge_wipe_angles(self, plans: Sequence[Mapping[str, Any]]) -> None:
+        self.assert_current_target()
+        track = next(t for t in self._v2_tracks if t["id"] == plans[0]["trackId"])
+        _verify_exported_edge_wipes(
+            self.resolve,
+            self.timeline,
+            plans,
+            track["index"],
+            directory=self._v2_root.parent,
+        )
+        self.assert_current_target()
 
     def import_verified_otio(
         self, otio_path: Path, view: Mapping[str, Any], timeline_name: str
@@ -2449,7 +2584,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         for event in view["events"]:
             if event["kind"] == "music":
                 self._configure_native_music(event)
-            elif event["kind"] == "quote_box":
+            elif event["kind"] in {"quote_box", "lower_third"}:
                 track = next(
                     track for track in view["tracks"] if track["id"] == event["trackId"]
                 )
@@ -2466,9 +2601,14 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 ]
                 if len(matches) != 1:
                     raise WorkflowV2Error(
-                        "native OTIO quote box has no unique source-bound V4 item"
+                        "native OTIO Fusion title has no unique source-bound V4 item"
                     )
-                self._configure_quote_box(event, matches[0])
+                if event["kind"] == "quote_box":
+                    self._configure_quote_box(event, matches[0])
+                else:
+                    self._read_or_configure_lower_third(
+                        event, matches[0], configure=True
+                    )
 
         # Native OTIO can import raw timeline markers, but not VERA's custom
         # readback stamp. Replace *only* the expected marker positions on this
@@ -2491,7 +2631,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             item = next(
                 value
                 for value in items
-                if value.GetStart(False) == event["recordRange"]["startFrame"]
+                if (not self._v2_transition_plans or value.GetType() != "transition")
+                and value.GetStart(False) == event["recordRange"]["startFrame"]
             )
             stamp = _stamp(event)
             if not item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, stamp):
@@ -2521,6 +2662,40 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 source_range["startFrame"],
                 source_range["startFrame"] + source_range["durationFrames"] - 1,
             )
+
+        edge_wipes = [
+            plan
+            for plan in self._v2_transition_plans
+            if is_edge_wipe(plan) and plan["disposition"] == "apply"
+        ]
+        if edge_wipes:
+            for plan in edge_wipes:
+                item = self._locate_v2_boundary(plan)["transition"]
+                if not observe_native_transition(item, plan):
+                    raise WorkflowV2Error(
+                        "imported Edge Wipe identity or geometry differs"
+                    )
+                self._v2_transition_uids[plan["id"]] = item.GetUniqueId()
+
+    def _read_or_configure_lower_third(
+        self, event: Mapping[str, Any], item: Any, *, configure: bool
+    ) -> None:
+        original = event.get("v2Event")
+        snapshot = original.get("lowerThird") if isinstance(original, Mapping) else None
+        setting = self.lower_third_setting_path
+        if not isinstance(snapshot, Mapping) or setting is None:
+            raise WorkflowV2Error(
+                "EV24 Lower Third is missing its verified setting or values"
+            )
+        try:
+            if configure:
+                lower_third_native.configure_lower_third(item, setting, snapshot)
+            else:
+                lower_third_native.verify_lower_third(
+                    item, setting, lower_third_native.lower_third_controls(snapshot)
+                )
+        except lower_third_native.StudioGraphicError as error:
+            raise WorkflowV2Error(str(error)) from error
 
     def _configure_quote_box(self, event: Mapping[str, Any], item: Any) -> None:
         if event.get("kind") != "quote_box":
@@ -2625,7 +2800,11 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 key=lambda e: e["recordRange"]["startFrame"],
             )
             actual = sorted(
-                self.timeline.GetItemListInTrack(kind, index),
+                (
+                    item
+                    for item in self.timeline.GetItemListInTrack(kind, index)
+                    if not self._v2_transition_plans or item.GetType() != "transition"
+                ),
                 key=lambda item: item.GetStart(False),
             )
             if len(actual) != len(wanted):
@@ -2817,6 +2996,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             raise WorkflowV2Error("Resolve could not stamp the v2 event")
         if event["kind"] == "quote_box":
             self._configure_quote_box(event, item)
+        elif event["kind"] == "lower_third":
+            self._read_or_configure_lower_third(event, item, configure=True)
         expected_properties: dict[str, Any] = {}
         bar_properties: dict[str, Any] = {}
         if event["kind"] == "source_audio":
@@ -2951,7 +3132,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
         discrepancies: list[str] = []
         transition_source_handles: dict[str, tuple[int, int]] = {}
-        for plan in getattr(self, "_v2_transition_plans", ()):
+        for plan in self._v2_transition_plans:
             if plan["disposition"] != "apply" or "outgoingEventId" not in plan:
                 continue
             outgoing, incoming = plan["outgoingEventId"], plan["incomingEventId"]
@@ -3026,7 +3207,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 for index in range(1, track_count + 1):
                     expected = by_track.get((kind, index), [])
                     actual_items = list(self.timeline.GetItemListInTrack(kind, index))
-                    if getattr(self, "_v2_transition_plans", ()) and kind == "video":
+                    if self._v2_transition_plans and kind == "video":
                         actual_items = [
                             item
                             for item in actual_items
@@ -3326,6 +3507,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                 )
                             except quote_box_native.QuoteBoxNativeError:
                                 discrepancies.append("quote-box")
+                        if event.get("kind") == "lower_third":
+                            try:
+                                self._read_or_configure_lower_third(
+                                    event, item, configure=False
+                                )
+                            except WorkflowV2Error as error:
+                                discrepancies.append(f"lower-third: {error}")
             actual_markers = self.timeline.GetMarkers()
             expected_marker_frames = set(self.timeline_marker_stamps)
             if (
@@ -3579,12 +3767,13 @@ def _event_source_provenance_matches(
             and isinstance(manifest_event.get("provenance"), Mapping)
             and manifest_event["provenance"].get("sourceId") is None
         )
-    if event.get("kind") == "quote_box":
+    if event.get("kind") in {"quote_box", "lower_third"}:
+        field = "quoteBox" if event["kind"] == "quote_box" else "lowerThird"
         return (
             source_id == event.get("id")
             and source.get("kind") == "still"
-            and manifest_event.get("kind") == "quote_box"
-            and isinstance(manifest_event.get("quoteBox"), Mapping)
+            and manifest_event.get("kind") == event["kind"]
+            and isinstance(manifest_event.get(field), Mapping)
             and isinstance(manifest_event.get("provenance"), Mapping)
             and manifest_event["provenance"].get("sourceId") is None
         )
@@ -3656,7 +3845,12 @@ def _fractional_source_range_matches(
                 source_start, _source_duration = _frame_range(
                     event.get("sourceRange"), "still event source range"
                 )
-                if event.get("kind") in {"placeholder", "quote_box", "still_credit"}:
+                if event.get("kind") in {
+                    "placeholder",
+                    "quote_box",
+                    "lower_third",
+                    "still_credit",
+                }:
                     manifest_start = 0
                     manifest_duration = record_duration
                     if manifest_event.get("sourceRange") is not None:
@@ -3675,6 +3869,7 @@ def _fractional_source_range_matches(
                     "overlay_visual",
                     "placeholder",
                     "quote_box",
+                    "lower_third",
                     "still_credit",
                 }
                 or source_start != 0
@@ -3952,6 +4147,105 @@ def _fractional_source_range_matches(
         return False
 
 
+_MEASURED_212_TRANSITION_FRAMES = 24
+
+
+# Opaque token only the qualified external-CLI caller (build_timeline_once) passes.
+# The request's "Local" string is also forwarded by the in-Resolve integration, so
+# it cannot prove the measured route.
+QUALIFIED_CLI_ROUTE = object()
+
+
+def _require_native_transition_build(
+    identity: tuple[object, object],
+    plans: Sequence[Mapping[str, Any]],
+    *,
+    timeline: Mapping[str, Any],
+    existing_project: str | None,
+    external_scripting: str | None,
+    qualified_route: object | None = None,
+) -> None:
+    """Refuse native Cross Dissolve outside the exactly measured envelope.
+
+    Studio 21.1.1 build 10 keeps its qualified behavior. Studio 21.2.0 build 6
+    was measured only at 24 fps, in a fresh project, through Local scripting,
+    for a 24-frame centered two-sided dissolve and a 24-frame frame-zero
+    opening fade. Every other input refuses before any native write. The
+    messages are fixed text, never SDK data.
+    """
+    applied = [plan for plan in plans if plan.get("disposition") == "apply"]
+    if (
+        any("outgoingEventId" not in plan for plan in applied)
+        and identity not in NATIVE_OPENING_FADE_IDENTITIES
+    ):
+        raise WorkflowV2Error(
+            "Opening fades at frame zero require "
+            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
+        )
+    if identity not in NATIVE_CROSS_DISSOLVE_IDENTITIES:
+        raise WorkflowV2Error(
+            "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
+            "or 21.2.0 build 6"
+        )
+    if identity != ("21.2.0", "6"):
+        return
+    if _frame_rate(timeline) != (24, 1):
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured only at 24 fps"
+        )
+    if existing_project is not None:
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            "only in a new project"
+        )
+    if external_scripting != "Local" or qualified_route is not QUALIFIED_CLI_ROUTE:
+        raise WorkflowV2Error(
+            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            "only with Local external scripting from the qualified CLI route"
+        )
+    frames = _MEASURED_212_TRANSITION_FRAMES
+    for plan in applied:
+        if "outgoingEventId" not in plan:
+            measured = (
+                plan.get("alignment") == "right"
+                and plan.get("requestedDurationFrames") == frames
+                and plan.get("boundaryFrame") == plan.get("startFrame") == 0
+                and plan.get("endFrame") == frames
+            )
+            shape = "a 24-frame frame-zero opening fade"
+        else:
+            boundary = plan.get("boundaryFrame")
+            measured = (
+                plan.get("alignment") == "center"
+                and plan.get("requestedDurationFrames") == frames
+                and _positive_int(boundary)
+                and plan.get("startFrame") == boundary - frames // 2
+                and plan.get("endFrame") == boundary + frames // 2
+            )
+            shape = "a 24-frame centered dissolve at a cut"
+        if not measured:
+            raise WorkflowV2Error(
+                "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+                f"only as {shape}"
+            )
+
+
+# Fixed, locally authored texts of the pre-write package guards; the CLI relays
+# them instead of a generic "package validation refused".
+_FIXED_GUARD_REFUSALS = frozenset(
+    {
+        "a picture treatment lacks a qualified native mapping",
+        "direct native transitions cannot mix with whole-timeline OTIO import",
+        "native OTIO mixed plain-still composition is unqualified",
+        "native music requires measured 24 fps Studio qualification",
+        "this image motion profile requires the measured Studio 21.2 build",
+        "72-frame image motion requires the measured Studio 21.2 build",
+        "native OTIO treatment lacks qualification on this Studio build",
+        "unsupported connected Resolve edition or build",
+    }
+)
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -3964,6 +4258,7 @@ def run_workflow_delivery_v2(
     allow_fractional_native: bool = False,
     stage_observer: Callable[[str, float, bool], None] | None = None,
     existing_project: str | None = None,
+    qualified_route: object | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4023,6 +4318,15 @@ def run_workflow_delivery_v2(
                     quote_box_native.verify_installed_quote_box_setting()
                 )
             except quote_box_native.QuoteBoxNativeError as error:
+                raise WorkflowV2Error(str(error)) from error
+        has_lower_thirds = any(
+            event.get("kind") == "lower_third" for event in view["events"]
+        )
+        lower_third_setting: Path | None = None
+        if action == "build" and has_lower_thirds:
+            try:
+                lower_third_setting = lower_third_native.verify_installed_lower_third()
+            except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
         timeline = cast(Mapping[str, Any], manifest["timeline"])
         bar_removal_opt_in = any(
@@ -4117,15 +4421,39 @@ def run_workflow_delivery_v2(
         transition_plans = tuple(
             cast(list[Mapping[str, Any]], manifest.get("transitions", []))
         )
-        has_native_transitions = any(
-            plan["disposition"] == "apply" for plan in transition_plans
+        wipe_plans = [plan for plan in transition_plans if is_edge_wipe(plan)]
+        applied_wipes = [plan for plan in wipe_plans if plan["disposition"] == "apply"]
+        direct_transitions = [
+            plan
+            for plan in transition_plans
+            if not is_edge_wipe(plan) and plan["disposition"] == "apply"
+        ]
+        wipe_incompatible = bool(applied_wipes) and (
+            native_otio
+            or has_bar_removal_candidate
+            or bool(direct_transitions)
+            or timeline["startFrame"] != 0
+            or any(
+                event["kind"] not in {"primary_visual", "narration"}
+                for event in view["events"]
+            )
+            or any(
+                source["kind"] not in {"video", "audio"} for source in view["sources"]
+            )
+            or any(event["gainDb"] is not None for event in view["events"])
+            or any(
+                source["narrationAudio"]["channels"] != 1
+                for source in manifest["sources"]
+                if source.get("narrationAudio") is not None
+            )
         )
-        if has_native_transitions and native_otio:
+        native_otio = native_otio or bool(applied_wipes)
+        if direct_transitions and native_otio and not applied_wipes:
             raise WorkflowV2Error(
                 "direct native transitions cannot mix with whole-timeline OTIO import"
             )
         result["nativeOtioMotionRoute"] = native_otio
-        if existing_project is not None and native_otio:
+        if existing_project is not None and native_otio and not wipe_plans:
             raise WorkflowV2Error(
                 "whole-timeline native OTIO is unsafe inside an existing project"
             )
@@ -4140,7 +4468,6 @@ def run_workflow_delivery_v2(
             raise WorkflowV2Error(
                 "native music requires measured 24 fps Studio qualification"
             )
-        otio_path = _verify_native_otio_plan(package) if native_otio else None
         if resolve is None:
             raise WorkflowV2Error("Resolve did not inject an API object")
         settings = _native_settings(
@@ -4161,6 +4488,28 @@ def run_workflow_delivery_v2(
             getattr(connected, "version", None),
             getattr(connected, "build", None),
         )
+        if wipe_plans and (
+            connected_identity != ("21.2.0", "6")
+            or getattr(connected, "edition", None) != "studio"
+            or not getattr(connected, "scripting_available", False)
+            or getattr(connected, "suffix", "")
+            or existing_project is not None
+            or external_scripting != "Local"
+            or qualified_route is not QUALIFIED_CLI_ROUTE
+            or _frame_rate(timeline) != (24, 1)
+            or wipe_incompatible
+        ):
+            result["refusal"] = (
+                "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
+                "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+                "timeline through the supported CLI route. Change to Cut to build."
+            )
+            if applied_wipes and has_bar_removal_candidate:
+                result["refusal"] = (
+                    "Edge Wipe is unavailable with black-bar removal in the same "
+                    "Build. Change Edge Wipe to Cut to build."
+                )
+            raise WorkflowV2Error(result["refusal"])
         if (
             getattr(connected, "edition", None) != "studio"
             or not getattr(connected, "scripting_available", False)
@@ -4188,7 +4537,7 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error(
                     "native source-audio requires measured Studio 21.2.0 build 6"
                 )
-        if native_otio and connected_identity == ("21.1.1", "10"):
+        if native_otio and not applied_wipes and connected_identity == ("21.1.1", "10"):
             if package.prepared_motion_sources or (
                 _frame_rate(timeline) != (24, 1)
                 and any(
@@ -4209,7 +4558,7 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error(
                     "72-frame image motion requires the measured Studio 21.2 build"
                 )
-        elif native_otio:
+        elif native_otio and not applied_wipes:
             # The package separately checks the prepared still recipe and A5 PCM.
             stills = [
                 event
@@ -4227,6 +4576,7 @@ def run_workflow_delivery_v2(
                             for event in stills
                         )
                         or has_quote_boxes
+                        or has_lower_thirds
                         or not result["nativeMusicRateQualified"]
                     )
                 )
@@ -4240,15 +4590,21 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
-        if has_native_transitions and connected_identity != ("21.1.1", "10"):
-            if any("outgoingEventId" not in plan for plan in transition_plans):
-                raise WorkflowV2Error(
-                    "Opening fades at frame zero require "
-                    "Resolve Studio 21.1.1 build 10."
+        if direct_transitions:
+            try:
+                _require_native_transition_build(
+                    connected_identity,
+                    direct_transitions,
+                    timeline=timeline,
+                    existing_project=existing_project,
+                    external_scripting=external_scripting,
+                    qualified_route=qualified_route,
                 )
-            raise WorkflowV2Error(
-                "native Cross Dissolve requires measured Studio 21.1.1 build 10"
-            )
+            except WorkflowV2Error as error:
+                # Fixed, locally authored text; the CLI relays it to the writer.
+                result["refusal"] = str(error)
+                raise
+        otio_path = _verify_native_otio_plan(package) if native_otio else None
         result["manualCompletion"] = list(adapter.probe(settings))
         stage = "new target collision check"
         if existing_project is None:
@@ -4293,7 +4649,7 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error("attested native OTIO is missing")
             stage = "bind exact native OTIO media to host"
             native_bound_path, native_bound_digest = _bind_native_otio_media_to_host(
-                package, otio_path, attestation_path, attestation_sha256
+                package, otio_path, attestation_path, attestation_sha256, applied_wipes
             )
             result["nativeBoundOtioSha256"] = native_bound_digest
 
@@ -4311,6 +4667,7 @@ def run_workflow_delivery_v2(
             for binding in manifest["preparationBindings"]
         }
         cast(Any, adapter).quote_box_setting_path = quote_box_setting
+        cast(Any, adapter).lower_third_setting_path = lower_third_setting
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:
@@ -4453,13 +4810,12 @@ def run_workflow_delivery_v2(
                 mutate(adapter.place_event, event, label="place timeline event")
         for marker in view["markers"]:
             mutate(adapter.add_v2_marker, marker, label="add timeline marker")
-        for plan in transition_plans:
-            if plan["disposition"] == "apply":
-                mutate(
-                    adapter.apply_v2_transition,
-                    plan,
-                    label="apply signed picture transition",
-                )
+        for plan in direct_transitions:
+            mutate(
+                adapter.apply_v2_transition,
+                plan,
+                label="apply signed picture transition",
+            )
         observe_next("save/reopen")
         mutate(
             adapter.save_close_reopen,
@@ -4531,6 +4887,8 @@ def run_workflow_delivery_v2(
             # Only fixed, locally authored errors reach output, never SDK data.
             if str(error) in safe_refusals:
                 result["refusal"] = str(error)
+        if not mutation_started and str(error) in _FIXED_GUARD_REFUSALS:
+            result.setdefault("refusal", str(error))
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
         result["failureType"] = type(error).__name__

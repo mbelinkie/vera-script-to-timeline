@@ -700,10 +700,12 @@ class CompilerDependenciesV2(TypedDict):
     tracks: list[TrackV2]
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
+    rowAudioLowAttenuationDb: NotRequired[float]
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
+    lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     narrationBoundaryEvidence: NotRequired[list[NarrationBoundaryEvidenceV1]]
     narrationQuietGapEvidence: NotRequired[list[NarrationQuietGapEvidenceV1]]

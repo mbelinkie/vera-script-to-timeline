@@ -100,6 +100,8 @@ export type OverlayEventV2 = {
   payload: NarratedVisualPayloadV2;
   timing: TimedPlacement;
   quoteBox?: QuoteBoxV2;
+  lowerThird?: LowerThirdV2;
+  table?: TableV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -220,14 +222,18 @@ export type StandaloneVisualPayloadV2 = {
     | "capture"
     | "graphic"
     | "intentional_placeholder"
-    | "unresolved_visual";
+    | "unresolved_visual"
+    | "wall_of_text";
   source:
-    | MediaReferenceSource
-    | CaptureRevisionSource
-    | GraphicRevisionSource
-    | UnresolvedVisualSource
-    | IntentionalPlaceholderSource
-    | UrlSource;
+    | (
+        | MediaReferenceSource
+        | CaptureRevisionSource
+        | GraphicRevisionSource
+        | UnresolvedVisualSource
+        | IntentionalPlaceholderSource
+        | UrlSource
+      )
+    | WallOfTextSource;
   audioPolicy: "mute" | "quiet" | "full";
   framingPolicy?: "contain" | "cover" | "native";
   /**
@@ -498,6 +504,7 @@ export type TimelineEventV2 = {
     | "primary_visual"
     | "overlay_visual"
     | "quote_box"
+    | "lower_third"
     | "still_credit"
     | "source_audio"
     | "music"
@@ -550,6 +557,7 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  lowerThird?: LowerThirdV2;
   /**
    * Row-local ownership of one continuous Research quote still.
    *
@@ -842,7 +850,9 @@ export interface ScriptDocumentV2 {
   /**
    * Ordered compact, frozen Research occurrences. Each has one section and optionally one canonical Stash note owner. Never build-eligible.
    */
-  stashResearchItems?: (StashResearchQuoteV2 | StashResearchStillV2)[];
+  stashResearchItems?: (
+    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
+  )[];
   /**
    * Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors.
    */
@@ -855,6 +865,10 @@ export interface ScriptDocumentV2 {
 }
 export interface ScriptSettings {
   presenterStillOverride?: PresenterStillReference;
+  /**
+   * Ordered project chooser identities, not applied transition policy. Absence uses the legacy menu; an empty array offers only Cut.
+   */
+  transitionMenu?: string[];
 }
 export interface PresenterStillReference {
   mediaReferenceId: string;
@@ -1166,6 +1180,120 @@ export interface QuoteBoxV2 {
   templateRevision: string;
   backgroundPayloadId: string;
 }
+/**
+ * An editable occurrence of the pinned EV24 Lower Third.
+ */
+export interface LowerThirdV2 {
+  templateRevision: string;
+  values: LowerThirdValuesV2;
+}
+export interface LowerThirdValuesV2 {
+  country:
+    | "albania"
+    | "andorra"
+    | "armenia"
+    | "australia"
+    | "austria"
+    | "azerbaijan"
+    | "belarus"
+    | "belgium"
+    | "bosnia-and-herzegovina"
+    | "bulgaria"
+    | "canada"
+    | "croatia"
+    | "cyprus"
+    | "czechia"
+    | "denmark"
+    | "estonia"
+    | "finland"
+    | "france"
+    | "georgia"
+    | "germany"
+    | "greece"
+    | "hungary"
+    | "iceland"
+    | "ireland"
+    | "israel"
+    | "italy"
+    | "latvia"
+    | "lithuania"
+    | "luxembourg"
+    | "malta"
+    | "moldova"
+    | "monaco"
+    | "montenegro"
+    | "morocco"
+    | "netherlands"
+    | "north-macedonia"
+    | "norway"
+    | "poland"
+    | "portugal"
+    | "romania"
+    | "russia"
+    | "san-marino"
+    | "serbia"
+    | "serbia-and-montenegro"
+    | "slovakia"
+    | "slovenia"
+    | "spain"
+    | "sweden"
+    | "switzerland"
+    | "turkiye"
+    | "ukraine"
+    | "united-kingdom"
+    | "yugoslavia"
+    | "otis";
+  year?: number;
+  topLineOverride: string | null;
+  bottomLineOverride: string | null;
+  badgeOverrideAssetId: string | null;
+}
+/**
+ * An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.
+ */
+export interface TableV2 {
+  /**
+   * The accepted EV24 Table .setting hash (#1040).
+   */
+  templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274";
+  values: TableValuesV2;
+}
+/**
+ * Template column and row limits depend on the layout and are checked by semantic validation, which reports what does not fit.
+ */
+export interface TableValuesV2 {
+  title: string;
+  /**
+   * The pasted rectangle: header row first, every cell plain text, blank cells kept as empty strings.
+   *
+   * @minItems 1
+   */
+  tableData: [[string, ...string[]], ...[string, ...string[]][]];
+  layout: "auto" | "single" | "two_groups";
+  /**
+   * One-based data row numbers; the header row cannot be highlighted.
+   */
+  highlightRows: number[];
+  tableTextSize: number;
+  shrinkToFit: boolean;
+  /**
+   * Optional, one positive width per column.
+   *
+   * @minItems 1
+   */
+  columnWidths?: [number, ...number[]];
+  highlightWord?: WordInpointAnchor1;
+}
+/**
+ * A word token inside the overlay's own range, anchored by token id like a visual cue.
+ */
+export interface WordInpointAnchor1 {
+  blockId: string;
+  tokenId: string;
+  affinity: "before";
+  quotedWord: string;
+  anchorVersion: number;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -1240,6 +1368,10 @@ export interface StashChecklistV2 {
 }
 export interface AttachedFootageV2 {
   clip: VisualOnlyBlockV2;
+}
+export interface WallOfTextSource {
+  kind: "wall_of_text";
+  text: string;
 }
 export interface UnattachedVisualV2 {
   /**
@@ -1423,41 +1555,13 @@ export interface ResearchStillSnapshotV21 {
   provenance: ResearchStillProvenanceV2;
   original: ResearchStillAssetV2;
 }
-export interface RowTransitionIntentV2 {
+export interface StashResearchAudioV2 {
   id: string;
-  /**
-   * Omit only for an opening fade from black into the first active timeline row.
-   */
-  fromRowId?: string;
-  toRowId: string;
-  effect: string;
-  /**
-   * For an active named picture transition, exactly one durationFrames (positive even whole frames) or durationSeconds ({numerator,denominator} positive rational mapping exactly to even frames at the frozen timeline rate), with optional alignment left/center/right (default center). Saved needs_review settings remain opaque. The compiler validates active settings; the editor preserves inactive values.
-   */
-  settings: {
-    [k: string]: unknown;
-  };
-  state: "active" | "needs_review";
-}
-export interface RowAudioSpanIntentV2 {
-  id: string;
-  startRowId: string;
-  endRowId: string;
+  sectionId: null | string;
+  noteRowId: null | string;
+  kind: "audio";
+  role: "music" | "ambience" | "effects" | "dialogue";
   source: RowAudioSourceV2;
-  role?: "music" | "ambience" | "effects" | "dialogue";
-  /**
-   * Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
-   */
-  settings: {
-    gainDb?: number;
-    /**
-     * Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.
-     */
-    fadeOutMs?: number;
-    [k: string]: unknown;
-  };
-  timing?: MusicCueTimingV2;
-  review?: RowAudioReviewV2;
 }
 export interface RowAudioSourceV2 {
   researchSelection?: ResearchMusicSelectionV2;
@@ -1493,8 +1597,52 @@ export interface ResearchClipAudioV2 {
   firstSample: number;
   endSample: number;
 }
+export interface RowTransitionIntentV2 {
+  id: string;
+  /**
+   * Omit only for an opening fade from black into the first active timeline row.
+   */
+  fromRowId?: string;
+  toRowId: string;
+  effect: string;
+  /**
+   * For an active named picture transition, exactly one durationFrames (positive even whole frames) or durationSeconds ({numerator,denominator} positive rational mapping exactly to even frames at the frozen timeline rate), with optional alignment left/center/right (default center). Saved needs_review settings remain opaque. The compiler validates active settings; the editor preserves inactive values.
+   */
+  settings: {
+    [k: string]: unknown;
+  };
+  state: "active" | "needs_review";
+}
+export interface RowAudioSpanIntentV2 {
+  id: string;
+  startRowId: string;
+  endRowId: string;
+  source: RowAudioSourceV2;
+  role?: "music" | "ambience" | "effects" | "dialogue";
+  /**
+   * Per-cue Full gain, optional Low choice and independent fade durations. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
+   */
+  settings: {
+    gainDb?: number;
+    /**
+     * Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.
+     */
+    level?: "low";
+    /**
+     * Explicit fade-in in milliseconds, including zero. Omit for the legacy short fade.
+     */
+    fadeInMs?: number;
+    /**
+     * Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.
+     */
+    fadeOutMs?: number;
+    [k: string]: unknown;
+  };
+  timing?: MusicCueTimingV2;
+  review?: RowAudioReviewV2;
+}
 /**
- * Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.
+ * Fix three points at normal playback speed. Legacy Dialogue can retain all four. Source points are frame boundaries on the build's timeline rate.
  */
 export interface MusicCueTimingV2 {
   sourceInFrame?: number;
@@ -1619,12 +1767,20 @@ export interface CompilerDependenciesV2 {
   roles: TrackRolesV2;
   narrationTimingMaps: NarrationTokenTimingMapV2[];
   /**
+   * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
+   */
+  rowAudioLowAttenuationDb?: number;
+  /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
+  /**
+   * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
+   */
+  lowerThirdTemplateRevision?: string | null;
   /**
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
@@ -2231,6 +2387,7 @@ export interface TransitionPlanV2 {
   outgoingEventId?: string;
   incomingEventId: string;
   effectIdentity: TransitionEffectIdentityV2;
+  angle?: 90 | 180;
   requestedDurationFrames: number;
   alignment: "left" | "center" | "right";
   startFrame: number;
@@ -2247,7 +2404,7 @@ export interface TransitionEffectIdentityV2 {
   sourceIdentity: string;
   fingerprint: string;
   resolveBuild: string;
-  route: "direct_add_transition";
+  route: "direct_add_transition" | "seeded_native_otio";
 }
 export interface VisualSequenceResolutionV2 {
   documentId: string;
@@ -2378,6 +2535,7 @@ export interface EventResultV2 {
     | "primary_visual"
     | "overlay_visual"
     | "quote_box"
+    | "lower_third"
     | "still_credit"
     | "source_audio"
     | "music"
@@ -2431,7 +2589,12 @@ export interface BuildDiagnosticV2 {
     | "MUSIC_SPAN_INVALID"
     | "MUSIC_SETTINGS_UNSUPPORTED"
     | "QUOTE_BOX_TEMPLATE_MISSING"
-    | "QUOTE_BOX_TEMPLATE_MISMATCH";
+    | "QUOTE_BOX_TEMPLATE_MISMATCH"
+    | "LOWER_THIRD_TEMPLATE_MISSING"
+    | "LOWER_THIRD_TEMPLATE_MISMATCH"
+    | "LOWER_THIRD_TOO_SHORT"
+    | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
+    | "TABLE_BUILD_UNAVAILABLE";
   message: string;
   entity: EntityReferenceV2;
   evidence:

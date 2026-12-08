@@ -146,7 +146,7 @@ describe("#218 compiler provenance boundary", () => {
     if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("visual fixture");
     const rootPayloadId = root.payload.payloadId;
     const oldGraphic = graphic.document.activeDraft.blocks[0]!;
-    if (oldGraphic.type !== "visual_only") throw new Error("visual-only fixture");
+    if (oldGraphic.type !== "visual_only" || oldGraphic.payload.source.kind !== "graphic_revision") throw new Error("graphic visual-only fixture");
     for (const payload of [root.payload, row.overlayEvents[0]!.payload]) {
       payload.pictureKind = "graphic";
       payload.source = structuredClone(oldGraphic.payload.source);

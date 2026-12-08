@@ -46,7 +46,7 @@ async function project(texts = ["hello world"]) {
 }
 
 async function writer(h: Fixture, principal: PrincipalRef) {
-  const { writeSessionId } = await h.collaboration.open(h.projectId, principal);
+  const { writeSessionId, status } = await h.collaboration.open(h.projectId, principal);
   const doc = new Y.Doc();
   documents.push(doc);
   Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
@@ -54,7 +54,8 @@ async function writer(h: Fixture, principal: PrincipalRef) {
     async change(edit: (text: Y.Text) => void) {
       const before = Y.encodeStateVector(doc);
       doc.transact(() => { edit(findDraftRowText(doc, h.rowIds[0]!)!); });
-      return await h.collaboration.applyUpdate(h.projectId, principal, writeSessionId!, Y.encodeStateAsUpdate(doc, before));
+      return await h.collaboration.applyUpdate(h.projectId, principal, writeSessionId!,
+        Y.encodeStateAsUpdate(doc, before), status.restoreRevision ?? 0);
     },
     async refresh() {
       Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId, Y.encodeStateVector(doc)));
@@ -286,6 +287,9 @@ describe("authorized contribution evidence", () => {
       evidence: { beforeText: { value: "hello world" }, afterText: { value: "direct saved prose" } },
     }]);
 
+    // A save with no live stamp carries no live basis.
+    expect((await allPages(h, saved, baseline.cutoff)).records[0]).not.toHaveProperty("liveBasis");
+
     // Model unavailable history on the disposable fixture, preserving the captured head.
     await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER tr_stt_document_revision_immutable");
     try {
@@ -297,6 +301,51 @@ describe("authorized contribution evidence", () => {
       records: [], coverage: "unavailable", nextPageToken: null,
       gaps: [{ stream: "document", position: 1, reason: "missing_history" }],
     });
+  });
+
+  it("stamps a direct save after a materialization with the live position it was saved from", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change((text) => { text.insert(6, "wet "); });
+    await h.collaboration.flush(h.projectId);
+    const materialized = await h.documents.getDocument(h.projectId, h.owner);
+    const document = structuredClone(materialized.document);
+    typedText(document, "direct saved prose");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: materialized.revision, clientMutationId: randomUUID(), document,
+    });
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const { records, final } = await allPages(h, boundary);
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    const direct = records.filter((record) => record.sourceCursor.stream === "document");
+    expect(direct).toMatchObject([{ actorId: h.editor.principalId, sourceCursor: { position: 2 }, liveBasis: 2 }]);
+    // Live records never carry a basis.
+    expect(records.filter((record) => record.sourceCursor.stream === "live").some((record) => "liveBasis" in record)).toBe(false);
+  });
+
+  it("carries no live basis when the revision it was saved from has no verified materialization", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change((text) => { text.insert(6, "wet "); });
+    await h.collaboration.flush(h.projectId);
+    const materialized = await h.documents.getDocument(h.projectId, h.owner);
+    // Model a stamp whose materialization link cannot be verified.
+    await h.db.exec("ALTER TABLE stt_live_materializations DISABLE TRIGGER tr_stt_live_materialization_immutable");
+    try {
+      await h.db.query("DELETE FROM stt_live_materializations WHERE project_id=$1", [h.projectId]);
+    } finally {
+      await h.db.exec("ALTER TABLE stt_live_materializations ENABLE TRIGGER tr_stt_live_materialization_immutable");
+    }
+    const document = structuredClone(materialized.document);
+    typedText(document, "direct saved prose");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: materialized.revision, clientMutationId: randomUUID(), document,
+    });
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const { records } = await allPages(h, boundary);
+    const direct = records.filter((record) => record.sourceCursor.stream === "document" && record.actorId === h.editor.principalId);
+    expect(direct.length).toBeGreaterThan(0);
+    expect(direct.some((record) => "liveBasis" in record)).toBe(false);
   });
 
   it("retains other streams when live evidence is oversized and detects a missing application comment event", async () => {
@@ -417,7 +466,7 @@ describe("authorized contribution evidence", () => {
 
   it("reports a malformed live interval without delivering it as attributed text", async () => {
     const h = await project();
-    const { writeSessionId } = await h.collaboration.open(h.projectId, h.editor);
+    const { writeSessionId, status } = await h.collaboration.open(h.projectId, h.editor);
     const doc = new Y.Doc();
     documents.push(doc);
     Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
@@ -430,7 +479,8 @@ describe("authorized contribution evidence", () => {
       row.set("state", "excluded");
       row.set("\u0000pin", { text: "hello world", tokens: [{ id: randomUUID(), startOffset: 0, endOffset: 500 }] });
     });
-    await h.collaboration.applyUpdate(h.projectId, h.editor, writeSessionId!, Y.encodeStateAsUpdate(doc, basis));
+    await h.collaboration.applyUpdate(h.projectId, h.editor, writeSessionId!,
+      Y.encodeStateAsUpdate(doc, basis), status.restoreRevision ?? 0);
     const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
     expect(records).toMatchObject([{ origin: "system", changeKind: "seed" }]);
     expect(final).toMatchObject({ coverage: "partial", gaps: [

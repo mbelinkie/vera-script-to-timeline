@@ -22,6 +22,7 @@ export function rowTransitionDividerV2(
 /** Structural eligibility only. The compiler still verifies media and handles. */
 export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   if (row.type === "visual_only") {
+    // A source-free Wall of Text is never a qualified clip at either edge.
     return !row.additionalVisuals?.length && row.payload.kind === "visual" &&
       row.payload.pictureKind === "clip" && row.payload.audioPolicy === "mute";
   }

@@ -73,7 +73,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     state = _ServerState(
         [_catalog_record(snapshot)],
         cut_body=_cut_response(export),
-        package_path=export / CLIP_ID,
+        package_path=export / f"{CLIP_ID}-v7",
         package_source=generated,
     )
     project_root = tmp_path / "project"
@@ -167,9 +167,16 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         # Two adjacent Dialogue uses on A8, with independent Music, Effects and
         # Ambience on their own lanes. Reuse the exact kept WAV preparation
         # and locator; the role belongs to the occurrence, not the artifact.
-        document["rowAudioSpans"][0]["timing"].update(
-            sourceOutFrame=24, timelineOut=anchor(0, "after")
-        )
+        logged_cue = document["rowAudioSpans"][0]
+        del logged_cue["timing"]["sourceOutFrame"]
+        logged_cue["timing"]["timelineOut"] = anchor(0, "after")
+        logged_cue["settings"] = {
+            "gainDb": -9,
+            "level": "low",
+            "fadeInMs": 125,
+            "fadeOutMs": 0,
+            "overlapPolicy": "allow_overlap",
+        }
         expected[cue_id] = ("dialogue-a8", 0, 24, 0, 24, source)
         raw = Path(paths[locator]).read_bytes()
         for index, (role, start, end, duration, gain) in enumerate(
@@ -262,6 +269,10 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         BuildOptions(handoff / "script.json", tmp_path / "build", handoff)
     )
     package, _, _ = package_compiled(compiled, timings=StageTimings())
+    if mixed:
+        effective = compiled.music_resolution
+        assert effective is not None
+        assert effective.dependencies["rowAudioLowAttenuationDb"] == -15
     audio = [
         event
         for event in package.manifest["events"]
@@ -303,8 +314,13 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         assert event["trackRole"] == role
         assert event.get("pictureTreatment") is None
         assert event["music"]["audioHash"] == pin["contentHash"]
-        assert event["music"]["gainDb"] == span["settings"]["gainDb"]
-        assert delivery_event["gainDb"] == span["settings"]["gainDb"]
+        gain = span["settings"]["gainDb"]
+        if span["settings"].get("level") == "low":
+            gain -= 15
+            assert event["music"]["fadeInFrames"] == 3
+            assert event["music"]["fadeOutFrames"] == 0
+        assert event["music"]["gainDb"] == gain
+        assert delivery_event["gainDb"] == gain
         assert manifest_source["musicAudio"]["source"] == pin
     unchanged_fields = ("eventId", "kind", "trackId", "recordRange", "sourceRange")
     assert [

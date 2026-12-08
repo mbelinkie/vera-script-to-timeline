@@ -62,3 +62,18 @@ export function selectedDropPlacement(model, snapshot) {
     expectedRowVersion: current.rowVersion, expectedSequenceVersion: current.sequenceVersion,
     startTokenId: current.startTokenId, endTokenId: current.endTokenId };
 }
+
+/** Freeze an already resolved selected_words DTO (including direct callers). */
+export function captureSelectedWordsPlacement(model, placement) {
+  if (placement?.kind !== "selected_words") return null;
+  const row = model?.activeDraft?.blocks.find(item => item.id === placement.rowId);
+  if (row?.type !== "narration" || !Array.isArray(row.tokens)) return null;
+  const first = row.tokens.findIndex(token => token.id === placement.startTokenId && token.spoken !== false);
+  const last = row.tokens.findIndex(token => token.id === placement.endTokenId && token.spoken !== false);
+  if (first < 0 || last < first) return null;
+  const snapshot = captureSelectedDrop(model, { rowId: row.id, text: row.text,
+    rowVersion: placement.expectedRowVersion, sequenceVersion: placement.expectedSequenceVersion,
+    selected: true, selection: { start: row.tokens[first].startOffset, end: row.tokens[last].endOffset } });
+  return snapshot?.startTokenId === placement.startTokenId && snapshot?.endTokenId === placement.endTokenId
+    ? snapshot : null;
+}

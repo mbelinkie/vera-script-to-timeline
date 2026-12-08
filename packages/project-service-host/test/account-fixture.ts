@@ -7,7 +7,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService } from "@vera/project-documents";
+  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
+  type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -17,7 +18,8 @@ import type { AccountMode } from "../src/account-session.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /** Synthetic credentials never accepted outside this disposable harness. */
-export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number) {
+export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
+  researchChoiceReadPort?: ResearchAuthorizedReadPort) {
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -66,6 +68,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     sourceSha: "a".repeat(40), databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account",
     databaseName: "vera_stt_qa_account", databaseUser: "qa", identityFile, authoringToken: qaToken,
   }, { accountMode: mode, ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
+    ...(researchChoiceReadPort && { researchChoiceReadPort }),
     // The fixture owns the disposable DB; stopping a host must not destroy it.
     createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
     if (!migrate) return [];

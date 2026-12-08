@@ -20,6 +20,9 @@ type EntityVersion = PositiveSafeInteger
 type ContentHash = str
 
 
+type TransitionMenuItem = str
+
+
 type ProjectRelativePath = str
 
 
@@ -123,6 +126,11 @@ class IntentionalPlaceholderSource(TypedDict):
     text: str
 
 
+class WallOfTextSource(TypedDict):
+    kind: Literal["wall_of_text"]
+    text: str
+
+
 class UrlSource(TypedDict):
     kind: Literal["url"]
     url: str
@@ -179,6 +187,94 @@ class SlotRelation3(TypedDict):
 
 
 type SlotRelation = SlotRelation1 | SlotRelation2 | SlotRelation3
+
+
+class LowerThirdValuesV2(TypedDict):
+    country: Literal[
+        "albania",
+        "andorra",
+        "armenia",
+        "australia",
+        "austria",
+        "azerbaijan",
+        "belarus",
+        "belgium",
+        "bosnia-and-herzegovina",
+        "bulgaria",
+        "canada",
+        "croatia",
+        "cyprus",
+        "czechia",
+        "denmark",
+        "estonia",
+        "finland",
+        "france",
+        "georgia",
+        "germany",
+        "greece",
+        "hungary",
+        "iceland",
+        "ireland",
+        "israel",
+        "italy",
+        "latvia",
+        "lithuania",
+        "luxembourg",
+        "malta",
+        "moldova",
+        "monaco",
+        "montenegro",
+        "morocco",
+        "netherlands",
+        "north-macedonia",
+        "norway",
+        "poland",
+        "portugal",
+        "romania",
+        "russia",
+        "san-marino",
+        "serbia",
+        "serbia-and-montenegro",
+        "slovakia",
+        "slovenia",
+        "spain",
+        "sweden",
+        "switzerland",
+        "turkiye",
+        "ukraine",
+        "united-kingdom",
+        "yugoslavia",
+        "otis",
+    ]
+    year: NotRequired[int]
+    topLineOverride: str | None
+    bottomLineOverride: str | None
+    badgeOverrideAssetId: str | None
+
+
+class LowerThirdV2(TypedDict):
+    templateRevision: ContentHash
+    values: LowerThirdValuesV2
+
+
+type TableDatum = list[str]
+
+
+type HighlightRow = int
+
+
+type ColumnWidth = float
+
+
+class TableValuesV2(TypedDict):
+    title: str
+    tableData: list[TableDatum]
+    layout: Literal["auto", "single", "two_groups"]
+    highlightRows: list[HighlightRow]
+    tableTextSize: float
+    shrinkToFit: bool
+    columnWidths: NotRequired[list[ColumnWidth]]
+    highlightWord: NotRequired[WordInpointAnchor]
 
 
 class ItalicSpan(TypedDict):
@@ -313,6 +409,8 @@ type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
 
 class Settings(TypedDict):
     gainDb: NotRequired[float]
+    level: NotRequired[Literal["low"]]
+    fadeInMs: NotRequired[NonNegativeSafeInteger]
     fadeOutMs: NotRequired[NonNegativeSafeInteger]
 
 
@@ -536,6 +634,13 @@ class TimedPlacement3(TypedDict):
 type TimedPlacement = TimedPlacement1 | TimedPlacement2 | TimedPlacement3
 
 
+class TableV2(TypedDict):
+    templateRevision: Literal[
+        "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+    ]
+    values: TableValuesV2
+
+
 class UnplacedPlacement(TypedDict):
     kind: Literal["unplaced"]
     reason: str
@@ -596,8 +701,9 @@ class StandaloneVisualPayloadV2(TypedDict):
         "graphic",
         "intentional_placeholder",
         "unresolved_visual",
+        "wall_of_text",
     ]
-    source: SourceReference
+    source: SourceReference | WallOfTextSource
     audioPolicy: Literal["mute", "quiet", "full"]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
@@ -703,11 +809,23 @@ class StashResearchStillV2(TypedDict):
     still: ResearchStillSnapshotV2
 
 
-type StashResearchItemV2 = StashResearchQuoteV2 | StashResearchStillV2
+class StashResearchAudioV2(TypedDict):
+    id: EntityId
+    sectionId: EntityId | None
+    noteRowId: EntityId | None
+    kind: Literal["audio"]
+    role: Literal["music", "ambience", "effects", "dialogue"]
+    source: RowAudioSourceV2
+
+
+type StashResearchItemV2 = (
+    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
+)
 
 
 class ScriptSettings(TypedDict):
     presenterStillOverride: NotRequired[PresenterStillReference]
+    transitionMenu: NotRequired[list[TransitionMenuItem]]
 
 
 class NarratedVisualPayloadV2(TypedDict):
@@ -767,6 +885,8 @@ class OverlayEventV2(TypedDict):
     payload: NarratedVisualPayloadV2
     timing: TimedPlacement
     quoteBox: NotRequired[QuoteBoxV2]
+    lowerThird: NotRequired[LowerThirdV2]
+    table: NotRequired[TableV2]
     version: EntityVersion
 
 

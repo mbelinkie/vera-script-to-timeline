@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Add a Table on selected words</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Oswald:wght@500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#c49b50}a:hover{color:#e0bd78}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #0d0f13; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; color: #e7e4dd; position: relative; overflow: hidden">
+  <div style="height: 26px; display: flex; align-items: center; padding: 0 14px; background: #0b0c0f; border-bottom: 1px solid #20242b; font: 400 11px/1 ui-monospace, Menlo, monospace; color: #7d848f">vera.suite / script-to-timeline / eurovision-2024-final</div>
+  <header style="height: 50px; box-sizing: border-box; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid #20242b">
+    <span style="display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border: 1px solid #2a2f38; border-radius: 6px; font: 600 12px/1 Inter, sans-serif"><span style="color: #c49b50; font-weight: 700; letter-spacing: 0.06em">VERA</span>Script to Timeline ▾</span>
+    <span style="display: grid; gap: 2px"><span style="font: 600 14px/1.2 Inter, sans-serif">Eurovision 2024: The Final ▾</span><span style="font: 400 11px/1.2 Inter, sans-serif; color: #9aa1ab">Project · Eurovision Explained</span></span>
+    <span style="flex: 1"></span>
+    <span style="font: 500 12px/1 Inter, sans-serif; color: #c3c8d0">Alex Rivera · Writer</span>
+  </header>
+  <div style="height: 44px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 16px">
+    <button type="button" disabled="" style="height: 28px; padding: 0 11px; border: 1px solid #2a2f38; border-radius: 6px; background: transparent; color: #6f7680; font: 600 12px/1 Inter, sans-serif">↶ Undo</button>
+    <button type="button" style="height: 28px; padding: 0 11px; border: 1px solid #3a4048; border-radius: 6px; background: transparent; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif">History</button>
+    <span style="flex: 1"></span>
+    <button type="button" style="height: 28px; padding: 0 11px; border: 1px solid #c49b50; color: #f4e1b9; border-radius: 6px; background: transparent; font: 600 12px/1 Inter, sans-serif">Library</button>
+    <button type="button" style="height: 28px; padding: 0 11px; border: 1px solid #3a4048; border-radius: 6px; background: transparent; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif">Build</button>
+  </div>
+  <div style="display: flex; height: 654px">
+    <div style="width: 888px; flex: none; margin: 0 0 16px 16px; background: #ffffff; color: #16181c; border-radius: 8px">
+      <div style="padding: 14px 16px 8px"><span style="font: 700 19px/1.2 Inter, sans-serif; border-bottom: 2px solid #16181c; padding-bottom: 4px">The jury vote</span></div>
+      <div style="display: grid; grid-template-columns: minmax(0, 1fr) 330px; border-bottom: 1px solid #e2e5e8">
+        <div style="position: relative; padding: 14px 16px; font: 400 13.5px/1.65 Inter, sans-serif">Switzerland won with 591 points. But that one number hides a real fight between two very different sets of voters.</div>
+        <div style="padding: 12px 14px; border-left: 1px solid #e2e5e8; display: grid; gap: 8px; align-content: start"><div style="display: grid; gap: 5px; padding: 9px 10px; border: 1px solid #dfe2e6; border-radius: 8px; background: #f6f7f8">
+          <div><span style="padding: 2px 7px; border: 1px solid #9aa1ab; border-radius: 999px; font: 600 10.5px/1.2 Inter, sans-serif; letter-spacing: 0.04em; color: #3f4650">FOOTAGE</span></div>
+          <span style="font: 600 12.5px/1.3 Inter, sans-serif">Nemo winning reprise, Malmö</span>
+          <span style="font: 400 11.5px/1.4 Inter, sans-serif; color: #5b626c">Plays 0:41:02 – 0:41:09</span>
+        </div></div>
+      </div>
+      <div style="display: grid; grid-template-columns: minmax(0, 1fr) 330px; border-bottom: 1px solid #e2e5e8">
+        <div style="position: relative; padding: 14px 16px; font: 400 13.5px/1.65 Inter, sans-serif">Look at the top ten, and <span style="background: #f6e4bd; border-radius: 2px">the jury and the public disagreed wildly about almost everyone</span> on the list.<div style="position: absolute; left: 120px; top: 64px; display: flex; flex-direction: column; gap: 6px; z-index: 5">
+          <div style="display: flex; gap: 2px; padding: 3px; background: #16181c; border-radius: 7px; box-shadow: 0 6px 18px rgba(0,0,0,0.22); align-self: flex-start">
+            <button type="button" style="height: 28px; padding: 0 10px; border: 0; border-radius: 5px; background: #2b313c; color: #ffffff; font: 600 12px/1 Inter, sans-serif">Add visual</button>
+            <button type="button" style="height: 28px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif">Add comment</button>
+          </div>
+          <div style="display: flex; align-items: flex-start; gap: 4px">
+            <div role="menu" aria-label="Add visual" style="width: 190px; padding: 5px; background: #ffffff; border: 1px solid #d4d8dd; border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,0.16)">
+              <div style="padding: 4px 8px 6px; font: 400 11px/1.3 Inter, sans-serif; color: #5b626c">Add visual to “the jury … everyone”</div>
+              <button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">Footage</button><button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">On Camera</button><button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">Still Image</button><button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">Web Capture</button>
+              <button type="button" style="display: flex; justify-content: space-between; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: #eceef1; color: #16181c; text-align: left; font: 600 12.5px/1 Inter, sans-serif"><span>Graphic</span><span>›</span></button>
+              <button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">Onscreen Placeholder</button><button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">Need to Find</button><button type="button" style="display: block; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: #16181c; text-align: left; font: 500 12.5px/1 Inter, sans-serif">Visual Undefined</button>
+            </div>
+            <div role="menu" aria-label="Graphic" style="width: 290px; padding: 5px; background: #ffffff; border: 1px solid #d4d8dd; border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,0.16)">
+              <div style="display: flex; align-items: baseline; gap: 6px; padding: 8px 8px 3px"><span style="font: 700 10.5px/1 Inter, sans-serif; letter-spacing: 0.06em; color: #3f4650">TRANSPARENT</span><span style="font: 400 11px/1 Inter, sans-serif; color: #5b626c">over the picture underneath</span></div>
+              <button type="button" style="display: grid; gap: 2px; width: 100%; padding: 7px 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; font: inherit; color: #16181c">
+            <span style="font: 600 12.5px/1.25 Inter, sans-serif">EV24 Lower third</span>
+            <span style="font: 400 11px/1.3 Inter, sans-serif; color: #5b626c">Verified for this project</span>
+          </button>
+              <button type="button" style="display: grid; gap: 2px; width: 100%; padding: 7px 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; font: inherit; color: #16181c">
+            <span style="font: 600 12.5px/1.25 Inter, sans-serif">EV24 Quote Box</span>
+            <span style="font: 400 11px/1.3 Inter, sans-serif; color: #5b626c">Verified for this project</span>
+          </button>
+              <button type="button" style="display: grid; gap: 2px; width: 100%; padding: 7px 8px; border: 0; border-radius: 5px; background: #f6e9f2; box-shadow: inset 0 0 0 2px #9a3f7c; text-align: left; font: inherit; color: #16181c">
+            <span style="font: 600 12.5px/1.25 Inter, sans-serif">EV24 Table</span>
+            <span style="font: 400 11px/1.3 Inter, sans-serif; color: #5b626c">Verified for this project · paste from a sheet</span>
+          </button>
+              <div style="margin: 4px 4px 0; border-top: 1px solid #e2e5e8"></div>
+              <div style="display: flex; align-items: baseline; gap: 6px; padding: 8px 8px 3px"><span style="font: 700 10.5px/1 Inter, sans-serif; letter-spacing: 0.06em; color: #3f4650">OPAQUE</span><span style="font: 400 11px/1 Inter, sans-serif; color: #5b626c">replaces the picture</span></div>
+              <div style="padding: 4px 8px 8px; font: 400 11.5px/1.35 Inter, sans-serif; color: #5b626c">None set up for this project yet.</div>
+            </div>
+          </div>
+        </div></div>
+        <div style="padding: 12px 14px; border-left: 1px solid #e2e5e8; display: grid; gap: 8px; align-content: start"><div style="display: grid; gap: 5px; padding: 9px 10px; border: 1px solid #dfe2e6; border-radius: 8px; background: #f6f7f8">
+          <div><span style="padding: 2px 7px; border: 1px solid #9aa1ab; border-radius: 999px; font: 600 10.5px/1.2 Inter, sans-serif; letter-spacing: 0.04em; color: #3f4650">FOOTAGE</span></div>
+          <span style="font: 600 12.5px/1.3 Inter, sans-serif">Scoreboard, jury round</span>
+          <span style="font: 400 11.5px/1.4 Inter, sans-serif; color: #5b626c">Plays 1:05:10 – 1:05:22</span>
+        </div></div>
+      </div>
+      <div style="display: grid; grid-template-columns: minmax(0, 1fr) 330px; border-bottom: 1px solid #e2e5e8">
+        <div style="position: relative; padding: 14px 16px; font: 400 13.5px/1.65 Inter, sans-serif">Israel took 323 points from the public and only 52 from the juries. Croatia won the televote outright.</div>
+        <div style="padding: 12px 14px; border-left: 1px solid #e2e5e8; display: grid; gap: 8px; align-content: start"><div style="display: grid; gap: 5px; padding: 9px 10px; border: 1px solid #dfe2e6; border-radius: 8px; background: #f6f7f8">
+          <div><span style="padding: 2px 7px; border: 1px solid #9aa1ab; border-radius: 999px; font: 600 10.5px/1.2 Inter, sans-serif; letter-spacing: 0.04em; color: #3f4650">FOOTAGE</span></div>
+          <span style="font: 600 12.5px/1.3 Inter, sans-serif">Scoreboard, televote reveal</span>
+          <span style="font: 400 11.5px/1.4 Inter, sans-serif; color: #5b626c">Plays 1:12:30 – 1:12:41</span>
+        </div></div>
+      </div>
+    </div>
+    <aside aria-label="Library" style="width: 340px; flex: none; box-sizing: border-box; margin-left: auto; border-left: 1px solid #20242b; background: #15181d; padding: 12px 14px; display: grid; gap: 10px; align-content: start">
+      <div style="display: flex; align-items: center"><span style="flex: 1; font: 600 13px/1 Inter, sans-serif">Library</span><button type="button" aria-label="Close Library" style="width: 24px; height: 24px; padding: 0; border: 1px solid #3a4048; border-radius: 5px; background: #1c2028; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif">✕</button></div>
+      <div style="display: flex; gap: 6px"><button type="button" style="height: 26px; padding: 0 10px; border: 1px solid #c49b50; border-radius: 6px; background: transparent; color: #f4e1b9; font: 600 12px/1 Inter, sans-serif">Graphics</button><button type="button" style="height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #c3c8d0; font: 600 12px/1 Inter, sans-serif">Footage</button><button type="button" style="height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #c3c8d0; font: 600 12px/1 Inter, sans-serif">Audio</button></div>
+      <div style="display: flex; align-items: baseline; gap: 6px"><span style="font: 700 10.5px/1 Inter, sans-serif; letter-spacing: 0.06em; color: #c3c8d0">TRANSPARENT</span><span style="font: 400 11px/1.45 Inter, sans-serif; color: #9aa1ab">over the picture</span></div>
+      <div style="display: grid; gap: 6px; padding: 10px; border: 1px solid #2a2f38; border-radius: 8px; background: #1a1e25">
+          <span style="font: 600 12.5px/1.3 Inter, sans-serif">EV24 Lower third</span>
+          <span style="font: 400 11.5px/1.4 Inter, sans-serif; color: #9aa1ab">Verified for this project</span>
+          
+        </div><div style="display: grid; gap: 6px; padding: 10px; border: 1px solid #2a2f38; border-radius: 8px; background: #1a1e25">
+          <span style="font: 600 12.5px/1.3 Inter, sans-serif">EV24 Quote Box</span>
+          <span style="font: 400 11.5px/1.4 Inter, sans-serif; color: #9aa1ab">Verified for this project</span>
+          
+        </div><div style="display: grid; gap: 6px; padding: 10px; border: 1px solid #6b5a33; border-radius: 8px; background: #1a1e25">
+          <span style="font: 600 12.5px/1.3 Inter, sans-serif">EV24 Table</span>
+          <span style="font: 400 11.5px/1.4 Inter, sans-serif; color: #9aa1ab">Verified for this project</span>
+          <button type="button" style="justify-self: start; height: 28px; padding: 0 11px; border: 0; border-radius: 6px; background: #c49b50; color: #16181c; font: 700 12px/1 Inter, sans-serif">Place on selected words</button>
+        </div>
+      <div style="display: flex; align-items: baseline; gap: 6px; margin-top: 4px"><span style="font: 700 10.5px/1 Inter, sans-serif; letter-spacing: 0.06em; color: #c3c8d0">OPAQUE</span><span style="font: 400 11px/1.45 Inter, sans-serif; color: #9aa1ab">replaces the picture</span></div>
+      <span style="font: 400 11px/1.45 Inter, sans-serif; color: #9aa1ab">None set up for this project yet.</span>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

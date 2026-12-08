@@ -5,6 +5,9 @@ import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/pro
 import { chromium, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { placePreparedRowAudioV2 } from "../src/authoring.js";
+import { captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 
@@ -240,11 +243,15 @@ it("#826 keeps a Chromium IME composition alive across accepted same-row edits",
 
 it("#827 orders narration and Stash history and preserves peer edits and moves", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let ownerBrowser: Browser | undefined;
+  let editorBrowser: Browser | undefined;
   try {
-    browser = await chromium.launch();
-    const owner = await editorPage(browser, h, "owner");
-    const editor = await editorPage(browser, h, "editor");
+    // Like the adjacent live editing fixtures, keep each actor's native
+    // editing surface focused independently of the other actor's page.
+    ownerBrowser = await chromium.launch();
+    editorBrowser = await chromium.launch();
+    const owner = await editorPage(ownerBrowser, h, "owner");
+    const editor = await editorPage(editorBrowser, h, "editor");
     const rows = (page: Page) => page.locator("[data-narration-editor]");
     const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
       { timeout: 15_000 }).toBe(true);
@@ -373,7 +380,7 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     expect(await firstNarration(editor).innerText()).toBe(earlier);
     expect(await editor.locator("#undo").getAttribute("aria-label")).toBe("Undo Stash row");
   } finally {
-    await browser?.close();
+    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
     await h.stop();
   }
 }, 120_000);
@@ -1211,6 +1218,7 @@ it.each([false, true])("#957 grows and caps reconnect delay (upgrades open: %s),
       const path = new URL(route.request().url()).pathname;
       if (path === "/live-authoring.js") await route.fulfill({ contentType: "text/javascript", body: source });
       else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
+        export function browserRestoreDraftStore() {}
         export class CollaborationClient {
           state = "offline";
           hasCompletedHandshake = false;
@@ -1388,6 +1396,223 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
       .document.activeDraft.blocks[0], { timeout: 15_000 }).toMatchObject({ text: expected });
   } finally {
     releaseThird();
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it.each([false, true])("#961 leaves live edits and Undo free during acquisition (stale=%s)", async (stale) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let release = () => {};
+  try {
+    const seed = structuredClone(h.document);
+    const first = seed.activeDraft.blocks[0];
+    if (first?.type !== "narration") throw new Error("Expected a narration row");
+    const base = first.primaryVisualSequence?.slots[0];
+    if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
+    base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
+    const second = structuredClone(first);
+    second.id = randomUUID();
+    second.orderKey = "a1";
+    second.tokens = second.tokens.map(token => ({ ...token, id: randomUUID() }));
+    const sequence = second.primaryVisualSequence;
+    if (!sequence) throw new Error("Expected a visual sequence");
+    sequence.id = randomUUID();
+    sequence.slots = sequence.slots.map(slot => ({ ...slot, id: randomUUID() }));
+    seed.activeDraft.blocks.push(second);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+    });
+    browser = await chromium.launch();
+    const owner = await editorPage(browser, h, "owner");
+    const editor = await editorPage(browser, h, "editor");
+    const rows = (page: Page) => page.locator("[data-narration-editor]");
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const researchProjectId = randomUUID(), clipId = randomUUID();
+    type Intent = { document: ScriptDocumentV2; expectedDocumentRevision: number; cueId: string;
+      placement: { kind: string; rowId: string; expectedRowVersion: number; expectedSequenceVersion: number;
+        startTokenId: string; endTokenId: string }; preparedReceipt?: string };
+    let initial: Intent | undefined;
+    let unavailable = false;
+    const placements: Intent[] = [];
+    let arrived = () => {};
+    const started = new Promise<void>(resolve => { arrived = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await editor.route("**/authoring/research-clip-audio-prepare", async route => {
+      if (unavailable) {
+        await route.fulfill({ status: 503, json: { error: "Synthetic audio preparation unavailable." } });
+        return;
+      }
+      initial = route.request().postDataJSON() as Intent;
+      arrived();
+      await held;
+      await route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-prepared-receipt" } });
+    });
+    await editor.route("**/authoring/research-clip-audio-insert", async route => {
+      const body = route.request().postDataJSON() as Intent;
+      placements.push(body);
+      const row = body.document.activeDraft.blocks.find(block => block.id === body.placement.rowId);
+      if (row?.type !== "narration") throw new Error("Expected a narration row");
+      const anchor = (tokenId: string, affinity: "before" | "after") => ({
+        kind: "word" as const, anchor: { blockId: row.id, tokenId,
+          quotedWord: row.tokens.find(token => token.id === tokenId)!.value, anchorVersion: row.version, affinity },
+      });
+      const hash = "sha256:" + "a".repeat(64);
+      const result = placePreparedRowAudioV2(body.document, body.expectedDocumentRevision, {
+        kind: "place_row_audio", role: "dialogue", cueId: body.cueId, expectedRevision: body.expectedDocumentRevision,
+        point: anchor(body.placement.startTokenId, "before"), endPoint: anchor(body.placement.endTokenId, "after"),
+        sourceInFrame: 0, sourceOutFrame: 24, acknowledgeNarrationOverlap: true,
+      }, { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: hash,
+        researchClipAudio: { snapshot: { researchProjectId, clipId, clipVersion: 1, catalogVideoId: randomUUID(),
+          video: { youtubeVideoId: "dQw4w9WgXcQ", canonicalUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "Synthetic" },
+          loggedSelection: { trackId: randomUUID(), transcriptVersion: 1, firstSegmentId: randomUUID(),
+            lastSegmentId: randomUUID(), transcriptStartMs: 0, transcriptEndMs: 1000, exportStartMs: 0,
+            exportEndMs: 1000, text: "Synthetic", timingPrecision: "cue" }, englishText: "Synthetic" },
+          cutHash: hash, probeHash: hash, sourceAudioHash: hash, streamIndex: 0, firstSample: 0, endSample: 48000 } });
+      await route.fulfill({ json: result });
+    });
+    const original = await rows(editor).last().innerText();
+    const before = await saved();
+    const basis = before.document.activeDraft.blocks[0];
+    if (basis?.type !== "narration" || !basis.primaryVisualSequence) throw new Error("Expected selected words");
+    const placement = { kind: "selected_words", rowId: basis.id, expectedRowVersion: basis.version,
+      expectedSequenceVersion: basis.primaryVisualSequence.version,
+      startTokenId: basis.tokens[0]!.id, endTokenId: basis.tokens[0]!.id };
+    const insert = () => editor.evaluate<{ ok: boolean; reason?: string }>(`import('/app.js').then(app =>
+      app.queueResearchClipAudioInsert(${JSON.stringify({ researchProjectId, clipId, clipVersion: 1, placement })}))`);
+    if (!stale) {
+      editor.once("dialog", dialog => void dialog.dismiss());
+      expect(await insert()).toEqual({ ok: false, reason: "denied" });
+      expect(initial).toBeUndefined();
+      unavailable = true;
+      editor.once("dialog", dialog => void dialog.accept());
+      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio" });
+      expect(await editor.locator("#save-status").innerText()).toContain("Synthetic audio preparation unavailable.");
+      expect(placements).toHaveLength(0);
+      expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+      unavailable = false;
+    }
+    editor.once("dialog", dialog => void dialog.accept());
+    const pending = insert();
+    // Prevent a rejected evaluation from escaping cleanup if an assertion fails while held.
+    void pending.catch(() => {});
+    await Promise.race([started, pending.then(result => {
+      throw new Error("Acquisition returned before the held prepare request: " + JSON.stringify(result));
+    })]);
+    await rows(editor).last().fill(original + " changed");
+    await rows(editor).last().blur();
+    await expect.poll(() => rows(owner).last().innerText()).toBe(original + " changed");
+    await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+    await editor.locator("#undo").click();
+    await expect.poll(() => rows(owner).last().innerText()).toBe(original);
+    // Leave another accepted edit on the latest basis before releasing acquisition.
+    const target = stale ? rows(editor).first() : rows(editor).last();
+    const text = await target.innerText() + " retained";
+    await target.fill(text);
+    await target.blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[stale ? 0 : 1])
+      .toMatchObject({ text });
+    await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    expect(placements).toHaveLength(0);
+    const latest = await saved();
+    expect(latest.document.rowAudioSpans ?? []).toHaveLength(0);
+    release();
+    expect(await pending).toEqual(stale ? { ok: false, reason: "stale-selection" } : { ok: true });
+    if (stale) {
+      expect(placements).toHaveLength(0);
+      expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+    } else {
+      expect(placements).toHaveLength(1);
+      expect(placements[0]?.preparedReceipt).toBe("synthetic-prepared-receipt");
+      expect(placements[0]?.cueId).toBe(initial?.cueId);
+      expect(placements[0]?.placement).toEqual(initial?.placement);
+      expect(placements[0]?.document.activeDraft.blocks[1]).toMatchObject({ text });
+      expect(placements[0]?.expectedDocumentRevision).toBe(placements[0]?.document.rowEditRevision ?? 0);
+      await expect.poll(async () => (await saved()).document.rowAudioSpans).toMatchObject([
+        { id: initial?.cueId, role: "dialogue", startRowId: basis.id, endRowId: basis.id },
+      ]);
+      expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
+      await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+      await editor.locator("#undo").click();
+      await expect.poll(async () => (await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+      expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
+    }
+  } finally {
+    release();
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+// #1024: a stand-in for AbortSignal.timeout lets the page "wait" past 12 s
+// without sleeping: the test aborts every signal whose budget has elapsed.
+it("#1024 lets slow Stash audio preparation finish while edits and Undo stay free", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let release = () => {};
+  try {
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    await editor.evaluate(() => {
+      const budgets: { ms: number; controller: AbortController }[] = [];
+      Object.assign(window, { simulatedBudgets: budgets, simulateElapsed: (elapsed: number) => {
+        for (const entry of budgets) if (entry.ms <= elapsed) entry.controller.abort(new DOMException("timeout", "TimeoutError"));
+      } });
+      AbortSignal.timeout = (ms: number) => {
+        const controller = new AbortController();
+        budgets.push({ ms, controller });
+        return controller.signal;
+      };
+    });
+    const rows = editor.locator("[data-narration-editor]");
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const researchProjectId = randomUUID(), itemId = randomUUID();
+    let arrived = () => {};
+    const started = new Promise<void>(resolve => { arrived = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const commits: { document: ScriptDocumentV2; expectedDocumentRevision: number; preparedReceipt?: string }[] = [];
+    await editor.route("**/authoring/research-stash-audio-prepare", async route => {
+      arrived();
+      await held;
+      await route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-stash-receipt" } });
+    });
+    await editor.route("**/authoring/research-stash", async route => {
+      const body = route.request().postDataJSON() as (typeof commits)[number];
+      commits.push(body);
+      const hash = "sha256:" + "a".repeat(64);
+      const result = captureResearchStashItemV2(body.document, body.expectedDocumentRevision, {
+        id: randomUUID(), kind: "audio", role: "effects", sectionId: null, noteRowId: null,
+        source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: hash,
+          researchSelection: { researchProjectId, sourceId: randomUUID(), sourceVersion: 1, itemId, itemVersion: 1,
+            title: "Synthetic", startMs: 0, endMs: 1000, playbackHash: hash } },
+      }, null);
+      await route.fulfill({ json: result });
+    });
+    const original = await rows.last().innerText();
+    const capture = editor.evaluate(`import('/app.js').then(app => app.captureLibraryResearch(
+      ${JSON.stringify({ kind: "audio", role: "sound_effect", researchProjectId, itemId, itemVersion: 1, sourceVersion: 1 })},
+      { sectionId: null, noteRowId: null, afterItemId: null }))`);
+    void capture.catch(() => {});
+    await Promise.race([started, capture.then(async result => { throw new Error("Capture ended early: " + JSON.stringify(result) + " " + await editor.locator("#save-status").innerText()); })]);
+    // Preparation holds past the old 12 s limit: nothing was aborted.
+    await editor.evaluate("window.simulateElapsed(13_000)");
+    await rows.last().fill(original + " changed");
+    await rows.last().blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks.at(-1)).toMatchObject({ text: original + " changed" });
+    await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks.at(-1)).toMatchObject({ text: original });
+    expect(commits).toHaveLength(0);
+    release();
+    expect(await capture).toBe(true);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.preparedReceipt).toBe("synthetic-stash-receipt");
+    await expect.poll(async () => (await saved()).document.stashResearchItems).toHaveLength(1);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await saved()).document.stashResearchItems ?? []).toHaveLength(0);
+  } finally {
+    release();
     await browser?.close();
     await h.stop();
   }

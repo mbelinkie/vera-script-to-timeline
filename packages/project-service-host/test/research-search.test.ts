@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { indexResearchClipUsageV2 } from "../../contracts/src/research-clip-usage-v2.js";
 import { validateScriptDocumentV2 } from "../../contracts/src/authoring-v2-validation.js";
-import { researchMirroredNote, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { researchClipAudioFixture, researchMirroredNote, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
 
 import { footageUsage, researchAudioUsage, researchQuoteUsage, researchStillUsage } from "../browser/research-panel.js";
@@ -31,6 +31,46 @@ const quotes = [
 ];
 
 describe("Research footage usage mirrors", () => {
+  it.each([false, true])("counts saved clip audio as used in the Library (mixed=%s)", (mixed) => {
+    const { doc, row, span, snapshot } = researchClipAudioFixture(970100);
+    const picture = researchOccurrence(970200, false);
+    if (mixed) doc.activeDraft.blocks.push(picture);
+    const saved = JSON.parse(JSON.stringify(doc)) as typeof doc;
+    expect(validateScriptDocumentV2(saved).valid).toBe(true);
+    const before = structuredClone(saved);
+    const usage = footageUsage(saved);
+    expect(usage).toEqual([{
+      researchProjectId: snapshot.researchProjectId, clipId: snapshot.clipId,
+      scriptCount: mixed ? 2 : 1, stashCount: 0, stashUses: [],
+      scriptUses: [
+        ...(mixed ? [{ rowId: picture.id, placementId: picture.id }] : []),
+        { rowId: row.id, placementId: span.id },
+      ],
+    }]);
+    expect(indexResearchClipUsageV2(saved)).toMatchObject(usage);
+    const catalog = [{ ...clips[0]!, id: snapshot.clipId, projectId: snapshot.researchProjectId },
+      { ...clips[1]!, projectId: snapshot.researchProjectId }];
+    const libraryUsage = usage.map((item) => ({ ...item, kind: "footage" as const, itemId: item.clipId }));
+    const filters = { projectId: snapshot.researchProjectId, kind: "footage" as const };
+    expect(filterResearchLibraryItems(catalog, [], libraryUsage, filters).map((result) => result.item.id))
+      .toEqual(["b"]);
+    expect(filterResearchLibraryItems(catalog, [], libraryUsage, { ...filters, showUsed: true })
+      .map((result) => result.item.id)).toEqual(["b", snapshot.clipId]);
+    expect(saved).toEqual(before);
+  });
+
+  it("ignores clip audio with no Draft start row and leaves other audio out of footage usage", () => {
+    const { doc, span } = researchClipAudioFixture(970300);
+    const nonClipSource = { ...span.source };
+    delete nonClipSource.researchClipAudio;
+    const saved = { ...doc, rowAudioSpans: [
+      { ...span, startRowId: "missing" },
+      { ...span, source: nonClipSource },
+    ] };
+    expect(footageUsage(saved)).toEqual([]);
+    expect(indexResearchClipUsageV2(saved)).toEqual([]);
+  });
+
   it("counts a reordered saved mirror once without collapsing distinct placements", () => {
     const { doc } = researchStashFixture(false);
     const note = researchMirroredNote(760200, false);
@@ -228,5 +268,46 @@ describe("verified Audio Library", () => {
     expect(researchAudioUsage(model, [{ ...music, status: "relink_required" }])).toEqual([]);
     expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio" }, [], audio)
       .map((row) => row.item.itemId)).toEqual(["speech"]);
+  });
+
+  it.each([
+    { label: "Speech", itemId: "speech", itemRole: "speech", spanRole: "dialogue", status: "candidate" },
+    { label: "Effects", itemId: "effects", itemRole: "sound_effect", spanRole: "effects", status: "candidate" },
+    { label: "Ambience", itemId: "ambience", itemRole: "ambience", spanRole: "ambience", status: "candidate" },
+    { label: "unassigned audio", itemId: "unassigned", itemRole: undefined, spanRole: "effects", status: "unassigned" },
+  ])("counts placed $label by its exact saved pin and hides it as used", ({ itemId, itemRole, spanRole, status }) => {
+    const selection = { ...pin, itemId };
+    const item = { ...selection, status, ...(itemRole ? { role: itemRole } : {}), title: itemId };
+    const span = { id: `use-${itemId}`, startRowId: "placed-row", role: spanRole,
+      source: { researchSelection: selection } };
+    const model = { rowAudioSpans: [span] };
+    const saved = JSON.parse(JSON.stringify(model)) as typeof model;
+    const uses = researchAudioUsage(saved, [item]);
+
+    expect(uses).toEqual([{ kind: "audio", researchProjectId: projectId, itemId, scriptCount: 1,
+      scriptUses: [{ rowId: "placed-row", useId: `use-${itemId}` }] }]);
+    expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio" }, [], [item])).toEqual([]);
+    expect(filterResearchLibraryItems([], [], uses, { projectId, kind: "audio", showUsed: true }, [], [item])
+      .map((row) => row.item.itemId)).toEqual([itemId]);
+
+    const mismatchedRole = { ...span, role: spanRole === "dialogue" ? "effects" : "dialogue" };
+    if (status !== "unassigned") {
+      expect(researchAudioUsage({ rowAudioSpans: [mismatchedRole] }, [item])).toEqual([]);
+    }
+    for (const changed of [
+      { researchProjectId: otherProject },
+      { sourceId: "different-source" },
+      { itemId: "different-item" },
+      { itemVersion: pin.itemVersion + 1 },
+      { sourceVersion: pin.sourceVersion + 1 },
+      { startMs: pin.startMs + 1 },
+      { endMs: pin.endMs + 1 },
+      { playbackHash: "sha256:different" },
+    ]) {
+      expect(researchAudioUsage({ rowAudioSpans: [{ ...span, source: { researchSelection: { ...selection, ...changed } } }] },
+        [item])).toEqual([]);
+    }
+    expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "relink_required" }])).toEqual([]);
+    expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "unavailable" }])).toEqual([]);
   });
 });

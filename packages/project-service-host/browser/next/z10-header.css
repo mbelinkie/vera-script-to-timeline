@@ -1,0 +1,4 @@
+/* Preserve the registered ancestor without adding a box to the lifted nav. */
+#next-z10-header {
+  display: contents;
+}

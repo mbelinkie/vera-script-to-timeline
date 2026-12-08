@@ -1,0 +1,197 @@
+/* global document, URLSearchParams */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { measureRegions } from "./seed-measure.mjs";
+import { assertUnique, withMeasurementState } from "./measure-region.mjs";
+import { measureReference } from "./measure-seed.mjs";
+import { footageVariant, stateHook } from "./z31-footage.measure-state.mjs";
+import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+
+// Use the canonical contracts projection as the independent oracle rather
+// than the browser model, including text and the canonical cue ordinal.
+function expectedCards(saved) {
+  const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
+    import { listSavedResearchClipOccurrencesV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+    const doc = JSON.parse(readFileSync(0, "utf8"));
+    const projection = projectPrimarySequenceV2(doc);
+    const cards = listSavedResearchClipOccurrencesV2(doc).filter(o =>
+      o.surface === "script" && o.location.kind !== "attached" && o.pictureKind === "clip");
+    console.log(JSON.stringify(cards.map(o => {
+      const { rowId, placementId, kind } = o.location;
+      const row = projection.rows.find(r => r.blockId === rowId);
+      const slot = row?.cards.find(c => c.slotId === placementId && !c.compact);
+      const block = doc.activeDraft.blocks.find(b => b.id === rowId);
+      const payload = kind === "visual_only"
+        ? [block, ...(block.additionalVisuals ?? [])].find(v => v.payload.payloadId === o.payloadId).payload
+        : kind === "primary" ? block.primaryVisualSequence.slots.find(s => s.id === placementId).payload
+        : kind === "overlay" ? block.overlayEvents.find(e => e.id === placementId).payload
+        : block.unattachedVisuals.find(v => v.slotId === placementId).payload;
+      const title = payload.displayName?.trim() || o.snapshot.video.title?.trim() || payload.source.description?.trim() || "Footage";
+      const transcript = o.snapshot.englishText?.trim() || o.snapshot.loggedSelection.text?.trim() || title;
+      if (kind === "primary" && row?.renderable && !slot) throw Error("Missing canonical primary card");
+      return { rowId, placementId, kind, payloadId: o.payloadId, clipId: o.snapshot.clipId,
+        clipVersion: String(o.snapshot.clipVersion), startFrame: String(o.selectedSourceRange.startFrame),
+        endFrame: String(o.selectedSourceRange.startFrame + o.selectedSourceRange.durationFrames),
+        repeatCount: String(cards.filter(c => c.snapshot.clipId === o.snapshot.clipId &&
+          c.snapshot.researchProjectId === o.snapshot.researchProjectId).length),
+        repeatIndex: String(cards.slice(0, cards.indexOf(o) + 1).filter(c => c.snapshot.clipId === o.snapshot.clipId &&
+          c.snapshot.researchProjectId === o.snapshot.researchProjectId).length),
+        cue: kind === "primary" ? String(slot.startTokenIndex) : null,
+        ordinal: kind === "primary" ? String(slot.humanOrdinal) : null,
+        title, transcript, duration: o.selectedSourceRange.durationFrames,
+        audio: ({ mute: "Sound off", quiet: "Sound quiet", full: "Sound on" })[payload.audioPolicy] ?? "Sound unavailable" };
+    })));
+  `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(saved.document), encoding: "utf8" });
+  return JSON.parse(output);
+}
+
+async function assertCards(next, saved, viewport, expected) {
+  await next.locator('[data-z31-footage][data-df-variant="' + viewport + '"]').first().waitFor();
+  const actual = await next.locator("[data-z31-footage]").evaluateAll(elements => elements.map(el => ({
+    rowId: el.getAttribute("data-z31-row"), placementId: el.getAttribute("data-z31-placement"),
+    payloadId: el.getAttribute("data-z31-payload"), kind: el.getAttribute("data-z31-kind"),
+    clipId: el.getAttribute("data-z31-clip"), clipVersion: el.getAttribute("data-z31-clip-version"),
+    startFrame: el.getAttribute("data-z31-start-frame"), endFrame: el.getAttribute("data-z31-end-frame"),
+    repeatCount: el.getAttribute("data-z31-repeat-count"),
+    repeatIndex: el.getAttribute("data-z31-repeat-index"),
+    cue: el.getAttribute("data-z31-cue"),
+    ordinal: el.getAttribute("data-z31-kind") === "primary" ? el.querySelector('[data-df-node="0.0.0.0"]').textContent.trim() : null,
+    body: el.querySelector('[data-df-node="0.1.1.0.0"]').textContent.trim(),
+    rangeLabel: el.querySelector('[data-df-node="0.1.1.1.0"]').textContent.trim(),
+    sound: el.querySelector('[data-df-node="0.1.1.2.0"]')?.textContent.trim() ?? null,
+    thumbnail: el.querySelector('[role="img"]').getAttribute("aria-label"),
+    template: el.getAttribute("data-df-lift"),
+    label: el.getAttribute("aria-label"),
+    buttons: el.querySelectorAll("button").length,
+    box: { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height },
+    slot: el.getAttribute("data-slot"), right: el.parentElement.getAttribute("data-rowid"),
+    mount: el.parentElement.getAttribute("data-z20-mount"), variant: el.getAttribute("data-df-variant"),
+    media: el.getAttribute("data-z31-media"),
+    inert: el.getAttribute("aria-disabled") === "true" &&
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && b.getAttribute("aria-disabled") === "true"),
+    remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
+    strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
+  })));
+  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, remote, strip,
+    body, rangeLabel, sound, thumbnail, template, label, buttons, box, ...fields }) => fields),
+  expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
+  for (const [index, card] of actual.entries()) {
+    const oracle = expected[index];
+    const standalone = oracle.kind === "visual_only";
+    assert.equal(card.body, standalone ? oracle.transcript : oracle.title);
+    assert.equal(card.rangeLabel, "Selected: " + oracle.duration + " frames");
+    assert.equal(card.sound, standalone ? null : oracle.audio);
+    assert.equal(card.thumbnail, "Thumbnail unavailable: " + oracle.title);
+    assert.ok(card.label.startsWith("Footage: " + oracle.title + " · Frames "));
+    assert.equal(card.template, "z31-footage-" + (standalone ? "wordless" : "narrated"));
+    assert.equal(card.buttons, 1, "producer overflow, no fabricated comment count");
+    assert.ok(card.box.width > 0 && card.box.height > 0, "whole card occupies real layout");
+    assert.equal(card.slot, card.placementId);
+    assert.equal(card.right, card.rowId);
+    assert.equal(card.strip, card.rowId);
+    assert.equal(card.mount, "right");
+    assert.equal(card.variant, viewport);
+    assert.equal(card.media, "unavailable");
+    assert.equal(card.inert, true);
+    assert.equal(card.remote, false);
+  }
+  const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+  assert.deepEqual(receipt.head, saved);
+  assert.equal(receipt.headerContext.role, "producer", "actual enrolled role, not a query override");
+}
+
+export default {
+  id: "z31-footage",
+  async setup({ saved, report, inputs }) {
+    const expected = expectedCards(saved);
+    assert.equal(expected.length, 6);
+    assert.deepEqual(new Set(expected.map(c => c.rowId)),
+      new Set(["nrq30", "k1", "k2", "fpr1", "fpr2", "fpr3"].map(key => report.allRows[key])));
+    const regions = inputs.regions.regions.filter(r => stateHook.matches(r));
+    assert.equal(regions.length, 16);
+    assert.ok(regions.every(r => r.status === "pending"));
+    console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
+    return { expected, regions, allRows: report.allRows };
+  },
+  async afterLoad({ next, saved, viewport, requests }, { expected }) {
+    await assertCards(next, saved, viewport, expected);
+    const cards = next.locator("[data-z31-footage]");
+    const before = requests.length;
+    const url = next.url();
+    const markup = await cards.evaluateAll(elements => elements.map(el => el.outerHTML));
+    const scroller = next.locator("#next-page-scroller");
+    const originalScroll = await scroller.evaluate(el => el.scrollTop);
+    for (const card of await cards.all()) {
+      await card.click({ force: true });
+      for (const control of await card.locator("button").all()) {
+        await control.click({ force: true });
+        await control.focus();
+        await control.press("Enter");
+        await control.press("Space");
+        assert.equal(await control.getAttribute("aria-expanded"), "false");
+      }
+      assert.equal(await card.getAttribute("aria-expanded"), "false");
+    }
+    // Interactions on distant cards must not change the shared frame crop.
+    await next.evaluate(() => document.activeElement?.blur());
+    await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
+    await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+    assert.equal(next.url(), url);
+    assert.equal(requests.length, before, "inert pointer and keyboard controls perform no requests");
+    assert.deepEqual(await cards.evaluateAll(elements => elements.map(el => el.outerHTML)), markup);
+    await assertCards(next, saved, viewport, expected);
+  },
+  async beforeResize({ next }) {
+    return next.locator("[data-z31-footage], [data-rowstrip]").elementHandles();
+  },
+  async resized({ next, saved, viewport }, { expected }, handles) {
+    await assertCards(next, saved, viewport, expected);
+    for (const handle of handles) assert.ok(await handle.evaluate(el => el.isConnected), "resize preserves card and rowstrip nodes");
+  },
+  async afterResize(_ctx, _state, handles) {
+    await Promise.all(handles.map(handle => handle.dispose()));
+  },
+  async perViewportStates({ next, saved, viewport, url, frame, requests, origin, browser, server, inputs, staged, evidence },
+    { expected, regions, allRows }) {
+    for (const state of ["default", "thumbs-off", "text-small", "role-viewer", "made-viewer"]) {
+      const selected = regions.filter(r => footageVariant(r) === state);
+      assert.ok(selected.length, state);
+      const plan = stateHook.plan(selected[0]);
+      if (!plan) {
+        for (const region of selected) console.log("Z31 state not reachable:", region.id, viewport,
+          "no authorized viewer receipt; no synthetic substitution");
+        continue;
+      }
+      const query = new URLSearchParams(plan.query);
+      requests.length = 0;
+      await next.goto(url + (query.size ? "&" + query : ""));
+      await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+      await next.evaluate(() => document.fonts.ready);
+      await assertCards(next, saved, viewport, expected);
+      const capture = async region => {
+        const logical = region.id.slice("s03.dfz-z31-".length).split(".")[0];
+        const oracle = expected.find(card => card.rowId === allRows[logical]);
+        assert.ok(oracle, logical);
+        await assertUnique(next, region.app.selector, "live app");
+        const card = next.locator(region.app.selector);
+        assert.equal(await card.getAttribute("data-z31-row"), oracle.rowId);
+        assert.equal(await card.getAttribute("data-z31-placement"), oracle.placementId);
+        const ownPlan = stateHook.plan(region);
+        return withMeasurementState(ownPlan, { page: next, viewport }, () =>
+          measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: ownPlan.label }));
+      };
+      await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
+      assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));
+    }
+    await next.goto(url);
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await assertCards(next, saved, viewport, expected);
+  },
+  async empty({ next }) {
+    assert.equal(await next.locator("[data-z31-footage]").count(), 0);
+  },
+  async denied({ denied }) {
+    assert.equal(await denied.locator("[data-z31-footage]").count(), 0);
+  },
+};

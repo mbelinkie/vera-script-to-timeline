@@ -1,15 +1,21 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
+import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
+import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
+import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
-  applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
+  applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
+import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
+import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -22,11 +28,13 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
-import { resolveResearchAudioSource, resolveResearchMusicSource } from "./research-music-authoring.js";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
-import { handleResearchMedia, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
+import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
+import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
+import { serveNextAsset } from "./next-assets.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -38,6 +46,8 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
   return applyRowEditV2(document, expectedRevision, command, undefined, preparedSource);
 }
 
+let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
+
 const ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
@@ -45,6 +55,15 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
+  ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
+  ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
+  ["/history-compare.css", ["history-compare.css", "text/css; charset=utf-8"]],
+  ["/history-compare.js", ["history-compare.js", "text/javascript; charset=utf-8"]],
+  ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
+  ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
+  ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
+  ["/comments-composer.js", ["comments-composer.js", "text/javascript; charset=utf-8"]],
+  ["/comments-authoring.js", ["comments-authoring.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
@@ -57,6 +76,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
+  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
@@ -67,6 +87,15 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
+// History exposes saved list/detail/comparison reads and checkpoint operations.
+// The document API independently validates the exact query/body and membership.
+export function isHistoryBrowserRoute(path: string, method: string): boolean {
+  if (method === "GET" && /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/history(?:\/(?:compare|[0-9]+))?$/u.test(path)) return true;
+  const match = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/approve)?)?$/u.exec(path);
+  if (!match) return false;
+  return method === "GET" ? !match[2] : method === "POST" && (!match[1] || !!match[2]);
+}
+
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
@@ -294,17 +323,102 @@ function stillInsertRequest(value: unknown): (ResearchStillBrowserInsertV2 & {
   return value as unknown as NonNullable<ReturnType<typeof stillInsertRequest>>;
 }
 
+type ResearchAudioRole = NonNullable<NonNullable<ScriptDocumentV2["rowAudioSpans"]>[number]["role"]>;
+
+function researchAudioRole(value: unknown): value is ResearchAudioRole {
+  return typeof value === "string" && ["effects", "ambience", "dialogue", "music"].includes(value);
+}
+
+function researchAudioWords(value: unknown): value is Record<string, unknown> {
+  return record(value) && exact(value, ["kind", "rowId", "expectedRowVersion",
+    "expectedSequenceVersion", "startTokenId", "endTokenId"]) && value.kind === "selected_words";
+}
+
+function currentResearchAudioWords(document: ScriptDocumentV2, placement: Record<string, unknown>) {
+  const row = document.activeDraft.blocks.find(item => item.id === placement.rowId);
+  if (row?.type !== "narration" || row.state !== "active" || row.plainDirection ||
+      row.version !== placement.expectedRowVersion || row.primaryVisualSequence?.version !== placement.expectedSequenceVersion) {
+    throw new ResearchReadError(409, "The selected narration changed. Select the words again.");
+  }
+  const tokens = spokenTokensV2(row);
+  const first = tokens.findIndex(token => token.id === placement.startTokenId);
+  const last = tokens.findIndex(token => token.id === placement.endTokenId);
+  if (first < 0 || last < first) throw new ResearchReadError(422, "Select ordered spoken words.");
+  return { row, tokens, first, last };
+}
+
+async function researchAudioFrameRate(config: ResearchMediaConfig, projectId: string) {
+  if (!config.preparedInputs || config.projectId !== projectId) {
+    throw new ResearchReadError(503, "Verified audio or the project frame rate is unavailable.");
+  }
+  const dependencies: unknown = JSON.parse(await readFile(join(config.preparedInputs, "compiler-dependencies.json"), "utf8"));
+  if (!record(dependencies) || !record(dependencies.document) || dependencies.document.projectId !== projectId ||
+      !record(dependencies.timeline) || !record(dependencies.timeline.frameRate)) {
+    throw new ResearchReadError(422, "Prepare the current project frame rate before placing audio.");
+  }
+  const rate = dependencies.timeline.frameRate;
+  if (!revision(rate.numerator) || rate.numerator === 0 || !revision(rate.denominator) || rate.denominator === 0) {
+    throw new ResearchReadError(422, "The project frame rate is unavailable.");
+  }
+  return { numerator: rate.numerator, denominator: rate.denominator };
+}
+
+/** Both Library and Stash use the same authorized source and role placement rules. */
+function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevision: number, cueId: string,
+  role: ResearchAudioRole, destination: ReturnType<typeof currentResearchAudioWords>,
+  prepared: PreparedResearchMusic, rate: Awaited<ReturnType<typeof researchAudioFrameRate>>,
+  overlapPolicy?: "allow_overlap"): RowEditResultV2 {
+  const { row, tokens, first, last } = destination;
+  // #1100: a role-less file on a row that already has a Music bed is an Effects cue.
+  if (prepared.roleLess && role === "music") role = roleLessRowAudioRoleV2(document, row.id);
+  const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000, rate);
+  const anchor = (index: number, affinity: "before" | "after") => ({
+    kind: "word" as const, anchor: { blockId: row.id, tokenId: tokens[index]!.id,
+      quotedWord: tokens[index]!.value, anchorVersion: row.version, affinity },
+  });
+  const base = { kind: "place_row_audio" as const, cueId,
+    expectedRevision, point: anchor(first, "before"), sourceInFrame: 0 };
+  if (overlapPolicy === "allow_overlap") {
+    return applyRowEditV2(document, expectedRevision, {
+      ...base, kind: "place_direct_clip_audio", endPoint: anchor(last, "after"), overlap: { kind: overlapPolicy },
+    }, undefined, prepared.source, undefined, sourceOutFrame);
+  }
+  return role === "music"
+    ? applyRowEditV2(document, expectedRevision, {
+      kind: "create_row_audio_span", cueId, rowId: row.id, expectedRowVersion: row.version,
+      source: prepared.source,
+    }, undefined, undefined, [prepared.source])
+    : placePreparedRowAudioV2(document, expectedRevision, role === "effects"
+      ? { ...base, role, sourceOutFrame }
+      : role === "ambience"
+        ? { ...base, role, endPoint: anchor(last, "after") }
+        : { ...base, role, endPoint: anchor(last, "after"), sourceOutFrame,
+          acknowledgeNarrationOverlap: true }, prepared.source);
+}
+
 function researchStashRequest(value: unknown) {
   if (!record(value) || !uuid(value.timelineProjectId) || !revision(value.expectedDocumentRevision) ||
       !validateScriptDocumentV2(value.document).valid ||
       (value.document as ScriptDocumentV2).projectId?.toLowerCase() !== value.timelineProjectId.toLowerCase()) return null;
   const common = { timelineProjectId: value.timelineProjectId.toLowerCase(), document: value.document as ScriptDocumentV2,
     expectedDocumentRevision: value.expectedDocumentRevision };
-  const keys = ["action", "timelineProjectId", "document", "expectedDocumentRevision"];
+  const keys = ["action", "timelineProjectId", "document", "expectedDocumentRevision",
+    ...("preparedReceipt" in value ? ["preparedReceipt"] : [])];
+  const preparedReceipt = value.preparedReceipt;
   if (value.action === "place") {
-    if (!exact(value, [...keys, "itemId", "placement"]) || !uuid(value.itemId)) return null;
+    if (!uuid(value.itemId)) return null;
     const item = common.document.stashResearchItems?.find(({ id }) => id === value.itemId);
     if (!item) return null;
+    if (item.kind === "audio") {
+      const clip = !!item.source.researchClipAudio;
+      if (!exact(value, [...keys, "itemId", "placement", "cueId", "acknowledgeNarrationOverlap",
+        ...(clip ? ["authorizationConfirmed"] : [])]) || !uuid(value.cueId) ||
+        !researchAudioWords(value.placement) || typeof value.acknowledgeNarrationOverlap !== "boolean" ||
+        item.role === "dialogue" && value.acknowledgeNarrationOverlap !== true ||
+        clip && value.authorizationConfirmed !== true) return null;
+      return { ...common, preparedReceipt, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId };
+    }
+    if (!exact(value, [...keys, "itemId", "placement"])) return null;
     if (item.kind === "quote") {
       const parsed = quotePlacementRequest({ ...common, researchProjectId: item.quote.researchProjectId,
         quoteId: item.quote.researchQuoteId, quoteVersion: item.quote.researchQuoteVersion, placement: value.placement });
@@ -319,6 +433,21 @@ function researchStashRequest(value: unknown) {
       ![value.location.sectionId, value.location.noteRowId, value.location.afterItemId].every((v) => v === null || uuid(v))) return null;
   const { sectionId, noteRowId, afterItemId } = value.location as ResearchStashLocationV2 & { afterItemId: string | null };
   const location = { sectionId, noteRowId };
+  if (value.action === "capture_audio") {
+    if (!exact(value, [...keys, "location", "researchProjectId", "itemId", "itemVersion", "sourceVersion", "role"]) ||
+        !uuid(value.researchProjectId) || !uuid(value.itemId) || !revision(value.itemVersion) || value.itemVersion === 0 ||
+        !revision(value.sourceVersion) || value.sourceVersion === 0 || !researchAudioRole(value.role)) return null;
+    return { ...common, preparedReceipt, action: "capture_audio" as const, location, afterItemId,
+      researchProjectId: value.researchProjectId.toLowerCase(), itemId: value.itemId.toLowerCase(),
+      itemVersion: value.itemVersion, sourceVersion: value.sourceVersion, role: value.role };
+  }
+  if (value.action === "capture_clip_audio") {
+    if (!exact(value, [...keys, "location", "researchProjectId", "clipId", "clipVersion", "authorizationConfirmed"]) ||
+        !uuid(value.researchProjectId) || !uuid(value.clipId) || !revision(value.clipVersion) ||
+        value.clipVersion === 0 || value.authorizationConfirmed !== true) return null;
+    return { ...common, preparedReceipt, action: "capture_clip_audio" as const, location, afterItemId,
+      researchProjectId: value.researchProjectId.toLowerCase(), clipId: value.clipId.toLowerCase(), clipVersion: value.clipVersion };
+  }
   if (value.action === "capture_quote_box") {
     if (!exact(value, [...keys, "location", "rowId", "expectedRowVersion", "overlayId", "expectedOverlayVersion"]) ||
         !uuid(value.rowId) || !uuid(value.overlayId) || !revision(value.expectedRowVersion) || !revision(value.expectedOverlayVersion)) return null;
@@ -338,8 +467,9 @@ const VISUAL_KINDS = new Set([
   "set_visual_range", "set_on_camera_framing", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
-  "add_visual_to_wordless_row", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
-  "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
+  "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "edit_table_highlights",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -391,7 +521,11 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else return null; // Media-bearing type changes wait for the media-picker issues.
+      } else if (to.type === "still_image") {
+        // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
+        // visual that wants an image. Picking the image waits for the media-picker issues.
+        if (!exact(to, ["type"])) return null;
+      } else return null; // Other media-bearing type changes wait for the media-picker issues.
       break;
     }
   }
@@ -409,6 +543,10 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
+    case "edit_table_highlights":
+      if (!validTableHighlightCommandV2(value) || !uuid(value.rowId) || !uuid(value.overlayId) ||
+          (value.edit.kind === "set_word" && !uuid(value.edit.tokenId))) return null;
+      break;
     case "edit_saved_row_audio":
       if (!exact(value, ["kind", "cueId", "expectedRevision", "edit"]) ||
           !uuid(value.cueId) || !revision(value.expectedRevision) || !record(value.edit)) return null;
@@ -419,21 +557,23 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
           (value.endpoint !== "timelineIn" && value.endpoint !== "timelineOut") ||
           !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
       break;
-    case "add_row_transition":
-    case "remove_row_transition": {
-      const keys = ["kind", "transitionId", "toRowId", "expectedToVersion"];
-      const hasFrom = Object.hasOwn(value, "fromRowId");
-      if (hasFrom) keys.push("fromRowId", "expectedFromVersion");
-      if (!exact(value, keys) || !uuid(value.transitionId) || !uuid(value.toRowId) ||
-          !Number.isSafeInteger(value.expectedToVersion) || (value.expectedToVersion as number) <= 0 ||
-          hasFrom && (!uuid(value.fromRowId) ||
-            !Number.isSafeInteger(value.expectedFromVersion) || (value.expectedFromVersion as number) <= 0)) return null;
+    case "set_transition_menu":
+      if (!validTransitionMenuCommand(value)) return null;
       break;
-    }
+    case "add_row_transition":
+    case "edit_row_transition":
+    case "remove_row_transition":
+      if (!validTransitionCommand(value)) return null;
+      break;
     case "add_visual_to_wordless_row":
       if (!exact(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || !uuid(value.slotId) ||
-          (value.visualType !== "onscreen_placeholder" && value.visualType !== "need_to_find")) return null;
+          (value.visualType !== "onscreen_placeholder" && value.visualType !== "need_to_find" &&
+            value.visualType !== "wall_of_text")) return null;
+      break;
+    case "set_wall_of_text_copy":
+      if (!exact(value, ["kind", "rowId", "payloadId", "text"]) ||
+          !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.text !== "string") return null;
       break;
     case "move_wordless_visual": {
       const keys = ["kind", "sourceRowId", "payloadId", "destinationRowId"];
@@ -614,6 +754,13 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
   };
 }
 
+/** Read-only project scope; account sessions do not inherit Research media operations. */
+export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "preparedInputs"> & {
+  /** Trusted host adapter, bound to the exact document being evaluated. Missing
+   * facts leave effects unavailable. Never start Resolve to obtain them here. */
+  resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
+};
+
 /** Same-origin access to only the single-writer project/document routes. */
 export function createAuthoringHandler(
   origin: string,
@@ -626,11 +773,48 @@ export function createAuthoringHandler(
   researchMedia?: ResearchMediaConfig,
   saveFootageReplacement?: (projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
+  transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia,
   // The authenticated saved-document read WITHOUT the host's flush-before-read wrapper. A Library
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
 ) {
+  const resolveTransitionTarget = (document: ScriptDocumentV2) => {
+    try {
+      return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // Timing evidence names one storage revision. A later saved head may reuse
+  // it only when that exact revision's saved basis is identical apart from
+  // transition intent (menu order, row transitions and the row revision).
+  const transitionBasis = (document: ScriptDocumentV2) => {
+    const basis: Partial<ScriptDocumentV2> = structuredClone(document);
+    delete basis.rowEditRevision;
+    delete basis.rowTransitions;
+    if (basis.scriptSettings) {
+      delete basis.scriptSettings.transitionMenu;
+      if (!Object.keys(basis.scriptSettings).length) delete basis.scriptSettings;
+    }
+    return basis;
+  };
+  const currentTransitionEvidence = async (frozen: unknown, head: { document: ScriptDocumentV2; revision: number }) => {
+    if (!record(frozen) || !record(frozen.document)) return undefined;
+    const evidenceRevision = frozen.document.revision;
+    if (evidenceRevision === head.revision) return frozen;
+    if (typeof evidenceRevision !== "number" || !Number.isSafeInteger(evidenceRevision) || evidenceRevision < 1 ||
+        evidenceRevision >= head.revision) return undefined;
+    const basis = await projects(new Request(`${origin}/v1/projects/${head.document.projectId}/history/${evidenceRevision}`,
+      { headers: { authorization } }));
+    if (!basis.ok) return undefined;
+    const view = await basis.json() as { document?: ScriptDocumentV2; revision?: number };
+    if (view.revision !== evidenceRevision || !record(view.document) ||
+        !isDeepStrictEqual(transitionBasis(view.document), transitionBasis(head.document))) return undefined;
+    return { ...frozen, document: { ...frozen.document, revision: head.revision } };
+  };
   const launchProof = randomBytes(32);
+  const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
+  const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
@@ -659,6 +843,42 @@ export function createAuthoringHandler(
   }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
+      try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
+      const schema = { revision: EV24_SETTING_HASH, minimumFrames: EV24_MINIMUM_FRAMES,
+        values: scriptDocumentSchema.$defs.LowerThirdValuesV2, automatic: ev24AutomaticText };
+      return new Response(`export default ${JSON.stringify(schema)};\n`, {
+        headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+      });
+    }
+    if (request.method === "GET" && url.pathname === "/ev24-table-schema.js") {
+      const defs = scriptDocumentSchema.$defs;
+      const schema = {
+        revision: EV24_TABLE_SETTING_HASH,
+        values: {
+          ...defs.TableValuesV2,
+          // Keep the value schema independently compilable, including highlightWord.
+          $defs: {
+            WordInpointAnchor: defs.WordInpointAnchor,
+            EntityId: defs.EntityId,
+            EntityVersion: defs.EntityVersion,
+            PositiveSafeInteger: defs.PositiveSafeInteger,
+          },
+        },
+        defaults: EV24_TABLE_DEFAULTS,
+        limits: {
+          single: { maxColumns: EV24_TABLE_LIMITS.single.maxColumns, maxRows: EV24_TABLE_LIMITS.single.maxBodyRows },
+          twoGroups: {
+            minColumns: EV24_TABLE_LIMITS.two_groups.minColumns,
+            maxColumns: EV24_TABLE_LIMITS.two_groups.maxColumns,
+            maxRows: EV24_TABLE_LIMITS.two_groups.maxBodyRows,
+          },
+        },
+      };
+      return new Response(`export default ${JSON.stringify(schema)};\n`, {
+        headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+      });
+    }
     const asset = request.method === "GET" ? ASSETS.get(url.pathname) : undefined;
     if (asset) {
       const [file, mime] = asset;
@@ -674,6 +894,7 @@ export function createAuthoringHandler(
         "Referrer-Policy": "no-referrer",
       } });
     }
+    if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
     if (!url.pathname.startsWith("/authoring/")) return undefined;
     const path = url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
@@ -681,6 +902,7 @@ export function createAuthoringHandler(
     }
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
+    const historyRoute = isHistoryBrowserRoute(path, request.method);
     const accountRestore = trustedAccountBrowser && request.method === "POST" &&
       /^\/projects\/[0-9a-f-]{36}\/checkpoints\/[0-9a-f-]{36}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
@@ -712,22 +934,24 @@ export function createAuthoringHandler(
     const isVisualPreview = path === "/visual-preview" && request.method === "POST";
     const isProjection = path === "/projection" && request.method === "POST";
     const isResearchInsert = path === RESEARCH_INSERT && request.method === "POST";
+    const isResearchClipAudioPrepare = path === "/research-clip-audio-prepare" && request.method === "POST";
     const isResearchClipAudio = path === "/research-clip-audio-insert" && request.method === "POST";
     const isResearchAudio = path === "/research-audio-insert" && request.method === "POST";
     const isStillInsert = path === "/research-still-insert" && request.method === "POST";
     const isQuoteInsert = path === "/research-quote-insert" && request.method === "POST";
-    const isResearchStash = path === "/research-stash" && request.method === "POST";
+    const isResearchStashAudioPrepare = path === "/research-stash-audio-prepare" && request.method === "POST";
+    const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
-    const allowed = accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
-        !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
+        !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search)) {
+        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -753,7 +977,7 @@ export function createAuthoringHandler(
       const mutates = request.method !== "GET" && !isProjection && !isPrompterExport && !isVisualPreview;
       if (startsSession) return Response.json({ error: "not_found" }, { status: 404 });
       if (mutates && (isCommand || isVisualCommand || isExtrasOperation || isSortingTrial ||
-          isResearchInsert || isResearchClipAudio || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
+          isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
         const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
         const projectId = sortingRoute?.[1] ?? /\/projects\/([^/]+)/u.exec(path)?.[1] ??
           body?.document?.projectId ?? body?.timelineProjectId;
@@ -779,6 +1003,7 @@ export function createAuthoringHandler(
       try {
         return await handleResearchMedia(request, researchMedia, research, projects, authorization);
       } catch (error) {
+        request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         if (error instanceof ResearchReadError && [401, 403, 404].includes(error.status)) {
           return researchResponse(403, { error: "research_project_forbidden" });
@@ -1211,15 +1436,139 @@ export function createAuthoringHandler(
       if (body.action === "capture_quote_box" && !source) return researchResponse(409, { error: "quote_box_changed" });
       const researchProjectId = body.action === "capture_quote_box" ? source!.box.researchProjectId! :
         body.action === "place" ? (body.item.kind === "quote" ? body.item.quote.researchProjectId : body.item.still.researchProjectId) :
-          body.researchProjectId;
+          body.action === "place_audio" ? (body.item.source.researchSelection?.researchProjectId ??
+            body.item.source.researchClipAudio!.snapshot.researchProjectId) : body.researchProjectId;
       const stillAction = body.action === "capture_still" || body.action === "place" && body.item.kind === "still";
+      const audioAction = body.action === "capture_audio" || body.action === "capture_clip_audio" || body.action === "place_audio";
+      const suppliedReceipt = (body as { preparedReceipt?: unknown }).preparedReceipt;
+      if (!audioAction && (isResearchStashAudioPrepare || suppliedReceipt !== undefined)) {
+        return researchResponse(400, { error: "invalid_research_stash" });
+      }
       try {
         const catalog = research.catalog;
         if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         let result: RowEditResultV2;
-        if (body.action === "capture_quote") {
+        const hashOf = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+        if ((body.action === "capture_audio" || body.action === "capture_clip_audio" || body.action === "place_audio") &&
+            (isResearchStashAudioPrepare || suppliedReceipt !== undefined)) {
+          if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
+            return researchResponse(503, { error: "Verified Research audio is unavailable." });
+          }
+          const kept = body.action === "place_audio" ? body.item.source.researchSelection : undefined;
+          const clipPin = body.action === "place_audio" ? body.item.source.researchClipAudio?.snapshot : undefined;
+          const role = body.action === "capture_audio" ? body.role : body.action === "capture_clip_audio" ? "dialogue" :
+            (body).item.role;
+          // Bind everything the browser chose, but not the whole-document revision:
+          // unrelated edits may advance it while audio is prepared.
+          let identity: string;
+          let selection: string;
+          if (body.action === "place_audio") {
+            const { row, tokens, first, last } = currentResearchAudioWords(document, body.placement);
+            identity = hashOf([body.timelineProjectId, document.id, body.action, body.item.id, body.item.source, role, body.cueId]);
+            selection = hashOf([row.id, row.version, row.primaryVisualSequence?.version, row.text,
+              body.placement.startTokenId, body.placement.endTokenId, tokens.slice(first, last + 1).map(t => [t.id, t.value])]);
+          } else {
+            const noteRow = document.activeDraft.blocks.find(block => block.id === body.location.noteRowId);
+            identity = hashOf([body.timelineProjectId, document.id, body.action, body.researchProjectId,
+              body.action === "capture_audio" ? [body.itemId, body.itemVersion, body.sourceVersion, role] : [body.clipId, body.clipVersion]]);
+            selection = hashOf([body.location, noteRow?.version ?? null,
+              body.afterItemId === null || !!document.stashResearchItems?.some(({ id }) => id === body.afterItemId)]);
+          }
+          if (isResearchStashAudioPrepare) {
+            let prepared: PreparedResearchMusic;
+            if (body.action === "capture_audio") {
+              prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
+                body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion);
+            } else if (body.action === "capture_clip_audio") {
+              prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
+                body.researchProjectId, body.clipId, body.clipVersion);
+            } else if (kept) {
+              prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
+                kept.researchProjectId, kept.itemId, kept.itemVersion, role, kept.sourceVersion);
+            } else {
+              prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
+                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion);
+            }
+            if (body.action === "place_audio" && !isDeepStrictEqual(prepared.source, body.item.source)) {
+              return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+            }
+            return researchResponse(200, { ok: true, preparedReceipt: stashAudioReceipts.seal({
+              identity, selection, source: prepared.source, durationSamples: prepared.durationSamples }) });
+          }
+          const receipt = stashAudioReceipts.open(suppliedReceipt);
+          if (!receipt || receipt.identity !== identity) {
+            return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+          }
+          if (receipt.selection !== selection) {
+            return researchResponse(409, { error: "The destination changed. Keep the Stash item and choose again." });
+          }
+          // Revalidate the live catalog pin against the sealed source.
+          await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+          const receiptKept = receipt.source.researchSelection;
+          const receiptClip = receipt.source.researchClipAudio?.snapshot;
+          if (receiptKept) {
+            const current = await research.catalog.audioPreparationSelection?.(
+              receiptKept.researchProjectId, receiptKept.itemId, receiptKept.itemVersion);
+            if (!current || !isDeepStrictEqual(current.selection, receiptKept)) {
+              return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+            }
+          } else if (receiptClip) {
+            const live = await readAuthorizedClipAudioPin(research, body.timelineProjectId,
+              receiptClip.researchProjectId, receiptClip.clipId, receiptClip.clipVersion);
+            if (!isDeepStrictEqual(live, receiptClip)) {
+              return researchResponse(409, { error: "The logged clip changed. Choose it again." });
+            }
+          } else return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+          if (body.action === "place_audio") {
+            if (!isDeepStrictEqual(receipt.source, body.item.source)) {
+              return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+            }
+            const destination = currentResearchAudioWords(document, body.placement);
+            const rate = await researchAudioFrameRate(researchMedia, body.timelineProjectId);
+            result = consumePlacedResearchStashAudioV2(document, body.item.id, body.cueId,
+              placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, role, destination, receipt, rate));
+          } else {
+            const pinMatches = body.action === "capture_audio"
+              ? receiptKept?.researchProjectId === body.researchProjectId && receiptKept.itemId === body.itemId &&
+                receiptKept.itemVersion === body.itemVersion && receiptKept.sourceVersion === body.sourceVersion
+              : receiptClip?.researchProjectId === body.researchProjectId && receiptClip.clipId === body.clipId &&
+                receiptClip.clipVersion === body.clipVersion;
+            if (!pinMatches) return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+            result = captureResearchStashItemV2(document, expectedDocumentRevision,
+              { ...body.location, id: randomUUID(), kind: "audio", role, source: receipt.source }, body.afterItemId);
+          }
+        } else if (body.action === "capture_audio" || body.action === "capture_clip_audio") {
+          if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
+            return researchResponse(503, { error: "Verified Research audio is unavailable." });
+          }
+          const role = body.action === "capture_audio" ? body.role : "dialogue";
+          const prepared = body.action === "capture_audio"
+            ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
+              body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion)
+            : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
+              body.researchProjectId, body.clipId, body.clipVersion);
+          result = captureResearchStashItemV2(document, expectedDocumentRevision,
+            { ...body.location, id: randomUUID(), kind: "audio", role, source: prepared.source }, body.afterItemId);
+        } else if (body.action === "place_audio") {
+          const destination = currentResearchAudioWords(document, body.placement);
+          if (!researchMedia) return researchResponse(503, { error: "Verified Research audio is unavailable." });
+          const rate = await researchAudioFrameRate(researchMedia, body.timelineProjectId);
+          const { item } = body;
+          const pin = item.source.researchSelection;
+          const clip = item.source.researchClipAudio;
+          const prepared = pin
+            ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
+              pin.researchProjectId, pin.itemId, pin.itemVersion, item.role, pin.sourceVersion)
+            : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
+              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion);
+          if (!isDeepStrictEqual(prepared.source, item.source)) {
+            return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
+          }
+          result = consumePlacedResearchStashAudioV2(document, item.id, body.cueId,
+            placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, item.role, destination, prepared, rate));
+        } else if (body.action === "capture_quote") {
           const snapshot = await resolveResearchQuote(catalog, researchProjectId, body.itemId, body.itemVersion);
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "quote", ...snapshot }, body.afterItemId);
@@ -1266,6 +1615,11 @@ export function createAuthoringHandler(
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {
+        if (audioAction) {
+          if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+          if (error instanceof ResearchReadError) return researchResponse(error.status, { error: error.message });
+          return researchResponse(503, { error: "Verified Research audio is unavailable." });
+        }
         return stillAction ? researchStillError(error) : researchQuoteError(error);
       }
     }
@@ -1434,78 +1788,85 @@ export function createAuthoringHandler(
         return researchStillError(error);
       }
     }
-    if (isResearchClipAudio || isResearchAudio) {
+    if (isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio) {
       const body: unknown = await request.json().catch(() => null);
+      const policyRequest = !isResearchAudio && record(body) && Object.hasOwn(body, "overlapPolicy");
       if (!record(body) || !exact(body, ["timelineProjectId", "document", "researchProjectId",
         ...(isResearchAudio ? ["itemId", "itemVersion", "sourceVersion", "role"] : ["clipId", "clipVersion", "authorizationConfirmed"]),
-        "expectedDocumentRevision", "placement", "cueId", "acknowledgeNarrationOverlap"]) ||
+        "expectedDocumentRevision", "placement", "cueId", policyRequest ? "overlapPolicy" : "acknowledgeNarrationOverlap",
+        ...(isResearchClipAudio ? ["preparedReceipt"] : [])]) ||
         !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.cueId) ||
         (isResearchAudio ? !uuid(body.itemId) || !revision(body.itemVersion) || body.itemVersion === 0 ||
           !revision(body.sourceVersion) || body.sourceVersion === 0 ||
-          typeof body.role !== "string" || !["effects", "ambience", "dialogue", "music"].includes(body.role) ||
+          !researchAudioRole(body.role) ||
           typeof body.acknowledgeNarrationOverlap !== "boolean" ||
           body.role === "dialogue" && body.acknowledgeNarrationOverlap !== true :
           !uuid(body.clipId) || !revision(body.clipVersion) || body.clipVersion === 0 ||
-          body.authorizationConfirmed !== true || body.acknowledgeNarrationOverlap !== true) ||
+          body.authorizationConfirmed !== true ||
+          (policyRequest ? body.overlapPolicy !== "allow_overlap" : body.acknowledgeNarrationOverlap !== true)) ||
         !revision(body.expectedDocumentRevision) || !validateScriptDocumentV2(body.document).valid ||
-        !record(body.placement) || !exact(body.placement, ["kind", "rowId", "expectedRowVersion",
-          "expectedSequenceVersion", "startTokenId", "endTokenId"]) || body.placement.kind !== "selected_words") {
+        !researchAudioWords(body.placement)) {
         return researchResponse(400, { error: isResearchAudio ? "Choose saved audio, current spoken words and confirm Dialogue overlap." : "Choose a logged clip and confirm audio-only placement over narration." });
       }
+      const staleSelection = (message: string, status = 409) =>
+        researchResponse(status, { error: message, ...(isResearchAudio ? {} : { code: "stale-selection" }) });
       const document = body.document as ScriptDocumentV2;
-      const role = (isResearchAudio ? body.role : "dialogue") as "effects" | "ambience" | "dialogue" | "music";
+      const role = (isResearchAudio ? body.role : "dialogue") as ResearchAudioRole;
       const projectId = body.timelineProjectId.toLowerCase();
       if (document.projectId !== projectId || (document.rowEditRevision ?? 0) !== body.expectedDocumentRevision) {
-        return researchResponse(409, { error: "The script changed. Select the words again." });
-      }
-      const placement = body.placement;
-      const row = document.activeDraft.blocks.find(item => item.id === placement.rowId);
-      if (row?.type !== "narration" || row.state !== "active" || row.plainDirection ||
-          row.version !== placement.expectedRowVersion || row.primaryVisualSequence?.version !== placement.expectedSequenceVersion) {
-        return researchResponse(409, { error: "The selected narration changed. Select the words again." });
-      }
-      const tokens = spokenTokensV2(row);
-      const first = tokens.findIndex(token => token.id === placement.startTokenId);
-      const last = tokens.findIndex(token => token.id === placement.endTokenId);
-      if (first < 0 || last < first) return researchResponse(422, { error: "Select ordered spoken words." });
-      if (!research || !researchMedia?.preparedInputs || researchMedia.projectId !== projectId) {
-        return researchResponse(503, { error: "Verified audio or the project frame rate is unavailable." });
+        return staleSelection("The script changed. Select the words again.");
       }
       try {
+        let destination: ReturnType<typeof currentResearchAudioWords>;
+        try {
+          destination = currentResearchAudioWords(document, body.placement);
+        } catch (error) {
+          if (error instanceof ResearchReadError) return staleSelection(error.message, error.status);
+          throw error;
+        }
+        if (!research || !researchMedia?.preparedInputs || researchMedia.projectId !== projectId) {
+          return researchResponse(503, { error: "Verified audio or the project frame rate is unavailable." });
+        }
         await research.authorizeTimelineProject(projectId, "edit_document");
-        const dependencies: unknown = JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8"));
-        if (!record(dependencies) || !record(dependencies.document) || dependencies.document.projectId !== projectId ||
-            !record(dependencies.timeline) || !record(dependencies.timeline.frameRate)) {
-          return researchResponse(422, { error: "Prepare the current project frame rate before placing audio." });
+        const rate = await researchAudioFrameRate(researchMedia, projectId);
+        let prepared: PreparedResearchMusic;
+        if (isResearchAudio) {
+          prepared = await resolveResearchAudioSource(research, researchMedia, projectId,
+            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number);
+        } else {
+          const { row, tokens, first, last } = destination;
+          const placement = body.placement;
+          const researchProjectId = body.researchProjectId.toLowerCase();
+          const clipId = (body.clipId as string).toLowerCase();
+          const clipVersion = body.clipVersion as number;
+          const fingerprint = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+          // Exclude the whole-document revision: unrelated edits may advance it
+          // while acquisition runs. Bind the exact selected row and word range.
+          const identity = fingerprint([projectId, document.id, researchProjectId, clipId, clipVersion,
+            body.cueId, body.authorizationConfirmed, policyRequest ? body.overlapPolicy : body.acknowledgeNarrationOverlap]);
+          const selection = fingerprint([row.id, row.version, row.primaryVisualSequence?.version,
+            row.text, placement.startTokenId, placement.endTokenId,
+            tokens.slice(first, last + 1).map(token => [token.id, token.value])]);
+          if (isResearchClipAudioPrepare) {
+            prepared = await resolveResearchClipAudioSource(research, researchMedia, projectId,
+              researchProjectId, clipId, clipVersion);
+            return researchResponse(200, { ok: true, preparedReceipt: clipAudioReceipts.seal({
+              identity, selection, source: prepared.source, durationSamples: prepared.durationSamples,
+            }) });
+          }
+          const receipt = clipAudioReceipts.open(body.preparedReceipt);
+          if (!receipt || receipt.identity !== identity) {
+            return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+          }
+          if (receipt.selection !== selection) return staleSelection("The selected narration changed. Select the words again.");
+          const pin = await readAuthorizedClipAudioPin(research, projectId, researchProjectId, clipId, clipVersion);
+          if (!isDeepStrictEqual(pin, receipt.source.researchClipAudio?.snapshot)) {
+            return researchResponse(409, { error: "The logged clip changed. Choose it again." });
+          }
+          prepared = receipt;
         }
-        const rate = dependencies.timeline.frameRate;
-        if (!revision(rate.numerator) || rate.numerator === 0 || !revision(rate.denominator) || rate.denominator === 0) {
-          return researchResponse(422, { error: "The project frame rate is unavailable." });
-        }
-        const prepared = isResearchAudio
-          ? await resolveResearchAudioSource(research, researchMedia, projectId,
-            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number)
-          : await resolveResearchClipAudioSource(research, researchMedia, projectId,
-            body.researchProjectId.toLowerCase(), (body.clipId as string).toLowerCase(), body.clipVersion as number);
-        const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000,
-          { numerator: rate.numerator, denominator: rate.denominator });
-        const anchor = (index: number, affinity: "before" | "after") => ({
-          kind: "word" as const, anchor: { blockId: row.id, tokenId: tokens[index]!.id,
-            quotedWord: tokens[index]!.value, anchorVersion: row.version, affinity },
-        });
-        const base = { kind: "place_row_audio" as const, cueId: body.cueId,
-          expectedRevision: body.expectedDocumentRevision, point: anchor(first, "before"), sourceInFrame: 0 };
-        const result = role === "music"
-          ? applyRowEditV2(document, body.expectedDocumentRevision, {
-            kind: "create_row_audio_span", cueId: body.cueId, rowId: row.id, expectedRowVersion: row.version,
-            source: prepared.source,
-          }, undefined, undefined, [prepared.source])
-          : placePreparedRowAudioV2(document, body.expectedDocumentRevision, role === "effects"
-            ? { ...base, role, sourceOutFrame }
-            : role === "ambience"
-              ? { ...base, role, endPoint: anchor(last, "after") }
-              : { ...base, role, endPoint: anchor(last, "after"), sourceOutFrame,
-                acknowledgeNarrationOverlap: true }, prepared.source);
+        const result = placeResolvedResearchAudioV2(document, body.expectedDocumentRevision,
+          body.cueId, role, destination, prepared, rate, policyRequest ? "allow_overlap" : undefined);
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {
@@ -1542,12 +1903,146 @@ export function createAuthoringHandler(
     if (isProjection) {
       try {
         const body: unknown = await request.json();
-        if (!record(body) || !exact(body, ["document"]) ||
+        if (!record(body) || !exact(body, ["document",
+            ...(Object.hasOwn(body, "includeTransitionMenu") ? ["includeTransitionMenu"] : []),
+            ...(Object.hasOwn(body, "transitionDivider") ? ["transitionDivider"] : [])]) ||
+            Object.hasOwn(body, "includeTransitionMenu") && body.includeTransitionMenu !== true ||
             !validateScriptDocumentV2(body.document).valid) {
           return Response.json({ error: "invalid_projection" }, { status: 400 });
         }
+        let divider: { transitionId: string; fromRowId?: string; toRowId: string } | undefined;
+        if (Object.hasOwn(body, "transitionDivider")) {
+          const value = body.transitionDivider;
+          if (body.includeTransitionMenu !== true || !record(value) ||
+              !exact(value, ["transitionId", "toRowId", ...(Object.hasOwn(value, "fromRowId") ? ["fromRowId"] : [])]) ||
+              !uuid(value.transitionId) || !uuid(value.toRowId) ||
+              Object.hasOwn(value, "fromRowId") && !uuid(value.fromRowId)) {
+            return Response.json({ error: "invalid_projection" }, { status: 400 });
+          }
+          divider = { transitionId: value.transitionId, toRowId: value.toRowId,
+            ...(typeof value.fromRowId === "string" ? { fromRowId: value.fromRowId } : {}) };
+        }
         // Read-only: a projection cannot create, redeem or invalidate D124 split context.
-        return Response.json({ projection: projectPrimarySequenceV2(body.document) });
+        const projection = projectPrimarySequenceV2(body.document);
+        if (body.includeTransitionMenu !== true) return Response.json({ projection });
+        const document = body.document as ScriptDocumentV2;
+        // The ordinary projection is pure. An explicit capability request
+        // may use scoped host facts, only for the current authorized saved head.
+        let target: TransitionBuildTargetV2 | undefined;
+        let inputs: unknown;
+        let editable = false;
+        if (!trustedAccountBrowser) {
+          try {
+            const readHead = () => projects(new Request(
+              `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+            const saved = await readHead();
+            if (saved.ok) {
+              const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+              editable = isDeepStrictEqual(head.document, document);
+              if (editable) {
+                target = resolveTransitionTarget(head.document);
+                if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
+                  try {
+                    const frozen: unknown = JSON.parse(await readFile(join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
+                    const latest = await readHead();
+                    if (latest.ok) {
+                      const current = await latest.json() as typeof head;
+                      editable = current.revision === head.revision && current.digest === head.digest &&
+                        isDeepStrictEqual(current.document, head.document);
+                      if (editable) inputs = await currentTransitionEvidence(frozen, current);
+                    } else editable = false;
+                  } catch { /* Missing evidence does not hide the saved menu. */ }
+                  if (!editable) target = undefined;
+                }
+              }
+            }
+          } catch { /* Missing or stale head is unavailable. */ }
+        }
+        const menu = projectTransitionMenuV2(document.scriptSettings, target);
+        const selectedDivider = divider;
+        const logicalDefault = divider && inputs !== undefined
+          ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
+        const legacyDefault = target === undefined && document.scriptSettings?.transitionMenu === undefined &&
+          logicalDefault?.ok ? logicalDefault.settings : undefined;
+        // Editing names an existing active Cross Dissolve at exactly this divider.
+        const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
+        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+          saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
+        // Legacy settings may omit alignment or use rational seconds. Resolve
+        // frames only from current verified timing; never guess a rate.
+        let editSettings: { durationFrames: number; alignment: "left" | "center" | "right" } | undefined;
+        if (editing) {
+          const { durationFrames, durationSeconds, alignment } = editing.settings as { durationFrames?: unknown;
+            durationSeconds?: { numerator?: unknown; denominator?: unknown }; alignment?: unknown };
+          const rate = record(inputs) && record(inputs.timeline) && record(inputs.timeline.frameRate) ? inputs.timeline.frameRate : undefined;
+          const frames = typeof durationFrames === "number" ? durationFrames :
+            typeof durationSeconds?.numerator === "number" && typeof durationSeconds.denominator === "number" &&
+            typeof rate?.numerator === "number" && typeof rate.denominator === "number"
+              ? durationSeconds.numerator * rate.numerator / (durationSeconds.denominator * rate.denominator) : undefined;
+          const resolvedAlignment = alignment === undefined ? editing.fromRowId ? "center" : "right" : alignment;
+          if (frames !== undefined && Number.isSafeInteger(frames) && frames > 0 && frames % 2 === 0 &&
+              (resolvedAlignment === "left" || resolvedAlignment === "center" || resolvedAlignment === "right")) {
+            editSettings = { durationFrames: frames, alignment: resolvedAlignment };
+          }
+        }
+        // Edit recovery mirrors the edit command: current geometry, then the
+        // same final-candidate qualification when a target adapter is configured.
+        const editQualified = transitionEvidence?.resolveTarget !== undefined;
+        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+          ? (["center", "left", "right"] as const).flatMap(alignment => {
+            const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
+            for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
+              const settings = { durationFrames, alignment };
+              if (isDeepStrictEqual(settings, editing.settings) ||
+                  !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) continue;
+              const candidate: ScriptDocumentV2 = { ...document, rowTransitions: document.rowTransitions!.map(item =>
+                item.id === editing.id ? { ...item, settings } : item) };
+              if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
+                [{ transitionId: editing.id, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings } }]).ok) continue;
+              legal.push(settings);
+            }
+            return legal;
+          }) : undefined;
+        // The short default comes from current geometry, never from a target
+        // preset or a browser-supplied handle count. Other options stay exact.
+        const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
+          ...entry,
+          choices: (["opening", "adjacent"] as const).flatMap(placement => {
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+              placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
+              ? logicalDefault.settings.durationFrames : 12;
+            return (placement === "opening" ? [24] : [...new Set([short, 12, 24])]).map(durationFrames => {
+              const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
+                ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
+              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
+                { placement, ...settings }, []) };
+            });
+          }),
+          // Recovery buttons are offered only for exact settings that pass
+          // the same final-candidate validator on the current saved basis.
+          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+            entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
+            selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
+              const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
+              for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
+                const settings = { durationFrames, alignment };
+                const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
+                  id: selectedDivider.transitionId, fromRowId: selectedDivider.fromRowId!, toRowId: selectedDivider.toRowId,
+                  effect: "Cross Dissolve", state: "active", settings,
+                }] };
+                if (validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
+                  [{ transitionId: selectedDivider.transitionId, choice: { menuId: entry.id, settings } }]).ok) legal.push(settings);
+              }
+              return legal;
+            }) : [],
+        });
+        return Response.json({ projection, transitionMenu: { inMenu: menu.inMenu.map(withChoices),
+          outsideMenu: menu.outsideMenu.map(withChoices) },
+          transitionMenuEditable: editable,
+          ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
+          ...(editSettings ? { transitionEditSettings: editSettings } : {}),
+          ...(editable ? {} : { transitionMenuUnavailableReason: trustedAccountBrowser ?
+            "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
       } catch {
         return Response.json({ error: "invalid_projection" }, { status: 400 });
       }
@@ -1715,7 +2210,7 @@ export function createAuthoringHandler(
               }
             }
           }
-          if (rowCommand.kind === "edit_saved_row_audio" && rowCommand.edit.kind === "trim" &&
+          if (rowCommand.kind === "edit_saved_row_audio" && (rowCommand.edit.kind === "trim" || rowCommand.edit.kind === "timing") &&
               researchMedia?.projectId === document.projectId && researchMedia.preparedInputs) {
             try {
               const frozen = JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
@@ -1723,7 +2218,69 @@ export function createAuthoringHandler(
             } catch { /* Without a verified ceiling, the model permits only the known saved window. */ }
           }
           const projectHoldMs = needsProjectHold ? await projectVisualHoldMs(document.projectId) : undefined;
-          const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs, undefined, undefined, verifiedSourceFrames);
+          // The client submits intent, not media geometry. Only the configured
+          // project's current saved head may use its trusted frozen inputs.
+          // No evidence is necessary to remove a saved or reviewed intent.
+          let transitionInputs: unknown;
+          const menuCommand = rowCommand.kind === "set_transition_menu" ||
+            rowCommand.kind === "add_row_transition" && rowCommand.choice !== undefined;
+          const legacyGeometry = rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition";
+          const refuseMenu = (message: string) => Response.json({ ok: false, document, diagnostics: [{
+            code: "ROW_TRANSITION_UNAVAILABLE", jsonPath: "/scriptSettings/transitionMenu", message,
+          }] });
+          // The live CRDT route merges independent fields without a saved-head
+          // CAS. Do not advertise atomic curation on that route.
+          if (menuCommand && trustedAccountBrowser) {
+            return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
+          }
+          let currentMenuHead = false;
+          let target: TransitionBuildTargetV2 | undefined;
+          if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
+              transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
+            try {
+              await authorizeTimelineProject?.(document.projectId, "edit_document");
+              const readProject = (path: string) => projects(new Request(
+                `${origin}/v1/projects/${document.projectId}/${path}`, { headers: { authorization } }));
+              const saved = await readProject("document");
+              if (saved.ok) {
+                const head = await saved.json() as DocumentView;
+                if (isDeepStrictEqual(head.document, document)) {
+                  const scoped = transitionEvidence?.projectId === document.projectId ? transitionEvidence : undefined;
+                  let frozen: unknown;
+                  if (scoped?.preparedInputs) {
+                    try {
+                      frozen = JSON.parse(await readFile(join(scoped.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
+                    } catch { /* Menu-only actions do not need timing. */ }
+                  }
+                  if (menuCommand || legacyGeometry) target = resolveTransitionTarget(head.document);
+                  const latest = await readProject("document");
+                  if (latest.ok) {
+                    const current = await latest.json() as typeof head;
+                    if (current.revision === head.revision && current.digest === head.digest &&
+                        isDeepStrictEqual(current.document, head.document)) {
+                      currentMenuHead = true;
+                      // Storage revision is independent of the live sequence.
+                      transitionInputs = await currentTransitionEvidence(frozen, current);
+                    }
+                  }
+                }
+              }
+            } catch { /* Fail closed; no unverified geometry or head admission. */ }
+          }
+          if (menuCommand && body.expectedRowEditRevision === (document.rowEditRevision ?? 0) && !currentMenuHead) {
+            return refuseMenu("The saved script changed or could not be verified. Open the current script and review the transition menu again.");
+          }
+          const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs,
+            undefined, undefined, verifiedSourceFrames,
+            transitionInputs === undefined ? undefined : (current, divider, settings) =>
+              resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
+            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
+              transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
+              ...(target === undefined ? {} : { target }),
+              validateCandidate: (original, candidate, choices) =>
+                validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
+                  resolveTransitionTarget(candidate), choices),
+            } : undefined);
           if (result.ok) lastSplit = null;
           return Response.json(result);
         }
@@ -1793,7 +2350,7 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    return await projects(new Request(`${origin}/v1${path}`, {
+    return await projects(new Request(`${origin}/v1${path}${historyRoute ? url.search : ""}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,

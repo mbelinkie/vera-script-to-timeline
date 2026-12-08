@@ -210,6 +210,7 @@ describe("Research choices: independent authorized GET/compare", () => {
     note.stashOrigin = { kind: "note", returnEligible: true,
       parentRowId: null, sectionId: null, afterSiblingRowId: null, beforeSiblingRowId: null };
     const source = clip.payload.source;
+    if (source.kind !== "unresolved_visual") throw new Error("Expected unresolved Research source");
     const slot = note.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw new Error("Expected content slot");
     slot.payload = { kind: "visual", payloadId: researchId(740400), pictureKind: "unresolved_visual",
@@ -632,7 +633,10 @@ describe("Research choices: explicit keep/update CAS", () => {
     expect(afterRace.revision).toBe(1);
     expect(afterRace.document.activeDraft.blocks).toEqual(initial.document.activeDraft.blocks);
     h.override(undefined);
+    // Keep has no append/CAS fallback: its stale revision must be refused by the choice guard itself.
+    expect((await h.api(choiceRequest(h.projectId, choice(h.first.id, "keep")))).status).toBe(409);
     expect((await h.api(choiceRequest(h.projectId, input))).status).toBe(409);
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(afterRace);
     expect((await h.service.listDocumentRevisions(h.projectId, h.owner)).revisions).toHaveLength(2);
   });
 

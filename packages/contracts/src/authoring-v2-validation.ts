@@ -6,6 +6,7 @@ import type {
   NarrationBlockV2,
   MusicCueTimingV2,
   ReturnSlot,
+  RowGapV2,
   ScriptDocumentV2,
   StashOutlineEntryV2,
   SupportingItemV2,
@@ -14,6 +15,7 @@ import type {
   ResearchClipSnapshotV2,
   ResearchFrameBindingV2,
   QuoteBoxV2,
+  TableV2,
   VisualOnlyBlockV2,
 } from "./generated/contracts-v2.js";
 import type {
@@ -22,6 +24,8 @@ import type {
   AuthoringValidationResultV2,
 } from "./authoring-v2.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { ev24TableProblems } from "./ev24-table.js";
+import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
@@ -30,9 +34,27 @@ import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
 
+/** A wall is a complete standalone picture row, never a placement inside another row. */
+function wallRowProblem(row: VisualOnlyBlockV2, embedded: boolean): boolean {
+  if (row.additionalVisuals?.some(visual => visual.payload.pictureKind === "wall_of_text")) return true;
+  if (row.payload.pictureKind !== "wall_of_text") return false;
+  const timing = row.visualOnlyTiming;
+  return embedded || row.additionalVisuals !== undefined || row.clearedNarration !== undefined ||
+    row.researchClip !== undefined || row.frameBinding !== undefined ||
+    timing.selectedSourceRange !== undefined || timing.matchAudioDuration !== undefined ||
+    timing.placementDuration !== undefined || timing.durationOverrideMs === undefined;
+}
+
 /** Validate v2 serialization and authored semantics without repair or inference. */
 export function validateScriptDocumentV2(
   input: unknown,
+): AuthoringValidationResultV2 {
+  return validateDocumentV2(input);
+}
+
+function validateDocumentV2(
+  input: unknown,
+  parkedGap?: RowGapV2,
 ): AuthoringValidationResultV2 {
   if (!validateStructure(input)) {
     return {
@@ -98,6 +120,14 @@ export function validateScriptDocumentV2(
     }
   };
 
+  const checkWallRow = (row: VisualOnlyBlockV2, path: string, embedded: boolean): void => {
+    if (wallRowProblem(row, embedded)) diagnostics.push({
+      code: "WALL_OF_TEXT_NOT_EXCLUSIVE",
+      message: "A Wall of Text must be the only visual in its own narration-free row, with an untimed hold.",
+      jsonPath: path, blockId: row.id, entityId: row.payload.payloadId,
+    });
+  };
+
   for (const [blockIndex, block] of document.activeDraft.blocks.entries()) {
     const path = `/activeDraft/blocks/${blockIndex}`;
     const prior = blocksById.get(block.id);
@@ -111,6 +141,10 @@ export function validateScriptDocumentV2(
       });
     } else blocksById.set(block.id, block);
     addId(block.id, `${path}/id`, block.id);
+    if (block.type === "visual_only") checkWallRow(block, path, false);
+    if (block.type === "narration" && block.attachedFootage) {
+      checkWallRow(block.attachedFootage.clip, `${path}/attachedFootage/clip`, true);
+    }
     if (block.type === "visual_only" && block.clearedNarration) {
       const visualIds = [block.payload, ...(block.additionalVisuals ?? []).map((item) => item.payload)]
         .map((visual) => visual.payloadId);
@@ -234,6 +268,7 @@ export function validateScriptDocumentV2(
           });
         }
       }
+      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
     });
   }
@@ -273,12 +308,12 @@ export function validateScriptDocumentV2(
         blockId: row.id,
       });
     });
-    const parked = validateScriptDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } });
+    const parked = validateDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } }, bundle.originalGap);
     diagnostics.push(...parked.diagnostics.filter((item) => !["ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "MUSIC_MATCH_INVALID"].includes(item.code)).map((item) => ({
       ...item,
-      // Parked narration may have unfinished authoring work, but corrupt plain
-      // direction intent is never safe to import or later place in the Draft.
-      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID"].includes(item.code) ? {} : { severity: "warning" as const }),
+      // Parked authoring may be unfinished, but corrupt row intent and wall
+      // exclusivity are never safe to import or later place in the Draft.
+      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", ...TABLE_FATAL_CODES].includes(item.code) ? {} : { severity: "warning" as const }),
       jsonPath: item.jsonPath.replace("/activeDraft/blocks", `${path}/rows`).replace("/activeDraft/supportingItems", `${path}/supportingItems`),
     })));
   }
@@ -508,8 +543,17 @@ export function validateScriptDocumentV2(
   const referenceProblem = (id: string, path: string): void => {
     diagnostics.push({ code: "ROW_REFERENCE_INVALID", message: "A saved row relationship names a missing row or invalid active pair.", jsonPath: path, entityId: id });
   };
+  const wallRowIds = new Set(surfaces.flatMap(rows => rows.flatMap(row =>
+    row.type === "visual_only" && row.payload.pictureKind === "wall_of_text" ? [row.id] : [])));
   for (const [index, pair] of (document.rowTransitions ?? []).entries()) {
     addId(pair.id, `/rowTransitions/${index}/id`);
+    if (wallRowIds.has(pair.toRowId) || (pair.fromRowId !== undefined && wallRowIds.has(pair.fromRowId))) {
+      diagnostics.push({
+        code: "WALL_OF_TEXT_NOT_EXCLUSIVE",
+        message: "A Wall of Text cannot have a transition at either edge.",
+        jsonPath: `/rowTransitions/${index}`, entityId: pair.id,
+      });
+    }
     const possibleSurfaces = pair.fromRowId === undefined ? [document.activeDraft.blocks] : surfaces;
     if (!allRows.has(pair.toRowId) || pair.fromRowId !== undefined && !allRows.has(pair.fromRowId) ||
         pair.state === "active" && !possibleSurfaces.some((rows) => rowTransitionDividerV2(rows, pair.fromRowId, pair.toRowId))) {
@@ -1189,6 +1233,95 @@ function validateQuoteBox(
       blockId,
       entityId: eventId,
     });
+  }
+}
+
+function validateTable(
+  table: TableV2,
+  timing: TimedPlacement,
+  document: ScriptDocumentV2,
+  block: NarrationBlockV2,
+  path: string,
+  eventId: string,
+  diagnostics: AuthoringDiagnosticV2[],
+  parkedGap?: RowGapV2,
+): void {
+  const { values } = table;
+  const at = (jsonPath: string, code: string, message: string) => diagnostics.push({
+    code, message, jsonPath: `${path}/values${jsonPath}`, blockId: block.id, entityId: eventId,
+  });
+  if (hasUnpairedSurrogate(values.title)) {
+    at("/title", "TABLE_TEXT_INVALID", "The table title must contain complete UTF-16 surrogate pairs.");
+  }
+  values.tableData.forEach((row, rowIndex) => row.forEach((cell, cellIndex) => {
+    if (hasUnpairedSurrogate(cell)) at(`/tableData/${rowIndex}/${cellIndex}`, "TABLE_TEXT_INVALID",
+      `Table cell ${cellIndex + 1} of row ${rowIndex + 1} must contain complete UTF-16 surrogate pairs.`);
+  }));
+  for (const problem of ev24TableProblems(values)) at(problem.path, problem.code, problem.message);
+  const word = values.highlightWord;
+  if (!word) return;
+  // The word must be a current spoken token of this row between the overlay's own start and end.
+  const tokens = block.tokens;
+  const index = tokens.findIndex((token) => token.id === word.tokenId);
+  const events = new Map(block.overlayEvents.map((event) => [event.id, event]));
+  // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
+  type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
+  const bound = (start: PointAnchor | undefined, role: "lower" | "upper"): Bound => {
+    // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack. A visit
+    // is one edge of an overlay, not the overlay: a chain may legitimately reach both edges of the same overlay.
+    const visited = new Set<string>();
+    let point = start;
+    // An edge the target only derives from its other anchor and duration sits earlier (start) or later (end) than that
+    // anchor. It still bounds the range on one side only: a start shifted later cannot go below the anchor's word, an
+    // end shifted earlier cannot go above it. On the other side, or when both directions meet, the bound is open.
+    let earlier = false;
+    let later = false;
+    while (point?.kind === "event_edge") {
+      const target = events.get(point.eventId);
+      if (!target || target.id === eventId) return "invalid";
+      const key = `${target.id}:${point.edge}`;
+      if (visited.has(key)) return "invalid";
+      visited.add(key);
+      const direct: PointAnchor | undefined = target.timing[point.edge];
+      if (direct) { point = direct; continue; }
+      const other: PointAnchor | undefined = target.timing[point.edge === "start" ? "end" : "start"];
+      const duration = target.timing.durationMs;
+      if (other && duration !== undefined && duration > 0) {
+        if (point.edge === "start") earlier = true; else later = true;
+      }
+      point = other && duration !== undefined && duration > 0 ? other : undefined;
+    }
+    const drifted = role === "lower" ? earlier : later;
+    if (!point) return "unresolved";
+    const open = (found: Bound): Bound => (drifted && found !== "invalid" ? "unresolved" : found);
+    if (point.kind === "between_blocks") {
+      // Only the current gaps right next to this row resolve: the one before it is the row start, the one after it
+      // the row end. A gap elsewhere, a stale one, or any gap of a parked row cannot bound the range.
+      const blocks = document.activeDraft.blocks;
+      const row = blocks.indexOf(block);
+      if (row < 0) return "invalid";
+      // A parked bundle is validated alone, so its first and last rows take their former neighbours from the
+      // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
+      // At the start of a section the gap's row before is null: the section heading is the block before the gap.
+      const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId ?? parkedGap?.sectionId : undefined) ?? undefined;
+      const following = blocks[row + 1]?.id ?? (row === blocks.length - 1 ? parkedGap?.beforeRowId : undefined) ?? undefined;
+      if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return open({ at: 0, side: "before" });
+      if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return open({ at: tokens.length - 1, side: "after" });
+      return "invalid";
+    }
+    if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
+    if (point.anchor.blockId !== block.id || !isWordAnchorCurrentV2(point.anchor, block)) return "invalid";
+    const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
+    return at < 0 ? "invalid" : open({ at, side: point.kind === "word" ? "before" : "after" });
+  };
+  const first = bound(timing.start, "lower");
+  const last = bound(timing.end, "upper");
+  const lowest = first === "unresolved" ? 0 : first === "invalid" ? Infinity : first.side === "before" ? first.at : first.at + 1;
+  const highest = last === "unresolved" ? tokens.length - 1 : last === "invalid" ? -1 : last.side === "after" ? last.at : last.at - 1;
+  const inRange = index >= lowest && index <= highest;
+  if (!isWordAnchorCurrentV2(word, block) || word.blockId !== block.id || !inRange || (first === "unresolved" && last === "unresolved")) {
+    at("/highlightWord", "TABLE_HIGHLIGHT_WORD_INVALID",
+      "The highlight word must be a word of this narration row that sits inside the table's own range. Choose another word or clear it.");
   }
 }
 

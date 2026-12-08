@@ -1,0 +1,13 @@
+{
+  "commands": [
+    {
+      "family": "z21-prose",
+      "args": ["--design","s03-r36","--selector","[data-occ][data-logical=\"nrq30\"] [data-prose]","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"nrq30\\\"] [data-prose]\"}},{\"action\":\"press\",\"key\":\"Control+Home\"},{\"action\":\"press\",\"key\":\"[\"},{\"action\":\"press\",\"key\":\"z\"},{\"action\":\"press\",\"key\":\"]\"},{\"action\":\"press\",\"key\":\"Space\"},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"],
+      "states": [
+        {"name": "default", "args": ["--state","s03.default"]},
+        {"name": "text-small", "args": ["--state","s03.text-small"]},
+        {"name": "thumbs-off", "args": ["--state","s03.thumbs-off"]}
+      ]
+    }
+  ]
+}

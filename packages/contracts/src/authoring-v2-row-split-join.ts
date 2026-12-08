@@ -57,6 +57,8 @@ export type JoinRowsCommandV2 = {
   kind: "join_rows";
   rowId: string;
   direction: "previous" | "next";
+  /** Exact adjacent destination, when pinned by a Sorting trial. */
+  destinationRowId?: string;
   /** The selected words, or null for the whole row as a new paragraph (D115). */
   words: RowWordSelectionV2 | null;
 };
@@ -95,8 +97,14 @@ export function isSplitOrJoinCommandV2(value: unknown): value is SplitRowCommand
     return before === null || typeof before === "string" && before.length > 0;
   }
   if (command.kind === "join_rows") {
-    return keys.length === 4 && (command.direction === "previous" || command.direction === "next") &&
-      Object.hasOwn(command, "words") && (command.words === null || isSelection(command.words));
+    const required = ["kind", "rowId", "direction", "words"];
+    const pinned = Object.hasOwn(command, "destinationRowId");
+    return required.every((key) => Object.hasOwn(command, key)) &&
+      keys.length === required.length + Number(pinned) &&
+      (!pinned || typeof command.destinationRowId === "string" &&
+        command.destinationRowId.length > 0 && command.destinationRowId !== command.rowId) &&
+      (command.direction === "previous" || command.direction === "next") &&
+      (command.words === null || isSelection(command.words));
   }
   return false;
 }
@@ -108,6 +116,7 @@ export function joinReversesSplitV2(document: ScriptDocumentV2, command: JoinRow
   const row = blocks[index];
   const neighbour = blocks[index + (command.direction === "previous" ? -1 : 1)];
   if (!row || row.type !== "narration" || !neighbour) return false;
+  if (command.destinationRowId !== undefined && neighbour.id !== command.destinationRowId) return false;
   if (!splitRowIds.includes(row.id) || !splitRowIds.includes(neighbour.id) || row.id === neighbour.id) return false;
   return command.words === null ||
     row.tokens.length > 0 && command.words.startTokenId === row.tokens[0]!.id && command.words.endTokenId === row.tokens.at(-1)!.id;
@@ -458,17 +467,15 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     pair.toRowId = to as string;
   }
   for (const span of working.rowAudioSpans ?? []) {
-    if (span.role === "effects" && span.timing?.timelineIn?.kind === "word") {
-      retargetAnchors(span.timing.timelineIn.anchor, move);
-      span.startRowId = span.endRowId = span.timing.timelineIn.anchor.blockId;
-      continue;
-    }
-    if ((span.role === "ambience" || span.role === "dialogue") &&
-        span.timing?.timelineIn?.kind === "word" && span.timing.timelineOut?.kind === "word") {
-      retargetAnchors(span.timing.timelineIn.anchor, move);
-      retargetAnchors(span.timing.timelineOut.anchor, move);
-      span.startRowId = span.timing.timelineIn.anchor.blockId;
-      span.endRowId = span.timing.timelineOut.anchor.blockId;
+    const first = span.timing?.timelineIn;
+    const last = span.timing?.timelineOut;
+    if (span.role && span.role !== "music" && (first?.kind === "word" || last?.kind === "word")) {
+      const start = first?.kind === "word" ? first.anchor : undefined;
+      const end = last?.kind === "word" ? last.anchor : undefined;
+      if (start) retargetAnchors(start, move);
+      if (end) retargetAnchors(end, move);
+      span.startRowId = (start ?? end)!.blockId;
+      span.endRowId = (end ?? start)!.blockId;
       continue;
     }
     const start = follow(edges.leading, span.startRowId);
@@ -517,6 +524,15 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     }
     const reason = retargetAnchors(item.placement, move) ?? retargetAnchors(item.displayAttachment, move);
     if (reason) return refuse(`A supporting item cannot follow its words. ${reason}`, item.id);
+  }
+  // A parked overlay can time itself at the gap to a former neighbour; that gap moves with the neighbour's edge.
+  for (const bundle of working.stash ?? []) {
+    for (const row of bundle.rows) {
+      if (row.type !== "narration") continue;
+      for (const event of row.overlayEvents) {
+        if (!gaps(event.timing)) return refuse("A saved Stash row times an overlay at the gap between these two rows. Restore or delete it before joining them.", event.id);
+      }
+    }
   }
 
   for (const reference of working.rowReferences ?? []) {
@@ -644,6 +660,9 @@ function join(working: ScriptDocumentV2, command: JoinRowsCommandV2): Problem | 
   const previous = command.direction === "previous";
   const neighbourIndex = index + (previous ? -1 : 1);
   const neighbour = blocks[neighbourIndex];
+  if (command.destinationRowId !== undefined && neighbour?.id !== command.destinationRowId) {
+    return problem("ROW_JOIN_TARGET_CHANGED", "The row this join targets has changed. Choose the join again.", stored.id);
+  }
   if (!neighbour) {
     return problem("ROW_JOIN_NO_NEIGHBOUR", previous ? "This is the first row, so there is no row above to join." : "This is the last row, so there is no row below to join.", stored.id);
   }

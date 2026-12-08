@@ -5,6 +5,7 @@ import {
   applyRowEditV2,
   createCommentStateV2,
   createRowEditSessionV2,
+  createSortingTrialV2,
   deserializeAuthoringDocumentV2,
   projectPrimarySequenceV2,
   serializeAuthoringDocumentV2,
@@ -350,6 +351,77 @@ describe("#579 join rows", () => {
   });
 });
 
+describe("#955 pinned join destinations", () => {
+  it.each(["previous", "next"] as const)("replays a %s join only into the original adjacent row", (direction) => {
+    const target = rowOf(41, "original target");
+    const source = stills(42);
+    const inserted = rowOf(43, "inserted neighbour");
+    const unrelated = rowOf(44, "unrelated peer text");
+    const blocks = direction === "previous" ? [target, source] : [source, target];
+    const legacy = { kind: "join_rows", rowId: source.id, direction, words: null } as const;
+    const pinned = { ...legacy, destinationRowId: target.id };
+    const original = documentOf(blocks);
+    const expected = apply(original, legacy);
+    expect(apply(original, pinned)).toEqual(expected);
+    const rebased = createSortingTrialV2(documentOf([...blocks, unrelated]));
+    expect(rebased.apply(pinned).ok).toBe(true);
+    expect(rebased.document.activeDraft.blocks).toEqual([...expected.activeDraft.blocks, unrelated]);
+
+    const changed = documentOf([blocks[0]!, inserted, blocks[1]!, unrelated]);
+    const trial = createSortingTrialV2(changed);
+    const before = trial.document;
+    const result = trial.apply(pinned);
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(["ROW_JOIN_TARGET_CHANGED"]);
+    expect(result.document).toEqual(before);
+    expect(trial.document).toEqual(before);
+    expect(trial.undoDepth).toBe(0);
+    expectRefused(changed, pinned, "ROW_JOIN_TARGET_CHANGED");
+    // Legacy callers still have the original direction-only semantics.
+    const unpinned = trial.apply(legacy);
+    expect(unpinned.ok).toBe(true);
+    expect(narration(unpinned.document).map((row) => row.id)).toEqual(
+      direction === "previous" ? [target.id, inserted.id, unrelated.id] : [inserted.id, target.id, unrelated.id],
+    );
+  });
+
+  it("refuses malformed or extra pin fields without touching the model or history", () => {
+    const source = rowOf(42, "source words");
+    const target = rowOf(41, "target words");
+    const original = documentOf([target, source]);
+    const trial = createSortingTrialV2(original);
+    const legacy = { kind: "join_rows", rowId: source.id, direction: "previous", words: null } as const;
+    for (const extra of [
+      { destinationRowId: null }, { destinationRowId: "" }, { destinationRowId: source.id },
+      { destinationRowId: 7 }, { destinationRowId: undefined }, { destinationRowId: target.id, unexpected: true },
+    ]) {
+      const command = { ...legacy, ...extra } as RowEditCommandV2;
+      expectRefused(original, command, "ROW_COMMAND_INVALID");
+      expect(trial.apply(command).ok).toBe(false);
+      expect(trial.document).toEqual(original);
+      expect(trial.undoDepth).toBe(0);
+    }
+  });
+
+  it("checks a pin even when an earlier trial split enables the immediate restoration shortcut", () => {
+    const original = documentOf([chalkCrescent(), rowOf(2, "other words")]);
+    const trial = createSortingTrialV2(original);
+    const split = trial.apply({ kind: "split_row", rowId: rowId(CHALK), newRowId: NEW_ROW,
+      at: { beforeTokenId: tokenId(CHALK, 8) } });
+    expect(split.ok).toBe(true);
+    const command = { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null } as const;
+    const wrong = trial.apply({ ...command, destinationRowId: rowId(2) });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.diagnostics.map(({ code }) => code)).toEqual(["ROW_JOIN_TARGET_CHANGED"]);
+    expect(trial.document).toEqual(split.document);
+    expect(trial.undoDepth).toBe(1);
+    const restored = trial.apply({ ...command, destinationRowId: rowId(CHALK) });
+    expect(restored.ok).toBe(true);
+    expect(restored.document.activeDraft.blocks).toEqual(original.activeDraft.blocks);
+    expect(trial.undoDepth).toBe(2);
+  });
+});
+
 describe("#579 split then join (D124)", () => {
   const splitChalk: RowEditCommandV2 = { kind: "split_row", rowId: rowId(CHALK), newRowId: NEW_ROW, at: { beforeTokenId: tokenId(CHALK, 8) } };
   const backspace: RowEditCommandV2 = { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null };
@@ -556,6 +628,31 @@ describe("#579 what still points at a split or joined row", () => {
         timelineOut: { anchor: { blockId: NEW_ROW, tokenId: row.tokens[3]!.id } } } });
     const joined = apply(split, { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null });
     expect(joined.rowAudioSpans).toEqual([cue]);
+  });
+
+  it("moves both Effects pins and the single Dialogue pin with their words", () => {
+    const row = rowOf(1, "one two three four");
+    const point = (index: number, affinity: "before" | "after") => ({ kind: "word" as const,
+      anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value,
+        affinity, anchorVersion: row.version } });
+    const effect: RowAudioSpanIntentV2 = { ...span(70, row.id, row.id), role: "effects",
+      timing: { sourceInFrame: 0, timelineIn: point(0, "before"), timelineOut: point(3, "after") } };
+    const speech: RowAudioSpanIntentV2 = { ...span(80, row.id, row.id), role: "dialogue",
+      settings: { narrationOverlapAcknowledged: true },
+      timing: { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: point(2, "before") } };
+    const initial = documentOf([row], { rowAudioSpans: [effect, speech] });
+    const split = apply(initial, { kind: "split_row", rowId: row.id, newRowId: NEW_ROW,
+      at: { beforeTokenId: row.tokens[2]!.id } });
+    expect(split.rowAudioSpans).toMatchObject([
+      { startRowId: row.id, endRowId: NEW_ROW,
+        timing: { timelineIn: { anchor: { blockId: row.id } }, timelineOut: { anchor: { blockId: NEW_ROW } } } },
+      { startRowId: NEW_ROW, endRowId: NEW_ROW, timing: { timelineIn: { anchor: { blockId: NEW_ROW } } } },
+    ]);
+    const gain = apply(split, { kind: "edit_saved_row_audio", cueId: effect.id, expectedRevision: split.rowEditRevision!,
+      edit: { kind: "gain", gainDb: -24 } });
+    expect(gain.rowAudioSpans?.[0]).toMatchObject({ startRowId: row.id, endRowId: NEW_ROW, settings: { gainDb: -24 } });
+    const joined = apply(split, { kind: "join_rows", rowId: NEW_ROW, direction: "previous", words: null });
+    expect(joined.rowAudioSpans).toEqual([effect, speech]);
   });
 
   const A = 1;

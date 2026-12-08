@@ -1,0 +1,39 @@
+{
+  "commands": [
+    {
+      "family": "z72-fields",
+      "args": [
+        "--design",
+        "s17-r10",
+        "--selector",
+        "[data-f=\"float\"][role=\"dialog\"], aside[data-f=\"panel\"]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s17.1b"
+          ]
+        },
+        {
+          "name": "lookup-unavailable",
+          "args": [
+            "--state",
+            "s17.1b-unavailable"
+          ]
+        }
+      ]
+    },
+    [
+      "--design",
+      "s17-r10",
+      "--state",
+      "s17.1c",
+      "--selector",
+      "[data-f=\"gmissing\"][role=\"alert\"], aside[data-f=\"panel\"]",
+      "--name",
+      "z72-template-missing"
+    ]
+  ]
+}

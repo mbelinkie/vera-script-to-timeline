@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { URL } from "node:url";
+import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
+import { measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
+
+// The callback must finish before main() closes the isolated synthetic host.
+export async function withSeed(afterSeed) {
+  const { main } = await import("../seed-design-script.mjs");
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
+  try {
+    const media = path.join(scratch, "media");
+    execFileSync(process.execPath, ["scripts/design-seed-extract.mjs", "--check", "--media", media],
+      { cwd: REPOSITORY_ROOT, stdio: "inherit" });
+    return await main(["--start-host", "--research-standin", "--timed", "--media", media,
+      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid], { afterSeed });
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+}
+
+export async function enrolledContext(browser, page) {
+  return browser.newContext({ storageState: await page.context().storageState(),
+    deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
+}
+
+// Open a fresh locked reference for each comparison, so repeated settling
+// cannot advance one region's state into a later region's measurement.
+// A region with no named `state` opens its own design window and replays its
+// design.setup (designSideOf, shared with the gate). Every region, on or off
+// screen, is then brought whole into view on both sides by revealWhole.
+export async function measureReference({ browser, server, inputs, staged, page, region, viewport, fixture, deps }) {
+  const { openDesign, settle, measure = measureCapturedRegion, reveal = revealWhole, STAGING_ROOT } =
+    deps ?? await import("../visual-fidelity-capture.mjs");
+  const side = designSideOf(region, inputs.states);
+  // A caller may stage only the design it expected; a region re-pointed to
+  // another locked design (TL1104 r2 header row 1) is staged here on first use.
+  if (staged && !staged.has(side.design)) {
+    const design = inputs.references.designs.find(item => item.id === side.design);
+    assert.ok(design, "unknown design " + side.design + " for region " + region.id);
+    staged.set(side.design, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
+  }
+  const existing = new Set(browser.contexts());
+  try {
+    const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
+    const opened = await openDesign(browser, server, inputs.references, staged,
+      side, viewport, stateFrame ?? region.design.selector);
+    // openDesign leaves the design clock paused. Settle the state screen before
+    // scrolling: its startup replay may create the crop or scroll the page, and
+    // would otherwise move a revealed crop during the capture's own settle.
+    if (stateFrame && stateFrame !== region.design.selector
+        && !(await settle(opened.page, stateFrame)).stable) {
+      throw Error("locked design screen does not settle: " + region.id);
+    }
+    const stillDesign = await reveal(opened.page, region.design.selector, "design");
+    const stillApp = await reveal(page, region.app.selector, "app");
+    const result = await measure({ designPage: opened.page, appPage: page, region, viewport, fixture,
+      designReadySelector: stateFrame });
+    await stillDesign();
+    await stillApp();
+    return result;
+  } finally {
+    // openDesign can throw before returning its context.
+    for (const context of browser.contexts()) if (!existing.has(context)) await context.close();
+  }
+}
+
+async function assertReceipt(page, projectId, saved) {
+  const frame = page.locator("#next-frame");
+  await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  assert.equal(await frame.getAttribute("data-project-id"), projectId);
+  assert.equal(await frame.getAttribute("data-revision"), String(saved.revision));
+  const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
+  assert.equal(receipt.project.projectId, projectId);
+  assert.deepEqual(receipt.head, saved);
+}
+
+// The enrolled session's real project role, read the way the page reads it.
+async function sessionRole(context, origin, projectId, saved) {
+  const page = await context.newPage();
+  try {
+    const url = new URL("/next/", origin);
+    url.searchParams.set("project", projectId);
+    await page.goto(url.href);
+    await assertReceipt(page, projectId, saved);
+    return await page.evaluate(async () => (await import("/next/app.js")).currentProject().headerContext?.role ?? null);
+  } finally { await page.close(); }
+}
+
+export async function measureSeededPairs(inputs, pairs, hooks) {
+  const { chromium } = await import("playwright");
+  const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
+  let run;
+  await withSeed(async ({ page, origin, projectId, saved, readSaved }) => {
+    assert.equal(saved.document.title, "Harbor Lights Explainer");
+    const staged = new Map();
+    for (const { region } of pairs) {
+      const side = designSideOf(region, inputs.states);
+      if (!staged.has(side.design)) {
+        const design = inputs.references.designs.find(item => item.id === side.design);
+        staged.set(side.design, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
+      }
+    }
+    const server = await startStaticServer(REPOSITORY_ROOT);
+    try {
+      const browser = await chromium.launch({ args: LAUNCH_ARGS });
+      try {
+        const context = await enrolledContext(browser, page);
+        try {
+          const role = await sessionRole(context, origin, projectId, saved);
+          run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
+            const next = await context.newPage();
+            const requests = [], errors = [];
+            next.on("request", req => requests.push({ url: req.url(), method: req.method() }));
+            next.on("pageerror", error => errors.push(error.message));
+            try {
+              await next.setViewportSize(VIEWPORTS[viewport]);
+              const url = new URL("/next/", origin);
+              url.searchParams.set("project", projectId);
+              for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
+              await next.goto(url.href);
+              await assertReceipt(next, projectId, saved);
+              const result = await withMeasurementState(plan, { page: next, viewport }, () =>
+                measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+              await assertReceipt(next, projectId, saved);
+              assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin),
+                "next loads only same-origin GETs");
+              assert.deepEqual(errors, []);
+              return result;
+            } finally { await next.close(); }
+          }, { role });
+          assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
+        } finally { await context.close(); }
+      } finally { await browser.close(); }
+    } finally { await server.close(); }
+  });
+  assert.ok(run, "seed callback did not run");
+  return run;
+}

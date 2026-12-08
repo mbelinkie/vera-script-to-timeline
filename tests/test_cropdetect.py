@@ -159,3 +159,55 @@ def test_threshold_hash_and_crop_to_fill_geometry_are_stable() -> None:
 def test_transform_rejects_out_of_bounds_crop() -> None:
     with pytest.raises(ValueError, match="inside source_size"):
         crop_to_fill_transform((1920, 1080), (1920, 1080), CropRect(0, 90, 1920, 1000))
+
+
+@pytest.mark.parametrize(
+    ("timeline_size", "rect", "zoom", "center", "scale", "offsets"),
+    [
+        (
+            (1920, 1080),
+            CropRect(0, 10, 320, 134),
+            180 / 134,
+            (0.5, 77 / 180),
+            540 / 67,
+            (-22080 / 67, -5400 / 67),
+        ),
+        ((1440, 1080), CropRect(40, 0, 240, 180), 4 / 3, (0.5, 0.5), 6, (-240, 0)),
+        ((1440, 1080), CropRect(36, 0, 240, 180), 4 / 3, (0.4875, 0.5), 6, (-216, 0)),
+        ((1920, 1080), CropRect(0, 0, 320, 180), 1, (0.5, 0.5), 6, (0, 0)),
+    ],
+    ids=["uneven-letterbox", "4-by-3-pillarbox", "uneven-pillarbox", "full-frame"],
+)
+def test_crop_to_fill_candidate_geometry(
+    timeline_size: tuple[int, int],
+    rect: CropRect,
+    zoom: float,
+    center: tuple[float, float],
+    scale: float,
+    offsets: tuple[float, float],
+) -> None:
+    transform = crop_to_fill_transform(SOURCE_SIZE, timeline_size, rect)
+
+    assert transform.active_rect == rect
+    assert transform.zoom == pytest.approx(zoom)
+    assert (transform.center_x, transform.center_y) == pytest.approx(center)
+    assert transform.output_scale == pytest.approx(scale)
+    # These offsets translate the scaled source origin into output coordinates.
+    assert (transform.offset_x, transform.offset_y) == pytest.approx(offsets)
+
+
+@pytest.mark.parametrize(
+    ("timeline_size", "rect", "reason"),
+    [
+        ((1920, 1080), CropRect(36, 0, 240, 180), "invalid_geometry"),
+        ((1440, 1080), CropRect(40, 0, 240, 180), "route_unproven"),
+    ],
+    ids=["uneven-pillarbox", "aspect-mismatch"],
+)
+def test_crop_sample_refusal(
+    timeline_size: tuple[int, int], rect: CropRect, reason: str
+) -> None:
+    result = evaluate_crop_samples(SOURCE_SIZE, timeline_size, "tv", _samples(rect))
+
+    assert result.active_rect is None
+    assert result.refusal_reason == reason

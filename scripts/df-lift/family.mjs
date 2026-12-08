@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+// Lift every state of one region and emit its family: one base stylesheet, one
+// module per state and a delta stylesheet only for states that have declarations
+// the base does not hold. Invoked by regenerate.mjs; the argument is a manifest
+// family entry, validated before any browser starts.
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { capture } from "./capture.mjs";
+import { emitFamily } from "./emit.mjs";
+import { familyMembers } from "./regenerate.mjs";
+import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+
+const output = path.join(REPOSITORY_ROOT, "packages/project-service-host/browser/next");
+
+async function read(file) {
+  try { return await readFile(file, "utf8"); } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+export async function emitFromSpec(spec) {
+  const snapshots = [];
+  for (const member of familyMembers(spec)) {
+    const { values } = parseArgs({ args: member.args, options: {
+      design: { type: "string" }, entry: { type: "string", default: "default" },
+      state: { type: "string", default: "default" }, selector: { type: "string" },
+      name: { type: "string" }, setup: { type: "string" },
+      shell: { type: "boolean" }, "stop-at": { type: "string", multiple: true },
+    } });
+    snapshots.push({ name: member.state, snapshots: await capture({
+      ...values, allRows: false, frame: false, shell: values.shell ?? false, stopAt: values["stop-at"] ?? [],
+      ...(values.setup === undefined ? {} : { setup: JSON.parse(values.setup) }),
+    }) });
+  }
+  return emitFamily(spec.family, snapshots);
+}
+
+export async function writeFamily(family, { check = false } = {}) {
+  const drift = file => Error("Generated output drift: " + file);
+  const put = async (name, contents) => {
+    const file = path.join(output, name);
+    if (check) { if (await read(file) !== contents) throw drift(file); } else await writeFile(file, contents);
+  };
+  await put(family.base.file, family.base.css);
+  for (const member of family.members) {
+    await put(member.name + ".generated.js", member.js);
+    if (member.css !== null) await put(member.cssFile, member.css);
+    else {
+      const file = path.join(output, member.cssFile);
+      if (check) { if (await read(file) !== undefined) throw drift(file); } else await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const { values } = parseArgs({ options: { family: { type: "string" }, check: { type: "boolean" } }, strict: true });
+  if (values.family === undefined) throw Error("Supply --family JSON [--check]");
+  const spec = JSON.parse(values.family);
+  await writeFamily(await emitFromSpec(spec), { check: values.check ?? false });
+}

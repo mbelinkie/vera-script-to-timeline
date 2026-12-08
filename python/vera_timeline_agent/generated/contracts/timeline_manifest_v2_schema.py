@@ -14,7 +14,7 @@ class TransitionEffectIdentityV2(TypedDict):
     sourceIdentity: compiler_dependencies_v2_schema.NonEmptyString
     fingerprint: compiler_dependencies_v2_schema.NonEmptyString
     resolveBuild: compiler_dependencies_v2_schema.NonEmptyString
-    route: Literal["direct_add_transition"]
+    route: Literal["direct_add_transition", "seeded_native_otio"]
 
 
 type FrameRangeV2 = compiler_dependencies_v2_schema.FrameRangeV2
@@ -71,6 +71,7 @@ class TransitionPlanV2(TypedDict):
     outgoingEventId: NotRequired[compiler_dependencies_v2_schema.EntityId]
     incomingEventId: compiler_dependencies_v2_schema.EntityId
     effectIdentity: TransitionEffectIdentityV2
+    angle: NotRequired[Literal[90, 180]]
     requestedDurationFrames: int
     alignment: Literal["left", "center", "right"]
     startFrame: compiler_dependencies_v2_schema.NonNegativeSafeInteger
@@ -133,7 +134,7 @@ class MusicEventV2(TypedDict):
     endRowId: compiler_dependencies_v2_schema.EntityId
     audioHash: ContentHash
     gainDb: float
-    fadeInFrames: int
+    fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
 
@@ -251,6 +252,7 @@ class TimelineEventV2(TypedDict):
         "primary_visual",
         "overlay_visual",
         "quote_box",
+        "lower_third",
         "still_credit",
         "source_audio",
         "music",
@@ -285,6 +287,7 @@ class TimelineEventV2(TypedDict):
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
     quoteBackgroundParts: NotRequired[list[QuoteBackgroundPart]]
     marker: NotRequired[ScriptMarkerTreatmentV2]
 

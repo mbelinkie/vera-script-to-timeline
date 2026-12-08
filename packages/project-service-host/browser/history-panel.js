@@ -6,6 +6,7 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
   let pending = null;
   const emptyPage = () => ({ items: [], cursor: undefined, loading: false, error: null });
   let history = emptyPage(), checkpoints = emptyPage();
+  let newestRequested = false;
   let mutation = { busy: false, error: null };
   const allowed = (action) => context.capabilities.includes(action);
   const canCreate = () => allowed("create_checkpoint") && Number.isSafeInteger(context.savedHead) && context.savedHead >= 0;
@@ -21,42 +22,63 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
     const changed = next.projectId !== context.projectId ||
       next.capabilities.includes("view_history") !== allowed("view_history");
     const lostWrite = ["create_checkpoint", "approve_checkpoint"].some(a => allowed(a) && !next.capabilities.includes(a));
+    const advanced = !changed && !lostWrite && Number.isSafeInteger(next.savedHead) &&
+      next.savedHead > (context.savedHead ?? -1) && next.savedHead > (history.items[0]?.revision ?? -1) &&
+      (history.loading || history.cursor !== undefined);
     if (changed || lostWrite) {
       epoch++;
+      newestRequested = false;
       history = emptyPage(); checkpoints = emptyPage();
       pending = null; mutation = { busy: false, error: null };
     }
     context = { ...next, capabilities: [...next.capabilities] };
+    if (advanced) newestRequested = true;
     notify();
+    if (advanced) return load("history");
   }
   async function load(kind) {
     if (!context.projectId || !allowed("view_history")) return;
     const isHistory = kind === "history";
     const page = isHistory ? history : checkpoints;
-    if (page.loading || page.cursor === null) return;
+    const newest = isHistory && newestRequested;
+    if (page.loading || (!newest && page.cursor === null)) return;
+    if (newest) newestRequested = false;
     const projectId = context.projectId, started = epoch;
+    let failed = false;
     page.loading = true; page.error = null; notify();
     try {
-      const query = { limit: pageSize, ...(page.cursor === undefined ? {} :
+      const query = { limit: pageSize, ...(newest || page.cursor === undefined ? {} :
         { [isHistory ? "beforeRevision" : "beforeCheckpointId"]: page.cursor }) };
       const response = await (isHistory ? api.listDocumentRevisions(projectId, query) : api.listCheckpoints(projectId, query));
       if (started !== epoch) return;
       if (response.projectId !== projectId) throw new Error("Unexpected project");
       const key = isHistory ? "revision" : "checkpointId";
       const incoming = isHistory ? response.revisions : response.checkpoints;
-      const combined = new Map(page.items.map(item => [item[key], item]));
+      // Saved revisions are consecutive. If the newest page cannot connect to
+      // the previous head, restart paging rather than silently hiding a gap.
+      const joinsHistory = newest && page.items.length > 0 && incoming.length > 0 &&
+        incoming.at(-1).revision <= page.items[0].revision + 1;
+      const combined = new Map((newest && !joinsHistory ? [] : page.items).map(item => [item[key], item]));
       for (const item of incoming) combined.set(item[key], item);
       page.items = [...combined.values()];
-      page.cursor = isHistory ? response.nextBeforeRevision : response.nextBeforeCheckpointId;
+      if (isHistory) page.items.sort((a, b) => b.revision - a.revision);
+      if (!joinsHistory) page.cursor = isHistory ? response.nextBeforeRevision : response.nextBeforeCheckpointId;
     } catch {
-      if (started === epoch) page.error = "Couldn’t load " + (isHistory ? "revisions" : "checkpoints") + ". Try again.";
+      failed = true;
+      if (started === epoch) {
+        if (newest) newestRequested = true;
+        page.error = "Couldn’t load " + (isHistory ? "revisions" : "checkpoints") + ". Try again.";
+      }
     } finally {
       if (started === epoch) { page.loading = false; notify(); }
     }
+    // A save acknowledged during any in-flight revision read still needs a
+    // newest-page read. Leave a failed newest read for explicit retry.
+    if (started === epoch && isHistory && newestRequested && (!failed || !newest)) await load(kind);
   }
   async function refresh() {
     if (mutation.busy || pending) return;
-    epoch++; history = emptyPage(); checkpoints = emptyPage(); notify();
+    epoch++; newestRequested = false; history = emptyPage(); checkpoints = emptyPage(); notify();
     await Promise.all([load("history"), load("checkpoints")]);
   }
   async function submit(attempt) {
@@ -103,7 +125,7 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
   return { snapshot, setContext, loadHistory: () => load("history"), loadCheckpoints: () => load("checkpoints"), refresh, create, approve, retry };
 }
 
-export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRestore }) {
+export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRestore, showCheckpointDetails = false }) {
   const node = (tag, text = "") => {
     const element = root.ownerDocument.createElement(tag);
     element.textContent = text;
@@ -114,37 +136,84 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
   };
   root.classList.add("history-panel");
   const heading = node("h2", "History");
+  if (root.id) heading.id = root.id + "-heading";
   const body = node("div"); body.className = "history-panel__body";
   const compareMount = node("div"); compareMount.className = "history-panel__comparison";
   root.replaceChildren(heading, body, compareMount);
-  let name = "", priorProject = null, comparisonEpoch = 0;
+  let name = "", priorProject = null, comparisonEpoch = 0, comparisonChild;
   let previouslyEditable = false;
   const controls = createHistoryControls({ api, makeId, pageSize, onChange: render });
-  const chooseComparison = async (state, checkpoint) => {
+  function clearComparison() {
+    comparisonEpoch++;
+    comparisonChild?.destroy();
+    comparisonChild = undefined;
+    compareMount.replaceChildren();
+  }
+  function refresh() {
+    clearComparison();
+    return controls.refresh();
+  }
+  const chooseCheckpoint = async (state, checkpoint, compare = false) => {
     const current = controls.snapshot();
     if (current.context.projectId !== state.context.projectId || current.context.savedHead !== state.context.savedHead ||
         !current.context.capabilities.includes("view_history")) return;
-    const request = ++comparisonEpoch;
-    compareMount.replaceChildren(node("p", "Loading saved comparison…"));
+    clearComparison();
+    const request = comparisonEpoch;
+    compareMount.replaceChildren(node("p", compare ? "Loading saved comparison…" : "Loading saved checkpoint…"));
     try {
       const saved = await api.getCheckpoint(state.context.projectId, checkpoint.checkpointId);
       if (request !== comparisonEpoch) return;
       if (saved.projectId !== state.context.projectId || saved.checkpointId !== checkpoint.checkpointId ||
           saved.sourceRevision !== checkpoint.sourceRevision || saved.sourceDigest !== checkpoint.sourceDigest) throw new Error();
-      compareMount.replaceChildren();
-      onCompare?.({ mount: compareMount, checkpoint: saved, toRevision: state.context.savedHead });
-    } catch { if (request === comparisonEpoch) compareMount.replaceChildren(node("p", "Couldn’t load saved checkpoint. Try again.")); }
+      if (compare) {
+        // The picker spans the authorized checkpoint catalog, not just the visible page.
+        // Fetch using the same paginated read contract; reject a repeated cursor.
+        const choices = new Map(), seen = new Set();
+        let cursor;
+        do {
+          const page = await api.listCheckpoints(state.context.projectId, { limit: pageSize ?? 20,
+            ...(cursor === undefined ? {} : { beforeCheckpointId: cursor }) });
+          if (request !== comparisonEpoch) return;
+          if (page.projectId !== state.context.projectId) throw new Error();
+          for (const item of page.checkpoints) choices.set(item.checkpointId, item);
+          cursor = page.nextBeforeCheckpointId;
+          if (cursor !== null && (typeof cursor !== "string" || seen.has(cursor))) throw new Error();
+          seen.add(cursor);
+        } while (cursor !== null);
+        const selected = choices.get(saved.checkpointId);
+        if (!selected || selected.sourceRevision !== saved.sourceRevision || selected.sourceDigest !== saved.sourceDigest ||
+            selected.documentId !== saved.documentId) throw new Error();
+        compareMount.replaceChildren();
+        comparisonChild = onCompare?.({ mount: compareMount, checkpoint: { ...saved, ...selected },
+          checkpoints: [...choices.values()], toRevision: state.context.savedHead });
+      } else {
+        compareMount.replaceChildren();
+        const detail = node("section");
+        detail.setAttribute("aria-label", "Selected checkpoint");
+        detail.append(node("h3", saved.name), node("p", "Saved revision " + saved.sourceRevision),
+          node("p", saved.approval ? "Approved · " + saved.approval.approvedBy : "Not approved"));
+        compareMount.append(detail);
+      }
+    } catch {
+      if (request === comparisonEpoch) {
+        const error = node("p", compare ? "Couldn’t load saved comparison. Try again." : "Couldn’t load saved checkpoint. Try again.");
+        error.setAttribute("role", "alert");
+        compareMount.replaceChildren(error);
+      }
+    }
   };
   function render(state) {
     const { context, history, checkpoints, mutation } = state;
+    if (mutation.busy && showCheckpointDetails) clearComparison();
     const editable = context.capabilities.includes("create_checkpoint");
     if (previouslyEditable && !editable) name = "";
     previouslyEditable = editable;
     if (priorProject !== context.projectId || !context.capabilities.includes("view_history")) {
-      name = ""; priorProject = context.projectId; comparisonEpoch++; compareMount.replaceChildren();
+      name = ""; priorProject = context.projectId; clearComparison();
     }
     const focused = root.ownerDocument.activeElement;
     const focusKey = body.contains(focused) ? focused.dataset.historyFocus : undefined;
+    const selection = focusKey === "name" ? [focused.selectionStart, focused.selectionEnd] : null;
     body.replaceChildren();
     if (!context.projectId || !context.capabilities.includes("view_history")) {
       body.append(node("p", "History unavailable.")); return;
@@ -152,7 +221,7 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     const sameProject = () => controls.snapshot().context.projectId === context.projectId;
     const mark = (el, key) => { el.dataset.historyFocus = key; return el; };
     body.append(node("p", context.savedHead === null ? "No acknowledged saved revision." : "Saved revision " + context.savedHead));
-    body.append(mark(button("Refresh history", () => { void controls.refresh(); }), "refresh"));
+    body.append(mark(button("Refresh history", () => { void refresh(); }), "refresh"));
     if (context.capabilities.includes("create_checkpoint")) {
       const form = node("form"), label = node("label", state.canCreate ? "Name a checkpoint of revision " + context.savedHead : "Save your edits before naming a checkpoint");
       const input = mark(node("input"), "name"); input.value = name; input.required = true; input.maxLength = 120; input.placeholder = "e.g. Cut for Dana";
@@ -166,7 +235,15 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     }
     if (mutation.error) {
       const error = node("p", mutation.error); error.setAttribute("role", "alert"); body.append(error);
-      if (mutation.pending) body.append(mark(button("Try again", async () => { if (!sameProject()) return; await controls.retry(); const next = controls.snapshot(); if (!next.mutation.error && !next.mutation.pending && next.context.projectId === context.projectId) { name = ""; render(next); } }), "retry"));
+      if (mutation.pending) body.append(mark(button("Try again", async () => {
+        if (!sameProject()) return;
+        const kind = controls.snapshot().mutation.pending?.kind;
+        await controls.retry();
+        const next = controls.snapshot();
+        if (kind === "create" && !next.mutation.error && !next.mutation.pending && next.context.projectId === context.projectId) {
+          name = ""; render(next);
+        }
+      }), "retry"));
     }
     function list(title, page, load, renderItem) {
       const section = node("section"); section.append(node("h3", title));
@@ -175,14 +252,15 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
         const status = node("p", page.loading ? "Loading…" : page.error ?? (page.cursor === null ? "No " + title.toLowerCase() + "." : title + " not loaded."));
         status.setAttribute("role", page.error ? "alert" : "status"); section.append(status);
       }
-      if (!page.loading && page.cursor !== null) section.append(mark(button(page.error ? "Try again" : (page.cursor === undefined ? "Load " : "Load more ") + title.toLowerCase(), () => { void load(); }), title));
+      if (!page.loading && (page.cursor !== null || page.error)) section.append(mark(button(page.error ? "Try again" : (page.cursor === undefined ? "Load " : "Load more ") + title.toLowerCase(), () => { void load(); }), title));
       body.append(section);
     }
     list("Checkpoints", checkpoints, controls.loadCheckpoints, c => {
       const li = node("li"); li.dataset.checkpointId = c.checkpointId;
       li.append(node("strong", c.name), node("p", "Revision " + c.sourceRevision + " · " + c.createdBy + " · " + c.createdAt),
         node("p", c.approval ? "Approved · " + c.approval.approvedBy + " · " + c.approval.approvedAt : "Not approved"));
-      if (Number.isSafeInteger(context.savedHead) && onCompare) li.append(mark(button("Compare with now", () => { void chooseComparison(state, c); }), "compare-" + c.checkpointId));
+      if (showCheckpointDetails) li.append(mark(button("View " + c.name, () => { void chooseCheckpoint(state, c); }), "view-" + c.checkpointId));
+      if (Number.isSafeInteger(context.savedHead) && onCompare) li.append(mark(button("Compare with now", () => { void chooseCheckpoint(state, c, true); }), "compare-" + c.checkpointId));
       if (state.canApprove && !c.approval) {
         const approve = mark(button("Approve", () => { if (sameProject()) void controls.approve(c.checkpointId); }), "approve-" + c.checkpointId);
         approve.disabled = mutation.busy || !!mutation.pending; li.append(approve);
@@ -199,17 +277,29 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
       if (revision.restoreOrigin) li.append(node("p", "Restored checkpoint " + revision.restoreOrigin.checkpointId + " · revision " + revision.restoreOrigin.sourceRevision));
       return li;
     });
-    if (focusKey) [...body.querySelectorAll("[data-history-focus]")].find(el => el.dataset.historyFocus === focusKey)?.focus();
+    if (focusKey) {
+      const target = [...body.querySelectorAll("[data-history-focus]")].find(el => el.dataset.historyFocus === focusKey);
+      target?.focus();
+      if (selection && target) target.setSelectionRange(...selection);
+    }
   }
   return {
     comparisonMount: compareMount,
     async setContext(context) {
       const before = controls.snapshot().context;
-      if (before.projectId !== context.projectId || before.savedHead !== context.savedHead || !context.capabilities.includes("view_history")) { comparisonEpoch++; compareMount.replaceChildren(); }
-      controls.setContext(context);
-      await Promise.all([controls.loadHistory(), controls.loadCheckpoints()]);
+      if (before.projectId !== context.projectId || before.savedHead !== context.savedHead ||
+          before.capabilities.join() !== context.capabilities.join()) clearComparison();
+      const headRefresh = controls.setContext(context);
+      // Context changes (e.g. a save acknowledgment) are not pagination requests.
+      const state = controls.snapshot();
+      await Promise.all([
+        headRefresh,
+        state.history.cursor === undefined && !state.history.error && controls.loadHistory(),
+        state.checkpoints.cursor === undefined && !state.checkpoints.error && controls.loadCheckpoints(),
+      ]);
     },
-    refresh: controls.refresh,
-    destroy() { controls.setContext({ projectId: null, capabilities: [], savedHead: null }); root.replaceChildren(); },
+    refresh,
+    clearComparison,
+    destroy() { clearComparison(); controls.setContext({ projectId: null, capabilities: [], savedHead: null }); root.replaceChildren(); },
   };
 }

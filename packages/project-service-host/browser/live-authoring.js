@@ -1,12 +1,16 @@
+const recentEditMs = 5000;
+
 /** One browser collaboration client for one project and account access epoch. */
 export async function openLiveAuthoring(access, generation, { signal, onAccessEnded }) {
   const module = await import("/collaboration-client.js");
   signal.throwIfAborted();
-  const client = new module.CollaborationClient();
+  const client = new module.CollaborationClient({ restoreDraftStore: module.browserRestoreDraftStore(access) });
   const lifetime = new AbortController();
   const socketSignal = AbortSignal.any([signal, lifetime.signal]);
   const subscribers = new Set();
   let reconnect;
+  let connectionClosed = Promise.resolve();
+  let sharedDocument = client.doc;
   let retryWindow = 1000;
   let connectionRefused = false;
   let connecting = false;
@@ -17,19 +21,46 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   let replaying = false;
   const extrasUndo = [];
   const extrasRedo = [];
-  const manager = client.undoManager;
+  const recentEdits = new Map();
+  let lastAcceptedEdit;
   const actionKey = Symbol("authoring action");
 
+  const clearRecentEdits = () => {
+    for (const edit of recentEdits.values()) clearTimeout(edit.timer);
+    recentEdits.clear();
+  };
   const notify = () => {
     if (client.hasCompletedHandshake) retryWindow = 1000;
+    if (sharedDocument !== client.doc) {
+      sharedDocument = client.doc;
+      // Draft retention replaced the document. Wait for the old socket to
+      // release its binding, then request the new head without backoff.
+      void connectionClosed.then(() => {
+        retryWindow = 1000;
+        reconnectNow();
+      });
+    }
     if (replaying) return;
     if (client.status?.restoreRevision !== restoreRevision) {
       restoreRevision = client.status?.restoreRevision;
       extrasUndo.length = extrasRedo.length = 0;
+      clearRecentEdits();
     }
+    if (client.state === "offline") clearRecentEdits();
+    const edit = client.acceptedEdit;
+    if (edit && edit !== lastAcceptedEdit && edit.actorId !== access.actorId) {
+      clearTimeout(recentEdits.get(edit.actorId)?.timer);
+      const timer = setTimeout(() => {
+        recentEdits.delete(edit.actorId);
+        notify();
+      }, recentEditMs);
+      recentEdits.set(edit.actorId, { rowId: edit.rowId, timer });
+    }
+    lastAcceptedEdit = edit;
     for (const listener of subscribers) listener();
   };
   const history = (direction) => {
+    const manager = client.undoManager;
     const undo = direction === "undo";
     const live = (undo ? manager.undoStack : manager.redoStack)
       .slice(-10).map((item) => item.meta.get(actionKey));
@@ -54,19 +85,24 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
         if (rank(activity) >= rank(activities.get(member.actorId))) activities.set(member.actorId, activity);
       }
     }
+    for (const [actorId, edit] of recentEdits) {
+      activities.set(actorId, { actorId, selectedRowId: edit.rowId, recentEdit: true });
+    }
     return [...activities.values()];
   }
   const read = () => ({
     document: client.read().document,
+    documentReady: client.isDocumentReady,
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
+    retainedRestoreDrafts: client.retainedRestoreDrafts,
     role: access.role, held, hold: held, failure: client.failure,
     actorId: access.actorId, presence: presence(),
     connectionRefused: connectionRefused && client.state === "offline",
-    recoverableFailure: client.failure === "service_unavailable",
+    recoverableFailure: client.failure === "service_unavailable" || client.failure === "restore_draft_storage_failed",
     acknowledged: client.hasAcknowledgedDocument,
-    canUndo: manager.canUndo() || extrasUndo.length > 0,
-    canRedo: manager.canRedo() || extrasRedo.length > 0,
+    canUndo: client.undoManager.canUndo() || extrasUndo.length > 0,
+    canRedo: client.undoManager.canRedo() || extrasRedo.length > 0,
   });
   const retryLater = () => {
     if (reconnect === undefined && !socketSignal.aborted && !held) {
@@ -74,6 +110,11 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       retryWindow = Math.min(retryWindow * 2, 30_000);
       reconnect = setTimeout(() => { reconnect = undefined; void connect(); }, delay);
     }
+  };
+  const reconnectNow = () => {
+    clearTimeout(reconnect);
+    reconnect = undefined;
+    void connect();
   };
   const endAccess = (denied) => {
     if (held || socketSignal.aborted) return;
@@ -87,7 +128,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     try {
       const connection = await module.connectBrowserCollaboration(client, access, socketSignal);
       connectionRefused = false;
-      void connection.closed.then(({ code }) => {
+      connectionClosed = connection.closed.then(({ code }) => {
         if (code === module.CLOSE_ACCESS_REMOVED || code === module.CLOSE_ACCOUNT_SESSION_ENDED) endAccess(true);
         else if (code === module.CLOSE_MEMBERSHIP_CHANGED) endAccess(false);
         else retryLater();
@@ -114,10 +155,12 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
   }
   const editable = () => !socketSignal.aborted && !held && ["editor", "producer"].includes(access.role);
+  const canChange = () => editable() && client.isDocumentReady;
   const close = () => {
     if (closed) return;
     closed = true;
     clearTimeout(reconnect);
+    clearRecentEdits();
     lifetime.abort();
     signal.removeEventListener("abort", close);
     unsubscribe();
@@ -125,9 +168,10 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     client.destroy();
   };
   function replayLive(direction) {
-    if (!editable()) return false;
+    if (!canChange()) return false;
     const action = history(direction).at(-1);
     if (!action || action.extras) return false;
+    const manager = client.undoManager;
     const undo = direction === "undo";
     const stack = undo ? manager.undoStack : manager.redoStack;
     const opposite = undo ? manager.redoStack : manager.undoStack;
@@ -165,7 +209,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       return synchronized() && JSON.stringify(client.read().document) === serialized ? capture : null;
     },
     change(basis, next, { label, draftEdit, continueUndo, groupTyping }) {
-      if (!editable() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
+      if (!canChange() || !basis || JSON.stringify(basis) !== JSON.stringify(client.read().document)) return false;
+      const manager = client.undoManager;
       if (!continueUndo) manager.stopCapturing();
       const previous = manager.undoStack.at(-1);
       replaying = true;
@@ -191,6 +236,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     },
     history,
     recordExtras(label, originalMutationId, originalOperation) {
+      const manager = client.undoManager;
       manager.stopCapturing();
       manager.clear(false, true);
       extrasRedo.length = 0;
@@ -211,9 +257,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     retry() {
       if (!editable()) return;
       client.retry();
-      clearTimeout(reconnect);
-      reconnect = undefined;
-      void connect();
+      reconnectNow();
     },
     undo() { return replayLive("undo"); },
     redo() { return replayLive("redo"); },

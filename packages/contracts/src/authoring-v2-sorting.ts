@@ -142,6 +142,7 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
     reorder_visual_only: ["kind", "rowId", "payloadIds"],
     set_visual_only_hold: ["kind", "rowId", "payloadId", "holdSeconds"],
     add_visual_to_wordless_row: ["kind", "rowId", "payloadId", "slotId", "visualType"],
+    set_wall_of_text_copy: ["kind", "rowId", "payloadId", "text"],
     move_wordless_visual: ["kind", "sourceRowId", "payloadId", "destinationRowId"],
     set_visual_only_audio_match: ["kind", "rowId", "payloadId", "cueId"],
     delete_row_audio_span: ["kind", "cueId"],
@@ -157,6 +158,7 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
     kind === "cleanup_blank_stash_note" ? ["clearText"] : kind === "detach_stash_footage" ? ["destination"] :
     kind === "place_stash_rows" ? ["includeDescendants"] : kind === "stash_rows" ? ["destination"] :
     kind === "delete_rows" ? ["stashBranch"] :
+    kind === "join_rows" ? ["destinationRowId"] :
     kind === "trim_research_clip" ? (value.edge === "range" ? ["startFrame", "endFrame"] :
       value.edge === "in" || value.edge === "out" ? ["frame"] : []) :
       kind === "move_wordless_visual" ? ["destinationSlotId", "replacementPayloadId", "expectedDestinationSequenceVersion"] : [];
@@ -173,6 +175,7 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
   if (kind === "reorder_visual_only") return typeof value.rowId === "string" && Array.isArray(value.payloadIds) && value.payloadIds.every((id) => typeof id === "string");
   if (kind === "set_visual_only_hold") return typeof value.rowId === "string" && typeof value.payloadId === "string" && Number.isFinite(value.holdSeconds);
   if (kind === "add_visual_to_wordless_row") return typeof value.rowId === "string" && typeof value.payloadId === "string" && typeof value.slotId === "string";
+  if (kind === "set_wall_of_text_copy") return typeof value.rowId === "string" && typeof value.payloadId === "string" && typeof value.text === "string";
   if (kind === "move_wordless_visual") return typeof value.sourceRowId === "string" && typeof value.payloadId === "string" && typeof value.destinationRowId === "string";
   if (kind === "set_visual_only_audio_match") return typeof value.rowId === "string" && typeof value.payloadId === "string" && (value.cueId === null || typeof value.cueId === "string");
   if (kind === "delete_row_audio_span") return typeof value.cueId === "string";

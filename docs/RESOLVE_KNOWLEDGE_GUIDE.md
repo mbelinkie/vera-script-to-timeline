@@ -165,6 +165,14 @@ inspection had no authoritative source FPS; it is not Resolve motion evidence.
 #12's pinned EV24 timing is specific to this authored template, not a general
 animation rule. Semantic highlights use the separate RK-45 proof.
 
+**#9 V2 Lower Third.** The regular Build CLI placed the pinned EV24 graph
+on a transparent carrier on V4 over an ordinary narration row in a disposable
+Studio **21.2.0 build 6** project. At 1920×1080/24 fps, a 72-frame title at
+frame 0 retained its name, editable Fusion comp, Switzerland/2024, blank
+Top Line (automatic), explicit Bottom Line “Nemo,” and built-in badge atlas
+mapping after save, close, and reopen. This used the ordinary append route.
+Custom badges require their own native verification.
+
 **EV24 Quote Box.** Studio 21.2 build 6 retained three separately editable,
 48-frame instances on V4 over one continuous V1 still with centered Dynamic
 Zoom at 1920×1080, 24 fps. Import the pinned setting on each transparent
@@ -970,8 +978,67 @@ Both effects retained their geometry and unique IDs after save, close and
 reopen. The opening route requires a reused 24 fps source, a full first clip
 and at least 24 source frames before the trim. An overlapping dissolve is
 refused before any native write. The native Cross Dissolve gate for other Resolve
-builds remains explicit. [21.2 qualification](https://github.com/mbelinkie/vera-script-to-timeline/issues/769)
-is separate.
+builds remains explicit.
+
+**#769 Studio 21.2.0 build 6.** With Local scripting, at 24 fps, in generated
+two-clip fixtures (320×180, 120-frame sources, rows using source frames 24–96,
+12-frame handles each side), the normal CLI placed the same native/simple
+Cross Dissolve and reopened it intact. Two-sided cut across a section marker:
+clips `[0,72)` and `[72,144)`, Cross Dissolve `[60,84)`, marker at frame 72,
+unchanged clip trims (left/right offsets 24/24, source frames 24–96).
+Frame-zero fade: the first-clip `AddTransition` (start position, right
+alignment, 24 frames) placed a Cross Dissolve at `[0,24)` with the same
+two-sided dissolve at `[60,84)` and marker at 72. All items kept unique IDs
+across save, close and reopen, and the verifier accepted the 21.1.1 getter
+shape (source-time getters include the dissolve handles) on 21.2. Before the
+guard change the same package refused before any native write.
+
+**Ordinary (unmarked) cut.** One fresh Build on 21.2.0 build 6 (Local scripting,
+24 fps, four generated 320×180 clips, rows using source frames 24–96, a section
+"Act two" between rows C and D, normal CLI with `--resolve-app`) was verified
+by the CLI after save, close and reopen, and read back independently. Clips A
+`[0,72)` and B `[72,144)` with an unmarked cut: Cross Dissolve `[60,84)`, no
+marker at frame 72. B to C stayed an untouched hard cut at 144. Clips C
+`[144,216)` and D `[216,288)` across the section: Cross Dissolve `[204,228)`,
+marker "Act two" at 216 with its v2 event stamp. Every clip kept source frames
+24–96 with left/right offsets 24/24 and both dissolves kept distinct unique IDs.
+(A three-clip fixture where the middle clip took part in both dissolves was
+refused offline by the compiler as overlapping handle reservations, so this
+fixture keeps the dissolves on separate clip pairs.)
+
+**Admission.** The 21.2.0 build 6 allowance is exactly what was measured: 24 fps,
+a new project, Local scripting, a 24-frame centered two-sided dissolve at a cut
+(ordinary or section) and a 24-frame frame-zero right-aligned opening fade.
+Anything else on 21.2 (other rates, `--existing-project`, other durations or
+alignments) refuses before any native write with a fixed message the CLI shows.
+Studio 21.1.1 build 10 keeps its previous behavior; other builds, other effects,
+21.2 browser controls and finished-timeline updates stay unproven and refused.
+
+**#1034 Edge Wipe.** On Studio **21.2.0 build 6** with Local scripting,
+`AddTransition` places native/simple Edge Wipe but direct property calls
+refuse Angle. The qualified fresh Build uses the host-local OTIO import with
+absolute package source bindings. Resolve identifies the effect as
+`Resolve_OTIO.Effects.Type = 13`, with integer parameter `angle`.
+A fresh export reads Angle back after save, close and reopen. Verification
+allows zero drift in the integer Angle, cut frame or the two 12-frame offsets.
+Readback of the already open timeline checks the same signed effect and Angle
+through a temporary OTIO export without changing the project or timeline.
+The measured route uses 24 fps, centered 24-frame wipes, and 12 source frames
+on each side of an exact adjacent cut. The fixture uses 90° at an unmarked
+cut and 180° at the section divider. S18 specifies 180° for the chooser.
+
+The import restamps VERA events and timeline markers. Its narration transport
+carries stereo track metadata and the one-channel source mapping explicitly.
+Resolve supplied a second, empty input channel and mono empty tracks when
+these fields were omitted. Short handles yield a named Cut. Edge Wipe with
+applied black-bar removal, other Build routes, mixed effects and in-place Update
+are outside the qualified route.
+
+The remaining S18 integration is to wire the project chooser to qualified
+Build availability and expose the exact Edge Wipe entry with the 180° setting
+only on that route. The Build still checks the adjacent cut and handles at
+delivery. The [structural replay](verification/issue-1034-edge-wipe.md) generates
+the controlled input and checks the reopened disposable project.
 
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 

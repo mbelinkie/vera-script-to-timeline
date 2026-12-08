@@ -129,13 +129,14 @@ describe("personal contribution review persistence", () => {
       const initial = await h.reader.capture(h.projectId, h.editor);
       expect(initial.cutoff.liveSequence).toBeNull();
       await h.review.recordVisit(h.projectId, h.editor, initial.boundaryToken);
-      const { writeSessionId } = await h.collaboration.open(h.projectId, h.owner);
+      const { writeSessionId, status } = await h.collaboration.open(h.projectId, h.owner);
       Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
       const frozen = await h.reader.capture(h.projectId, h.editor);
       expect(frozen.cutoff.liveSequence).toBe(1);
       const before = Y.encodeStateVector(doc);
       findDraftRowText(doc, h.rowIds[0]!)!.insert(6, "new ");
-      await h.collaboration.applyUpdate(h.projectId, h.owner, writeSessionId!, Y.encodeStateAsUpdate(doc, before));
+      await h.collaboration.applyUpdate(h.projectId, h.owner, writeSessionId!,
+        Y.encodeStateAsUpdate(doc, before), status.restoreRevision ?? 0);
       const latest = await h.reader.capture(h.projectId, h.editor);
       expect(latest.cutoff.liveSequence).toBe(2);
       expect(await h.review.review(h.projectId, h.editor, {

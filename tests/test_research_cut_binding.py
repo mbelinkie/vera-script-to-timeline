@@ -2,6 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,6 +80,257 @@ def test_copy_verifies_selection_and_existing_bytes(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="byte verification"):
         copy_cut(cut, SNAPSHOT, dest)
     assert (cut / f"{CLIP_ID}.mp4").read_bytes() == f"{CLIP_ID}.mp4".encode()
+
+
+def _set_revision(folder: Path, version: object) -> None:
+    manifest = folder / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    record["clipVersion"] = version
+    manifest.write_text(json.dumps(record))
+
+
+def test_strict_revision_copy_reverifies_existing_destination(tmp_path: Path) -> None:
+    cut = _cut(tmp_path / "research")
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    # Historical visual cuts are still readable, but not eligible for audio.
+    verify_cut(cut, pin)
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        copy_cut(cut, pin, tmp_path / "cache", require_revision=True)
+    _set_revision(cut, 7)
+    dest = tmp_path / "cache"
+    copied = copy_cut(cut, pin, dest, require_revision=True)
+    assert copy_cut(cut, pin, dest, require_revision=True) == copied
+    _set_revision(copied, 6)
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        copy_cut(cut, pin, dest, require_revision=True)
+    # A contradictory producer revision is rejected by visual verification too.
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        verify_cut(copied, pin)
+    assert verify_cut(cut, pin, require_revision=True)[0].is_file()
+
+
+@pytest.mark.parametrize("remove_revision", [False, True])
+def test_strict_revision_copy_refuses_changed_staged_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove_revision: bool
+) -> None:
+    cut = _cut(tmp_path / "research")
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    _set_revision(cut, 7)
+    original_copytree = shutil.copytree
+
+    def changed_copy(
+        src: Path,
+        dst: Path,
+        *,
+        symlinks: bool,
+        ignore: Callable[[str, list[str]], Iterable[str]],
+    ) -> Path:
+        result = original_copytree(src, dst, symlinks=symlinks, ignore=ignore)
+        if remove_revision:
+            manifest = dst / f"{CLIP_ID}.json"
+            record = json.loads(manifest.read_text())
+            del record["clipVersion"]
+            manifest.write_text(json.dumps(record))
+        else:
+            _set_revision(dst, 6)
+        return result
+
+    monkeypatch.setattr(shutil, "copytree", changed_copy)
+    dest = tmp_path / "cache"
+    with pytest.raises(ValueError, match="frozen clip revision"):
+        copy_cut(cut, pin, dest, require_revision=True)
+    assert list(dest.iterdir()) == []
+    verify_cut(cut, pin, require_revision=True)
+
+
+@pytest.mark.parametrize("materialize", [True, False])
+def test_visual_resolve_prefers_revisioned_export_but_retains_legacy_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, materialize: bool
+) -> None:
+    from vera_timeline_agent import research_authoring_media as authoring
+    from vera_timeline_agent.research_cut_binding import research_clip_folder
+
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    root = tmp_path / "Media"
+    export = tmp_path / "exports"
+    export.mkdir()
+    legacy = _cut(export / CLIP_ID)
+    revisioned = _cut(export / f"{CLIP_ID}-v7")
+    _set_revision(revisioned, 7)
+    seen: list[Path] = []
+
+    def binding(
+        row: Json, folder: Path, _tools: MediaTools
+    ) -> tuple[Path, object, Json]:
+        seen.append(folder)
+        video, _digest = verify_cut(folder, pin)
+        row["frameBinding"] = {}
+        return video, object(), {"sourceFrameMap": {}}
+
+    monkeypatch.setattr(authoring, "bind_research_cut", binding)
+    request = {
+        "pin": pin,
+        "action": "resolve",
+        "materialize": materialize,
+        "rowId": "row",
+        "payloadId": "payload",
+    }
+    authoring.resolve(root, export, request)
+    directory = research_clip_folder(root, pin)
+    if materialize:
+        assert seen[0].parent == directory
+        verify_cut(seen[0], pin, require_revision=True)
+    else:
+        assert seen[0] == revisioned
+    # Existing project-local historical copies remain the first choice.
+    historical_root = tmp_path / "Historical Media"
+    historical = copy_cut(legacy, pin, research_clip_folder(historical_root, pin))
+    authoring.resolve(historical_root, export, request)
+    assert seen[-1] == historical
+
+
+@pytest.mark.slow
+def test_resolve_worker_sigterm_reaps_active_probe_and_allows_retry(
+    tmp_path: Path,
+) -> None:
+    """Exercise the actual CLI entrypoint and a child blocked inside MediaTools."""
+    root = tmp_path.resolve()
+    media = root / "Media"
+    export = root / "exports"
+    export.mkdir()
+    cut = _cut(export / CLIP_ID)
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    video = cut / f"{CLIP_ID}.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-t",
+            "0.5",
+            "-vf",
+            "setsar=1",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-c:a",
+            "aac",
+            str(video),
+        ],
+        check=True,
+        timeout=20,
+    )
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    artifact = next(a for a in record["artifacts"] if a["name"] == video.name)
+    artifact.update(
+        byteSize=video.stat().st_size,
+        sha256=hashlib.sha256(video.read_bytes()).hexdigest(),
+    )
+    manifest.write_text(json.dumps(record))
+    before = {p.name: p.read_bytes() for p in cut.iterdir()}
+    fake_bin = root / "bin"
+    fake_bin.mkdir()
+    marker = root / "probe-started"
+    probe = fake_bin / "ffprobe"
+    probe_script = (
+        "import os, signal\n"
+        "from pathlib import Path\n"
+        f"marker = Path({str(marker)!r})\n"
+        "signal.alarm(15)\n"
+        "staged = marker.with_suffix('.tmp')\n"
+        "staged.write_text(str(os.getpid()))\n"
+        "staged.replace(marker)\n"
+        "signal.pause()\n"
+    )
+    probe.write_text(
+        "#!/bin/sh\nexec "
+        + shlex.quote(sys.executable)
+        + " -c "
+        + shlex.quote(probe_script)
+        + "\n"
+    )
+    probe.chmod(0o700)
+    command = [
+        sys.executable,
+        "-m",
+        "vera_timeline_agent.research_authoring_media",
+        str(media),
+        str(export),
+    ]
+    request = (
+        json.dumps(
+            {
+                "action": "resolve",
+                "pin": pin,
+                "rowId": "row",
+                "payloadId": "payload",
+                "materialize": False,
+            }
+        ).encode()
+        + b"\n"
+    )
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]},
+    ) as worker:
+        probe_pid = None
+        try:
+            assert worker.stdin is not None
+            worker.stdin.write(request)
+            worker.stdin.flush()
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                assert worker.poll() is None, "worker exited before starting the probe"
+                assert time.monotonic() < deadline, "probe never started"
+                time.sleep(0.02)
+            probe_pid = int(marker.read_text())
+            worker.terminate()
+            stdout, stderr = worker.communicate(timeout=5)
+            assert worker.returncode == 4, stderr.decode(errors="replace")
+            assert stdout == b""
+            with pytest.raises(ProcessLookupError):
+                os.kill(probe_pid, 0)
+            probe_pid = None
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+            if probe_pid is not None:
+                with suppress(ProcessLookupError):
+                    os.kill(probe_pid, signal.SIGKILL)
+            worker.communicate(timeout=5)
+
+    assert not media.exists()
+    assert {p.name: p.read_bytes() for p in cut.iterdir()} == before
+    retry = subprocess.run(command, input=request, capture_output=True, timeout=20)
+    assert retry.returncode == 0, retry.stderr.decode(errors="replace")
+    assert json.loads(retry.stdout)["binding"]["loggedEndFrame"] == 12
+    assert not media.exists()
+    assert {p.name: p.read_bytes() for p in cut.iterdir()} == before
 
 
 def test_failed_clip_uses_label_and_logged_duration_without_claiming_frames() -> None:

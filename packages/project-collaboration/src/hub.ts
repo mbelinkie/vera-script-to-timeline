@@ -6,7 +6,7 @@ import * as Y from "yjs";
 
 import { CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "./browser-socket.js";
 import { awarenessClientIds, decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
-import { CollaborationError, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
+import { CollaborationError, type AcceptedEdit, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
 
 /** Whatever carries bytes to one client: a WebSocket in production, a function pair in tests. */
 export interface ConnectionTransport {
@@ -60,8 +60,9 @@ export class CollaborationConnection {
     try { this.transport.send(encodeMessage(message)); } catch { this.close(1013, "send_unavailable"); }
   }
 
-  sendStatus(status: LiveStatus): void {
-    this.send({ type: "status", body: { status, actorId: this.actorId, canEdit: this.canEdit, ackedSeq: this.ackedSeq } });
+  sendStatus(status: LiveStatus, acceptedEdit?: AcceptedEdit): void {
+    this.send({ type: "status", body: { status, actorId: this.actorId, canEdit: this.canEdit, ackedSeq: this.ackedSeq,
+      ...(acceptedEdit ? { acceptedEdit } : {}) } });
   }
 
   /** Feed one incoming binary message. Messages are handled strictly in order. */
@@ -100,19 +101,21 @@ export class CollaborationConnection {
     if (!message) return;
     if ((message.type !== "clientUpdate" || !this.canEdit) && !await this.checkBrowserAuthority()) return;
     if (message.type === "stateVector") {
-      this.send({ type: "update", update: await this.hub.service.encodeState(this.projectId, message.stateVector) });
+      const { update, status } = await this.hub.service.encodeSyncState(this.projectId, message.stateVector);
+      this.send({ type: "update", update, restoreRevision: status.restoreRevision ?? 0 });
+      this.sendStatus(status);
     } else if (message.type === "awareness") {
       this.hub.acceptAwareness(this, message.update);
     } else if (message.type === "clientUpdate") {
-      await this.store(message.seq, message.update);
+      await this.store(message.seq, message.update, message.restoreRevision);
     }
   }
 
-  private async store(seq: number, update: Uint8Array): Promise<void> {
+  private async store(seq: number, update: Uint8Array, restoreRevision: number): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
       try {
         if (!this.canEdit || this.writeSessionId === undefined) throw new ProjectAuthError("action_not_allowed", 403);
-        const status = await this.hub.service.applyUpdate(this.projectId, this.principal, this.writeSessionId, update,
+        const status = await this.hub.service.applyUpdate(this.projectId, this.principal, this.writeSessionId, update, restoreRevision,
           this, this.browserAuthority ? {
             verify: async () => {
               if (!await this.checkBrowserAuthority()) throw new ProjectAuthError("authentication_required", 401);
@@ -244,7 +247,8 @@ export class CollaborationHub {
       this.projects.set(id, project = created);
     }
     project.connections.add(connection);
-    connection.send({ type: "stateVector", stateVector: base64ToBytes(session.status.stateVector) });
+    connection.send({ type: "stateVector", stateVector: base64ToBytes(session.status.stateVector),
+      restoreRevision: session.status.restoreRevision ?? 0 });
     connection.sendStatus(session.status);
     const present = [...project.awareness.getStates().keys()];
     if (present.length) {
@@ -258,9 +262,11 @@ export class CollaborationHub {
     for (const connection of project.connections) {
       for (const update of event.updates) {
         // The sender already has their own change, but not a save folded in beside it.
-        if (connection !== event.source || update !== event.sourceUpdate) connection.send({ type: "update", update });
+        if (connection !== event.source || update !== event.sourceUpdate) {
+          connection.send({ type: "update", update, restoreRevision: event.status.restoreRevision ?? 0 });
+        }
       }
-      connection.sendStatus(event.status);
+      connection.sendStatus(event.status, event.acceptedEdit);
     }
   }
 
