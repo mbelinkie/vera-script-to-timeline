@@ -73,7 +73,9 @@ test("paginates same selected project; denial/malformed/stale page discards all 
   assert.equal(catalog.status, "available");
   assert.equal(catalog.cards.length, 2);
   assert.deepEqual(calls, [base, base + "/" + p + "/quotes?offset=0", base + "/" + p + "/quotes?offset=1"]);
-  for (const bad of [{ ok: false }, response({ quotes: [quote], nextOffset: 1 }),
+  for (const bad of [{ ok: false },
+    { ...response({ quotes: [{ ...quote, itemId: second }], nextOffset: null }), ok: false, status: 403 },
+    response({ quotes: [quote], nextOffset: 1 }),
     response({ quotes: [{ ...quote, itemId: second, researchProjectId: other }], nextOffset: null }),
     response({ quotes: [], nextOffset: 2 })]) {
     const denied = await readQuoteCatalog(path => path.endsWith("offset=1") ? bad : get(path), timeline, doc);
