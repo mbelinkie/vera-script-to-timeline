@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readdir, readFile } from "node:fs/promises";
+import { selectQuoteProject, projectQuoteCards, quoteUses } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
+import { readQuoteCatalog, authorizedQuoteCatalog } from "../../packages/project-service-host/browser/next/z42-catalog.js";
+import { renderQuoteCard, mountLibraryQuotes, quoteTemplates } from "../../packages/project-service-host/browser/next/z42-quotes.js";
+import region from "../../packages/project-service-host/browser/next/99-z42-quotes.region.js";
+import seed from "./99-z42-quotes.seed-check.mjs";
+import { stateHook } from "./z42-quotes.measure-state.mjs";
+import { assertSeedOwners, resolveSeedSelection } from "./seed-dispatch.mjs";
+
+const id = n => n.toString(16).padStart(8, "0") + "-1111-4111-8111-111111111111";
+const p = id(1), other = id(2), timeline = id(3), item = id(4), source = id(5), second = id(6);
+const quote = { researchProjectId: p, itemId: item, sourceId: source, itemVersion: 1, text: "saved words",
+  displayText: "<b>literal</b>", speakerName: "Speaker", speakerTitle: "Keeper", sourceTitle: "Source", citationText: "Citation" };
+const provenance = { researchProjectId: p, researchQuoteId: item, useId: "one" };
+const row = { type: "narration", id: "row", tokens: [{ researchQuoteProvenance: provenance }, { researchQuoteProvenance: provenance }],
+  overlayEvents: [{ quoteBox: { researchProjectId: p, researchQuoteId: item, researchQuoteUseId: "one" } }] };
+const doc = { projectId: timeline, activeDraft: { blocks: [row] }, stash: [{ rows: [row] }] };
+const projects = [{ id: p }, { id: other }];
+const response = body => ({ ok: true, json: async () => body });
+
+test("authorized quotes distinguish items sharing a source and deduplicate saved words and box", () => {
+  const cards = projectQuoteCards([quote, { ...quote, itemId: second, citationText: null }], doc, p);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].text, quote.displayText);
+  assert.equal(cards[0].speaker, "Speaker · Keeper");
+  assert.equal(cards[0].citation, "Citation");
+  assert.equal(cards[0].useCount, 1);
+  assert.equal(cards[1].useCount, 0);
+  assert.equal(cards[1].citation, "");
+  for (const bad of [{ ...quote, researchProjectId: other }, { ...quote, itemVersion: 0 }, { ...quote, sourceId: "bad" }]) {
+    assert.equal(projectQuoteCards([quote, bad], doc, p), null);
+  }
+  assert.equal(projectQuoteCards([quote, quote], doc, p), null);
+});
+
+test("word-only and box-only uses; Stash and explicitly foreign uses never counted", () => {
+  const words = { ...row, overlayEvents: [] };
+  const overlay = { ...row, id: "row2", tokens: [], overlayEvents: [{ quoteBox: {
+    researchProjectId: p, researchQuoteId: item, researchQuoteUseId: "two" } }] };
+  const foreign = { ...row, id: "foreign", tokens: [{ researchQuoteProvenance: { ...provenance, researchProjectId: other, useId: "three" } }], overlayEvents: [] };
+  assert.equal(quoteUses({ activeDraft: { blocks: [words, overlay, foreign] }, stash: [{ rows: [row] }] }, p, item).length, 2);
+  assert.equal(quoteUses({ activeDraft: { blocks: [] }, stash: [{ rows: [row] }] }, p, item).length, 0);
+  const legacy = { ...overlay, overlayEvents: [{ quoteBox: { researchQuoteId: item } }] };
+  assert.equal(quoteUses({ activeDraft: { blocks: [legacy] } }, p, item).length, 0);
+  assert.equal(quoteUses({ activeDraft: { blocks: [legacy] } }, p, item, true).length, 1);
+});
+
+test("only a known authorized active project or a single unambiguous project selects catalog", () => {
+  const empty = { activeDraft: { blocks: [] }, stash: [{ rows: [row] }] };
+  assert.equal(selectQuoteProject(projects, doc), p);
+  assert.equal(selectQuoteProject(projects, empty), null);
+  assert.equal(selectQuoteProject([{ id: other }], doc), null);
+  assert.equal(selectQuoteProject([{ id: p }], empty), p);
+  assert.equal(selectQuoteProject([{ id: p }, { id: p }], doc), null);
+  const footage = { activeDraft: { blocks: [{ type: "visual_only", researchClip: { researchProjectId: p } }] } };
+  assert.equal(selectQuoteProject(projects, footage), p);
+  const mixed = { activeDraft: { blocks: [...footage.activeDraft.blocks, { type: "visual_only", researchClip: { researchProjectId: other } }] } };
+  assert.equal(selectQuoteProject(projects, mixed), null);
+});
+
+test("paginates same selected project; denial/malformed/stale page discards all prior records", async () => {
+  const base = "/authoring/research/" + timeline + "/projects";
+  const calls = [];
+  const get = async path => {
+    calls.push(path);
+    if (path === base) return response({ projects });
+    if (path.endsWith("offset=0")) return response({ quotes: [quote], nextOffset: 1 });
+    return response({ quotes: [{ ...quote, itemId: second }], nextOffset: null });
+  };
+  const catalog = await readQuoteCatalog(get, timeline, doc);
+  assert.equal(catalog.status, "available");
+  assert.equal(catalog.cards.length, 2);
+  assert.deepEqual(calls, [base, base + "/" + p + "/quotes?offset=0", base + "/" + p + "/quotes?offset=1"]);
+  for (const bad of [{ ok: false },
+    { ...response({ quotes: [{ ...quote, itemId: second }], nextOffset: null }), ok: false, status: 403 },
+    response({ quotes: [quote], nextOffset: 1 }),
+    response({ quotes: [{ ...quote, itemId: second, researchProjectId: other }], nextOffset: null }),
+    response({ quotes: [], nextOffset: 2 })]) {
+    const denied = await readQuoteCatalog(path => path.endsWith("offset=1") ? bad : get(path), timeline, doc);
+    assert.deepEqual(denied, { status: "unavailable", cards: [] });
+  }
+  let current = true;
+  const stale = await readQuoteCatalog(async path => {
+    if (path.endsWith("offset=1")) current = false;
+    return get(path);
+  }, timeline, doc, () => current);
+  assert.equal(stale.status, "unavailable");
+  assert.deepEqual(stale.cards, []);
+  assert.equal((await readQuoteCatalog(get, other, doc)).status, "unavailable");
+});
+
+const saved = { project: { projectId: timeline }, head: { projectId: timeline, document: doc }, headerContext: { mode: "local" } };
+
+test("local and account authentication use only same-origin GET; denied account never reads catalog", async () => {
+  for (const mode of ["local", "account"]) {
+    const calls = [];
+    const account = mode === "local" ? { ok: false, status: 404, json: async () => ({ mode }) } :
+      response({ mode, csrfToken: "synthetic" });
+    const request = async (path, opts) => {
+      calls.push({ path, opts });
+      if (path === "/authoring/account") return account;
+      if (path.endsWith("/projects")) return response({ projects });
+      return response({ quotes: [quote], nextOffset: null });
+    };
+    const signal = new AbortController().signal;
+    const result = await authorizedQuoteCatalog({ ...saved, headerContext: { mode } }, request, "a".repeat(64), signal, () => true);
+    assert.equal(result.status, "available");
+    assert.equal(calls.length, 3);
+    for (const { path, opts } of calls) {
+      assert.ok(path.startsWith("/authoring/"));
+      assert.equal(opts.method, "GET");
+      assert.equal(opts.credentials, "same-origin");
+      assert.equal(opts.redirect, "error");
+      assert.equal(opts.cache, "no-store");
+      assert.equal(opts.headers["X-VERA-Authoring"], "1");
+    }
+    assert.equal(calls[1].opts.headers[mode === "local" ? "X-VERA-Session" : "X-VERA-CSRF"], mode === "local" ? "a".repeat(64) : "synthetic");
+  }
+  let calls = 0;
+  const denied = await authorizedQuoteCatalog(saved, async () => { calls++; return { ok: false, status: 403, json: async () => ({ mode: "local" }) }; },
+    "a".repeat(64), new AbortController().signal, () => true);
+  assert.equal(denied.status, "unavailable");
+  assert.equal(calls, 1);
+});
+
+class Node {
+  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.children = []; }
+  setAttribute(k,v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  append(...children) { for (const child of children) { child.remove(); child.parent = this; this.children.push(child); } }
+  remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined; } }
+  querySelectorAll(s) { return this.children.flatMap(c => [
+    ...(s.startsWith("[") ? Object.hasOwn(c.attrs, s.slice(1,-1)) : c.tag === s) ? [c] : [], ...c.querySelectorAll(s),
+  ]); }
+  querySelector(s) { return this.querySelectorAll(s)[0] ?? null; }
+  get textContent() { return this.value + this.children.map(c => c.textContent).join(""); }
+}
+const dom = { createElementNS: (_, tag) => new Node(tag), createTextNode: value => new Node("#text", value) };
+const cards = projectQuoteCards([quote, { ...quote, itemId: second }], doc, p);
+const catalog = { status: "available", projectId: p, cards };
+
+test("both real lifted shapes bind literal text and disable all controls at both sizes", () => {
+  for (const template of quoteTemplates) assert.deepEqual(template.variants["1280x800"].tree, template.variants["1024x768"].tree);
+  for (const viewport of ["1280x800", "1024x768"]) for (const card of cards) {
+    const node = renderQuoteCard(dom, viewport, card);
+    assert.equal(node.getAttribute("data-z42-card"), card.itemId);
+    assert.equal(node.querySelector("[data-q30excerpt]").textContent, quote.displayText);
+    assert.equal(node.querySelector("[data-q30cite]").textContent, quote.citationText);
+    assert.equal(node.getAttribute("data-z42-picture"), "not-loaded");
+    assert.equal(node.querySelectorAll("button").length, card.useCount + 1);
+    for (const button of node.querySelectorAll("button")) {
+      assert.equal(button.getAttribute("disabled"), "");
+      assert.equal(button.getAttribute("aria-disabled"), "true");
+      assert.equal(button.getAttribute("draggable"), "false");
+    }
+    assert.equal(node.querySelector("[src]"), null);
+    assert.equal(node.querySelector("[href]"), null);
+    assert.equal(node.querySelector("b"), null);
+  }
+});
+
+function fixture() {
+  const list = new Node("div"), sibling = new Node("span"), footage = new Node("div");
+  list.append(sibling);
+  const disposals = [], resizes = [];
+  let viewport = "1280x800";
+  const ctx = { document: dom, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
+    savedProject: saved, params: new URLSearchParams({ project: timeline }), viewport: () => viewport,
+    defer(fn) { disposals.push(fn); }, onResize(fn) { resizes.push(fn); } };
+  return { ctx, list, sibling, footage, resize() { viewport = "1024x768"; resizes.forEach(fn => fn()); },
+    dispose() { disposals.reverse().forEach(fn => fn()); } };
+}
+
+test("mount only real Z40 slot, preserve card/list and sibling identities across resize; no second read", async () => {
+  const f = fixture();
+  let reads = 0;
+  await mountLibraryQuotes(f.ctx, async () => { reads++; return catalog; });
+  const nodes = f.list.querySelectorAll("[data-z42-card]");
+  assert.equal(nodes.length, 2);
+  assert.equal(f.list.getAttribute("data-z42-state"), "available");
+  assert.throws(() => mountLibraryQuotes(f.ctx), /Duplicate/);
+  f.resize();
+  assert.deepEqual(f.list.querySelectorAll("[data-z42-card]"), nodes);
+  assert.ok(nodes.every(n => n.getAttribute("data-df-variant") === "1024x768"));
+  assert.equal(reads, 1);
+  f.dispose();
+  assert.deepEqual(f.list.children, [f.sibling]);
+  assert.equal(f.list.getAttribute("data-z42-state"), null);
+  assert.deepEqual(f.footage.children, []);
+  f.ctx.slots.delete("libraryQuotes");
+  assert.equal(mountLibraryQuotes(f.ctx, () => { throw Error("unexpected read"); }), undefined);
+});
+
+test("denied and stale results never mount; dispose aborts pending request", async () => {
+  const denied = fixture();
+  await mountLibraryQuotes(denied.ctx, async () => ({ status: "unavailable", cards: [] }));
+  assert.equal(denied.list.getAttribute("data-z42-state"), "unavailable");
+  assert.deepEqual(denied.list.children, [denied.sibling]);
+  denied.dispose();
+  for (const stale of ["disposed", "project", "slot"]) {
+    const f = fixture();
+    let resolve, signal;
+    const pending = mountLibraryQuotes(f.ctx, (_saved, _request, _proof, s) => {
+      signal = s;
+      return new Promise(r => { resolve = r; });
+    });
+    await Promise.resolve();
+    if (stale === "disposed") { f.dispose(); assert.equal(signal.aborted, true); }
+    else if (stale === "project") f.ctx.savedProject = { ...saved };
+    else f.ctx.slots.set("libraryQuotes", new Node("div"));
+    resolve(catalog);
+    await pending;
+    assert.deepEqual(f.list.children, [f.sibling]);
+    if (stale !== "disposed") f.dispose();
+  }
+});
+
+test("descriptor and seed owner are discoverable; measure only actual default states", async () => {
+  const browser = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+  assertSeedOwners(await readdir(new URL(".", import.meta.url)), await readdir(browser));
+  assert.equal(region.id, seed.id);
+  assert.equal(region.styleOrder, 142);
+  assert.deepEqual(resolveSeedSelection([seed.id], ["z42"]), [seed.id]);
+  const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z42.json", import.meta.url), "utf8"));
+  assert.equal(manifest.regions.length, 11);
+  assert.equal(manifest.regions.filter(r => stateHook.matches(r) && stateHook.plan(r)).length, 4);
+});
