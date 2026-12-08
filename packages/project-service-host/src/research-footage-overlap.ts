@@ -1,5 +1,5 @@
 import {
-  deriveResearchClipOverlapUsageV2, listSavedResearchClipOccurrencesV2, validateScriptDocumentV2,
+  deriveResearchClipOverlapUsageV2, deserializeAuthoringDocumentV2, listSavedResearchClipOccurrencesV2,
   type ResearchClipUseLocationV2,
 } from "@vera/contracts/authoring-v2";
 import { ResearchReadError, type ResearchCountCandidate } from "@vera/contracts/research-clip-client";
@@ -8,7 +8,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
 
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const digest = /^sha256:[a-f0-9]{64}$/u;
 
 type SavedHead = { projectId?: string; revision: number; digest: string; document: ScriptDocumentV2 };
@@ -35,6 +35,8 @@ const response = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 const unknownSurface = (): ResearchFootageOverlapSurface => ({ count: null, confirmedUses: [] });
+/** Research UUIDs match in any case; anything else (a YouTube ID) stays exact. */
+const lower = (id: string) => uuid.test(id) ? id.toLowerCase() : id;
 
 /**
  * Compose #918's calculation for one saved head. Untrimmed (full-range) occurrences use their frozen
@@ -46,6 +48,12 @@ export function computeResearchFootageOverlap(
   document: ScriptDocumentV2, entries: readonly ResearchCountCandidate[],
 ): ResearchFootageOverlapResult["candidates"] {
   const results: ResearchFootageOverlapResult["candidates"] = [];
+  const saved = structuredClone(document);
+  for (const { snapshot, frameBinding } of listSavedResearchClipOccurrencesV2(saved)) {
+    Object.assign(snapshot, { researchProjectId: lower(snapshot.researchProjectId), clipId: lower(snapshot.clipId),
+      catalogVideoId: lower(snapshot.catalogVideoId) });
+    if (frameBinding) Object.assign(frameBinding, { clipId: lower(frameBinding.clipId) });
+  }
   for (const entry of entries) {
     if (entry.kind === "unsupported") {
       // Research's player-marked clips cannot be matched to a saved transcript pin by this read.
@@ -54,7 +62,8 @@ export function computeResearchFootageOverlap(
     }
     const candidate = entry.candidate;
     try {
-      const { script, stash } = deriveResearchClipOverlapUsageV2(document, candidate, new Map());
+      const { script, stash } = deriveResearchClipOverlapUsageV2(saved, { ...candidate, id: lower(candidate.id),
+        projectId: lower(candidate.projectId), catalogVideoId: lower(candidate.catalogVideoId) }, new Map());
       results.push({ clipId: candidate.id, clipVersion: candidate.version, script, stash });
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
@@ -86,8 +95,8 @@ export async function handleResearchFootageOverlap(
       typeof value.expectedDigest !== "string" || !digest.test(value.expectedDigest)) {
     return response(400, { error: "invalid_request" });
   }
-  const timelineProjectId = value.timelineProjectId;
-  const researchProjectId = value.researchProjectId;
+  const timelineProjectId = value.timelineProjectId.toLowerCase();
+  const researchProjectId = value.researchProjectId.toLowerCase();
   const url = new URL(`/v1/projects/${timelineProjectId}/document`, request.url);
   const stale = () => response(409, { error: "research_overlap_stale" });
   const unavailable = () => response(503, { error: "research_overlap_unavailable" });
@@ -96,11 +105,12 @@ export async function handleResearchFootageOverlap(
   const readHead = async (): Promise<SavedHead | Response> => {
     const saved = await projects(new Request(url, { headers: { authorization } }));
     if (!saved.ok) return response([401, 403, 404].includes(saved.status) ? saved.status : 503, { error: "saved_script_unavailable" });
-    const head: unknown = await saved.json().catch(() => null);
-    if (!head || typeof head !== "object" || (head as SavedHead).projectId !== timelineProjectId ||
-        !validateScriptDocumentV2((head as SavedHead).document).valid ||
-        (head as SavedHead).document.projectId !== timelineProjectId) return response(503, { error: "saved_script_unavailable" });
-    return head as SavedHead;
+    const head = await saved.json().catch(() => null) as SavedHead | null;
+    // The saved-document decoder's fatal-error policy: recoverable authoring state still counts.
+    const decoded = head && typeof head === "object" ? deserializeAuthoringDocumentV2(JSON.stringify(head.document ?? null)) : null;
+    if (!decoded?.ok || String(head!.projectId).toLowerCase() !== timelineProjectId ||
+        decoded.document.projectId.toLowerCase() !== timelineProjectId) return response(503, { error: "saved_script_unavailable" });
+    return { ...head!, document: decoded.document };
   };
   const matches = (head: SavedHead) => head.revision === value.expectedRevision && head.digest === value.expectedDigest &&
     (head.document.rowEditRevision ?? 0) === value.expectedRowEditRevision;

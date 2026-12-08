@@ -3227,7 +3227,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
     h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
       rows: [{ id: randomUUID(), role: "viewer", active: true, version: 1, disabled_at: null }] }) : member(sql));
     const pending = vi.spyOn(ProjectCollaborationService.prototype, "hasPending").mockReturnValue(true);
-    const flush = vi.spyOn(ProjectCollaborationService.prototype, "flush").mockResolvedValue(null as never);
+    const flush = vi.spyOn(ProjectCollaborationService.prototype, "flush").mockResolvedValue(null);
     try {
       const server = await startQaServer({ ...config, authoringToken: privateToken }, { ...h, researchCatalog: fake.catalog });
       running.push(server);
