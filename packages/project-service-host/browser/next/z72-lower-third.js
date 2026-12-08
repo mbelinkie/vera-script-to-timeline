@@ -30,7 +30,7 @@ function fieldBindings(fields) {
     "0.1.4.1:data-f": "bottom", "0.1.4.1:aria-label": "Bottom line", "0.1.4.1:value": fields.bottomText ?? "",
     "0.1.5:data-f": "badge", "0.1.5.0.0:text": fields.badgeOverrideAssetId != null ? "Saved custom badge · availability unknown" : "Built-in badge",
     "0.1.6.0.0:text": "Saved graphic fields · read-only",
-    "0.1.6.1.0.0:text": "Template installation checked at build time",
+    "0.1.6.1.0.0:text": "Template installation not verified",
     "0.1.6.2.0:text": "No changes can be made in this draft",
   };
   for (let index = 0; index < 6; index++) {

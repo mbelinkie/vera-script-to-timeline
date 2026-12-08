@@ -258,6 +258,7 @@ test("real lifted controls bind saved and verified values, option selection and 
     assert.ok(root.querySelectorAll("input, select, button").every(node => node.getAttribute("disabled") === ""));
     assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
     assert.match(root.textContent, /Real saved words/u);
+    assert.match(root.textContent, /Template installation not verified/u);
     const unknown = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), null), viewport);
     assert.equal(unknown.querySelector("select").children.length, 1);
     assert.equal(unknown.querySelector("select").value, "otis");
