@@ -4,7 +4,8 @@ export default {
   id: "z42-quotes",
   styleOrder: 142,
   styles: ["z42-quote-base.generated.css"],
-  // The catalog resolves after mount. Preload only the two truthful generic
+  // The catalog resolves after mount; its promise holds the page short of
+  // ready until it settles. Preload only the two truthful generic
   // shapes so a later resize never fetches styles or catalog data.
   styleStates: ctx => ctx.savedProject ? quoteTemplates : [],
   mount: mountLibraryQuotes,

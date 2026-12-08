@@ -92,6 +92,24 @@ test("mount uses explicit slots, resizes in registration order and cleans in rev
   assert.deepEqual(events, ["1024x768", "b resized", "b", "a"]);
 });
 
+test("mount settles only after every region's own reads, and a failed read does not reject", async () => {
+  const env = fixture(), events = [];
+  let release;
+  const a = descriptor("a", 10, () => new Promise(resolve => { release = resolve; }).then(() => events.push("a read")));
+  const b = descriptor("b", 20, () => Promise.reject(new Error("read failed")));
+  const c = descriptor("c", 30, () => { events.push("c mounted"); });
+  const runtime = createRegionRuntime(env, [a, b, c]);
+  runtime.prepare();
+  const settled = runtime.mount({});
+  let done = false;
+  settled.then(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false, "a region's pending read holds the page short of ready");
+  release();
+  assert.equal(await settled, undefined);
+  assert.deepEqual(events, ["c mounted", "a read"]);
+});
+
 test("partial mount failure rolls back both owners and removes resize listener", () => {
   const env = fixture(), events = [];
   const a = descriptor("a", 10, ctx => {
