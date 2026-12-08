@@ -53,17 +53,18 @@ export function unreachableReason(region) {
 }
 
 export function resolveState(region, hooks, { role } = {}) {
+  const declared = region?.app?.unreachable !== undefined;
+  if (declared && !unreachableReason(region)) throw new Error("app.unreachable needs a specific reason (20+ characters): " + region.id);
   if (isViewerState(region) && role !== "viewer") return null;
   const owners = hooks.filter(h => h.matches(region));
   if (owners.length > 1) throw new Error("ambiguous state hook: " + region.id);
-  if (region?.app?.unreachable !== undefined) {
-    if (!unreachableReason(region)) throw new Error("app.unreachable needs a specific reason (20+ characters): " + region.id);
-    if (owners.length === 1 && owners[0].plan(region)) throw new Error("declared unreachable but a state hook reaches it: " + region.id);
+  const plan = owners.length === 1 ? owners[0].plan(region)
+    : region.state === "s03.default" ? { query: {}, label: "live seeded default" } : null;
+  if (declared) {
+    if (plan) throw new Error("declared unreachable but the seeded app reaches it: " + region.id);
     return null;
   }
-  if (owners.length === 1) return owners[0].plan(region);
-  if (region.state === "s03.default") return { query: {}, label: "live seeded default" };
-  return null;
+  return plan;
 }
 
 const show = value => value === undefined ? "(undefined)" : JSON.stringify(value);
