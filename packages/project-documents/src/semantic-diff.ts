@@ -168,6 +168,45 @@ function ownContent(value: object, excluded: readonly string[] = []): OwnContent
     .map(([key, item]) => [key, canonicalContent(item)]));
 }
 
+/** Parent and per-parent index of each saved Stash row, as the user sees it. */
+function stashRowPlacements(document: ScriptDocumentV2): Map<string, { parentId: string | null; index: number }> {
+  const bundleOf = new Map<string, string>();
+  for (const bundle of document.stash ?? []) for (const block of bundle.rows) bundleOf.set(block.id, bundle.id);
+  const sectionOf = new Map<string, string>();
+  for (const section of document.stashSections ?? []) for (const rowId of section.rowIds) sectionOf.set(rowId, section.id);
+  // Visible order: the canonical outline, else sectioned rows then unsectioned rows as stored.
+  const ordered: { rowId: string; parentRowId: string | null; sectionId: string | null }[] = document.stashOutline
+    ? document.stashOutline.filter(entry => bundleOf.has(entry.rowId))
+    : [...bundleOf.keys()].map(rowId => ({ rowId, parentRowId: null, sectionId: sectionOf.get(rowId) ?? null }));
+  if (!document.stashOutline) {
+    const rank = (rowId: string): number => {
+      const section = sectionOf.get(rowId);
+      return section === undefined ? Number.MAX_SAFE_INTEGER
+        : (document.stashSections ?? []).findIndex(candidate => candidate.id === section);
+    };
+    const within = (rowId: string): number => {
+      const section = (document.stashSections ?? []).find(candidate => candidate.id === sectionOf.get(rowId));
+      return section ? section.rowIds.indexOf(rowId) : 0;
+    };
+    ordered.sort((a, b) => rank(a.rowId) - rank(b.rowId) || within(a.rowId) - within(b.rowId));
+  }
+  const counts = new Map<string | null, number>();
+  const result = new Map<string, { parentId: string | null; index: number }>();
+  for (const entry of ordered) {
+    const parentId = entry.parentRowId ?? entry.sectionId ?? bundleOf.get(entry.rowId)!;
+    const index = counts.get(parentId) ?? 0;
+    counts.set(parentId, index + 1);
+    result.set(entry.rowId, { parentId, index });
+  }
+  // Rows missing from a (malformed) outline keep their bundle placement.
+  for (const [rowId, bundleId] of bundleOf) if (!result.has(rowId)) {
+    const index = counts.get(bundleId) ?? 0;
+    counts.set(bundleId, index + 1);
+    result.set(rowId, { parentId: bundleId, index });
+  }
+  return result;
+}
+
 function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
   const table = new Map<string, Entity>();
   const add = (surface: StructuredSurface, entityId: string, area: StructuredSide["area"],
@@ -219,17 +258,28 @@ function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
   });
   document.activeDraft.supportingItems.forEach((item, index) =>
     add("supporting_item", item.id, "draft", null, index, ownContent(item)));
-  let stashIndex = 0;
   let supportIndex = 0;
+  // A saved row sits where the user sees it: under its note, else its Stash section,
+  // else its bundle. The outline (or legacy section rowIds) decides that, not the bundle.
+  const placements = stashRowPlacements(document);
   for (const bundle of document.stash ?? []) {
-    bundle.rows.forEach(block => row(block, "stash", bundle.id, stashIndex++));
+    for (const block of bundle.rows) {
+      const place = placements.get(block.id)!;
+      row(block, "stash", place.parentId, place.index);
+    }
     bundle.supportingItems.forEach(item =>
       add("supporting_item", item.id, "stash", null, supportIndex++, ownContent(item)));
   }
   (document.stashSections ?? []).forEach((section, index) =>
     add("section", section.id, "stash", null, index, ownContent(section)));
-  (document.stashResearchItems ?? []).forEach((item, index) =>
-    add("stash_item", item.id, "stash", null, index, ownContent(item)));
+  const researchCounts = new Map<string | null, number>();
+  for (const item of document.stashResearchItems ?? []) {
+    // The visible parent is the note when nested, else the Stash section; order is per parent.
+    const parentId = item.noteRowId ?? item.sectionId ?? null;
+    const index = researchCounts.get(parentId) ?? 0;
+    researchCounts.set(parentId, index + 1);
+    add("stash_item", item.id, "stash", parentId, index, ownContent(item));
+  }
   for (const [surface, items] of [
     ["transition", document.rowTransitions ?? []],
     ["audio_cue", document.rowAudioSpans ?? []],

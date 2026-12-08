@@ -225,4 +225,82 @@ describe("structured History comparison", () => {
       ["document", ["scriptSettings", "title"]], ["section", []], ["reference", []], ["stash_item", []],
     ]);
   });
+
+  describe("placement inside Stash", () => {
+    const rowChange = (changes: StructuredChange[], entityId: string) =>
+      entity(changes.filter(change => change.surface === "row"), entityId);
+    function stashed(): { before: ScriptDocumentV2; ids: [string, string, string] } {
+      const [a, b, c] = [row(1), row(2), row(3)] as const;
+      let current = apply(doc(a, b, c, row(4)), { kind: "stash_rows", rowIds: [a.id], bundleId: id(70) });
+      current = apply(current, { kind: "stash_rows", rowIds: [b.id], bundleId: id(71) });
+      current = apply(current, { kind: "stash_rows", rowIds: [c.id], bundleId: id(72) });
+      return { before: current, ids: [a.id, b.id, c.id] };
+    }
+
+    it("reports a row moved into a Stash section as a row move with real locations", () => {
+      const { before, ids: [a, b] } = stashed();
+      const withSection = apply(before, { kind: "create_stash_section", sectionId: id(80), title: "Saved" });
+      const after = apply(withSection, { kind: "move_stash_rows", rowIds: [a], sectionId: id(80) });
+      const changes = compare(withSection, after);
+      expect(rowChange(changes, a)).toMatchObject({ kinds: ["moved"],
+        before: { area: "stash", parentId: id(70) }, after: { area: "stash", parentId: id(80), index: 0 } });
+      expect(changes.some(change => change.surface === "row" && change.entityId === b)).toBe(false);
+      expectMirror(withSection, after);
+    });
+
+    it("reports rows reordered in Stash, marking only the minimum", () => {
+      const { before, ids: [a, b, c] } = stashed();
+      const base = apply(before, { kind: "create_stash_section", sectionId: id(80), title: "Saved" });
+      const together = apply(base, { kind: "move_stash_rows", rowIds: [a, b, c], sectionId: id(80) });
+      const current = together.stashOutline!;
+      expect(current.map(entry => entry.rowId).sort()).toEqual([a, b, c].sort());
+      const last = current.at(-1)!;
+      const reordered = apply(together, { kind: "set_stash_outline", entries: [last, ...current.slice(0, -1)] });
+      const changes = compare(together, reordered).filter(change => change.surface === "row");
+      expect(changes.map(change => [change.entityId, change.kinds])).toEqual([[last.rowId, ["moved"]]]);
+      expect(changes[0]).toMatchObject({ before: { parentId: id(80), index: 2 }, after: { parentId: id(80), index: 0 } });
+      expectMirror(together, reordered);
+    });
+
+    it("reports a row nested under a Stash note as a move to that note", () => {
+      const { before, ids: [a] } = stashed();
+      const note = row(20);
+      const withNote = apply(before, { kind: "create_stash_note", bundleId: id(73), row: note,
+        sectionId: null, parentRowId: null, afterRowId: null });
+      // Canonical outline is a depth-first preorder: the note, then its child.
+      const rest = withNote.stashOutline!.filter(entry => entry.rowId !== a);
+      const noteAt = rest.findIndex(entry => entry.rowId === note.id);
+      const nestedOutline = [...rest.slice(0, noteAt + 1),
+        { rowId: a, kind: "row" as const, parentRowId: note.id, sectionId: null }, ...rest.slice(noteAt + 1)];
+      const nested = apply(withNote, { kind: "set_stash_outline", entries: nestedOutline });
+      expect(rowChange(compare(withNote, nested), a)).toMatchObject({ kinds: ["moved"],
+        before: { area: "stash", parentId: id(70) }, after: { area: "stash", parentId: note.id, index: 0 } });
+    });
+
+    const research = (n: number, sectionId: string | null, noteRowId: string | null = null) => ({
+      id: id(n), sectionId, noteRowId, kind: "audio" as const, role: "music" as const, source });
+    const withItems = (...items: ReturnType<typeof research>[]): ScriptDocumentV2 => ({
+      ...doc(row(1)), stashSections: [{ id: id(90), title: "A", rowIds: [] }, { id: id(91), title: "B", rowIds: [] }],
+      stashResearchItems: items });
+
+    it("reports a Research item moved from Stash section A to B as moved, with real parents", () => {
+      const before = withItems(research(100, id(90)));
+      const after = withItems(research(100, id(91)));
+      const changes = compare(before, after);
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({ surface: "stash_item", entityId: id(100), kinds: ["moved", "edited"],
+        before: { parentId: id(90), index: 0 }, after: { parentId: id(91), index: 0 } });
+      expectMirror(before, after);
+    });
+
+    it("does not mark untouched Research items in other sections as moved", () => {
+      const before = withItems(research(100, id(90)), research(101, id(91)), research(102, id(90)), research(103, id(91)));
+      const after = withItems(research(101, id(91)), research(100, id(91)), research(102, id(90)), research(103, id(91)));
+      const changes = compare(before, after);
+      expect(changes.map(change => [change.entityId, change.kinds[0]])).toEqual([[id(100), "moved"]]);
+      expect(changes[0]).toMatchObject({ before: { parentId: id(90), index: 0 }, after: { parentId: id(91), index: 1 } });
+      const nested = withItems(research(100, id(90), id(1)));
+      expect(entity(compare(before, nested), id(100)).after).toMatchObject({ parentId: id(1) });
+    });
+  });
 });
