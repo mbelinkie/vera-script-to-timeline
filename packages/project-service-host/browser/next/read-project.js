@@ -1,5 +1,4 @@
 import { matchingCommentView } from "./z22-data.js";
-import { commentPanelView } from "./z45-comments-model.js";
 
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
@@ -50,7 +49,11 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
         if (response.ok) {
           const view = await response.json();
           if (includeCommentContext) result.commentView = matchingCommentView(view, head);
-          if (includeCommentPanel) result.commentPanelView = commentPanelView(view, head);
+          if (includeCommentPanel) {
+            // Only account readers requesting this optional projection need its module.
+            const { commentPanelView } = await import("./z45-comments-model.js");
+            result.commentPanelView = commentPanelView(view, head);
+          }
         }
       } catch { /* Optional comment evidence is unavailable; preserve the saved snapshot. */ }
     }
