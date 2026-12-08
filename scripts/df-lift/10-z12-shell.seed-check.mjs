@@ -30,7 +30,7 @@ async function assertRegions(next, saved, viewport, projectId) {
   assert.deepEqual(await row.evaluate((el) => [...el.children].map((child) => child.id || child.getAttribute("role"))),
     ["next-page-scroller", "separator", "next-side-panel"]);
   assert.equal(await row.getAttribute("data-df-variant"), viewport);
-  assert.equal(await next.locator("#next-side-panel").evaluate((el) => el.children.length), 0, "side panel shell is empty");
+  assert.deepEqual(await next.locator("#next-side-panel").evaluate((el) => [...el.children].map((child) => child.getAttribute("data-df-lift"))), ["z40-library-header", "z40-library-shell"], "side panel contains exactly the Z40 Library header and interior");
   assert.equal(await next.locator("#next-frame > #next-body-row + #next-footer").count(), 1, "footer follows the body row");
   const [scrollerBox, panelBox, splitterBox] = await Promise.all([
     scroller.boundingBox(), next.locator("#next-side-panel").boundingBox(), next.locator("#next-body-row > [role=separator]").boundingBox()]);
