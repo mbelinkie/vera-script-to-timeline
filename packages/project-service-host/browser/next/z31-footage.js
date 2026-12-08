@@ -51,8 +51,8 @@ export function createFootageCard(document, card, viewport, role) {
       [path + ".0:text"]: "⋯",
     });
   }
-  // Media slots intentionally remain empty; no authorized footage thumbnail
-  // route is available. No src, background URL, player or click handlers.
+  // The media slot starts empty; paintFootageFrame may later fill it with a
+  // verified frame. No src, player or click handlers.
   const element = template.instantiate(document, viewport, values);
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,
@@ -79,7 +79,21 @@ export function createFootageCard(document, card, viewport, role) {
   return element;
 }
 
-export function mountFootage(root, savedDocument, viewport, role, commentCounts) {
+const mediaSlot = node => node.getAttribute?.("data-df-node") === "0.1.0" ? node
+  : node.children?.reduce((found, child) => found ?? mediaSlot(child), null) ?? null;
+
+// Paint exactly as S03 r36 draws a clip thumbnail, into the captured slot only.
+export function paintFootageFrame(element, card, url) {
+  const slot = mediaSlot(element);
+  if (!slot || typeof url !== "string" || !url.startsWith("blob:")) return false;
+  Object.assign(slot.style, { backgroundColor: "#0f1116", backgroundImage: `url("${url}")`,
+    backgroundSize: "cover", backgroundPosition: "center" });
+  slot.setAttribute("aria-label", "Footage frame: " + card.title);
+  element.setAttribute("data-z31-media", "frame");
+  return true;
+}
+
+export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture) {
   const cards = footageOccurrences(savedDocument, commentCounts);
   if (root.id !== "z20-script" || root.querySelector("[data-z31-footage]")) {
     throw new Error("Invalid or already populated footage root");
@@ -107,12 +121,19 @@ export function mountFootage(root, savedDocument, viewport, role, commentCounts)
   if (joined.size !== expected.size) throw new Error("Missing Z20 footage slot");
   const mounts = cards.map(card => ({ card, cell: joined.get(card.rowId),
     node: createFootageCard(root.ownerDocument, card, viewport, role) }));
-  const dispose = () => { for (const { node } of mounts) node.remove(); };
+  let disposed = false;
+  const dispose = () => { disposed = true; for (const { node } of mounts) node.remove(); };
   try {
     for (const { cell, card, node } of mounts) insertCard(cell, savedDocument, "z31", card.placementId, node);
   } catch (error) {
     dispose();
     throw error;
+  }
+  if (typeof picture === "function") {
+    for (const { card, node } of mounts) {
+      Promise.resolve().then(() => picture(card))
+        .then(url => { if (!disposed && url) paintFootageFrame(node, card, url); }, () => {});
+    }
   }
   return { dispose, resize(size) {
     for (const { node } of mounts) node.setAttribute("data-df-variant", size);

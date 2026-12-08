@@ -136,3 +136,20 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     return { ...card, repeatCount, repeatIndex };
   });
 }
+
+// The existing research-media `frame` action, built only from the saved
+// occurrence. The host resolves the visual-only row itself (clipRowId) and
+// primary or waiting narrated payloads (payloadId); other placements keep the
+// design's empty look rather than ask for something the host cannot verify.
+export function footageFrameRequest(card, projectId, head) {
+  const rowEditRevision = head?.document?.rowEditRevision ?? 0;
+  if (!card?.selected || !card.clipId || !identity(projectId) ||
+      !frame(head?.revision) || typeof head.digest !== "string" || !frame(rowEditRevision)) return null;
+  const selector = card.kind === "visual_only"
+    ? (card.placementId === card.rowId ? { clipRowId: card.rowId } : null)
+    : ["primary", "unattached"].includes(card.kind) ? { payloadId: card.payloadId } : null;
+  if (!selector) return null;
+  return { timelineProjectId: projectId, ...selector, expectedRevision: head.revision,
+    expectedDigest: head.digest, expectedRowEditRevision: rowEditRevision, action: "frame",
+    frame: card.selected.startFrame };
+}

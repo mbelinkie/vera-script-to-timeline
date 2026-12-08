@@ -109,3 +109,25 @@ test("dispose aborts pending requests, revokes object URLs and refuses later loa
   assert.equal(await pictures.load("/authoring/done", body), null);
   assert.equal(signals.length, 2);
 });
+
+test("readProject hands out exactly the verified headers it read with, only when asked", async () => {
+  const { readProject } = await import("../../packages/project-service-host/browser/next/read-project.js");
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const digest = "sha256:" + "a".repeat(64);
+  const document = { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } };
+  const replies = {
+    "/authoring/account": [404, { mode: "local" }],
+    [`/authoring/projects/${projectId}`]: [200, { project: { projectId, title: "T" } }],
+    [`/authoring/projects/${projectId}/document`]: [200, { projectId, revision: 3, digest, document }],
+  };
+  const seen = [];
+  const request = async (path, init) => { seen.push(init.headers); const [status, body] = replies[path]; return Response.json(body, { status }); };
+  const proof = "b".repeat(64);
+  const plain = await readProject(projectId, proof, request);
+  assert.equal(Object.hasOwn(plain, "pictureHeaders"), false);
+  const withPictures = await readProject(projectId, proof, request, { includePictureHeaders: true });
+  assert.deepEqual(withPictures.pictureHeaders, { "X-VERA-Authoring": "1", "X-VERA-Session": proof });
+  assert.deepEqual(withPictures.pictureHeaders, seen.at(-1));
+  withPictures.pictureHeaders["X-VERA-Session"] = "x";
+  assert.notEqual(seen.at(-1)["X-VERA-Session"], "x");
+});
