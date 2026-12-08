@@ -228,6 +228,8 @@ describe("Research GET-only transport", () => {
       { ...valid, selection: { selectionType: "other" } }, null]) {
       await expect(client(fakeService(() => Response.json([bad])).request).countCandidates(PROJECT)).rejects.toThrow();
     }
+    await expect(client(fakeService(() => Response.json([{ ...valid, projectId: researchId(710032) }])).request)
+      .countCandidates(PROJECT)).rejects.toThrow("Research returned a clip from another project.");
     await expect(client(fakeService(() => Response.json({})).request).countCandidates(PROJECT))
       .rejects.toThrow("Research returned an invalid clip list.");
     await expect(api.countCandidates("../x")).rejects.toThrow("Research project ID must be a UUID");

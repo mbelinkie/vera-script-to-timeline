@@ -25,9 +25,10 @@ import { boundPrimaryFixture, researchCandidate, researchId, researchNote, resea
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
-import { createProjectApiWiring, startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
+import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
 import { listenQaHttp } from "../src/http.js";
+import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -1350,19 +1351,16 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429", options: {
-  /** The production routing seam from serve.ts, used in place of the plain `projects` mock. */
-  wiring?: ReturnType<typeof createProjectApiWiring>;
-} = {}) {
+async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429") {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
   const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
     Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
-  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, options.wiring?.handleApi ?? projects, {
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog: fake.catalog, authorizeTimelineProject,
-  }, false, authorizeTimelineProject, media, undefined, undefined, options.wiring?.readSavedHead);
+  }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
@@ -3043,7 +3041,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
 
   type Surface = { count: number | null; confirmedUses: Array<{ rowId: string }> };
 
-  async function setup(scenario: Scenario = {}) {
+  async function overlapSetup(scenario: Scenario = {}) {
     const h = await researchBrowserRequests();
     const f = fixture(scenario);
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
@@ -3060,7 +3058,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }
 
   it("counts full-range occurrences exactly, including an exact zero for a disjoint candidate", async () => {
-    const { h, f, candidateOf } = await setup({ full: 1 });
+    const { h, f, candidateOf } = await overlapSetup({ full: 1 });
     const before = structuredClone(f.head.document);
     h.fake.state.selectionOverride = range(600, 700);
     const { result, entry } = await candidateOf();
@@ -3080,7 +3078,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }, 120_000);
 
   it("reports every trimmed occurrence as unknown, never a guessed overlap or zero, and leaves the Stash exact", async () => {
-    const { h, candidateOf } = await setup({ trims: 2 });
+    const { h, candidateOf } = await overlapSetup({ trims: 2 });
     for (const selection of [range(600, 700), range(900, 1000), range(5000, 6000)]) {
       h.fake.state.selectionOverride = selection;
       const { entry } = await candidateOf();
@@ -3091,7 +3089,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }, 120_000);
 
   it("keeps an unknown trim from hiding an untrimmed use: the count is unknown but the confirmed use is listed", async () => {
-    const { h, f, candidateOf } = await setup({ trims: 1, full: 1 });
+    const { h, f, candidateOf } = await overlapSetup({ trims: 1, full: 1 });
     h.fake.state.selectionOverride = range(600, 700);
     const { entry } = await candidateOf();
     expect(entry.script.count).toBeNull();
@@ -3099,7 +3097,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }, 120_000);
 
   it("keeps a player-marked catalog clip from suppressing the supported counts and gives it an unknown result alone", async () => {
-    const { h, f, candidateOf } = await setup({ full: 1 });
+    const { h, f, candidateOf } = await overlapSetup({ full: 1 });
     h.fake.state.selectionOverride = range(600, 700);
     const playerClip = { ...researchCandidate(), id: researchId(919500), version: 2,
       selection: { selectionType: "player_time_range", sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000,
@@ -3116,7 +3114,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }, 120_000);
 
   it("stays bound to the authorized project and exact saved head and returns no usage when a gate refuses", async () => {
-    const { h, f, read } = await setup({ full: 1 });
+    const { h, f, read } = await overlapSetup({ full: 1 });
     const refused = async (response: Response, status: number) => {
       expect(response.status).toBe(status);
       const text = await response.text();
@@ -3162,7 +3160,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }, 120_000);
 
   it("makes the authorized saved-head check the last awaited step, after the final Research request", async () => {
-    const { h, f, read } = await setup({ full: 1 });
+    const { h, f, read } = await overlapSetup({ full: 1 });
     const refused = async (response: Response, status: number) => {
       expect(response.status).toBe(status);
       expect(await response.text()).not.toContain("confirmedUses");
@@ -3184,39 +3182,75 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     whenPending = () => h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     await refused(await read(), 403);
+    // Research access is revoked while it is pending: an error-only 403 and no usage.
+    calls = 0;
+    whenPending = () => { h.fake.state.visible = false; };
+    const revoked = await read();
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: "research_project_forbidden" });
+    h.fake.state.visible = true;
     // Neither change: the same request still succeeds.
     calls = 0;
     whenPending = () => undefined;
     expect((await read()).status).toBe(200);
   }, 120_000);
 
-  it("never flushes a pending live edit: through the production wiring, the saved head comes from the unflushed read", async () => {
-    const f = fixture();
-    // The real serve.ts routing: a pending live edit is flushed before ordinary document reads, but the
-    // Library count must use the plain read, so no saved revision is created by counting.
-    const route = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json(f.head)));
-    const flush = vi.fn(() => Promise.resolve(null));
-    const wiring = createProjectApiWiring(route,
-      { hasPending: () => true, flush, isActive: () => false }, { revalidate: () => Promise.resolve() });
-    const h = await researchBrowserRequests(undefined, undefined, { wiring });
-    const read = (body: unknown = f.body) => h.read("research-footage-overlap", { method: "POST", body });
-    expect((await read()).status).toBe(200);
-    expect((await read({ ...f.body, expectedRevision: 6 })).status).toBe(409);
-    h.fake.state.visible = false;
-    expect((await read()).status).toBe(403);
-    h.fake.state.visible = true;
-    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
-    expect((await read()).status).toBe(403);
-    expect(route).toHaveBeenCalled();
-    expect(flush).not.toHaveBeenCalled();
-    expect(route.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
-    // Control: the ordinary document wrapper over the same pending edit does flush, so the assertion is live.
-    await wiring.handleApi(new Request(`http://127.0.0.1:1/v1/projects/${TIMELINE_PROJECT}/document`));
-    expect(flush).toHaveBeenCalledTimes(1);
+  it("counts a recoverable saved document and matches Research UUIDs in any case, never a false exact zero", async () => {
+    const { h, f, read, candidateOf } = await overlapSetup({ full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const row = f.head.document.activeDraft.blocks[0] as (typeof f.untrimmed)[0];
+    // A removed matched music cue (MUSIC_MATCH_INVALID) is recoverable authoring state, not an outage.
+    row.visualOnlyTiming.matchAudioDuration = { cueId: researchId(919901) };
+    expect(validateScriptDocumentV2(f.head.document).diagnostics.map(item => item.code)).toContain("MUSIC_MATCH_INVALID");
+    expect((await candidateOf()).entry.script.count).toBe(1);
+    const pin = row.researchClip!;
+    Object.assign(pin, { researchProjectId: pin.researchProjectId.toUpperCase(), clipId: pin.clipId.toUpperCase(),
+      catalogVideoId: pin.catalogVideoId.toUpperCase() });
+    expect((await candidateOf()).entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: row.id }] });
+    // A YouTube ID stays case-sensitive.
+    pin.video.youtubeVideoId = pin.video.youtubeVideoId.replace(/[a-z]/u, letter => letter.toUpperCase());
+    expect((await candidateOf()).entry.script.count).toBe(0);
+    // Mixed project-ID casing is the same project; a genuinely different saved project is refused.
+    f.head.projectId = f.head.document.projectId = TIMELINE_PROJECT.toUpperCase();
+    const mixed = await candidateOf({ ...f.body, timelineProjectId: TIMELINE_PROJECT.toUpperCase(),
+      researchProjectId: RESEARCH_PROJECT.toUpperCase() });
+    expect(mixed.result).toMatchObject({ timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT });
+    f.head.projectId = f.head.document.projectId = researchId(919902);
+    expect((await read()).status).toBe(503);
+  }, 120_000);
+
+  it("never flushes a pending live edit: startQaServer reads the plain saved head for the count", async () => {
+    const config = await setup();
+    const h = infra();
+    const fake = fakeResearchCatalog();
+    const member = h.query.getMockImplementation()!;
+    h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
+      rows: [{ id: randomUUID(), role: "viewer", active: true, version: 1, disabled_at: null }] }) : member(sql));
+    const pending = vi.spyOn(ProjectCollaborationService.prototype, "hasPending").mockReturnValue(true);
+    const flush = vi.spyOn(ProjectCollaborationService.prototype, "flush").mockResolvedValue(null as never);
+    try {
+      const server = await startQaServer({ ...config, authoringToken: privateToken }, { ...h, researchCatalog: fake.catalog });
+      running.push(server);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const headers = { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin };
+      const { sessionProof } = await (await fetch(`${origin}/authoring/session`, { method: "POST",
+        headers: { ...headers, "X-VERA-Launch": server.authoringLaunchCode! } })).json() as { sessionProof: string };
+      const session = { ...headers, "X-VERA-Session": sessionProof };
+      await fetch(`${origin}/authoring/research-footage-overlap`, { method: "POST", headers: session,
+        body: JSON.stringify(fixture().body) });
+      expect(h.query.mock.calls.some(([sql]) => /stt_documents|document_json/u.test(sql))).toBe(true);
+      expect(flush).not.toHaveBeenCalled();
+      // Control: an ordinary document read through the same server flushes the pending edit.
+      await fetch(`${origin}/authoring/projects/${TIMELINE_PROJECT}/document`, { headers: session });
+      expect(flush).toHaveBeenCalled();
+    } finally {
+      pending.mockRestore();
+      flush.mockRestore();
+    }
   });
 
   it("validates the request shape and never accepts documents, pins, clocks or paths from the browser", async () => {
-    const { h, f, read } = await setup({ full: 1 });
+    const { h, f, read } = await overlapSetup({ full: 1 });
     for (const extra of [{ document: f.head.document }, { pin: {} }, { transcriptClock: {} }, { path: "/etc" }, { clipId: RESEARCH_CLIP }]) {
       expect((await read({ ...f.body, ...extra })).status).toBe(400);
     }
@@ -3233,7 +3267,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   }, 120_000);
 
   it("reads without exporting, materializing, rewriting a script or changing a pin or build", async () => {
-    const { h, f, candidateOf } = await setup({ trims: 1, full: 1 });
+    const { h, f, candidateOf } = await overlapSetup({ trims: 1, full: 1 });
     const saved = structuredClone(f.head);
     h.fake.state.selectionOverride = range(600, 700);
     await candidateOf();
