@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, measureCapturedRegion,
-  measurePairs, resolveState, revealWhole, selectPairs, withMeasurementState } from "./measure-region.mjs";
+  measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
 import { measureReference } from "./measure-seed.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
@@ -41,9 +41,9 @@ test("all current manifest states resolve through discovered region owners", asy
   assert.ok(regions.length > 0);
   for (const r of regions) {
     const plan = resolveState(r, hooks);
-    // Viewer states need a real viewer session; the seeded producer reaches none.
-    // Z35's add-visual hover state has no seeded way to reach it.
-    if (isViewerState(r) || r.id === "s03.dfz-z35-addzone.add-visual") {
+    // Viewer states need a real viewer session; the seeded producer reaches none. Any other
+    // state the seed cannot reach is declared in its own manifest entry (`app.unreachable`).
+    if (isViewerState(r) || unreachableReason(r)) {
       assert.equal(plan, null, r.id);
       continue;
     }
@@ -71,6 +71,24 @@ test("all current manifest states resolve through discovered region owners", asy
         ? /expected saved occurrence/ : /wrong seeded state/);
     }
   }
+});
+
+test("a region declares an unreachable seeded state only with a reason, and never over a hook that reaches it", () => {
+  const declared = { ...alternate, app: { ...alternate.app, unreachable: "empty stash cannot exist in the populated seed" } };
+  assert.equal(unreachableReason(declared), "empty stash cannot exist in the populated seed");
+  assert.equal(resolveState(declared, []), null);
+  // The seeded default is always reachable, so declaring it unreachable is an error.
+  assert.throws(() => resolveState({ ...region, app: { ...region.app, unreachable: "the seeded default is a populated project" } }, []), /declared unreachable but the seeded app reaches it/);
+  // A viewer region still needs a valid reason, though it is skipped outside a viewer session.
+  const viewer = { ...alternate, id: "s03.dfz-future.role-viewer" };
+  assert.equal(resolveState({ ...viewer, app: { ...viewer.app, unreachable: "viewer sessions are not in the seed" } }, []), null);
+  assert.throws(() => resolveState({ ...viewer, app: { ...viewer.app, unreachable: "short" } }, []), /specific reason/);
+  assert.equal(unreachableReason(region), null);
+  assert.throws(() => resolveState({ ...alternate, app: { ...alternate.app, unreachable: "empty" } }, []), /specific reason/);
+  assert.throws(() => resolveState({ ...alternate, app: { ...alternate.app, unreachable: 7 } }, []), /specific reason/);
+  const reaches = { matches: () => true, plan: () => ({ label: "reached", query: {} }) };
+  assert.throws(() => resolveState(declared, [reaches]), /declared unreachable but the seeded app reaches it/);
+  assert.equal(resolveState(declared, [{ ...reaches, plan: () => null }]), null);
 });
 
 test("capture rejects missing or multiple elements", async () => {

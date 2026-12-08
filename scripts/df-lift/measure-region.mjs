@@ -43,13 +43,28 @@ export async function discoverStateHooks(directory = new URL("./", import.meta.u
 // The seeded project enrolls one producer, so today every viewer pair is not reachable.
 export const isViewerState = region => /\.(?:role-viewer|made-viewer)$/u.test(region.id);
 
+// A region may declare, in its own manifest entry, that the seeded project cannot reach its
+// state (for example an empty or denied state in a populated seed): `app.unreachable` with a
+// specific reason of at least 20 characters. It is then never measured, and a state hook that
+// would measure it is an error, so the declaration cannot hide a reachable state.
+export function unreachableReason(region) {
+  const reason = region?.app?.unreachable;
+  return typeof reason === "string" && reason.trim().length >= 20 ? reason.trim() : null;
+}
+
 export function resolveState(region, hooks, { role } = {}) {
+  const declared = region?.app?.unreachable !== undefined;
+  if (declared && !unreachableReason(region)) throw new Error("app.unreachable needs a specific reason (20+ characters): " + region.id);
   if (isViewerState(region) && role !== "viewer") return null;
   const owners = hooks.filter(h => h.matches(region));
   if (owners.length > 1) throw new Error("ambiguous state hook: " + region.id);
-  if (owners.length === 1) return owners[0].plan(region);
-  if (region.state === "s03.default") return { query: {}, label: "live seeded default" };
-  return null;
+  const plan = owners.length === 1 ? owners[0].plan(region)
+    : region.state === "s03.default" ? { query: {}, label: "live seeded default" } : null;
+  if (declared) {
+    if (plan) throw new Error("declared unreachable but the seeded app reaches it: " + region.id);
+    return null;
+  }
+  return plan;
 }
 
 const show = value => value === undefined ? "(undefined)" : JSON.stringify(value);
