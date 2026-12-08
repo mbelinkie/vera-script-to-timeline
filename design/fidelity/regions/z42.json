@@ -1,0 +1,537 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z42-quote-article.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"The west gauge is reporting values that do not match the water.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.default setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article-shared.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0032\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0032\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"Crews will check it against the east gauge before the autumn tides.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.default setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID."
+    },
+    {
+      "id": "s03.dfz-z42-quote-book.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0033\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0033\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"Every reading was copied by hand into the harbour log, twice a day.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.default setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID."
+    },
+    {
+      "id": "s03.dfz-z42-quote-interview.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0034\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0034\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"We stopped trusting the west gauge years ago.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.default setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article-used.quote-gazette",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Two Gazette quotes"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"The west gauge is reporting values that do not match the water.\"][data-z42-use-count=\"1\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.quote-gazette setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article-shared-used.quote-gazette",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0032\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Two Gazette quotes"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0032\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"Crews will check it against the east gauge before the autumn tides.\"][data-z42-use-count=\"1\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.quote-gazette setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article-unavailable.library-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Library: media unavailable"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"The west gauge is reporting values that do not match the water.\"][data-z42-picture=\"unavailable\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.library-unavailable setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    },
+    {
+      "id": "s03.dfz-z42-quote-book-unavailable.library-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0033\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Library: media unavailable"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0033\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"Every reading was copied by hand into the harbour log, twice a day.\"][data-z42-picture=\"unavailable\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.library-unavailable setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article.library-quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30kind=quotes]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"The west gauge is reporting values that do not match the water.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.library-quotes setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Caret before sentence 2"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"The west gauge is reporting values that do not match the water.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.quote-caret setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    },
+    {
+      "id": "s03.dfz-z42-quote-article.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Select sentence 1"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z42-card][data-z42-text=\"The west gauge is reporting values that do not match the water.\"]"
+      },
+      "note": "Complete quote card, including excerpt, citation, picture cue, metadata, and placement/usage chrome. Locked s03.quote-select setup replayed with focus on the card button to reveal the whole root. App selector identifies saved excerpt, not prototype item ID. Harness-only state is not asserted reachable in the read-only app; verify actual saved state in final measurement."
+    }
+  ]
+}
