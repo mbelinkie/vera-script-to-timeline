@@ -10,16 +10,18 @@ type LibraryFootageCard = { projectId: string; clipId: string; clipVersion: numb
 type LibraryFootage = { status: "unavailable"; projectId: null; cards: null } |
   { status: "available"; projectId: string; cards: LibraryFootageCard[] };
 type SavedProject = { project: ProjectView; head: DocumentView; libraryFootage?: LibraryFootage };
+type CommentPanelView = { projectId: string; documentRevision: number; commentRevision: number;
+  groups: {key: string; title: string; count: number; items: {id: string; target: string; snippet: string; meta: string}[]}[] };
 
 export function readProject(projectId: string | null, sessionProof: string,
-  request: typeof fetch | undefined, options: { includeHeaderContext: true; includeLibraryFootage?: boolean; includeCommentContext: true }):
-  Promise<SavedProject & { headerContext: HeaderContext; commentView: CommentEvidenceView | null }>;
+  request: typeof fetch | undefined, options: { includeHeaderContext: true; includeCommentContext: true; includeCommentPanel?: boolean; includeLibraryFootage?: boolean }):
+  Promise<SavedProject & { headerContext: HeaderContext; commentView: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
 export function readProject(projectId: string | null, sessionProof: string,
-  request: typeof fetch | undefined, options: { includeHeaderContext: true; includeLibraryFootage?: boolean; includeCommentContext?: boolean }):
-  Promise<SavedProject & { headerContext: HeaderContext; commentView?: CommentEvidenceView | null }>;
+  request: typeof fetch | undefined, options: { includeHeaderContext: true; includeCommentContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean }):
+  Promise<SavedProject & { headerContext: HeaderContext; commentView?: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
 export function readProject(projectId: string | null, sessionProof: string,
-  request: typeof fetch | undefined, options: { includeCommentContext: true; includeLibraryFootage?: boolean; includeHeaderContext?: boolean }):
-  Promise<SavedProject & { headerContext?: HeaderContext; commentView: CommentEvidenceView | null }>;
+  request: typeof fetch | undefined, options: { includeCommentContext: true; includeHeaderContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean }):
+  Promise<SavedProject & { headerContext?: HeaderContext; commentView: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
 export function readProject(projectId: string | null, sessionProof: string,
-  request?: typeof fetch, options?: { includeHeaderContext?: boolean; includeLibraryFootage?: boolean; includeCommentContext?: boolean }):
-  Promise<SavedProject & { headerContext?: HeaderContext; commentView?: CommentEvidenceView | null }>;
+  request?: typeof fetch, options?: { includeHeaderContext?: boolean; includeCommentContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean }):
+  Promise<SavedProject & { headerContext?: HeaderContext; commentView?: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
