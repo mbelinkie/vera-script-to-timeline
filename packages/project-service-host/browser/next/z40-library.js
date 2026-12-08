@@ -14,8 +14,12 @@ export function shouldMountLibrary(ctx) {
 }
 
 export function mountLibrary(ctx) {
+  if (!shouldMountLibrary(ctx)) return;
   let interior, title, filters, quoteList, footageList;
   const slots = [["libraryQuotes", () => quoteList], ["libraryFootage", () => footageList]];
+  for (const [name] of slots) {
+    if (ctx.slots.has(name)) throw new Error("Duplicate Library slot: " + name);
+  }
   ctx.defer(() => {
     for (const [name, element] of slots) {
       if (ctx.slots.get(name) === element()) ctx.slots.delete(name);
@@ -40,8 +44,9 @@ export function mountLibrary(ctx) {
     else interior.append(nextFilters, quoteList, footageList);
     filters = nextFilters;
     // A shared panel owner may already supply the header; never duplicate it.
-    const sharedClose = [...panel.querySelectorAll("[data-cmt-side-close]")]
-      .some(node => !title?.contains(node));
+    const sharedClose = [...panel.children].some(child =>
+      child !== title && child !== interior &&
+      (child.hasAttribute("data-cmt-side-close") || child.querySelector("[data-cmt-side-close]")));
     if (sharedClose) {
       title?.remove();
       title = undefined;

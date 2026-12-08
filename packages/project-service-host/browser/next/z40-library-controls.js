@@ -38,6 +38,12 @@ function controlGroup(values, root, key, names, label, markerName) {
   });
 }
 
+function disableButton(button) {
+  button.setAttribute("aria-disabled", "true");
+  button.setAttribute("disabled", "");
+  button.tabIndex = -1;
+}
+
 // The captured default control tree includes options from the design's sample
 // catalog. Instantiate the first (static Any...) option only for those selects;
 // the template's shape and styles still come from the locked design.
@@ -74,7 +80,9 @@ export function renderLibraryControls(document, viewport, template) {
   const spans = children(short).filter(node => node.tag === "span");
   if (spans.length !== 2) throw new Error("Unexpected Library transcript label");
   text(values, spans[0], "Short transcripts");
-  text(values, spans[1], "· saved in this browser");
+  // There is no browser preference read/write in this draft. Do not claim
+  // that this default came from a saved browser preference.
+  text(values, spans[1], "· read-only draft");
 
   const dynamic = new Set();
   for (const [key, label, option] of [
@@ -125,13 +133,18 @@ export function renderLibraryControls(document, viewport, template) {
   range.max = "100";
   range.step = "5";
   range.value = "40";
+  element.querySelector("[data-fp-logger]").value = "";
+  element.querySelector("[data-fp-label]").value = "";
   element.querySelector("[data-fp-sort]").value = "new";
   element.querySelector("[data-q30kinds]").setAttribute("role", "radiogroup");
   element.querySelector("[data-fp-use]").parentElement.setAttribute("role", "radiogroup");
-  for (const button of element.querySelectorAll("button")) {
-    button.setAttribute("aria-disabled", "true");
-    button.tabIndex = -1;
+  for (const key of ["data-q30kind", "data-fp-use"]) {
+    for (const button of element.querySelectorAll("[" + key + "]")) {
+      button.setAttribute("aria-checked", String(button.getAttribute(key) === "all"));
+      disableButton(button);
+    }
   }
+  for (const control of element.querySelectorAll("input, select")) control.setAttribute("disabled", "");
   return element;
 }
 
@@ -144,8 +157,7 @@ export function renderLibraryHeader(document, viewport, template) {
   text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
   const element = template.instantiate(document, viewport, values);
   const button = element.querySelector("button");
-  button.setAttribute("aria-disabled", "true");
-  button.tabIndex = -1;
+  disableButton(button);
   return element;
 }
 
