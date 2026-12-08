@@ -1,10 +1,23 @@
 /* global document */
 import assert from "node:assert/strict";
+import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { seedId } from "../seed-design-script.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
 
 const selector = "[data-z72-panel]";
 const missing = "[data-z72-template-missing]";
+const floating = '[data-f="float"], [data-z70-dark-panel], [data-z72-panel]';
+const bodySelector = '[data-df-family="z72-fields"]';
+
+async function assertClear(next) {
+  assert.equal(await next.locator(floating).count(), 0, "no floating root may be mounted");
+  assert.equal(await next.locator(missing).count(), 0, "seed has a matched template");
+}
+
+async function ready(next, frame, saved) {
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+}
 
 // Oracle reads the raw saved document, independently of the browser projection.
 function expectedOverlay(saved, report) {
@@ -36,20 +49,34 @@ async function assertPanel(next, viewport, expected) {
   const root = next.locator(selector);
   assert.equal(await root.count(), 1);
   assert.equal(await next.locator(missing).count(), 0);
-  await verifyTemplate({ page: next, selector, viewport, template: "z72-fields-default" });
+  assert.equal(await next.locator(floating).count(), 1);
+  assert.equal(await next.locator("[data-z70-dark-panel]").count(), 0);
+  assert.equal(await root.getAttribute("data-f"), "float");
+  assert.equal(await root.getAttribute("role"), "dialog");
+  await verifyTemplate({ page: next, selector, viewport, template: "z70-floating-shell" });
+  await verifyTemplate({ page: next, selector: selector + " > " + bodySelector, viewport, template: "z72-fields-default" });
+  assert.equal(await root.locator("h3").count(), 1);
+  assert.equal(await root.locator("h3").innerText(), "EV24 Lower third · fields");
+  assert.equal(await root.getAttribute("aria-labelledby"), await root.locator("h3").getAttribute("id"));
+  const close = root.locator('button[data-f="fclose"]');
+  assert.equal(await close.count(), 1);
+  assert.equal(await close.getAttribute("aria-disabled"), "true");
+  assert.equal(await close.getAttribute("tabindex"), "-1");
+  assert.equal(await close.isDisabled(), true);
   const actual = await root.evaluate(async element => {
     const pinned = (await import("/ev24-lower-third-schema.js")).default;
     const attr = key => element.getAttribute("data-z72-" + key);
-    const get = path => element.querySelector('[data-df-node="' + path + '"]');
+    const body = element.querySelector(':scope > [data-df-family="z72-fields"]');
+    const get = path => body.querySelector('[data-df-node="' + path + '"]');
     const controls = [...element.querySelectorAll("input, select, button")];
-    const country = get("0.1.1.0.1");
+    const country = get("0.1.0.1");
     const bounds = element.getBoundingClientRect();
     return {
       id: attr("panel"), row: attr("row"), payload: attr("payload"), graphic: attr("graphic"),
       revision: attr("revision"), templateRevision: attr("template-revision"), schemaStatus: attr("schema-status"),
       lookupStatus: attr("lookup-status"), badge: attr("badge-override"), country: country.value,
-      year: get("0.1.1.1.1").value, top: get("0.1.3.1").value, bottom: get("0.1.4.1").value,
-      topOverride: get("0.1.3.0.1.0").checked, bottomOverride: get("0.1.4.0.1.0").checked,
+      year: get("0.1.1.1").value, top: get("0.3.1").value, bottom: get("0.4.1").value,
+      topOverride: get("0.3.0.1.0").checked, bottomOverride: get("0.4.0.1.0").checked,
       options: [...country.options].map(option => option.value),
       text: element.textContent, count: controls.length, disabled: controls.every(control => control.disabled),
       editable: !!element.querySelector("form, [contenteditable], a[href]"),
@@ -96,32 +123,56 @@ export default {
     assert.equal(regions.length, 3);
     return { expected };
   },
-  async afterLoad({ next, viewport, saved, requests }, { expected }) {
-    await assertPanel(next, viewport, expected);
-    const before = requests.length, url = next.url();
-    const controls = next.locator(selector + " input, " + selector + " select, " + selector + " button");
-    // Use native disabled control behavior, not a forced locator action.
-    await controls.evaluateAll(elements => {
-      for (const element of elements) {
-        element.focus();
-        if (document.activeElement === element) throw Error("Disabled Z72 control acquired focus");
-        element.click();
-      }
-    });
-    assert.equal(requests.length, before);
-    assert.equal(next.url(), url);
-    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
-    await assertPanel(next, viewport, expected);
+  async afterLoad({ next }) { await assertClear(next); },
+  async resized({ next }) { await assertClear(next); },
+  async perViewportStates({ next, url, frame, viewport, size, saved, requests, frames, origin }, { expected }) {
+    const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+    try {
+      await next.goto(url + "&float=lower-third");
+      await ready(next, frame, saved);
+      await assertPanel(next, viewport, expected);
+      const before = requests.length, beforeFrames = frames.length, panelUrl = next.url();
+      const controls = next.locator(selector + " input, " + selector + " select, " + selector + " button");
+      // Use native disabled control behavior, not a forced locator action.
+      await controls.evaluateAll(elements => {
+        for (const element of elements) {
+          element.focus();
+          if (document.activeElement === element) throw Error("Disabled Z72 control acquired focus");
+          element.click();
+        }
+      });
+      assert.equal(next.url(), panelUrl);
+      assert.equal(requests.length, before, "lower-third controls send no requests");
+      assert.equal(frames.length, beforeFrames, "lower-third controls read no frames");
+      await ready(next, frame, saved);
+      await assertPanel(next, viewport, expected);
+      const handle = await next.locator(selector).elementHandle();
+      try {
+        const body = await next.locator(selector + " > " + bodySelector).elementHandle();
+        try {
+          for (const target of [alternate, viewport]) {
+            const { width, height } = VIEWPORTS[target];
+            await next.setViewportSize({ width, height });
+            await next.locator(selector + '[data-df-variant="' + target + '"] > ' +
+              bodySelector + '[data-df-variant="' + target + '"]').waitFor();
+            assert.ok(await handle.evaluate(element => element.isConnected && element.hasAttribute("data-z72-panel")));
+            assert.ok(await body.evaluate(element => element.isConnected && element.parentElement.hasAttribute("data-z72-panel")));
+            await assertPanel(next, target, expected);
+          }
+        } finally { await body.dispose(); }
+      } finally { await handle.dispose(); }
+      await ready(next, frame, saved);
+      assert.equal(requests.length, before, "lower-third controls and resize send no requests");
+      assert.equal(frames.length, beforeFrames, "lower-third controls and resize read no frames");
+      assert.equal(next.url(), panelUrl);
+    } finally {
+      await next.setViewportSize(size);
+      await next.goto(url);
+      await ready(next, frame, saved);
+      await assertClear(next);
+    }
+    assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
   },
-  async beforeResize({ next }) {
-    return next.locator(selector).elementHandle();
-  },
-  async resized({ next, viewport }, { expected }, handle) {
-    await next.locator(selector + '[data-df-variant="' + viewport + '"]').waitFor();
-    assert.ok(await handle.evaluate(element => element.isConnected && element.hasAttribute("data-z72-panel")));
-    await assertPanel(next, viewport, expected);
-  },
-  async afterResize(_context, _state, handle) { await handle.dispose(); },
-  async empty({ next }) { assert.equal(await next.locator(selector + ", " + missing).count(), 0); },
-  async denied({ denied }) { assert.equal(await denied.locator(selector + ", " + missing).count(), 0); },
+  async empty({ next }) { await assertClear(next); },
+  async denied({ denied }) { await assertClear(denied); },
 };

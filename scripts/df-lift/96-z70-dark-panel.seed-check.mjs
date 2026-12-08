@@ -1,14 +1,51 @@
-/* global getComputedStyle */
+/* global document, getComputedStyle */
 import assert from "node:assert/strict";
+import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { floatingRegionId, stateHook } from "./z70-dark-panel.measure-state.mjs";
 
 const selector = "[data-z70-dark-panel]";
+const floating = '[data-f="float"], [data-z70-dark-panel], [data-z72-panel]';
+
+async function assertClear(next) {
+  assert.equal(await next.locator(floating).count(), 0, "no floating root may be mounted");
+}
+
+async function assertSideHits(next, viewport) {
+  await next.locator('#next-side-panel[data-df-variant="' + viewport + '"]').waitFor();
+  const hits = await next.locator("#next-side-panel").evaluate(panel => {
+    const { left, right, top, bottom, width, height } = panel.getBoundingClientRect();
+    const view = panel.ownerDocument.defaultView;
+    if (width <= 16 || height <= 16 || left < 0 || top < 0 ||
+        right > view.innerWidth || bottom > view.innerHeight) throw Error("Side panel is not wholly in viewport");
+    return [
+      ["centre", left + width / 2, top + height / 2],
+      ["top-left", left + 8, top + 8],
+      ["top-right", right - 8, top + 8],
+      ["bottom-left", left + 8, bottom - 8],
+      ["bottom-right", right - 8, bottom - 8],
+    ].map(([point, x, y]) => {
+      const hit = document.elementFromPoint(x, y);
+      return { point, inside: panel.contains(hit) };
+    });
+  });
+  assert.deepEqual(hits, ["centre", "top-left", "top-right", "bottom-left", "bottom-right"]
+    .map(point => ({ point, inside: true })), "all five side panel points must be unobstructed");
+}
+
+async function ready(next, frame, saved) {
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+}
 
 async function assertPanel(next, viewport, cue) {
   const root = next.locator(selector);
   assert.equal(await root.count(), 1);
+  assert.equal(await next.locator(floating).count(), 1);
+  assert.equal(await next.locator("[data-z72-panel]").count(), 0);
   assert.ok(await root.isVisible());
   assert.equal(await root.getAttribute("data-z70-dark-panel"), cue.id);
+  assert.equal(await root.getAttribute("data-f"), "float");
+  assert.equal(await root.getAttribute("role"), "dialog");
   assert.equal(await root.getAttribute("data-df-lift"), "z70-floating-shell");
   assert.equal(await root.getAttribute("data-df-variant"), viewport);
   assert.equal(await root.locator("h3").innerText(), cue.source.researchSelection.title);
@@ -42,23 +79,64 @@ export default {
     assert.ok(regions.every(region => region.status === "pending" && region.authority === "s17-r10"));
     return cue;
   },
-  async afterLoad({ next, viewport, requests }, cue) {
-    await assertPanel(next, viewport, cue);
-    const before = requests.length;
-    const url = next.url();
-    await next.locator(selector + " button").evaluate(button => button.click());
-    assert.equal(requests.length, before);
-    assert.equal(next.url(), url);
-    await assertPanel(next, viewport, cue);
+  async afterLoad({ next, viewport }) {
+    await assertClear(next);
+    await assertSideHits(next, viewport);
   },
-  async resized({ next, viewport }, cue) {
-    await next.locator(selector + '[data-df-variant="' + viewport + '"]').waitFor();
-    await assertPanel(next, viewport, cue);
+  async resized({ next, viewport }) {
+    await assertClear(next);
+    await assertSideHits(next, viewport);
+  },
+  async perViewportStates({ next, url, frame, saved, viewport, size, requests, frames, origin }, cue) {
+    const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+    try {
+      for (const [query, side] of [
+        ["float=unknown", "#next-side-panel > [data-fpanel]"],
+        ["z11-state=stash", "#next-side-panel > [data-cmt-stash]"],
+        ["z11-state=comments", "#next-side-panel [data-z45-comments-panel]"],
+      ]) {
+        await next.goto(url + "&" + query);
+        await ready(next, frame, saved);
+        assert.equal(await next.locator(side).count(), 1, query + " side state");
+        await assertClear(next);
+        await assertSideHits(next, viewport);
+      }
+      await next.goto(url + "&float=music");
+      await ready(next, frame, saved);
+      await assertPanel(next, viewport, cue);
+      const before = requests.length, beforeFrames = frames.length, musicUrl = next.url();
+      await next.locator(selector + " button").evaluate(button => {
+        button.focus();
+        if (document.activeElement === button) throw Error("Disabled music close acquired focus");
+        button.click();
+      });
+      assert.equal(next.url(), musicUrl);
+      assert.equal(requests.length, before, "music close sends no requests");
+      assert.equal(frames.length, beforeFrames, "music close reads no frames");
+      await assertPanel(next, viewport, cue);
+      for (const target of [alternate, viewport]) {
+        const { width, height } = VIEWPORTS[target];
+        await next.setViewportSize({ width, height });
+        await next.locator(selector + '[data-df-variant="' + target + '"]').waitFor();
+        await assertPanel(next, target, cue);
+      }
+      await ready(next, frame, saved);
+      assert.equal(requests.length, before, "music close and resize send no requests");
+      assert.equal(frames.length, beforeFrames, "music close and resize read no frames");
+      assert.equal(next.url(), musicUrl);
+    } finally {
+      await next.setViewportSize(size);
+      await next.goto(url);
+      await ready(next, frame, saved);
+      await assertClear(next);
+      await assertSideHits(next, viewport);
+    }
+    assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
   },
   async empty({ next }) {
-    assert.equal(await next.locator(selector).count(), 0);
+    await assertClear(next);
   },
   async denied({ denied }) {
-    assert.equal(await denied.locator(selector).count(), 0);
+    await assertClear(denied);
   },
 };
