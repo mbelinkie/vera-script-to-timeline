@@ -5251,3 +5251,169 @@ describe("#1035 saved audio compatibility", () => {
     });
   });
 });
+
+describe("#943 compiler encodedBars intent", () => {
+  type Framing = "contain" | "cover" | "native";
+  type ExpectedBars =
+    | { mode: "detect_and_fill" }
+    | { mode: "keep"; reason: "explicit_framing" | "framing_ambiguous" |
+        "motion_route_unproven" | "still_route_unproven" };
+  type Input = { doc: ScriptDocumentV2; deps: CompilerDependenciesV2 };
+  type Motion = NonNullable<CompilerDependenciesV2["authoringDefaults"]["imageMotionDefault"]>;
+  const nativeMotion: Motion = {
+    mode: "native_dynamic_zoom",
+    start: { focusX: 0.5, focusY: 0.5, scale: 1.05 },
+    end: { focusX: 0.5, focusY: 0.5, scale: 1.2 },
+    easing: "linear",
+  };
+  const none: Motion = { mode: "none" };
+  const keep = (reason: Extract<ExpectedBars, { mode: "keep" }>["reason"]): ExpectedBars =>
+    ({ mode: "keep", reason });
+  const explicit = keep("explicit_framing");
+
+  function frozen(name: string): Input {
+    const input = JSON.parse(readFileSync(
+      fixture(`issue_173/compiler/${name}.input.golden.json`), "utf8"
+    )) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    return { doc: input.document, deps: input.dependencies };
+  }
+
+  function narratedPayloads(doc: ScriptDocumentV2) {
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    const overlay = row.overlayEvents[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual" ||
+        overlay.payload.kind !== "visual") throw new Error("Expected two media-backed visuals");
+    return [slot.payload, overlay.payload] as const;
+  }
+
+  function visualOnlyPayload(doc: ScriptDocumentV2) {
+    const block = doc.activeDraft.blocks[0] as VisualOnlyBlockV2;
+    if (block.type !== "visual_only" || block.payload.kind !== "visual") {
+      throw new Error("Expected a visual-only media payload");
+    }
+    return block.payload;
+  }
+
+  function compileReady({ doc, deps }: Input) {
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status, JSON.stringify(result.report.diagnostics)).toBe("ready");
+    return result;
+  }
+
+  type Target = {
+    kind: "primary_visual" | "overlay_visual";
+    payloadId: string;
+    bars: ExpectedBars;
+    motion?: Motion["mode"];
+  };
+
+  function assertMatrix(input: Input, targets: readonly Target[]) {
+    for (const enabled of [undefined, false, true] as const) {
+      const candidate = structuredClone(input);
+      if (enabled === undefined) delete candidate.deps.authoringDefaults.hideEncodedBars;
+      else candidate.deps.authoringDefaults.hideEncodedBars = enabled;
+      const result = compileReady(candidate);
+      // Actual emitted occurrences are required even when disabled.
+      const wire = JSON.parse(result.manifestJson) as typeof result.manifest;
+      for (const events of [result.manifest.events, wire.events]) {
+        const pictures = events.filter(e => e.kind === "primary_visual" || e.kind === "overlay_visual");
+        expect(pictures).toHaveLength(targets.length);
+        for (const target of targets) {
+          const matches = pictures.filter(e =>
+            e.kind === target.kind && e.provenance.payloadId === target.payloadId);
+          expect(matches).toHaveLength(1);
+          const event = matches[0]!;
+          if (enabled === true) {
+            expect(event.encodedBars).toEqual(target.bars);
+          } else {
+            expect(Object.hasOwn(event, "encodedBars")).toBe(false);
+          }
+          if (target.motion !== undefined) {
+            expect(event.pictureTreatment).toMatchObject({
+              kind: "still_frame", pictureKind: "image", framingPolicy: "cover",
+              imageMotion: { mode: target.motion },
+            });
+          }
+        }
+        if (enabled !== true) {
+          for (const event of events) expect(Object.hasOwn(event, "encodedBars")).toBe(false);
+        }
+      }
+    }
+  }
+
+  const clipCases: { framing: Framing | undefined; bars: ExpectedBars }[] = [
+    { framing: undefined, bars: { mode: "detect_and_fill" } },
+    { framing: "cover", bars: explicit },
+    { framing: "native", bars: explicit },
+    { framing: "contain", bars: keep("framing_ambiguous") },
+  ];
+  it.each(clipCases)("root and overlay clip framing=$framing", ({ framing, bars }) => {
+    const input = sharedPreparationFixture();
+    const [root, overlay] = narratedPayloads(input.doc);
+    for (const payload of [root, overlay]) {
+      expect(payload.pictureKind).toBe("clip");
+      if (framing === undefined) delete payload.framingPolicy;
+      else payload.framingPolicy = framing;
+    }
+    assertMatrix(input, [
+      { kind: "primary_visual", payloadId: root.payloadId, bars },
+      { kind: "overlay_visual", payloadId: overlay.payloadId, bars },
+    ]);
+  });
+
+  const imageCases: {
+    name: string; framing?: Framing; motion?: Motion;
+    resolvedMotion?: Motion["mode"]; bars: ExpectedBars;
+  }[] = [
+    { name: "contain", framing: "contain", bars: explicit },
+    { name: "cover", framing: "cover", bars: explicit },
+    { name: "native", framing: "native", bars: explicit },
+    { name: "explicit motion", motion: nativeMotion,
+      resolvedMotion: "native_dynamic_zoom", bars: keep("motion_route_unproven") },
+    { name: "plain (None)", motion: none,
+      resolvedMotion: "none", bars: keep("still_route_unproven") },
+    { name: "omitted defaults to native motion",
+      resolvedMotion: "native_dynamic_zoom", bars: keep("motion_route_unproven") },
+  ];
+  it.each(imageCases)("root, overlay and visual-only image $name",
+    ({ framing, motion, resolvedMotion, bars }) => {
+      const narrated = frozen("narrated-image-still-holds");
+      const visualOnly = frozen("visual-only-image-still-25fps-default");
+      const [root, overlay] = narratedPayloads(narrated.doc);
+      const still = visualOnlyPayload(visualOnly.doc);
+      for (const input of [narrated, visualOnly]) {
+        delete input.deps.authoringDefaults.imageMotionDefault;
+      }
+      for (const payload of [root, overlay, still]) {
+        expect(payload.pictureKind).toBe("image");
+        if (framing === undefined) delete payload.framingPolicy;
+        else payload.framingPolicy = framing;
+        if (motion === undefined) delete payload.imageMotion;
+        else payload.imageMotion = structuredClone(motion);
+      }
+      assertMatrix(narrated, [
+        { kind: "primary_visual", payloadId: root.payloadId, bars, ...(resolvedMotion ? { motion: resolvedMotion } : {}) },
+        { kind: "overlay_visual", payloadId: overlay.payloadId, bars, ...(resolvedMotion ? { motion: resolvedMotion } : {}) },
+      ]);
+      assertMatrix(visualOnly, [
+        { kind: "primary_visual", payloadId: still.payloadId, bars, ...(resolvedMotion ? { motion: resolvedMotion } : {}) },
+      ]);
+    });
+
+  const otherStillCases = (["contain", "cover", "native"] as const).flatMap(framing => [
+    { pictureKind: "capture", name: "visual-only-capture-still-25fps-default", framing },
+    { pictureKind: "graphic", name: "visual-only-graphic-still-25fps-default.issue-218-migrated", framing },
+  ]);
+  it.each(otherStillCases)("$pictureKind $framing respects explicit framing", ({ pictureKind, name, framing }) => {
+    const input = frozen(name);
+    const payload = visualOnlyPayload(input.doc);
+    expect(payload.pictureKind).toBe(pictureKind);
+    payload.framingPolicy = framing;
+    assertMatrix(input, [
+      { kind: "primary_visual", payloadId: payload.payloadId, bars: explicit },
+    ]);
+  });
+});
