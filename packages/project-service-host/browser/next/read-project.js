@@ -1,4 +1,3 @@
-import { readFootageCatalog } from "./z41-library-data.js";
 import { matchingCommentView } from "./z22-data.js";
 
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
@@ -41,7 +40,11 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
     throw new Error("Invalid saved project.");
   }
   const result = { project, head };
-  if (includeLibraryFootage) result.libraryFootage = await readFootageCatalog(get, projectId, document);
+  if (includeLibraryFootage) {
+    // Only readers requesting the optional footage projection need its module.
+    const { readFootageCatalog } = await import("./z41-library-data.js");
+    result.libraryFootage = await readFootageCatalog(get, projectId, document);
+  }
   if (includeCommentContext || includeCommentPanel) {
     if (includeCommentContext) result.commentView = null;
     if (includeCommentPanel) result.commentPanelView = null;
