@@ -491,6 +491,32 @@ export function createResearchClient(options: {
       });
     },
 
+    /**
+     * Read-only catalog read for usage counts. Research also serves player-marked clips, which carry
+     * no transcript fields and can never be a saved Timeline pin. They are reported as unsupported
+     * for that one clip, so they cannot suppress the counts of every other clip in the project.
+     */
+    async countCandidates(projectId: string): Promise<ResearchCountCandidate[]> {
+      if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
+      const result = await get(`/api/projects/${projectId}/clips`);
+      if (!Array.isArray(result)) throw new Error("Research returned an invalid clip list.");
+      return result.map((item: unknown): ResearchCountCandidate => {
+        if (object(item) && object(item.selection) && item.selection.selectionType === "player_time_range") {
+          if (typeof item.id !== "string" || !UUID.test(item.id) || typeof item.projectId !== "string" ||
+              item.projectId.toLowerCase() !== projectId.toLowerCase() ||
+              !Number.isSafeInteger(item.version) || (item.version as number) < 1) {
+            throw new Error("Research returned an invalid player-marked clip.");
+          }
+          return { kind: "unsupported", clipId: item.id, clipVersion: item.version as number };
+        }
+        const clip = validatedCandidate(item);
+        if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
+          throw new Error("Research returned a clip from another project.");
+        }
+        return { kind: "transcript", candidate: clip };
+      });
+    },
+
     async clip(projectId: string, clipId: string): Promise<ResearchLoggedCandidateInputV2> {
       if (!UUID.test(projectId) || !UUID.test(clipId)) {
         throw new Error("Research project and clip IDs must be UUIDs.");
@@ -708,6 +734,11 @@ export function matchingResearchClipCues(value: unknown, pin: ResearchClipSnapsh
       !cues.length || cues.length > 1000) return null;
   return cues.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 }
+
+/** One catalog clip as a usage count sees it: a transcript clip, or one this reader cannot count. */
+export type ResearchCountCandidate =
+  | { kind: "transcript"; candidate: ResearchLoggedCandidateInputV2 }
+  | { kind: "unsupported"; clipId: string; clipVersion: number };
 
 export interface ResearchCutTranscriptClock {
   schemaVersion: 1;

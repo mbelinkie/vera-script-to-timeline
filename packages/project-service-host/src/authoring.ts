@@ -29,6 +29,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
@@ -649,7 +650,7 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" |
+  Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
@@ -773,6 +774,9 @@ export function createAuthoringHandler(
   saveFootageReplacement?: (projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
   transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia,
+  // The authenticated saved-document read WITHOUT the host's flush-before-read wrapper. A Library
+  // count must never turn a pending live edit into a saved revision as a side effect.
+  readSavedHead: (request: Request) => Promise<Response> = projects,
 ) {
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
@@ -920,6 +924,7 @@ export function createAuthoringHandler(
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
+    const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
     const isResearchReplace = path === "/research-replace" && request.method === "POST";
     const isResearchReplaceUndo = path === "/research-replace/undo" && request.method === "POST";
     const isTrim = path === "/research-trim" && request.method === "POST";
@@ -943,7 +948,7 @@ export function createAuthoringHandler(
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
@@ -1005,6 +1010,11 @@ export function createAuthoringHandler(
         }
         return researchResponse(503, { error: "research_media_unavailable" });
       }
+    }
+    if (isResearchOverlap) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      // Trimmed occurrences are always unknown (no verified audio start offset); no media is read.
+      return await handleResearchFootageOverlap(request, research, readSavedHead, authorization);
     }
     if (isResearchReplace || isResearchReplaceUndo) {
       const body: unknown = await request.json().catch(() => null);

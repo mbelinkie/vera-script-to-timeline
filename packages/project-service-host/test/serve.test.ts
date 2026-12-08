@@ -28,6 +28,7 @@ import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
 import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
 import { listenQaHttp } from "../src/http.js";
+import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -1217,7 +1218,10 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
-    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false };
+    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
+    // #919: a revised current range and a fuller transcript workspace than the cue-only default.
+    selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
+    transcriptOverride: undefined as unknown, extraClips: [] as unknown[] };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1312,7 +1316,9 @@ function fakeResearchCatalog() {
       { headers: { "Content-Type": "image/webp", "Content-Length": String(thumbnailBytes.length) } },
     ));
     const candidate = researchCandidate();
+    if (state.selectionOverride) Object.assign(candidate.selection, state.selectionOverride);
     if (pathname === `${project}/videos/${candidate.catalogVideoId}/transcript`) {
+      if (state.transcriptOverride !== undefined) return Promise.resolve(Response.json(state.transcriptOverride));
       const { selection, video } = candidate;
       return Promise.resolve(Response.json({
         schemaVersion: 1, catalogState: "active_verified", projectId: state.transcriptProject,
@@ -1330,7 +1336,7 @@ function fakeResearchCatalog() {
     const clip = { ...candidate, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip]));
+    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
     return Promise.resolve(Response.json({ error: "unexpected_research_path" }, { status: 500 }));
   };
@@ -1357,9 +1363,10 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
-    origin?: string; site?: string; marker?: string; body?: unknown;
+    origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
   } = {}) => await host.handle(new Request(`${origin}/authoring/${path}`, {
     method: opts.method ?? "GET",
+    ...(opts.signal ? { signal: opts.signal } : {}),
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
@@ -2995,4 +3002,284 @@ describe("saved occurrence trim HTTP boundary", () => {
     h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await read()).status).toBe(403);
   });
+});
+
+describe("range-aware Library footage counts: exact for full-range occurrences, unknown for trims (#919)", () => {
+  // The cut manifest carries no verified audio start offset, so a trimmed occurrence's position in the
+  // original video's player time cannot be proven. Only untrimmed (full-range) occurrences, which use
+  // their frozen logged bounds (exportStartMs 500, exportEndMs 4500), get exact counts.
+  const OLD_VERSION = 2;
+  const MEDIA = researchId(710008);
+  const binding = { clipId: RESEARCH_CLIP, clipVersion: OLD_VERSION, mediaReferenceId: MEDIA, loggedStartFrame: 0, loggedEndFrame: 8 };
+  const range = (startMs: number, endMs: number) =>
+    ({ exportStartMs: startMs, exportEndMs: endMs, transcriptStartMs: startMs, transcriptEndMs: endMs });
+
+  interface Scenario { trims?: number; full?: number }
+
+  /** A saved script with `trims` trimmed and `full` untrimmed occurrences, plus the Stash's untrimmed footage. */
+  function fixture({ trims = 0, full = 0 }: Scenario = {}) {
+    const { doc } = researchStashFixture(false);
+    doc.projectId = TIMELINE_PROJECT;
+    const trim = (rowNumber: number, startFrame: number, durationFrames: number) => {
+      const row = researchOccurrence(rowNumber);
+      row.researchClip!.clipVersion = OLD_VERSION;
+      row.frameBinding = { ...binding };
+      row.payload.source = { kind: "media_reference", mediaReferenceId: MEDIA };
+      row.visualOnlyTiming.selectedSourceRange = { startFrame, durationFrames };
+      return row;
+    };
+    const trimmed = Array.from({ length: trims }, (_, index) => trim(919100 + 100 * index, index === 0 ? 1 : 5, index === 0 ? 2 : 3));
+    const untrimmed = Array.from({ length: full }, (_, index) => researchOccurrence(919300 + index, false));
+    doc.activeDraft.blocks = [...trimmed, ...untrimmed];
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const saved = checkedDocument(doc, TIMELINE_PROJECT);
+    const head = { projectId: TIMELINE_PROJECT, revision: 7, digest: saved.digest, document: saved.document };
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: doc.rowEditRevision ?? 0 };
+    return { doc, head, body, trimmed, untrimmed };
+  }
+
+  type Surface = { count: number | null; confirmedUses: Array<{ rowId: string }> };
+
+  async function overlapSetup(scenario: Scenario = {}) {
+    const h = await researchBrowserRequests();
+    const f = fixture(scenario);
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    const read = (body: unknown = f.body) => h.read("research-footage-overlap", { method: "POST", body });
+    const candidateOf = async (body: unknown = f.body) => {
+      const response = await read(body);
+      expect(response.status).toBe(200);
+      const result = await response.json() as {
+        basis: unknown; candidates: Array<{ clipId: string; clipVersion: number; script: Surface; stash: Surface }>;
+      };
+      return { result, entry: result.candidates[0]! };
+    };
+    return { h, f, read, candidateOf };
+  }
+
+  it("counts full-range occurrences exactly, including an exact zero for a disjoint candidate", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ full: 1 });
+    const before = structuredClone(f.head.document);
+    h.fake.state.selectionOverride = range(600, 700);
+    const { result, entry } = await candidateOf();
+    expect(result.basis).toEqual({ revision: 7, digest: f.head.digest, rowEditRevision: f.doc.rowEditRevision ?? 0 });
+    expect(entry).toMatchObject({ clipId: RESEARCH_CLIP, clipVersion: researchCandidate().version });
+    expect(entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: f.untrimmed[0]!.id }] });
+    expect(entry.stash.count).toBe(1);
+    h.fake.state.selectionOverride = range(5000, 6000);
+    expect((await candidateOf()).entry.script).toEqual({ count: 0, confirmedUses: [] });
+    expect((await candidateOf()).entry.stash.count).toBe(0);
+    // The exact frozen edges: [500, 4500) touches nothing at 4500 and nothing ending at 500.
+    h.fake.state.selectionOverride = range(4500, 4600);
+    expect((await candidateOf()).entry.script.count).toBe(0);
+    h.fake.state.selectionOverride = range(4499, 4600);
+    expect((await candidateOf()).entry.script.count).toBe(1);
+    expect(f.head.document).toEqual(before);
+  }, 120_000);
+
+  it("reports every trimmed occurrence as unknown, never a guessed overlap or zero, and leaves the Stash exact", async () => {
+    const { h, candidateOf } = await overlapSetup({ trims: 2 });
+    for (const selection of [range(600, 700), range(900, 1000), range(5000, 6000)]) {
+      h.fake.state.selectionOverride = selection;
+      const { entry } = await candidateOf();
+      expect(entry.script).toEqual({ count: null, confirmedUses: [] });
+    }
+    h.fake.state.selectionOverride = range(600, 700);
+    expect((await candidateOf()).entry.stash.count).toBe(1);
+  }, 120_000);
+
+  it("keeps an unknown trim from hiding an untrimmed use: the count is unknown but the confirmed use is listed", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ trims: 1, full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const { entry } = await candidateOf();
+    expect(entry.script.count).toBeNull();
+    expect(entry.script.confirmedUses.map(use => use.rowId)).toEqual([f.untrimmed[0]!.id]);
+  }, 120_000);
+
+  it("keeps a player-marked catalog clip from suppressing the supported counts and gives it an unknown result alone", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const playerClip = { ...researchCandidate(), id: researchId(919500), version: 2,
+      selection: { selectionType: "player_time_range", sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000,
+        exportEndMs: 2000, origin: "manual_player", speechStatus: "no_speech" } };
+    h.fake.state.extraClips = [playerClip];
+    const { result } = await candidateOf();
+    expect(result.candidates).toHaveLength(2);
+    expect(result.candidates[0]!.script.count).toBe(1);
+    expect(result.candidates[1]).toEqual({ clipId: researchId(919500), clipVersion: 2,
+      script: { count: null, confirmedUses: [] }, stash: { count: null, confirmedUses: [] } });
+    // The ordinary clip detail route still refuses what it cannot read, and garbage is still an error.
+    h.fake.state.extraClips = [{ ...playerClip, selection: { selectionType: "nonsense" } }];
+    expect((await h.read("research-footage-overlap", { method: "POST", body: f.body })).status).toBe(503);
+  }, 120_000);
+
+  it("stays bound to the authorized project and exact saved head and returns no usage when a gate refuses", async () => {
+    const { h, f, read } = await overlapSetup({ full: 1 });
+    const refused = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      const text = await response.text();
+      expect(text).not.toContain("candidates");
+      expect(text).not.toContain("confirmedUses");
+      expect(text).not.toContain("count");
+    };
+    expect((await read()).status).toBe(200);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "view_document");
+    expect(h.authorizeTimelineProject.mock.calls.every(call => call[1] === "view_document")).toBe(true);
+
+    // Another Timeline project and a revoked Timeline permission never reach the saved head or Research.
+    h.projects.mockClear();
+    h.fake.calls.length = 0;
+    await refused(await read({ ...f.body, timelineProjectId: researchId(919777) }), 403);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await refused(await read(), 403);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.fake.calls).toEqual([]);
+
+    // A stale basis is refused before Research is touched.
+    await refused(await read({ ...f.body, expectedRevision: 6 }), 409);
+    await refused(await read({ ...f.body, expectedDigest: `sha256:${"b".repeat(64)}` }), 409);
+    await refused(await read({ ...f.body, expectedRowEditRevision: 11 }), 409);
+    expect(h.fake.calls).toEqual([]);
+
+    // An unreadable Research project is refused before the catalog candidates are read.
+    h.fake.state.visible = false;
+    await refused(await read(), 403);
+    expect(h.fake.calls.map(call => call.pathname)).toEqual(["/api/projects"]);
+    h.fake.state.visible = true;
+
+    // The head can change while the candidates are read; the old result is never published.
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ ...f.head, revision: 8 })));
+    await refused(await read(), 409);
+    // Permission can be revoked while the candidates are read.
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ error: "action_not_allowed" }, { status: 403 })));
+    await refused(await read(), 403);
+  }, 120_000);
+
+  it("makes the authorized saved-head check the last awaited step, after the final Research request", async () => {
+    const { h, f, read } = await overlapSetup({ full: 1 });
+    const refused = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain("confirmedUses");
+    };
+    const projects = h.fake.catalog.projects.bind(h.fake.catalog);
+    let calls = 0;
+    let whenPending: () => void = () => undefined;
+    h.fake.catalog.projects = async () => {
+      // The second call is the final Research visibility request.
+      if (++calls === 2) whenPending();
+      return await projects();
+    };
+    // A save completes while that Research request is pending.
+    whenPending = () => h.projects.mockImplementation(() => Promise.resolve(Response.json({ ...f.head, revision: 8 })));
+    await refused(await read(), 409);
+    expect(calls).toBe(2);
+    // Timeline access is revoked while it is pending.
+    calls = 0;
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    whenPending = () => h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await refused(await read(), 403);
+    // Research access is revoked while it is pending: an error-only 403 and no usage.
+    calls = 0;
+    whenPending = () => { h.fake.state.visible = false; };
+    const revoked = await read();
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: "research_project_forbidden" });
+    h.fake.state.visible = true;
+    // Neither change: the same request still succeeds.
+    calls = 0;
+    whenPending = () => undefined;
+    expect((await read()).status).toBe(200);
+  }, 120_000);
+
+  it("counts a recoverable saved document and matches Research UUIDs in any case, never a false exact zero", async () => {
+    const { h, f, read, candidateOf } = await overlapSetup({ full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const row = f.head.document.activeDraft.blocks[0] as (typeof f.untrimmed)[0];
+    // A removed matched music cue (MUSIC_MATCH_INVALID) is recoverable authoring state, not an outage.
+    row.visualOnlyTiming.matchAudioDuration = { cueId: researchId(919901) };
+    expect(validateScriptDocumentV2(f.head.document).diagnostics.map(item => item.code)).toContain("MUSIC_MATCH_INVALID");
+    expect((await candidateOf()).entry.script.count).toBe(1);
+    const pin = row.researchClip!;
+    Object.assign(pin, { researchProjectId: pin.researchProjectId.toUpperCase(), clipId: pin.clipId.toUpperCase(),
+      catalogVideoId: pin.catalogVideoId.toUpperCase() });
+    expect((await candidateOf()).entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: row.id }] });
+    // A YouTube ID stays case-sensitive.
+    pin.video.youtubeVideoId = pin.video.youtubeVideoId.replace(/[a-z]/u, letter => letter.toUpperCase());
+    expect((await candidateOf()).entry.script.count).toBe(0);
+    // Mixed project-ID casing is the same project; a genuinely different saved project is refused.
+    f.head.projectId = f.head.document.projectId = TIMELINE_PROJECT.toUpperCase();
+    const mixed = await candidateOf({ ...f.body, timelineProjectId: TIMELINE_PROJECT.toUpperCase(),
+      researchProjectId: RESEARCH_PROJECT.toUpperCase() });
+    expect(mixed.result).toMatchObject({ timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT });
+    f.head.projectId = f.head.document.projectId = researchId(919902);
+    expect((await read()).status).toBe(503);
+  }, 120_000);
+
+  it("never flushes a pending live edit: startQaServer reads the plain saved head for the count", async () => {
+    const config = await setup();
+    const h = infra();
+    const fake = fakeResearchCatalog();
+    const f = fixture();
+    const row = { document_id: f.head.document.id, revision: String(f.head.revision),
+      document_json: JSON.stringify(f.head.document), content_digest: f.head.digest };
+    const member = h.query.getMockImplementation()!;
+    h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
+      rows: [{ id: randomUUID(), role: "viewer", active: true, version: 1, disabled_at: null }] })
+      : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [row] as never[] }) : member(sql));
+    const pending = vi.spyOn(ProjectCollaborationService.prototype, "hasPending").mockReturnValue(true);
+    const flush = vi.spyOn(ProjectCollaborationService.prototype, "flush").mockResolvedValue(null);
+    try {
+      const server = await startQaServer({ ...config, authoringToken: privateToken }, { ...h, researchCatalog: fake.catalog });
+      running.push(server);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const headers = { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin };
+      const { sessionProof } = await (await fetch(`${origin}/authoring/session`, { method: "POST",
+        headers: { ...headers, "X-VERA-Launch": server.authoringLaunchCode! } })).json() as { sessionProof: string };
+      const session = { ...headers, "X-VERA-Session": sessionProof };
+      const counted = await fetch(`${origin}/authoring/research-footage-overlap`, { method: "POST", headers: session,
+        body: JSON.stringify(f.body) });
+      expect(counted.status).toBe(200);
+      expect(await counted.json()).toMatchObject({ basis: { revision: f.head.revision, digest: f.head.digest } });
+      expect(h.query.mock.calls.some(([sql]) => /stt_documents|document_json/u.test(sql))).toBe(true);
+      expect(flush).not.toHaveBeenCalled();
+      // Control: an ordinary document read through the same server flushes the pending edit.
+      await fetch(`${origin}/authoring/projects/${TIMELINE_PROJECT}/document`, { headers: session });
+      expect(flush).toHaveBeenCalled();
+    } finally {
+      pending.mockRestore();
+      flush.mockRestore();
+    }
+  });
+
+  it("validates the request shape and never accepts documents, pins, clocks or paths from the browser", async () => {
+    const { h, f, read } = await overlapSetup({ full: 1 });
+    for (const extra of [{ document: f.head.document }, { pin: {} }, { transcriptClock: {} }, { path: "/etc" }, { clipId: RESEARCH_CLIP }]) {
+      expect((await read({ ...f.body, ...extra })).status).toBe(400);
+    }
+    for (const bad of [{ expectedDigest: "not-a-digest" }, { expectedRevision: -1 }, { expectedRowEditRevision: 1.5 },
+      { timelineProjectId: "nope" }, { researchProjectId: "nope" }]) {
+      expect((await read({ ...f.body, ...bad })).status).toBe(400);
+    }
+    const missing: Record<string, unknown> = { ...f.body };
+    delete missing.researchProjectId;
+    expect((await read(missing)).status).toBe(400);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect((await h.read("research-footage-overlap")).status).toBe(404);
+    expect((await h.browser("research-footage-overlap", { method: "POST", body: f.body })).status).toBe(401);
+  }, 120_000);
+
+  it("reads without exporting, materializing, rewriting a script or changing a pin or build", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ trims: 1, full: 1 });
+    const saved = structuredClone(f.head);
+    h.fake.state.selectionOverride = range(600, 700);
+    await candidateOf();
+    await candidateOf();
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect(h.fake.calls.every(call => (call.method ?? "GET") === "GET")).toBe(true);
+    expect(f.head).toEqual(saved);
+  }, 120_000);
 });
