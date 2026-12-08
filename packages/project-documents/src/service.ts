@@ -27,7 +27,8 @@ import {
   sha256,
 } from "./model.js";
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
-import { compareDocuments, type SemanticChange } from "./semantic-diff.js";
+import { compareDocuments, compareDocumentsStructured, type SemanticChange,
+  type StructuredChange } from "./semantic-diff.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
@@ -189,6 +190,11 @@ export interface DocumentComparisonView {
   changes: readonly SemanticChange[];
   totalChanges: number;
   truncated: boolean;
+  structured?: {
+    changes: readonly StructuredChange[];
+    totalChanges: number;
+    truncated: boolean;
+  };
 }
 
 export interface CheckpointApproval {
@@ -1088,19 +1094,26 @@ export class ProjectDocumentService {
 
   async compareDocumentRevisions(
     projectIdInput: string, principal: PrincipalRef, fromInput: number, toInput: number,
+    detail?: "structured",
   ): Promise<DocumentComparisonView> {
     const projectId = requireUuid(projectIdInput);
     const fromRevision = requireRevision(fromInput);
     const toRevision = requireRevision(toInput);
     return await this.authorized(projectId, principal, "view_history", async (db) => {
-      // Both snapshots are read under the same authorization and SQL snapshot.
+      // Reuse the getDocumentRevision authorization and reader, under one SQL snapshot.
       const from = await this.selectRevision(db, projectId, fromRevision);
       const to = fromRevision === toRevision ? from :
         await this.selectRevision(db, projectId, toRevision);
       const allChanges = compareDocuments(from.document, to.document);
-      return { projectId, from: from.attribution, to: to.attribution,
+      const view: DocumentComparisonView = { projectId, from: from.attribution, to: to.attribution,
         changes: allChanges.slice(0, MAX_COMPARISON_CHANGES),
         totalChanges: allChanges.length, truncated: allChanges.length > MAX_COMPARISON_CHANGES };
+      if (detail === "structured") {
+        const changes = compareDocumentsStructured(from.document, to.document);
+        view.structured = { changes: changes.slice(0, MAX_COMPARISON_CHANGES),
+          totalChanges: changes.length, truncated: changes.length > MAX_COMPARISON_CHANGES };
+      }
+      return view;
     });
   }
 
