@@ -5,6 +5,7 @@ const selector = "[data-z45-comments-panel]";
 async function verify(next, viewport, saved) {
   const panel=next.locator(selector);
   await panel.waitFor();
+  await panel.locator(`[data-cmt-list][data-df-variant="${viewport}"]`).waitFor();
   assert.equal(await panel.count(),1);
   assert.equal(await panel.getAttribute("aria-label"),"Comments");
   assert.equal(await panel.locator("[data-cmt-list]").getAttribute("data-df-variant"),viewport);
