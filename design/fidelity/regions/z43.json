@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z43-library.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": { "design": "s03-r36", "entry": "default" },
+      "state": "s03.library-empty",
+      "viewports": ["1280x800", "1024x768"],
+      "design": { "selector": "[data-fpanel] [data-q30state=\"empty\"]" },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-q30state=\"empty\"][data-z43-status]",
+        "unreachable": "Harbor Lights has a populated Research catalog; the saved project receipt does not attest an empty authorized Library."
+      }
+    },
+    {
+      "id": "s03.dfz-z43-library.media",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": { "design": "s03-r36", "entry": "default" },
+      "state": "s03.library-unavailable",
+      "viewports": ["1280x800", "1024x768"],
+      "design": { "selector": "[data-fpanel] [data-q30state=\"media\"]" },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-q30state=\"media\"][data-z43-status]",
+        "unreachable": "The seeded project has no verified Library-wide picture outage with readable quote metadata."
+      }
+    }
+  ]
+}
