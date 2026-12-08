@@ -79,8 +79,15 @@ export function createFootageCard(document, card, viewport, role) {
   return element;
 }
 
-const mediaSlot = node => node.getAttribute?.("data-df-node") === "0.1.0" ? node
-  : node.children?.reduce((found, child) => found ?? mediaSlot(child), null) ?? null;
+// Walks any iterable children (a browser HTMLCollection or a test double).
+function mediaSlot(node) {
+  if (node.getAttribute?.("data-df-node") === "0.1.0") return node;
+  for (const child of node.children ?? []) {
+    const found = mediaSlot(child);
+    if (found) return found;
+  }
+  return null;
+}
 
 // Paint exactly as S03 r36 draws a clip thumbnail, into the captured slot only.
 export function paintFootageFrame(element, card, url) {
@@ -132,7 +139,8 @@ export function mountFootage(root, savedDocument, viewport, role, commentCounts,
   if (typeof picture === "function") {
     for (const { card, node } of mounts) {
       Promise.resolve().then(() => picture(card))
-        .then(url => { if (!disposed && url) paintFootageFrame(node, card, url); }, () => {});
+        .then(url => { if (!disposed && url) paintFootageFrame(node, card, url); })
+        .catch(() => { /* Any failure keeps the design's empty look. */ });
     }
   }
   return { dispose, resize(size) {

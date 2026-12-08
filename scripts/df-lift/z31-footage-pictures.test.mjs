@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { footageFrameRequest, footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
-import { createFootageCard, footageTemplate, mountFootage } from "../../packages/project-service-host/browser/next/z31-footage.js";
+import { createFootageCard, footageTemplate, mountFootage, paintFootageFrame } from "../../packages/project-service-host/browser/next/z31-footage.js";
 import region from "../../packages/project-service-host/browser/next/81-z31-footage.region.js";
 
 class Node {
@@ -101,6 +101,16 @@ test("a loaded frame is painted only into the captured media slot, as r36 does",
     }
     mounted.dispose();
   }
+});
+
+test("paints through browser-style child collections (no array methods)", () => {
+  const card = footageOccurrences(head.document)[0];
+  const node = createFootageCard(dom, card, "1280x800", "producer");
+  const collections = n => { const kids = n.children; for (const kid of kids) collections(kid);
+    Object.defineProperty(n, "children", { get: () => ({ length: kids.length, [Symbol.iterator]: () => kids[Symbol.iterator]() }) }); };
+  collections(node);
+  assert.equal(paintFootageFrame(node, card, "blob:x"), true);
+  assert.equal(node.getAttribute("data-z31-media"), "frame");
 });
 
 test("a missing picture keeps the design's empty look with no error text", async () => {
