@@ -1,0 +1,11 @@
+import { mountLibraryQuotes, quoteTemplates } from "./z42-quotes.js";
+
+export default {
+  id: "z42-quotes",
+  styleOrder: 142,
+  styles: ["z42-quote-base.generated.css"],
+  // The catalog resolves after mount. Preload only the two truthful generic
+  // shapes so a later resize never fetches styles or catalog data.
+  styleStates: ctx => ctx.savedProject ? quoteTemplates : [],
+  mount: mountLibraryQuotes,
+};
