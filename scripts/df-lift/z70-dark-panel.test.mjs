@@ -210,3 +210,19 @@ test("only the two explicit float values are recognized", () => {
     assert.equal(requestedFloat(new URLSearchParams(query)), expected);
   }
 });
+
+test("Z70 measure hook explicitly selects saved music on the shared shell", async () => {
+  const { stateHook, floatingRegionId } = await import("./z70-dark-panel.measure-state.mjs");
+  const selector = "[data-z70-dark-panel]";
+  const plan = stateHook.plan({ id: floatingRegionId, app: { selector } });
+  assert.deepEqual(plan.query, { float: "music" });
+  assert.equal(stateHook.plan({ id: "s17.dfz-z70-unreachable" }), null);
+  const attrs = { "data-df-lift": "z70-floating-shell", "data-df-variant": viewports[0], "data-z70-dark-panel": "saved-music" };
+  const page = { locator(key) {
+    assert.equal(key, selector);
+    return { count: async () => 1, getAttribute: async attr => attrs[attr] };
+  } };
+  await plan.verify({ page, viewport: viewports[0] });
+  delete attrs["data-z70-dark-panel"];
+  await assert.rejects(plan.verify({ page, viewport: viewports[0] }), /real saved music cue/);
+});

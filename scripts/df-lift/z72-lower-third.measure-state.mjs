@@ -7,9 +7,13 @@ export const stateHook = {
   plan(region) {
     if (region.id !== "s17.dfz-z72-fields") return null;
     return {
-      query: {},
+      query: { float: "lower-third" },
       label: "live seeded pinned lower-third fields",
-      verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: "z72-fields-default" }),
+      async verify(args) {
+        await verifyTemplate({ ...args, selector: region.app.selector, template: "z70-floating-shell" });
+        await verifyTemplate({ ...args, selector: region.app.selector + ' > [data-df-family="z72-fields"]', template: "z72-fields-default" });
+        if (await args.page.locator("[data-z70-dark-panel]").count()) throw Error("Z72 must be the only floating panel");
+      },
     };
   },
 };

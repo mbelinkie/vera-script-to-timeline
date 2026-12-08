@@ -1,7 +1,7 @@
 import { createFloatingShell, inertClose } from "./z70-floating-shell.js";
 import { selectedLowerThird } from "./z72-lower-third-model.js";
 import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
-import { createLowerThirdPanel, lowerThirdTemplate } from "./z72-lower-third.js";
+import { createLowerThirdPanel, lowerThirdTemplate, resizeLowerThirdPanel } from "./z72-lower-third.js";
 import { instantiate as side } from "./z70-side-shell.generated.js";
 import { instantiate as header } from "./z70-side-header.generated.js";
 import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
@@ -67,9 +67,7 @@ export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
     owned = createLowerThirdPanel(ctx.document, fields, ctx.viewport(), template);
     ctx.frame.append(owned);
     ctx.onResize(() => {
-      const size = ctx.viewport();
-      if (!Object.hasOwn(template.variants, size)) throw Error("Unknown Z72 viewport");
-      owned?.setAttribute("data-df-variant", size);
+      if (owned) resizeLowerThirdPanel(owned, ctx.viewport(), template);
     });
   }
 }

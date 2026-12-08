@@ -8,6 +8,7 @@ const next = new URL("../../packages/project-service-host/browser/next/", import
 const viewports = ["1280x800", "1024x768"];
 const dialog = '[data-f="float"][role="dialog"]';
 const alert = '[data-f="gmissing"][role="alert"]';
+const bodySelector = dialog + " > :nth-child(2)";
 const startup = 'aside[data-f="panel"]';
 const names = ["z72-fields-default", "z72-fields-lookup-unavailable", "z72-template-missing"];
 const states = ["s17.1b", "s17.1b-unavailable", "s17.1c"];
@@ -32,7 +33,7 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
   assert.deepEqual(recipes.map(a => flag(a, "--state")), states);
   for (const [index, args] of recipes.entries()) {
     assert.equal(flag(args, "--design"), "s17-r10");
-    assert.equal(flag(args, "--selector"), (index === 2 ? alert : dialog) + ", " + startup);
+    assert.equal(flag(args, "--selector"), (index === 2 ? alert : bodySelector) + ", " + startup);
     assert.deepEqual(outputsFor(args), [names[index] + ".generated.css", names[index] + ".generated.js"]);
     assert.ok(!args.includes("--shell") && !args.includes("--stop-at") && !args.includes("--setup"));
   }
@@ -52,7 +53,7 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
   }
 });
 
-test("Z72 lifts the whole dialog or alert, with explicit required bindings and no active controls", async () => {
+test("Z72 lifts only the dialog body or inline alert, with explicit required bindings and no active controls", async () => {
   for (const [index, name] of names.entries()) {
     const template = await import(new URL(name + ".generated.js", next).href);
     const css = await readFile(new URL(index === 2 ? name + ".generated.css" : template.styleFiles.base, next), "utf8");
@@ -63,9 +64,9 @@ test("Z72 lifts the whole dialog or alert, with explicit required bindings and n
       const keys = new Set(slots.map(s => s.key));
       assert.equal(keys.size, slots.length);
       assert.equal(tree.tag, "div"); // never the startup Library aside
-      assert.equal(tree.attrs["data-f"].slot, "0:data-f");
-      assert.equal(nodes.length, index === 2 ? 7 : 54);
-      assert.equal(slots.length, index === 2 ? 7 : 50);
+      assert.equal(tree.attrs["data-f"]?.slot, index === 2 ? "0:data-f" : undefined);
+      assert.equal(nodes.length, index === 2 ? 7 : 48);
+      assert.equal(slots.length, index === 2 ? 7 : 42);
       assert.ok(!slots.some(s => /^(?:media|pseudo-)/u.test(s.kind)));
       assert.ok(!diagnostics.some(d => /unsupported-element|unbound-media|unbound-pseudo-content/u.test(d)));
       for (const node of nodes) {
@@ -81,14 +82,18 @@ test("Z72 lifts the whole dialog or alert, with explicit required bindings and n
         assert.notEqual(node.tag, "form");
       }
       if (index !== 2) {
-        assert.equal(tree.attrs.role, "dialog");
-        assert.equal(nodes.filter(n => n.tag === "h3").length, 1);
+        assert.equal(tree.attrs.role, undefined);
+        assert.equal(nodes.filter(n => n.tag === "h3").length, 0);
         assert.equal(nodes.filter(n => n.tag === "select").length, 1);
         assert.equal(nodes.filter(n => n.tag === "option").length, 6);
         assert.equal(nodes.filter(n => n.tag === "input").length, 5);
-        assert.equal(nodes.filter(n => n.tag === "button").length, 1);
+        assert.equal(nodes.filter(n => n.tag === "button").length, 0);
         assert.equal(slots.filter(s => s.kind === "value").length, 9);
-        assert.match(css, /position: absolute;/u);
+        const selector = '[data-df-family="z72-fields"][data-df-variant="' + viewport + '"][data-df-node="0"] {';
+        const start = css.indexOf(selector);
+        assert.notEqual(start, -1);
+        const rootRule = css.slice(start, css.indexOf("}", start));
+        assert.doesNotMatch(rootRule, /position: absolute;|z-index: 6;|left: 710px;/u);
         // The shared normalizer omits input type/min/max. Phase 2 restores semantic
         // inert control types and attributes in the owner renderer, not generated files.
         assert.ok(diagnostics.includes("unsupported-attribute: type"));
@@ -217,6 +222,14 @@ class FakeNode {
   append(...nodes) {
     for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); }
   }
+  replaceWith(node) {
+    const parent = this.parent;
+    const index = parent.children.indexOf(this);
+    node.remove();
+    parent.children[index] = node;
+    node.parent = parent;
+    this.parent = undefined;
+  }
   remove() {
     if (this.parent) {
       this.parent.children.splice(this.parent.children.indexOf(this), 1);
@@ -241,20 +254,34 @@ test("real lifted controls bind saved and verified values, option selection and 
   for (const viewport of viewports) {
     const fields = fieldsFor();
     const root = createLowerThirdPanel(fakeDom, fields, viewport);
-    const get = path => root.querySelector('[data-df-node="' + path + '"]');
+    const body = root.children[1];
+    const get = path => body.querySelector('[data-df-node="' + path + '"]');
     assert.equal(root.getAttribute("data-z72-panel"), "event");
+    assert.equal(root.getAttribute("data-df-lift"), "z70-floating-shell");
+    assert.equal(root.getAttribute("data-z70-dark-panel"), null);
+    assert.equal(root.getAttribute("role"), "dialog");
+    assert.equal(root.children.length, 2);
+    assert.equal(body.getAttribute("data-df-lift"), "z72-fields-default");
+    assert.equal(body.getAttribute("data-df-family"), "z72-fields");
+    assert.equal(body.getAttribute("data-df-variant"), viewport);
+    assert.equal(root.querySelectorAll("h3").length, 1);
+    assert.equal(root.querySelector("h3").textContent, "EV24 Lower third · fields");
+    assert.equal(root.querySelector("h3").getAttribute("id"), root.getAttribute("aria-labelledby"));
+    assert.equal(root.querySelectorAll("button").length, 1);
+    assert.equal(root.querySelector("button").getAttribute("aria-disabled"), "true");
+    assert.equal(root.querySelector("button").getAttribute("tabindex"), "-1");
     assert.equal(root.getAttribute("data-z72-revision"), "graphic-rev");
     assert.equal(root.getAttribute("data-z72-template-revision"), "template-rev");
     assert.equal(root.getAttribute("data-df-variant"), viewport);
-    assert.equal(get("0.1.1.0.1").value, "otis");
-    assert.equal(get("0.1.1.0.1").children.length, 7);
-    assert.equal(get("0.1.1.1.1").value, "");
-    assert.equal(get("0.1.1.1.1").getAttribute("type"), "number");
-    assert.equal(get("0.1.3.0.1.0").getAttribute("type"), "checkbox");
-    assert.equal(get("0.1.3.0.1.0").checked, true);
-    assert.equal(get("0.1.4.0.1.0").checked, false);
-    assert.equal(get("0.1.3.1").value, "  Saved override  ");
-    assert.equal(get("0.1.4.1").value, "Automatic B");
+    assert.equal(get("0.1.0.1").value, "otis");
+    assert.equal(get("0.1.0.1").children.length, 7);
+    assert.equal(get("0.1.1.1").value, "");
+    assert.equal(get("0.1.1.1").getAttribute("type"), "number");
+    assert.equal(get("0.3.0.1.0").getAttribute("type"), "checkbox");
+    assert.equal(get("0.3.0.1.0").checked, true);
+    assert.equal(get("0.4.0.1.0").checked, false);
+    assert.equal(get("0.3.1").value, "  Saved override  ");
+    assert.equal(get("0.4.1").value, "Automatic B");
     assert.equal(root.querySelectorAll("input, select, button").length, 7);
     assert.ok(root.querySelectorAll("input, select, button").every(node => node.getAttribute("disabled") === ""));
     assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
@@ -264,7 +291,7 @@ test("real lifted controls bind saved and verified values, option selection and 
     assert.equal(unknown.querySelector("select").children.length, 1);
     assert.equal(unknown.querySelector("select").value, "otis");
     assert.match(unknown.textContent, /metadata unavailable/u);
-    assert.equal(unknown.getAttribute("data-df-lift"), "z72-fields-lookup-unavailable");
+    assert.equal(unknown.children[1].getAttribute("data-df-lift"), "z72-fields-lookup-unavailable");
     const missing = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), { ...pinned, revision: "other" }), viewport);
     assert.equal(missing.getAttribute("role"), "alert");
     assert.equal(missing.getAttribute("data-z72-template-missing"), "event");
@@ -304,7 +331,10 @@ test("Z70 alone mounts requested floating panels; Z72 mounts only inline alerts"
       resizes.forEach(fn => fn());
       assert.equal(roots().length, 1);
       assert.equal(roots()[0].getAttribute("data-df-variant"), size);
-      if (marker === "data-z72-panel") assert.equal(roots()[0], root);
+      if (marker === "data-z72-panel") {
+        assert.equal(roots()[0], root);
+        assert.equal(root.children[1].getAttribute("data-df-variant"), size);
+      }
     }
     disposals.splice(0).forEach(fn => fn());
     resizes.length = 0;
@@ -351,7 +381,7 @@ test("Z70 alone mounts requested floating panels; Z72 mounts only inline alerts"
   assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css"]);
 });
 
-test("Z72 registers its family state, measurement plan and matching seeded owner without a state query", async () => {
+test("Z72 registers its family state, measurement plan and matching seeded owner with the explicit float query", async () => {
   const { readdir } = await import("node:fs/promises");
   const { assertSeedOwners, resolveSeedSelection, seedCheckIds } = await import("./seed-dispatch.mjs");
   const { loadRegions } = await import("./region-index.mjs");
@@ -368,7 +398,26 @@ test("Z72 registers its family state, measurement plan and matching seeded owner
   const { regions } = await loadFidelityInputs();
   const owned = regions.regions.filter(stateHook.matches);
   const plans = owned.map(stateHook.plan);
-  assert.deepEqual(plans[0].query, {});
+  assert.deepEqual(plans[0].query, { float: "lower-third" });
   assert.equal(typeof plans[0].verify, "function");
   assert.deepEqual(plans.slice(1), [null, null]);
+  const selector = owned[0].app.selector;
+  const nodes = new Map([
+    [selector, "z70-floating-shell"],
+    [selector + ' > [data-df-family="z72-fields"]', "z72-fields-default"],
+  ]);
+  const page = { locator: key => ({
+    count: async () => Number(nodes.has(key)),
+    getAttribute: async attr => attr === "data-df-lift" ? nodes.get(key) : viewports[0],
+  }) };
+  const verify = () => plans[0].verify({ page, viewport: viewports[0] });
+  await verify();
+  nodes.set(selector, "z72-fields-default");
+  await assert.rejects(verify, /wrong seeded state/);
+  nodes.set(selector, "z70-floating-shell");
+  nodes.delete(selector + ' > [data-df-family="z72-fields"]');
+  await assert.rejects(verify, /matched 0 elements/);
+  nodes.set(selector + ' > [data-df-family="z72-fields"]', "z72-fields-default");
+  nodes.set("[data-z70-dark-panel]", "z70-floating-shell");
+  await assert.rejects(verify, /only floating panel/);
 });
