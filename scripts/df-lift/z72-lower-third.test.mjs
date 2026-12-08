@@ -111,3 +111,217 @@ test("Z72 lifts the whole dialog or alert, with explicit required bindings and n
     }
   }
 });
+
+const { savedLowerThirds, lowerThirdFields, selectedLowerThird } = await import(new URL("z72-lower-third-model.js", next));
+const { createLowerThirdPanel, lowerThirdTemplate, mountLowerThird } = await import(new URL("z72-lower-third.js", next));
+const { default: region } = await import(new URL("98-z72-lower-third.region.js", next));
+const pinned = {
+  revision: "template-rev", values: { properties: { country: { enum: ["otis", "france", "spain", "italy", "germany", "ukraine", "sweden"] },
+    year: { minimum: 1, maximum: 9999 } }, if: { properties: { country: { const: "otis" } } } },
+  automatic: { countries: ["Otis", "France", "Spain", "Italy", "Germany", "Ukraine", "Sweden"],
+    top: { otis: "Automatic A", entries: { "2024|France": "Automatic C" } },
+    bottom: { otis: "Automatic B", entries: {} } },
+};
+const deepFreeze = value => {
+  if (value && typeof value === "object") {
+    Object.freeze(value);
+    Object.values(value).forEach(deepFreeze);
+  }
+  return value;
+};
+function savedRow() {
+  return {
+    id: "row", type: "narration", text: "Real saved words",
+    tokens: [{ id: "first", startOffset: 0, endOffset: 4 }, { id: "last", startOffset: 11, endOffset: 16 }],
+    primaryVisualSequence: { slots: [{ id: "primary", kind: "content", boundaryBefore: { kind: "row_start" },
+      payload: { kind: "visual", pictureKind: "image", payloadId: "still" } }] },
+    overlayEvents: [{
+      id: "event", payload: { kind: "visual", pictureKind: "graphic", payloadId: "payload",
+        source: { kind: "graphic_revision", graphicId: "graphic", revisionId: "graphic-rev" } },
+      timing: { kind: "timed", start: { kind: "word", anchor: { blockId: "row", tokenId: "first" } },
+        end: { kind: "audible_word_end", anchor: { blockId: "row", tokenId: "last" } } },
+      lowerThird: { templateRevision: "template-rev",
+        values: { country: "otis", topLineOverride: "  Saved override  ", bottomLineOverride: null, badgeOverrideAssetId: null } },
+    }],
+  };
+}
+const receipt = (...blocks) => ({ head: { document: { activeDraft: { blocks } } }, headerContext: { role: "producer" } });
+const fieldsFor = (row = savedRow(), schema = pinned) => selectedLowerThird(receipt(row), schema);
+
+test("saved projection preserves occurrence and revision identity, actual word range and overrides without mutating frozen saved data", () => {
+  const row = savedRow();
+  const saved = deepFreeze(receipt(row));
+  const before = JSON.stringify(saved);
+  const items = savedLowerThirds(saved.head.document);
+  assert.deepEqual(items, [{
+    id: "event", rowId: "row", payloadId: "payload", graphicId: "graphic", graphicRevisionId: "graphic-rev",
+    templateRevision: "template-rev", range: "Real saved words", country: "otis", year: null,
+    topLineOverride: "  Saved override  ", bottomLineOverride: null, badgeOverrideAssetId: null,
+  }]);
+  const fields = selectedLowerThird(saved, deepFreeze(pinned));
+  assert.equal(fields.countryLabel, "Otis");
+  assert.equal(fields.topText, "  Saved override  ");
+  assert.equal(fields.bottomText, "Automatic B");
+  assert.equal(fields.omitYear, true);
+  assert.equal(fields.lookupStatus, "available");
+  assert.equal(fields.schemaStatus, "matched");
+  assert.equal(JSON.stringify(saved), before);
+});
+
+test("ambiguous selection, missing project, empty, viewer, unrelated graphics and invalid identities fail safely", () => {
+  const row = savedRow();
+  const second = structuredClone(row.overlayEvents[0]);
+  second.id = "second"; second.payload.payloadId = "second-payload";
+  row.overlayEvents.push(second);
+  assert.deepEqual(savedLowerThirds(receipt(row).head.document).map(item => item.id), ["event", "second"]);
+  assert.equal(selectedLowerThird(receipt(row), pinned), null);
+  assert.equal(selectedLowerThird(receipt(), pinned), null);
+  assert.equal(selectedLowerThird(undefined, pinned), null);
+  const viewer = receipt(savedRow()); viewer.headerContext.role = "viewer";
+  assert.equal(selectedLowerThird(viewer, pinned), null);
+  delete second.lowerThird;
+  assert.equal(selectedLowerThird(receipt(row), pinned).id, "event");
+  row.overlayEvents[0].payload.source.revisionId = "";
+  assert.throws(() => selectedLowerThird(receipt(row), pinned), /identity/);
+  const stale = savedRow();
+  stale.overlayEvents[0].timing.end.anchor.blockId = "another";
+  assert.equal(fieldsFor(stale).range, null);
+});
+
+test("schema mismatch differs from absent metadata and missing automatic lookup; never substitute sample or override data", () => {
+  const [item] = savedLowerThirds(receipt(savedRow()).head.document);
+  const unknown = lowerThirdFields(item, undefined);
+  assert.equal(unknown.schemaStatus, "unknown");
+  assert.equal(unknown.lookupStatus, "unknown");
+  assert.equal(unknown.bottomText, null);
+  assert.deepEqual(unknown.options, [{ value: "otis", label: "otis" }]);
+  assert.equal(lowerThirdTemplate(unknown).name, "z72-fields-lookup-unavailable");
+  const mismatch = lowerThirdFields(item, { ...pinned, revision: "other" });
+  assert.equal(mismatch.schemaStatus, "revision-mismatch");
+  assert.equal(mismatch.bottomText, null);
+  assert.equal(lowerThirdTemplate(mismatch).name, "z72-template-missing");
+  const matched = lowerThirdFields({ ...item, country: "france", year: 2024, topLineOverride: null }, pinned);
+  assert.equal(matched.omitYear, false);
+  assert.equal(matched.topText, "Automatic C");
+  assert.equal(matched.bottomText, null);
+  assert.equal(matched.lookupStatus, "unknown");
+  assert.equal(lowerThirdFields({ ...item, country: "france", year: 2023, topLineOverride: null }, pinned).topText, null);
+  assert.equal(lowerThirdFields({ ...item, country: "unknown", topLineOverride: null }, pinned).topText, null);
+});
+
+class FakeNode {
+  constructor(tag, text = "") { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.ownerDocument = fakeDom; }
+  setAttribute(key, value) { this.attrs[key] = String(value); }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  append(...nodes) {
+    for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); }
+  }
+  remove() {
+    if (this.parent) {
+      this.parent.children.splice(this.parent.children.indexOf(this), 1);
+      this.parent = undefined;
+    }
+  }
+  querySelectorAll(selector) {
+    const matches = node => selector.split(",").some(part => {
+      part = part.trim();
+      const attr = /^\[([^=\]]+)(?:="([^"]*)")?\]$/u.exec(part);
+      return attr ? Object.hasOwn(node.attrs, attr[1]) && (attr[2] === undefined || node.attrs[attr[1]] === attr[2]) : node.tag === part;
+    });
+    const descendants = this.children.flatMap(child => [child, ...child.querySelectorAll("*")]);
+    return selector === "*" ? descendants : descendants.filter(matches);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join(""); }
+}
+const fakeDom = { createElementNS: (_, tag) => new FakeNode(tag), createTextNode: text => new FakeNode("#text", text) };
+
+test("real lifted controls bind saved and verified values, option selection and checkbox types; all are inert", () => {
+  for (const viewport of viewports) {
+    const fields = fieldsFor();
+    const root = createLowerThirdPanel(fakeDom, fields, viewport);
+    const get = path => root.querySelector('[data-df-node="' + path + '"]');
+    assert.equal(root.getAttribute("data-z72-panel"), "event");
+    assert.equal(root.getAttribute("data-z72-revision"), "graphic-rev");
+    assert.equal(root.getAttribute("data-z72-template-revision"), "template-rev");
+    assert.equal(root.getAttribute("data-df-variant"), viewport);
+    assert.equal(get("0.1.1.0.1").value, "otis");
+    assert.equal(get("0.1.1.0.1").children.length, 7);
+    assert.equal(get("0.1.1.1.1").value, "");
+    assert.equal(get("0.1.1.1.1").getAttribute("type"), "number");
+    assert.equal(get("0.1.3.0.1.0").getAttribute("type"), "checkbox");
+    assert.equal(get("0.1.3.0.1.0").checked, true);
+    assert.equal(get("0.1.4.0.1.0").checked, false);
+    assert.equal(get("0.1.3.1").value, "  Saved override  ");
+    assert.equal(get("0.1.4.1").value, "Automatic B");
+    assert.equal(root.querySelectorAll("input, select, button").length, 7);
+    assert.ok(root.querySelectorAll("input, select, button").every(node => node.getAttribute("disabled") === ""));
+    assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
+    assert.match(root.textContent, /Real saved words/u);
+    const unknown = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), null), viewport);
+    assert.equal(unknown.querySelector("select").children.length, 1);
+    assert.equal(unknown.querySelector("select").value, "otis");
+    assert.match(unknown.textContent, /metadata unavailable/u);
+    assert.equal(unknown.getAttribute("data-df-lift"), "z72-fields-lookup-unavailable");
+    const missing = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), { ...pinned, revision: "other" }), viewport);
+    assert.equal(missing.getAttribute("role"), "alert");
+    assert.equal(missing.getAttribute("data-z72-template-missing"), "event");
+    assert.equal(missing.querySelectorAll("button").length, 2);
+    assert.ok(missing.querySelectorAll("button").every(node => node.getAttribute("disabled") === ""));
+    assert.match(missing.textContent, /Installation is not verified/u);
+  }
+});
+
+test("region owns only its panel; responsive resize, cleanup, duplicate guard, and sibling preservation", () => {
+  const frame = new FakeNode("main"), side = new FakeNode("aside"), sibling = new FakeNode("div"), card = new FakeNode("div");
+  side.append(sibling); frame.append(card, side);
+  const fields = fieldsFor();
+  const mounted = mountLowerThird(frame, side, fields, viewports[0]);
+  const root = frame.querySelector("[data-z72-panel]");
+  assert.equal(root.parent, frame);
+  assert.throws(() => mountLowerThird(frame, side, fields, viewports[0]), /Duplicate/);
+  mounted.resize(viewports[1]);
+  assert.equal(frame.querySelector("[data-z72-panel]"), root);
+  assert.equal(root.getAttribute("data-df-variant"), viewports[1]);
+  assert.throws(() => mounted.resize("bad"), /Unknown/);
+  mounted.dispose();
+  assert.deepEqual(frame.children, [card, side]);
+  const alertMount = mountLowerThird(frame, side, fieldsFor(savedRow(), { ...pinned, revision: "other" }), viewports[0]);
+  const alertNode = frame.querySelector("[data-z72-template-missing]");
+  assert.equal(alertNode.parent, side);
+  const replacement = new FakeNode("aside");
+  replacement.append(...side.children);
+  side.remove(); frame.append(replacement);
+  alertMount.resize(viewports[1]);
+  assert.equal(alertNode.parent, replacement);
+  assert.equal(alertNode.getAttribute("data-df-variant"), viewports[1]);
+  alertMount.dispose();
+  assert.deepEqual(replacement.children, [sibling]);
+  mountLowerThird(frame, replacement, null, viewports[0]).dispose();
+  assert.deepEqual(frame.children, [card, replacement]);
+  assert.equal(region.id, "z72-lower-third");
+  assert.equal(region.styleOrder, 172);
+  assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css"]);
+});
+
+test("Z72 registers its family state, measurement plan and matching seeded owner without a state query", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const { assertSeedOwners, resolveSeedSelection, seedCheckIds } = await import("./seed-dispatch.mjs");
+  const { loadRegions } = await import("./region-index.mjs");
+  const { orderedStyles } = await import(new URL("region-runtime.js", next));
+  const { stateHook } = await import("./z72-lower-third.measure-state.mjs");
+  const { default: seedOwner } = await import("./98-z72-lower-third.seed-check.mjs");
+  const directory = new URL("./", import.meta.url);
+  assertSeedOwners(await readdir(directory), await readdir(next));
+  assert.deepEqual(resolveSeedSelection(await seedCheckIds(directory), ["z72"]), [region.id]);
+  assert.equal(seedOwner.id, region.id);
+  assert.ok(orderedStyles(await loadRegions()).includes("z72-fields-base.generated.css"));
+  assert.deepEqual(region.styleStates({ savedProject: receipt(savedRow()) }).map(template => template.name), ["z72-fields-lookup-unavailable"]);
+  assert.deepEqual(region.styleStates({ savedProject: receipt() }), []);
+  const { regions } = await loadFidelityInputs();
+  const owned = regions.regions.filter(stateHook.matches);
+  const plans = owned.map(stateHook.plan);
+  assert.deepEqual(plans[0].query, {});
+  assert.equal(typeof plans[0].verify, "function");
+  assert.deepEqual(plans.slice(1), [null, null]);
+});
