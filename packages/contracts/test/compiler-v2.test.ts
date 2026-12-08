@@ -5364,6 +5364,19 @@ describe("#943 compiler encodedBars intent", () => {
     ]);
   });
 
+  it("keeps independent intent for clips sharing preparation", () => {
+    const input = sharedPreparationFixture();
+    const [root, overlay] = narratedPayloads(input.doc);
+    expect(root.pictureKind).toBe("clip");
+    expect(overlay.pictureKind).toBe("clip");
+    delete root.framingPolicy;
+    overlay.framingPolicy = "cover";
+    assertMatrix(input, [
+      { kind: "primary_visual", payloadId: root.payloadId, bars: { mode: "detect_and_fill" } },
+      { kind: "overlay_visual", payloadId: overlay.payloadId, bars: explicit },
+    ]);
+  });
+
   const imageCases: {
     name: string; framing?: Framing; motion?: Motion;
     resolvedMotion?: Motion["mode"]; bars: ExpectedBars;
