@@ -1,3 +1,4 @@
+import { insertCard } from "./z20-card-order.js";
 import { z32Rows } from "./z32-card-model.js";
 import { createZ32Card } from "./z32-card-renderer.js";
 
@@ -35,11 +36,11 @@ export function mountZ32Cards(root, savedDocument, viewport, role) {
 
   // Construct every root off-DOM first, then publish only our owned children.
   const mounts = rows.flatMap(row => row.cards.map(card => ({
-    right: joined.get(row.id), element: createZ32Card(root.ownerDocument, card, viewport, role),
+    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role),
   })));
   const dispose = () => { for (const { element } of mounts) element.remove(); };
   try {
-    for (const { right, element } of mounts) right.append(element);
+    for (const { right, card, element } of mounts) insertCard(right, savedDocument, "z32", card.occurrenceId, element);
   } catch (error) {
     dispose();
     throw error;

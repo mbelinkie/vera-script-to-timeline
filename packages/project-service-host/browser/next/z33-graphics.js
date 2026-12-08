@@ -1,3 +1,4 @@
+import { insertCard } from "./z20-card-order.js";
 import { savedGraphics } from "./z33-graphics-data.js";
 import * as defaultTemplate from "./z33-graphic-default.generated.js";
 import * as viewerTemplate from "./z33-graphic-viewer.generated.js";
@@ -70,14 +71,14 @@ export function mountGraphics(root, savedDocument, viewport, template = defaultT
   if (joined.size !== expected.size) throw Error("Missing Z33 row slot");
 
   const mounts = graphics.map(graphic => ({
-    right: joined.get(graphic.rowId),
+    right: joined.get(graphic.rowId), graphic,
     card: createGraphicCard(root.ownerDocument, graphic, viewport, template),
   }));
   const dispose = () => { for (const { card } of mounts) card.remove(); };
   try {
     // Sibling card regions mount independently. No new shared wrapper, lane,
     // insertion zone, or primary card is created here.
-    for (const { right, card } of mounts) right.append(card);
+    for (const { right, graphic, card } of mounts) insertCard(right, savedDocument, "z33", graphic.id, card);
   } catch (error) {
     dispose();
     throw error;

@@ -1,3 +1,4 @@
+import { isFootage } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 
@@ -23,12 +24,6 @@ function selectedRange(payload, pin, binding, range) {
   return { startFrame: range.startFrame, durationFrames: range.durationFrames, endFrame: end };
 }
 
-function isFootage(payload, pin) {
-  // Typed-but-empty footage without a pin is an unresolved visual (Z32).
-  // A pinned unresolved clip is already a saved footage occurrence.
-  return payload?.kind === "visual" && (payload.pictureKind === "clip" ||
-    (payload.pictureKind === "unresolved_visual" && clipKey(pin) !== null));
-}
 
 function boundary(row, anchor, ordinal = false) {
   const offset = spokenBoundary(row, anchor);
