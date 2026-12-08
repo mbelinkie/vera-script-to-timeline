@@ -1,0 +1,25 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-fpanel]",
+      "--shell",
+      "--name",
+      "z40-library-shell"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])",
+      "--name",
+      "z40-library-header"
+    ]
+  ]
+}
