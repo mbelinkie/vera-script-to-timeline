@@ -211,6 +211,34 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  df-lift-drift:
+    # DF-05 (#1136): every checked-in df-lift output (browser/next/*.generated.*)
+    # regenerates byte-identical from its recipe in scripts/df-lift/regions/.
+    # Fails on a stale or hand-edited file, and on structure output whose
+    # generated markup no longer reproduces the design. Regions listed in
+    # scripts/df-lift/ci-skip.json are not regenerated here (their bytes came
+    # from another platform); their file ownership is still checked.
+    name: Design lift drift
+    needs: classify
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Generated output matches its recipes
+        run: node scripts/df-lift/regenerate.mjs --check --ci
+
   fidelity-r30-r36:
     # DF-02 (#1110): r30 and r36 rendered in the same states, compared region
     # by region and element by element. It reports; it fails only on a
@@ -322,7 +350,7 @@ jobs:
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard]
+    needs: [classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -338,8 +366,9 @@ jobs:
           REVISIONS: ${{ needs.fidelity-r30-r36.result }}
           C0: ${{ needs.c0.result }}
           DF_GUARD: ${{ needs.df-draft-guard.result }}
+          LIFT: ${{ needs.df-lift-drift.result }}
         run: |
-          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD"
+          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT"
           [ "$CLASSIFY" = success ] || exit 1
           # The draft guard runs on pull requests only: skipped on push is fine.
           case "$DF_GUARD" in
@@ -349,6 +378,6 @@ jobs:
           esac
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
-            full) [ "$CHECKS" = success ] && [ "$SERVICE_HOST" = success ] && [ "$PYTHON" = success ] && [ "$FIDELITY" = success ] && [ "$REVISIONS" = success ] && [ "$C0" = success ] ;;
+            full) [ "$CHECKS" = success ] && [ "$SERVICE_HOST" = success ] && [ "$PYTHON" = success ] && [ "$FIDELITY" = success ] && [ "$REVISIONS" = success ] && [ "$C0" = success ] && [ "$LIFT" = success ] ;;
             *) exit 1 ;;
           esac

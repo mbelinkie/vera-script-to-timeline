@@ -25,7 +25,7 @@ export function outputsFor(args) {
       state: { type: "string" }, selector: { type: "string" },
       name: { type: "string" }, mode: { type: "string" },
       setup: { type: "string" }, shell: { type: "boolean" },
-      "stop-at": { type: "string", multiple: true },
+      "stop-at": { type: "string", multiple: true }, rules: { type: "string" },
     },
   });
   const seen = new Set();
@@ -38,7 +38,9 @@ export function outputsFor(args) {
   }
   const mode = values.mode ?? "template";
   if (!values.design?.trim() || !values.selector?.trim() ||
-      !namePattern.test(values.name ?? "") || !["frame", "template"].includes(mode) ||
+      !namePattern.test(values.name ?? "") || !["frame", "template", "structure"].includes(mode) ||
+      (values.rules !== undefined && (!["1", "2"].includes(values.rules) || mode !== "template")) ||
+      (mode === "structure" && (values.shell || values["stop-at"]?.length)) ||
       (values["stop-at"] ?? []).some(s => !s.trim()) ||
       (values.shell && values["stop-at"]?.length) ||
       (mode === "frame" && (values.shell || values.setup !== undefined || values["stop-at"]?.length))) {
@@ -51,7 +53,8 @@ export function outputsFor(args) {
     }
   }
   const css = values.name + ".generated.css";
-  return mode === "frame" ? [css] : [css, values.name + ".generated.js"];
+  const js = values.name + ".generated.js";
+  return mode === "frame" ? [css] : mode === "structure" ? [js] : [css, js];
 }
 
 // A family entry captures several states of one region and emits one base stylesheet
@@ -93,7 +96,10 @@ export function familyOutputs(spec) {
 
 // manifests: array of {region, commands}; actual: relative artifact paths.
 // Validate complete inventory before starting subprocesses.
-export function planCommands(manifests, actual, { region, check = false } = {}) {
+// skip: regions left out of this run (the CI drift check, see ci-skip.json);
+// their outputs still count for ownership and the inventory.
+export function planCommands(manifests, actual, { region, check = false, skip = [] } = {}) {
+  const run = key => (region === undefined || region === key) && !skip.includes(key);
   if (!Array.isArray(manifests) || !manifests.length) throw Error("No lift manifests");
   const regions = new Set(), owners = new Map(), mandatory = new Set(), plan = [];
   for (const manifest of [...manifests].sort((a, b) => a.region.localeCompare(b.region, "en"))) {
@@ -111,7 +117,7 @@ export function planCommands(manifests, actual, { region, check = false } = {}) 
           owners.set(output, key);
         }
         for (const output of required) mandatory.add(output);
-        if (region === undefined || region === key) {
+        if (run(key)) {
           plan.push({ region: key, script: "family.mjs", args: ["--family", JSON.stringify(args), ...(check ? ["--check"] : [])] });
         }
         continue;
@@ -121,12 +127,13 @@ export function planCommands(manifests, actual, { region, check = false } = {}) 
         owners.set(output, key);
         mandatory.add(output);
       }
-      if (region === undefined || region === key) {
+      if (run(key)) {
         plan.push({ region: key, args: [...args, ...(check ? ["--check"] : [])] });
       }
     }
   }
   if (region !== undefined && !regions.has(region)) throw Error("Unknown region: " + region);
+  for (const key of skip) if (!regions.has(key)) throw Error("Unknown skipped region: " + key);
   const files = new Set(actual);
   const unowned = [...files].filter(file => !owners.has(file)).sort();
   const stale = [...mandatory].filter(file => !files.has(file)).sort();
@@ -184,16 +191,21 @@ export function executePlan(plan, run = spawnSync) {
 
 export async function main(args = process.argv.slice(2)) {
   const { values } = parseArgs({ args, options: {
-    check: { type: "boolean" }, region: { type: "string" },
+    check: { type: "boolean" }, region: { type: "string" }, ci: { type: "boolean" },
   }, strict: true, allowPositionals: false });
+  // The CI drift check leaves out the regions listed in ci-skip.json, whose
+  // checked-in bytes were generated on another platform (see the README).
+  const skip = values.ci ? JSON.parse(await readFile(path.join(here, "ci-skip.json"), "utf8")).regions : [];
+  if (!Array.isArray(skip) || skip.some(key => !namePattern.test(key))) throw Error("Invalid ci-skip.json");
   if (values.region !== undefined && !namePattern.test(values.region)) throw Error("Invalid region");
   const manifests = await readManifests(path.join(here, "regions"));
   const files = await generatedFiles(next);
-  const plan = planCommands(manifests, files, values);
+  const plan = planCommands(manifests, files, { region: values.region, check: values.check, skip });
   executePlan(plan);
   console.log("df-lift " + (values.check ? "checked " : "regenerated ") + plan.length +
     " commands across " + new Set(plan.map(item => item.region)).size +
-    " regions; complete inventory: " + files.length + " generated files");
+    " regions; complete inventory: " + files.length + " generated files" +
+    (skip.length ? "; not run here: " + skip.join(", ") : ""));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
