@@ -501,6 +501,101 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(refused).toBe(true);
   });
 
+  const sectionEnd = (sectioned: boolean, multiple: boolean) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(4); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const a = neighbour(doc, 0x100), b = neighbour(doc, 0x200);
+    const first = { type: "section" as const, id: uid(0x700), orderKey: "a", title: "Act one", version: 1 };
+    const next = { ...first, id: uid(0x701), orderKey: "b", title: "Act two" };
+    Object.assign(overlayOf(doc).timing as object, {
+      end: { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: next.id },
+    });
+    doc.activeDraft.blocks = [...(sectioned ? [first] : []), a, row, next, b];
+    const rows = multiple ? [a.id, row.id] : [row.id];
+    const destination = { sectionId: sectioned ? first.id : null, afterRowId: multiple ? null : a.id, beforeRowId: null };
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const parked = applyRowEditV2(doc, 0, { kind: "stash_rows", rowIds: rows, bundleId: uid(0x600) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    return { doc, row, a, b, next, rows, destination, parked: parked.document };
+  };
+
+  it.each([[true, false], [false, false], [true, true], [false, true]])(
+    "parks, reopens and restores an exact section-end Table (sectioned=%s, multi-row=%s)",
+    (sectioned, multiple) => {
+      const { doc, row, next, rows, destination, parked } = sectionEnd(sectioned, multiple);
+      expect(parked.stash![0]!.originalGap).toEqual(destination);
+      expect(parked.stash![0]!.originalFollowingSection).toEqual({ rowId: row.id, sectionId: next.id });
+      const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(parked));
+      expect(loaded.ok && loaded.document).toEqual(parked);
+      if (!loaded.ok) throw new Error("reopen failed");
+      const placed = applyRowEditV2(loaded.document, 1, { kind: "place_stash_rows", rowIds: rows, destination });
+      expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+      expect(placed.document.activeDraft.blocks.map((block) => block.id)).toEqual(doc.activeDraft.blocks.map((block) => block.id));
+      const restored = placed.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2;
+      expect(restored.overlayEvents).toEqual(row.overlayEvents);
+      expect(diagnosticsOf(placed.document)).toEqual([]);
+    },
+  );
+
+  it("requires exact historical tail and heading evidence, not live heading order", () => {
+    const { row, a, b, next, parked } = sectionEnd(true, true);
+    const variants = [
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { delete bundle.originalFollowingSection; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { bundle.originalFollowingSection!.rowId = a.id; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { bundle.originalFollowingSection!.sectionId = b.id; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { delete bundle.originalGap; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { bundle.originalGap!.beforeRowId = b.id; },
+    ];
+    for (const mutate of variants) {
+      const bad = structuredClone(parked);
+      mutate(bad.stash![0]!);
+      expect(diagnosticsOf(bad)).toContainEqual(expect.objectContaining({
+        code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: row.id, entityId: tableIds.overlay,
+        jsonPath: "/stash/0/rows/1/overlayEvents/0/table/values/highlightWord",
+      }));
+      expect(deserializeAuthoringDocumentV2(JSON.stringify(bad)).ok).toBe(false);
+    }
+    // A later Draft heading deletion does not rewrite the historical parked end.
+    const changed = structuredClone(parked);
+    changed.activeDraft.blocks = changed.activeDraft.blocks.filter((block) => block.id !== next.id);
+    expect(diagnosticsOf(changed)).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(changed)).ok).toBe(true);
+    const placed = applyRowEditV2(changed, 1, {
+      kind: "place_stash_rows", rowIds: [a.id, row.id],
+      destination: { sectionId: changed.activeDraft.blocks[0]!.id, afterRowId: null, beforeRowId: b.id },
+    });
+    expect(placed.ok).toBe(false);
+    expect(placed.document).toBe(changed);
+  });
+
+  it("does not lend the original tail's heading to an earlier parked row after partial restore", () => {
+    const { row, a, next, destination, parked } = sectionEnd(true, true);
+    const placed = applyRowEditV2(parked, 1, { kind: "place_stash_rows", rowIds: [row.id], destination });
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const remaining = structuredClone(placed.document);
+    const bundle = remaining.stash![0]!;
+    expect(bundle.rows.map((block) => block.id)).toEqual([a.id]);
+    // Simulate an earlier Table attempting to borrow the original tail's boundary.
+    const earlier = bundle.rows[0] as NarrationBlockV2;
+    const table = structuredClone(row.overlayEvents[0]!);
+    const anchor = (index: number) => ({ ...wordAnchor(index), blockId: a.id, tokenId: a.tokens[index]!.id });
+    table.table!.values.highlightWord = anchor(4);
+    Object.assign(table.timing, { start: { kind: "word", anchor: anchor(1) },
+      end: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: next.id } });
+    table.id = uid(0x810);
+    table.payload.payloadId = uid(0x811);
+    earlier.overlayEvents.push(table);
+    expect(diagnosticsOf(remaining)).toContainEqual(expect.objectContaining({ code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: a.id, entityId: table.id }));
+  });
+
+  it("keeps old ordinary parked Tables readable without heading evidence", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const { result } = parkRoundTrip(doc, row, 0);
+    expect(result.document.stash![0]!.originalFollowingSection).toBeUndefined();
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document)).ok).toBe(true);
+  });
+
   it("keeps a parked Table's gap anchors on the former neighbour when that neighbour is split below", () => {
     const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
     const [a, b] = [neighbour(doc, 0x100), neighbour(doc, 0x200)];

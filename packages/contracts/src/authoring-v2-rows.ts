@@ -2743,6 +2743,10 @@ export function applyRowEditV2(
       const section = sections(blocks).find((part) => part.rows.includes(rows[0]!))!;
       const rowIndex = section.rows.indexOf(rows[0]!);
       const originalGap: RowGapV2 = { sectionId: section.id, afterRowId: section.rows[rowIndex - 1]?.id ?? null, beforeRowId: section.rows[rowIndex + rows.length]?.id ?? null };
+      const following = blocks[from + rows.length];
+      const originalFollowingSection = originalGap.beforeRowId === null && following?.type === "section"
+        ? { rowId: rows[rows.length - 1]!.id, sectionId: following.id }
+        : undefined;
       const outline = ensureStashOutline(working);
       const reattached = new Set<string>();
       for (const row of rows) {
@@ -2807,7 +2811,9 @@ export function applyRowEditV2(
       blocks.splice(from, rows.length);
       working.activeDraft.supportingItems = working.activeDraft.supportingItems.filter((item) => !items.includes(item));
       for (const row of rows) delete row.stashOrigin;
-      if (ordinaryReturns.length) (working.stash ??= []).push({ id: command.bundleId, rows: [ordinaryReturns[0]!, ...ordinaryReturns.slice(1)], supportingItems: items, originalGap });
+      if (ordinaryReturns.length) (working.stash ??= []).push({ id: command.bundleId, rows: [ordinaryReturns[0]!, ...ordinaryReturns.slice(1)], supportingItems: items, originalGap,
+        ...(originalFollowingSection && ordinaryReturns.at(-1)?.id === originalFollowingSection.rowId ? { originalFollowingSection } : {}),
+      });
       working.stashOutline = returnedOutline;
       if (command.kind === "stash_group_rows") {
         const problem = formStashGroup(working, command.rowIds, command.groupId, command.createdBy, command.createdAt, {
