@@ -1,32 +1,164 @@
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
-import * as controls from "./z40-library-controls-default.generated.js";
+import * as controlsAll from "./z40-library-controls-default.generated.js";
+import * as controlsFootage from "./z40-library-controls-footage.generated.js";
+import * as controlsQuotes from "./z40-library-controls-quotes.generated.js";
 import * as quotes from "./z40-library-quotes-list.generated.js";
 import * as footage from "./z40-library-footage-list.generated.js";
 import { row2Selected } from "./z11-row2-data.js";
-import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
+import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
+import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
 
-// The only authorized context here is the saved Script read by app.js, not
-// the Research catalog. Keep the Library chrome inert and the count unknown.
+// The Show kind picks the lifted control tree: r30 styles the chosen kind.
+export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
+
 export function shouldMountLibrary(ctx) {
   const selected = row2Selected(ctx.savedProject?.headerContext?.role, ctx.params?.get("z11-state"));
   return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
 }
 
+function storage(view) {
+  try { return view?.localStorage ?? null; } catch { return null; }
+}
+
+// What the Library lists, read from the cards Z41 and Z42 mounted from the
+// authorized catalog. Footage fields come from the catalog read itself.
+function listed(catalog, footageList, quoteList) {
+  const byId = new Map((catalog?.status === "available" ? catalog.cards : []).map(card => [card.clipId, card]));
+  const clips = [...footageList.querySelectorAll("[data-z41-card]")].flatMap(node => {
+    const card = byId.get(node.getAttribute("data-z41-card"));
+    return card ? [{ id: card.clipId, node, title: card.title, transcript: card.transcript, loggedAt: card.loggedAt, scriptCount: card.scriptCount }] : [];
+  });
+  const field = (node, path) => node.querySelector('[data-df-node="' + path + '"]')?.textContent ?? "";
+  const quoteCards = quoteList.getAttribute("data-z42-state") !== "available" ? null
+    : [...quoteList.querySelectorAll("[data-z42-card]")].map(node => ({
+      id: node.getAttribute("data-z42-card"), node,
+      text: node.getAttribute("data-z42-text") ?? "", speaker: field(node, "0.0.1.1"), citation: field(node, "0.0.1.2"),
+      title: node.getAttribute("aria-label") ?? "", useCount: Number(node.getAttribute("data-z42-use-count")) || 0,
+    }));
+  return { clips, quoteCards };
+}
+
+function toggle(node, hidden) {
+  if (hidden) node.setAttribute("data-z40-hidden", "");
+  else node.removeAttribute("data-z40-hidden");
+}
+
 export function mountLibrary(ctx) {
   if (!shouldMountLibrary(ctx)) return;
-  let interior, title, filters, quoteList, footageList;
+  let interior, title, filterBlock, quoteList, footageList, observer;
   const slots = [["libraryQuotes", () => quoteList], ["libraryFootage", () => footageList]];
   for (const [name] of slots) {
     if (ctx.slots.has(name)) throw new Error("Duplicate Library slot: " + name);
   }
+  const view = ctx.document.defaultView;
+  const store = storage(view);
+  let stored = {};
+  try { stored = { sort: store?.getItem(SORT_KEY) ?? undefined }; } catch { /* No saved sort. */ }
+  const filters = initialFilters(stored);
   ctx.defer(() => {
+    observer?.disconnect();
     for (const [name, element] of slots) {
       if (ctx.slots.get(name) === element()) ctx.slots.delete(name);
     }
     title?.remove();
     interior?.remove();
   });
+
+  // Hide, order and count the cards. Idempotent, so the observer it triggers
+  // settles: it only moves a node that is out of place.
+  function apply() {
+    if (!filterBlock) return;
+    const catalog = ctx.savedProject?.libraryFootage;
+    const { clips, quoteCards } = listed(catalog, footageList, quoteList);
+    const plan = planLibrary(filters, clips, quoteCards);
+    for (const card of clips) toggle(card.node, !plan.footageShown.has(card.id));
+    for (const card of quoteCards ?? []) toggle(card.node, !plan.quotesShown.has(card.id));
+    toggle(quoteList, !plan.quotesListOn);
+    const nodes = new Map(clips.map(card => [card.id, card.node]));
+    const order = plan.footageOrder.map(id => nodes.get(id));
+    const present = [...footageList.children].filter(node => node.hasAttribute("data-z41-card"));
+    if (order.some((node, index) => present[index] !== node)) footageList.append(...order);
+    const count = filterBlock.querySelector("[data-fp-count]");
+    const line = catalog?.status === "available" ? plan.count : COUNT_UNAVAILABLE;
+    if (count.textContent !== line) count.textContent = line;
+  }
+
+  function focusIn(selector) {
+    filterBlock.querySelector(selector)?.focus();
+  }
+
+  function setFilters(patch, focus) {
+    const kindChanged = patch.kind !== undefined && patch.kind !== filters.kind;
+    Object.assign(filters, patch);
+    if (patch.sort !== undefined) {
+      try { store?.setItem(SORT_KEY, filters.sort); } catch { /* The sort still applies now. */ }
+    }
+    if (kindChanged) renderControls();
+    else if (patch.use !== undefined) {
+      for (const button of filterBlock.querySelectorAll("[data-fp-use]")) {
+        const on = button.getAttribute("data-fp-use") === filters.use;
+        button.setAttribute("aria-checked", String(on));
+        button.tabIndex = on ? 0 : -1;
+      }
+    }
+    apply();
+    if (focus) focusIn(focus);
+  }
+
+  // Unwired controls keep their designed value; nothing else happens.
+  function keep(control) {
+    if (control.hasAttribute("data-fp-shortcb")) control.checked = false;
+    else if (control.hasAttribute("data-fp-thumb")) control.value = "40";
+    else control.value = "";
+  }
+
+  function wire(block) {
+    block.addEventListener("click", event => {
+      const target = event.target.closest?.("button, input");
+      if (!target) return;
+      if (target.hasAttribute("data-z40-unwired")) {
+        if (target.hasAttribute("data-fp-shortcb")) event.preventDefault();
+        return;
+      }
+      if (target.hasAttribute("data-q30kind")) setFilters({ kind: target.getAttribute("data-q30kind") }, '[data-q30kind="' + target.getAttribute("data-q30kind") + '"]');
+      else if (target.hasAttribute("data-fp-use")) setFilters({ use: target.getAttribute("data-fp-use") });
+    });
+    block.addEventListener("keydown", event => {
+      const group = event.target.hasAttribute?.("data-q30kind") ? ["kind", KINDS, "data-q30kind"]
+        : event.target.hasAttribute?.("data-fp-use") ? ["use", USES, "data-fp-use"] : null;
+      if (!group) return;
+      const next = radioKey(group[1], filters[group[0]], event.key);
+      if (next === null) return;
+      event.preventDefault();
+      setFilters({ [group[0]]: next }, "[" + group[2] + '="' + next + '"]');
+    });
+    block.addEventListener("mousedown", event => {
+      if (event.target.tagName === "SELECT" && event.target.hasAttribute("data-z40-unwired")) {
+        event.preventDefault();
+        event.target.focus();
+      }
+    });
+    block.addEventListener("input", event => {
+      const target = event.target;
+      if (target.hasAttribute("data-z40-unwired")) keep(target);
+      else if (target.hasAttribute("data-fp-q")) setFilters({ query: target.value });
+    });
+    block.addEventListener("change", event => {
+      const target = event.target;
+      if (target.hasAttribute("data-z40-unwired")) keep(target);
+      else if (target.hasAttribute("data-fp-sort") && SORTS.some(([key]) => key === target.value)) setFilters({ sort: target.value });
+    });
+  }
+
+  function renderControls() {
+    const next = renderLibraryControls(ctx.document, ctx.viewport(), controlTemplates[filters.kind], filters);
+    if (next.addEventListener) wire(next);
+    if (filterBlock) filterBlock.replaceWith(next);
+    else interior.append(next, quoteList, footageList);
+    filterBlock = next;
+  }
+
   function render() {
     const panel = ctx.requireSlot("sidePanel");
     const viewport = ctx.viewport();
@@ -39,10 +171,10 @@ export function mountLibrary(ctx) {
     // Z12 transfers children to a new panel when the breakpoint changes.
     // Preserve the owned Library root and the list nodes for later card owners.
     for (const node of [interior, quoteList, footageList]) node.setAttribute("data-df-variant", viewport);
-    const nextFilters = renderLibraryControls(ctx.document, viewport, controls);
-    if (filters) filters.replaceWith(nextFilters);
-    else interior.append(nextFilters, quoteList, footageList);
-    filters = nextFilters;
+    const focused = filterBlock?.contains?.(ctx.document.activeElement) ? ctx.document.activeElement : null;
+    const marker = focused && ["data-q30kind", "data-fp-use", "data-fp-q", "data-fp-sort"].find(key => focused.hasAttribute(key));
+    renderControls();
+    if (marker) focusIn("[" + marker + (focused.getAttribute(marker) === "1" ? "]" : '="' + focused.getAttribute(marker) + '"]'));
     // A shared panel owner may already supply the header; never duplicate it.
     const sharedClose = [...panel.children].some(child =>
       child !== title && child !== interior &&
@@ -57,7 +189,15 @@ export function mountLibrary(ctx) {
       title = nextTitle;
     }
     if (interior.parentNode !== panel) panel.append(interior);
+    apply();
   }
   render();
   ctx.onResize(render);
+  // Z41 and Z42 mount their cards after this (Z42 once its read settles) and
+  // re-render them on resize; filter whatever they put in the lists.
+  if (view?.MutationObserver) {
+    observer = new view.MutationObserver(apply);
+    observer.observe(footageList, { childList: true });
+    observer.observe(quoteList, { childList: true, attributes: true, attributeFilter: ["data-z42-state"] });
+  }
 }

@@ -1,0 +1,59 @@
+/* DF-40 (#1151): Library filter behaviour on top of the lifted r30 styles. */
+
+/* A filtered-out card or an empty quote list is not drawn (r30's sc-if). The
+   lifted styles set display on every node, so the UA [hidden] rule would lose. */
+#next-side-panel [data-fpanel] [data-z40-hidden] {
+  display: none !important;
+}
+
+/* Usage selection, r30 fpUses: the chosen value is dark, the others white.
+   The lifted tree holds "All" chosen; this follows the real choice. */
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"],
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"] * {
+  background-color: #2b2f36;
+  color: #ffffff;
+}
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"],
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"] * {
+  background-color: #ffffff;
+  color: #2b2f36;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so. The note is a pseudo-element on the control,
+   or on its wrapper for inputs and selects (which draw no ::after); position
+   alone never moves the control. */
+#next-side-panel [data-cmt-side-close][data-z40-unwired],
+#next-side-panel [data-fpanel] [data-z40-note],
+#next-side-panel [data-fpanel] [data-z40-note-select] {
+  position: relative;
+}
+#next-side-panel [data-cmt-side-close][data-z40-unwired]::after,
+#next-side-panel [data-fpanel] [data-z40-note]::after,
+#next-side-panel [data-fpanel] [data-z40-note-select]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#next-side-panel [data-cmt-side-close][data-z40-unwired]::after {
+  right: 0;
+}
+#next-side-panel [data-fpanel] [data-z40-note]::after,
+#next-side-panel [data-fpanel] [data-z40-note-select]::after {
+  left: 0;
+}
+#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
+#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
+  display: block;
+}

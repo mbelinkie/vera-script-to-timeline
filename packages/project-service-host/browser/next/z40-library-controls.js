@@ -1,5 +1,11 @@
-// Bind only approved static Library chrome. A saved Script's placements do not
-// establish the catalog, its count, loggers, labels, or access state.
+import { initialFilters, SORTS } from "./z40-library-filter.js";
+
+export const COUNT_UNAVAILABLE = "Library count unavailable";
+// Bind the Library's filter chrome (S03 r30, carried in r36). Show, search,
+// Sort and Usage are wired by z40-library.js; Short transcripts, Logged by,
+// Label, Thumbnails and Close look as designed and are marked unwired: they
+// say "Not available yet" on hover or focus (z40-library.css) and do nothing.
+// The catalog has no loggers or labels yet, so those selects hold only "Any".
 const children = node => node.children?.filter(child => child.tag) ?? [];
 const walk = node => [node, ...children(node).flatMap(walk)];
 const marked = (root, marker) => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, marker));
@@ -38,10 +44,12 @@ function controlGroup(values, root, key, names, label, markerName) {
   });
 }
 
-function disableButton(button) {
-  button.setAttribute("aria-disabled", "true");
-  button.setAttribute("disabled", "");
-  button.tabIndex = -1;
+// Not disabled: a disabled control renders differently from the design and
+// cannot take focus. aria-disabled says it does nothing; z40-library.js keeps
+// its value from changing.
+function unwire(control) {
+  control.setAttribute("aria-disabled", "true");
+  control.setAttribute("data-z40-unwired", "");
 }
 
 // The captured default control tree includes options from the design's sample
@@ -64,14 +72,14 @@ function buildControls(document, viewport, template, root, values, dynamic) {
   return build(root);
 }
 
-export function renderLibraryControls(document, viewport, template) {
+export function renderLibraryControls(document, viewport, template, filters = initialFilters()) {
   const root = template.variants[viewport].tree;
   const values = {};
   controlGroup(values, root, "data-q30kind", [["all", "All"], ["footage", "Footage"], ["quotes", "Quotes"]], "Show", "data-q30kinds");
   controlGroup(values, root, "data-fp-use", [["all", "All"], ["unused", "Unused"], ["used", "Used"]], "Usage");
 
   const search = marker(values, root, "data-fp-q");
-  attr(values, search, "value", "");
+  attr(values, search, "value", filters.query);
   attr(values, search, "placeholder", "Search titles, transcripts, quotes, speakers, sources");
   attr(values, search, "aria-label", "Search the library: clip titles and transcripts, quote text, speakers and source titles");
 
@@ -80,9 +88,7 @@ export function renderLibraryControls(document, viewport, template) {
   const spans = children(short).filter(node => node.tag === "span");
   if (spans.length !== 2) throw new Error("Unexpected Library transcript label");
   text(values, spans[0], "Short transcripts");
-  // There is no browser preference read/write in this draft. Do not claim
-  // that this default came from a saved browser preference.
-  text(values, spans[1], "· read-only draft");
+  text(values, spans[1], "· saved in this browser");
 
   const dynamic = new Set();
   for (const [key, label, option] of [
@@ -99,14 +105,13 @@ export function renderLibraryControls(document, viewport, template) {
     dynamic.add(select);
   }
   const sort = marker(values, root, "data-fp-sort");
-  attr(values, sort, "value", "new");
+  attr(values, sort, "value", filters.sort);
   attr(values, sort, "aria-label", "Sort footage");
   const options = children(sort);
-  const sorts = [["new", "Newest logged first"], ["old", "Oldest logged first"], ["title", "Title A–Z"]];
-  if (options.length !== sorts.length) throw new Error("Unexpected Library sort inventory");
+  if (options.length !== SORTS.length) throw new Error("Unexpected Library sort inventory");
   options.forEach((option, index) => {
-    attr(values, option, "value", sorts[index][0]);
-    text(values, option, sorts[index][1]);
+    attr(values, option, "value", SORTS[index][0]);
+    text(values, option, SORTS[index][1]);
   });
 
   const slider = marker(values, root, "data-fp-thumb");
@@ -116,14 +121,14 @@ export function renderLibraryControls(document, viewport, template) {
   attr(values, sliderLabel, "title", "Thumbnail size in this panel. 0% shows titles only.");
   text(values, one(children(sliderLabel).filter(node => node.tag === "span"), "thumbnail text"), "Thumbnails");
 
-  text(values, marker(values, root, "data-fp-count"), "Library count unavailable");
+  text(values, marker(values, root, "data-fp-count"), COUNT_UNAVAILABLE);
   const element = buildControls(document, viewport, template, root, values, dynamic);
 
-  // The generic lift strips input types/ranges and the radiogroup role. Restore
-  // their static design semantics; none of these controls performs an action.
+  // The generic lift strips input types/ranges and the radiogroup role.
+  // Restore the design's semantics.
   const input = element.querySelector("[data-fp-q]");
   input.type = "search";
-  input.value = "";
+  input.value = filters.query;
   const checkbox = element.querySelector("[data-fp-shortcb]");
   checkbox.type = "checkbox";
   checkbox.checked = false;
@@ -135,16 +140,24 @@ export function renderLibraryControls(document, viewport, template) {
   range.value = "40";
   element.querySelector("[data-fp-logger]").value = "";
   element.querySelector("[data-fp-label]").value = "";
-  element.querySelector("[data-fp-sort]").value = "new";
+  element.querySelector("[data-fp-sort]").value = filters.sort;
   element.querySelector("[data-q30kinds]").setAttribute("role", "radiogroup");
   element.querySelector("[data-fp-use]").parentElement.setAttribute("role", "radiogroup");
-  for (const key of ["data-q30kind", "data-fp-use"]) {
-    for (const button of element.querySelectorAll("[" + key + "]")) {
-      button.setAttribute("aria-checked", String(button.getAttribute(key) === "all"));
-      disableButton(button);
-    }
+  // The template is the chosen Show kind's; Usage is set from the filters.
+  for (const button of element.querySelectorAll("[data-fp-use]")) {
+    const on = button.getAttribute("data-fp-use") === filters.use;
+    button.setAttribute("aria-checked", String(on));
+    button.tabIndex = on ? 0 : -1;
   }
-  for (const control of element.querySelectorAll("input, select")) control.setAttribute("disabled", "");
+  // The lift disables every form control; the design's are enabled.
+  for (const control of element.querySelectorAll("input, select")) control.removeAttribute("disabled");
+  for (const control of [checkbox, range, element.querySelector("[data-fp-logger]"), element.querySelector("[data-fp-label]")]) {
+    unwire(control);
+  }
+  // A select or input draws no ::after; its wrapper carries the note.
+  element.querySelector("[data-fp-short]").setAttribute("data-z40-note", "");
+  range.parentElement.setAttribute("data-z40-note", "");
+  element.querySelector("[data-fp-logger]").parentElement.setAttribute("data-z40-note-select", "");
   return element;
 }
 
@@ -156,8 +169,7 @@ export function renderLibraryHeader(document, viewport, template) {
   text(values, close, "✕");
   text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
   const element = template.instantiate(document, viewport, values);
-  const button = element.querySelector("button");
-  disableButton(button);
+  unwire(element.querySelector("button"));
   return element;
 }
 

@@ -6,7 +6,7 @@ import * as header from "../../packages/project-service-host/browser/next/z40-li
 import * as quotes from "../../packages/project-service-host/browser/next/z40-library-quotes-list.generated.js";
 import * as footage from "../../packages/project-service-host/browser/next/z40-library-footage-list.generated.js";
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
-import { mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
+import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
@@ -20,6 +20,7 @@ const document = {
     setAttribute(key, value) { this.attrs[key] = value; },
     getAttribute(key) { return this.attrs[key] ?? null; },
     hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+    removeAttribute(key) { delete this.attrs[key]; },
     get parentNode() { return this.parentElement; },
     append(...nodes) { for (const node of nodes) this.insertBefore(node, null); },
     insertBefore(node, reference) {
@@ -39,7 +40,7 @@ const document = {
   }),
 };
 
-test("Z40 both generated defaults bind only read-only static chrome", () => {
+test("Z40 binds the design's chrome; unwired controls are marked, never disabled", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     const root = renderLibraryControls(document, viewport, controls);
     assert.equal(root.attrs["data-df-variant"], viewport);
@@ -51,7 +52,7 @@ test("Z40 both generated defaults bind only read-only static chrome", () => {
     const checkbox = root.querySelector("[data-fp-shortcb]");
     assert.equal(checkbox.type, "checkbox");
     assert.equal(checkbox.checked, false);
-    assert.match(content(root.querySelector("[data-fp-short]")), /read-only draft/);
+    assert.match(content(root.querySelector("[data-fp-short]")), /saved in this browser/);
     const slider = root.querySelector("[data-fp-thumb]");
     assert.deepEqual([slider.type, slider.min, slider.max, slider.step, slider.value], ["range", "0", "100", "5", "40"]);
     for (const key of ["data-q30kind", "data-fp-use"]) {
@@ -61,13 +62,12 @@ test("Z40 both generated defaults bind only read-only static chrome", () => {
         .map(value => [value, String(value === "all")]));
     }
     assert.equal(root.querySelector("[data-fp-use]").parentElement.attrs.role, "radiogroup");
-    for (const tag of ["input", "select"]) {
-      for (const node of root.querySelectorAll(tag)) assert.equal(node.attrs.disabled, "");
-    }
-    for (const button of root.querySelectorAll("button")) {
-      assert.equal(button.attrs["aria-disabled"], "true");
-      assert.equal(button.attrs.disabled, "");
-      assert.equal(button.tabIndex, -1);
+    for (const node of root.querySelectorAll("input, select, button")) assert.equal(node.attrs.disabled, undefined);
+    assert.deepEqual(root.querySelectorAll("[data-z40-unwired]").map(node => Object.keys(node.attrs).find(key => key.startsWith("data-fp-"))),
+      ["data-fp-shortcb", "data-fp-logger", "data-fp-label", "data-fp-thumb"]);
+    for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], "true");
+    for (const key of ["data-q30kind", "data-fp-use"]) {
+      assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node => node.tabIndex ?? Number(node.attrs.tabindex)), [0, -1, -1]);
     }
     assert.deepEqual(root.querySelector("[data-fp-logger]").querySelectorAll("option").map(content), ["Any logger"]);
     assert.deepEqual(root.querySelector("[data-fp-label]").querySelectorAll("option").map(content), ["Any label"]);
@@ -79,13 +79,25 @@ test("Z40 both generated defaults bind only read-only static chrome", () => {
     const title = renderLibraryHeader(document, viewport, header);
     assert.match(content(title), /Library/);
     assert.equal(title.querySelector("button").attrs["aria-disabled"], "true");
-    assert.equal(title.querySelector("button").attrs.disabled, "");
+    assert.equal(title.querySelector("button").attrs["data-z40-unwired"], "");
+    assert.equal(title.querySelector("button").attrs.disabled, undefined);
     for (const [template, label] of [[quotes, "Quotes"], [footage, "Project footage"]]) {
       const list = renderLibraryList(document, viewport, template, label);
       assert.equal(list.attrs["aria-label"], label);
       assert.equal(list.children.length, 0);
     }
   }
+});
+
+test("Z40 binds the chosen kind's tree and the filters' search, sort and usage", () => {
+  const filters = { kind: "quotes", query: "west gauge", use: "used", sort: "title" };
+  const root = renderLibraryControls(document, "1024x768", controlTemplates.quotes, filters);
+  assert.deepEqual(root.querySelectorAll("[data-q30kind]").map(node => node.attrs["aria-checked"]), ["false", "false", "true"]);
+  assert.deepEqual(root.querySelectorAll("[data-fp-use]").map(node => [node.attrs["aria-checked"], node.tabIndex]),
+    [["false", -1], ["false", -1], ["true", 0]]);
+  assert.equal(root.querySelector("[data-fp-q]").value, "west gauge");
+  assert.equal(root.querySelector("[data-fp-sort]").value, "title");
+  assert.deepEqual(Object.keys(controlTemplates), ["all", "footage", "quotes"]);
 });
 
 test("Z40 preserves list mounts and foreign panel children across both breakpoints and cleanup", () => {
