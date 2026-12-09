@@ -14,32 +14,52 @@ export function footageTemplate(card, role) {
   return viewer ? viewerWordless : wordless;
 }
 
+const quoted = text => "“" + text.replace(/[“”]/g, "") + "”";
+const seconds = value => value.toFixed(1) + "s";
+
+// r36's card text (headline, durationLine, soundLine) and labels (cardAria, defaultNote,
+// vmAria), from the saved occurrence. A visuals-only row reads its clip's words; a
+// narrated card reads its title, the time its words need and its sound.
+function footageText(card) {
+  const standalone = card.kind === "visual_only";
+  const headline = standalone ? quoted(card.transcript) : card.title;
+  const duration = standalone || card.needSeconds === null
+    ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
+    : "~" + seconds(card.needSeconds) + " needed";
+  const note = standalone
+    ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
+    : card.waiting ? "Waiting for words."
+      : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
+        : "Full-frame footage. Narration is VO over this range.";
+  const row = !standalone && card.ordinal !== null && card.rowName ? quoted(card.rowName) + ", visual " + card.ordinal + ", " : "";
+  return {
+    headline, note, label: row + "Footage, " + headline + ". " + note + " — activate for details",
+    duration: card.waiting ? "Waiting for words · " + duration : duration,
+    sound: { mute: "No sound", quiet: "Quiet sound", full: "Full sound" }[card.audioPolicy] ?? "Sound unavailable",
+  };
+}
+
 export function createFootageCard(document, card, viewport, role) {
   const template = footageTemplate(card, role);
   const standalone = card.kind === "visual_only";
   const comments = standalone && card.commentCount > 0;
-  const label = "Footage: " + card.title + (card.waiting ? " · Waiting for words" : "") +
-    (card.selected ? " · Frames " + card.selected.startFrame + "–" + card.selected.endFrame + " (end exclusive)" : " · Selected range unavailable") +
-    (card.repeatCount > 1 ? " · Use " + card.repeatIndex + " of " + card.repeatCount : "");
-  const selected = card.selected
-    ? "Selected: " + card.selected.durationFrames + " frames"
-    : "Selected range unavailable";
+  const text = footageText(card);
   const values = {
     "0:data-slot": card.placementId,
-    "0:aria-label": label,
+    "0:aria-label": text.label,
     "0.0.0.0.0:text": standalone ? "Footage" : card.ordinal === null ? "—" : String(card.ordinal),
-    "0.1.0:aria-label": "Thumbnail unavailable: " + card.title,
-    "0.1.1.0.0.0:text": standalone ? card.transcript : card.title,
-    "0.1.1.1.0.0:text": standalone ? selected : card.waiting ? "Waiting for words · " + selected : selected,
+    "0.1.0:aria-label": text.headline,
+    "0.1.1.0.0.0:text": text.headline,
+    "0.1.1.1.0.0:text": text.duration,
   };
   if (!standalone) {
     values["0.0.1.0.0:text"] = "Footage";
-    values["0.1.1.2.0.0:text"] = card.audioPolicy === "mute" ? "Sound off" :
-      card.audioPolicy === "quiet" ? "Sound quiet" : card.audioPolicy === "full" ? "Sound on" : "Sound unavailable";
+    values["0.1.1.2.0.0:text"] = text.sound;
   }
   if (comments) Object.assign(values, {
     "0.0.1:data-cmt-marker": card.placementId,
-    "0.0.1:aria-label": card.commentCount + " comments · Read only",
+    "0.0.1:aria-label": card.commentCount + (card.commentCount === 1 ? " comment thread" : " comment threads") +
+      " on this visual. Opens the discussion.",
     "0.0.1.0.0:text": String(card.commentCount),
   });
   if (role !== "viewer") {
@@ -47,18 +67,17 @@ export function createFootageCard(document, card, viewport, role) {
     Object.assign(values, {
       [path + ":data-vmore"]: card.placementId,
       [path + ":aria-haspopup"]: "menu",
-      [path + ":aria-label"]: "Footage menu: " + card.title,
+      [path + ":aria-label"]: "Visual actions: Trim, Change type, Stash, Comment, Delete",
       [path + ".0:text"]: "⋯",
     });
   }
   // The media slot starts empty; paintFootageFrame may later fill it with a
-  // verified frame. No src, player or click handlers.
+  // verified frame. No src or player.
   const element = template.instantiate(document, viewport, values);
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,
     "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId,
     "data-z31-kind": card.kind, "data-z31-media": "unavailable",
-    "aria-disabled": "true", title: "Read-only footage draft · Playback unavailable",
   };
   if (card.clipId) Object.assign(attributes, {
     "data-z31-clip": card.clipId, "data-z31-clip-version": String(card.clipVersion),
@@ -71,11 +90,10 @@ export function createFootageCard(document, card, viewport, role) {
   if (card.cue !== null) attributes["data-z31-cue"] = String(card.cue);
   if (card.waiting) attributes["data-z31-waiting"] = "true";
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-  // Keep the captured chrome but explicitly mark each button as inert.
-  for (const button of element.querySelectorAll("button")) {
-    button.setAttribute("aria-disabled", "true");
-    button.setAttribute("title", "Not available in the read-only draft");
-  }
+  // Opening the clip (the card itself), ⋯ and the comment marker are not wired yet. They
+  // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),
+  // and do nothing.
+  for (const control of [element, ...element.querySelectorAll("button")]) control.setAttribute("data-z31-unwired", "");
   return element;
 }
 
@@ -95,9 +113,24 @@ export function paintFootageFrame(element, card, url) {
   if (!slot || typeof url !== "string" || !url.startsWith("data:image/")) return false;
   Object.assign(slot.style, { backgroundColor: "#0f1116", backgroundImage: `url("${url}")`,
     backgroundSize: "cover", backgroundPosition: "center" });
-  slot.setAttribute("aria-label", "Footage frame: " + card.title);
+  // r36 thumbAria: a shown picture is named by its clip's words.
+  slot.setAttribute("aria-label", quoted(card.transcript));
   element.setAttribute("data-z31-media", "frame");
   return true;
+}
+
+// The footage jump (r36 r12Goto and visFlash): bring use `index` (0-based, script order)
+// of a logged clip to 90 px below the top of the script pane, then flash a gold ring.
+export function jumpToFootage(root, clipId, index, timers = globalThis) {
+  const card = [...root.querySelectorAll("[data-z31-footage]")]
+    .filter(node => node.getAttribute("data-z31-clip") === clipId)[index];
+  const scroller = card?.closest("[data-scroller]");
+  if (!card || !scroller) return null;
+  scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 90;
+  timers.setTimeout(() => card.animate?.([{ boxShadow: "0 0 0 3px #c49b50" },
+    { boxShadow: "0 0 0 3px #c49b50", offset: 0.6 }, { boxShadow: "0 0 0 3px rgb(196 155 80 / 0%)" }],
+  { duration: 1200, easing: "ease-out" }), 60);
+  return card;
 }
 
 export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture) {

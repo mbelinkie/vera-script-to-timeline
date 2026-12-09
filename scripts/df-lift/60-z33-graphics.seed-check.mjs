@@ -77,7 +77,7 @@ async function assertGraphic(next, expected, viewport, state) {
   assert.equal(card.strips, 1);
   assert.equal(card.variant, viewport);
   assert.equal(card.template, state.template);
-  assert.ok(card.label.includes(expected.title) && card.label.includes("read-only draft"));
+  assert.ok(card.label.includes(", Graphic, " + expected.title + ". Transparent Graphic layer.") && card.label.endsWith(" — activate for details."));
   assert.ok(card.text.includes(expected.title) && card.text.includes("Graphic"));
   assert.deepEqual(card.menu, state.name === "default" ? [expected.id] : []);
   assert.equal(card.editable, false);
@@ -102,8 +102,46 @@ export default {
     });
     return { expected, regions };
   },
-  async afterLoad({ next, viewport }, { expected }) {
+  async afterLoad({ next, viewport, saved }, { expected }) {
     await assertGraphic(next, expected, viewport, defaultState);
+    // "Not available yet" shows only on hover or keyboard focus, and the controls do nothing.
+    const note = locator => locator.evaluate(el => {
+      const after = getComputedStyle(el, "::after");
+      return after.display === "none" ? null : after.content;
+    });
+    const shown = locator => locator.evaluate(el => getComputedStyle(el).opacity);
+    const card = next.locator(selector);
+    const menu = card.locator("[data-vmore]");
+    assert.equal(await note(card), null);
+    assert.equal(await note(menu), null);
+    assert.equal(await shown(menu), "0");
+    await card.hover();
+    assert.equal(await note(card), '"Not available yet"');
+    assert.equal(await shown(menu), "1");
+    await menu.hover();
+    assert.equal(await note(menu), '"Not available yet"');
+    assert.equal(await note(card), null, "one note at a time");
+    await next.mouse.move(0, 0);
+    assert.equal(await note(menu), null);
+    assert.equal(await shown(menu), "0");
+    // r36's hoverRow: focusing another card in the row shows this card's ⋯ (the capture state).
+    await card.evaluate(el => el.parentElement.querySelector('[data-next-card-order="0"]').focus());
+    assert.equal(await shown(menu), "1");
+    assert.equal(await note(card), null);
+    // Real Tabs from the still, past any control of its own, reach this card.
+    for (let step = 0; step < 6 && !await card.evaluate(el => el === document.activeElement); step++) {
+      await next.keyboard.press("Tab");
+    }
+    assert.equal(await card.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(card), '"Not available yet"');
+    for (const key of ["Enter", " "]) await next.keyboard.press(key);
+    await next.keyboard.press("Tab");
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(menu), '"Not available yet"');
+    for (const key of ["Enter", " "]) await next.keyboard.press(key);
+    await next.evaluate(() => document.activeElement?.blur());
+    await assertGraphic(next, expected, viewport, defaultState);
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {
     return next.locator(selector).elementHandle();

@@ -1,4 +1,4 @@
-import type { ScriptDocumentV2, AuthoringProjectSettingsV1 } from "@vera/contracts/v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   type ProjectAuthorizationService,
@@ -8,6 +8,8 @@ import {
 import {
   ProjectDocumentError,
   ProjectDocumentInputError,
+  type ProjectSettings,
+  requireSettingKey,
   requireHistoryLimit,
   requireObject,
   requireRevision,
@@ -422,7 +424,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           projectId: body.projectId as string,
           title: body.title as string,
           document: body.document as ScriptDocumentV2,
-          ...(Object.hasOwn(body, "settings") ? { settings: body.settings as AuthoringProjectSettingsV1 } : {}),
+          ...(Object.hasOwn(body, "settings") ? { settings: body.settings as ProjectSettings } : {}),
         });
         return response(result.duplicateDelivery ? 200 : 201, result);
       }
@@ -508,6 +510,16 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           ...(Object.hasOwn(body, "writeSessionId") ? { writeSessionId: body.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, id, body.expectedRevision as number, body.liveHead)));
       }
+      if (request.method === "PATCH" && resource === "settings") {
+        const keys = ["clientMutationId", "baseSettingsRevision", "setting", "value"];
+        const body = fields(await jsonBody(request), keys, keys);
+        return response(200, await deps.documents.patchSetting(id, principal, {
+          clientMutationId: requireUuid(body.clientMutationId),
+          baseSettingsRevision: requireRevision(body.baseSettingsRevision),
+          setting: requireSettingKey(body.setting),
+          value: body.value,
+        }));
+      }
       if (request.method === "PUT" && resource === "settings") {
         const body = fields(await jsonBody(request),
           ["expectedSettingsRevision", "clientMutationId", "settings"],
@@ -515,7 +527,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         return response(200, await deps.documents.putSettings(id, principal, {
           expectedSettingsRevision: body.expectedSettingsRevision as number,
           clientMutationId: body.clientMutationId as string,
-          settings: body.settings as AuthoringProjectSettingsV1,
+          settings: body.settings as ProjectSettings,
         }));
       }
       return response(404, { error: "not_found" });
