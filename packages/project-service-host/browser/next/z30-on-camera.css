@@ -1,0 +1,53 @@
+/* r36's hover and focus rules for the On Camera card (S03 Integrated Authoring r36.dc.html).
+   The card's ⋯ rests at opacity 0 and shows while the card or its row is hovered, while the
+   card has focus (focusCard sets hoverSlot and hoverRow) or while the ⋯ itself has focus. */
+#z20-script [data-rowband]:hover [data-z30-card] [data-vmore],
+#z20-script [data-z30-card]:hover [data-vmore],
+#z20-script [data-z30-card]:focus [data-vmore] {
+  opacity: 1;
+}
+#z20-script [data-z30-card] [data-vmore]:hover {
+  border-color: #9aa1ab;
+  color: #16181c;
+}
+#z20-script [data-z30-card] [data-vmore]:focus-visible {
+  opacity: 1;
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+#z20-script [data-z30-card] [data-frame]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or keyboard focus
+   does it say so. The note is a pseudo-element placed just below the card (the card is the
+   nearest positioned box, and Wide/Tight's pill clips its own overflow), so nothing is added
+   to the card's elements and no control moves. */
+#z20-script [data-z30-card] [data-z30-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#z20-script [data-z30-card] [data-vmore][data-z30-unwired]::after {
+  right: 0;
+}
+#z20-script [data-z30-card] [data-frame][data-z30-unwired]::after {
+  left: 0;
+}
+#z20-script [data-z30-card] [data-z30-unwired]:hover::after,
+#z20-script [data-z30-card] [data-z30-unwired]:focus-visible::after {
+  display: block;
+}
