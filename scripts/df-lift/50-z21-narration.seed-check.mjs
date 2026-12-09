@@ -52,7 +52,7 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
         block: el.parentElement.parentElement.getAttribute("data-z20-block"),
         strip: el.parentElement.parentElement.querySelector(':scope > [data-z20-mount="right"] > [data-rowstrip]')?.getAttribute("data-rowstrip"),
         rightProse: el.parentElement.parentElement.querySelector(':scope > [data-z20-mount="right"] [data-prose]') !== null,
-        readOnly: el.getAttribute("aria-readonly"),
+        readOnly: el.getAttribute("aria-readonly"), label: el.getAttribute("aria-label"),
         variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
         editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
         contrast: contrast(el),
@@ -63,10 +63,17 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
         runContrasts: [...el.querySelectorAll("span")].filter(span =>
           [...span.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()))
           .map(span => contrast(span)),
-        words: [...el.querySelectorAll("[data-w]")].map(word => ({
-          id: word.getAttribute("data-w"), text: word.textContent,
-          weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
-        })),
+        words: [...el.querySelectorAll("[data-w]")].map(word => {
+          // r36: a word carries its trailing space in its own style.
+          let gap = word.nextElementSibling;
+          while (gap?.hasAttribute("data-cap")) gap = gap.nextElementSibling;
+          const space = gap && !gap.hasAttribute("data-w") && /^ +$/u.test(gap.textContent) ? getComputedStyle(gap) : null;
+          return {
+            id: word.getAttribute("data-w"), text: word.textContent,
+            weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
+            space: space && [space.fontWeight, space.fontStyle],
+          };
+        }),
       };
     }));
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
@@ -78,6 +85,7 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     assert.equal(observed.block, row.id);
     assert.equal(observed.strip, row.id);
     assert.equal(observed.readOnly, "true");
+    assert.match(observed.label, row.type === "direction" || row.plainDirection ? /^Stage direction: ./u : /^Narration: ./u);
     assert.equal(observed.editable, false);
     assert.ok(["preserve", "break-spaces"].includes(observed.whitespace), "saved paragraph whitespace " + row.id);
     for (const run of observed.whitespaceRuns) {
@@ -96,6 +104,7 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     for (const [i, token] of tokens.entries()) {
       assert.equal(observed.words[i].style, token.spoken === false ? "italic" : "normal", token.id);
       assert.equal(observed.words[i].weight, token.spoken !== false && expectedCamera.has(token.id) ? "700" : "400", token.id);
+      if (observed.words[i].space) assert.deepEqual(observed.words[i].space, [observed.words[i].weight, observed.words[i].style], token.id);
     }
   }
 }

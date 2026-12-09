@@ -1,0 +1,60 @@
+/* r36's hover and focus rules for the Footage card (S03 Integrated Authoring r36.dc.html),
+   as DF-30 does for On Camera. The card's ⋯ rests at opacity 0 and shows while the card or
+   its row is hovered, while the card has focus (focusCard sets hoverSlot and hoverRow) or
+   while the ⋯ itself has focus. Hovered or focused, the card takes its Footage theme border. */
+#z20-script [data-rowband]:hover [data-z31-footage] [data-vmore],
+#z20-script [data-z31-footage]:hover [data-vmore],
+#z20-script [data-z31-footage]:focus [data-vmore] {
+  opacity: 1;
+}
+#z20-script [data-z31-footage]:hover,
+#z20-script [data-z31-footage]:focus {
+  border-color: #6b98b5;
+}
+#z20-script [data-z31-footage]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#z20-script [data-z31-footage] [data-vmore]:hover {
+  border-color: #9aa1ab;
+  color: #16181c;
+}
+#z20-script [data-z31-footage] [data-vmore]:focus-visible {
+  opacity: 1;
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* Opening the clip, ⋯ and the comment marker are not wired yet. They look exactly as
+   designed; only on hover or keyboard focus does a note below the card say so. The card is
+   the positioned box, so nothing is added to its elements and nothing moves. */
+#z20-script [data-z31-footage][data-z31-unwired]::after,
+#z20-script [data-z31-footage] [data-z31-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#z20-script [data-z31-footage][data-z31-unwired]::after {
+  left: 0;
+}
+#z20-script [data-z31-footage] [data-z31-unwired]::after {
+  right: 0;
+}
+#z20-script [data-z31-footage][data-z31-unwired]:hover:not(:has([data-z31-unwired]:hover))::after,
+#z20-script [data-z31-footage][data-z31-unwired]:focus-visible::after,
+#z20-script [data-z31-footage] [data-z31-unwired]:hover::after,
+#z20-script [data-z31-footage] [data-z31-unwired]:focus-visible::after {
+  display: block;
+}

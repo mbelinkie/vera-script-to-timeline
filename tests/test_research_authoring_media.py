@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import signal
 import subprocess
 import sys
 from fractions import Fraction
@@ -32,9 +33,9 @@ SNAPSHOT: Json = {
 }
 REQUEST = {
     "action": "read_cut_clock",
-    "pin": SNAPSHOT,
-    "rowId": "00000000-0000-4000-8000-000000000021",
-    "payloadId": "00000000-0000-4000-8000-000000000022",
+    "clipId": CLIP_ID,
+    "clipVersion": SNAPSHOT["clipVersion"],
+    "researchProjectId": SNAPSHOT["researchProjectId"],
 }
 CLOCK: Json = {
     "schemaVersion": 1,
@@ -72,6 +73,7 @@ def _cut(folder: Path, *, clock: bool) -> str:
     digest = hashlib.sha256(body).hexdigest()
     record: Json = {
         **cut_identity(SNAPSHOT),
+        "clipVersion": SNAPSHOT["clipVersion"],
         "artifacts": [
             {
                 "name": path.name,
@@ -119,7 +121,12 @@ def _run(
     monkeypatch.setattr(sys, "argv", ["worker", str(root), *map(str, extra)])
     line = json.dumps(REQUEST).encode() + b"\n"
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(line)))
-    code = worker.main()
+    previous = signal.getsignal(signal.SIGTERM)
+    assert previous is not None
+    try:
+        code = worker.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     return code, capsys.readouterr().out
 
 
@@ -136,7 +143,9 @@ def test_reads_only_the_exact_version_copy_and_returns_binding_with_verified_clo
     code, out = _run(monkeypatch, capsys, root)
     assert code == 0
     result = json.loads(out)
-    assert set(result) == {"binding", "transcriptClock"}
+    assert set(result) == {"pin", "binding", "transcriptClock", "audioStartOffset"}
+    assert result["pin"] == SNAPSHOT
+    assert result["audioStartOffset"] is None
     assert result["binding"]["clipVersion"] == 3
     assert result["binding"]["loggedStartFrame"] == 0
     assert result["binding"]["loggedEndFrame"] == 8
@@ -174,7 +183,7 @@ def test_a_latest_only_export_cut_is_never_used_for_another_version(
     assert not (root / "Research Clips").exists()
 
 
-def test_a_copy_for_a_different_selection_is_refused(
+def test_a_copy_for_a_different_project_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / "media"
@@ -183,7 +192,7 @@ def test_a_copy_for_a_different_selection_is_refused(
     (parent / "placeholder").rename(parent / digest)
     manifest = parent / digest / f"{CLIP_ID}.json"
     record = json.loads(manifest.read_text())
-    record["exportStartMs"] = 400
+    record["projectId"] = "different-project"
     manifest.write_text(json.dumps(record))
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     code, out = _run(monkeypatch, capsys, root)
@@ -220,6 +229,7 @@ def _real_cut(
     digest = hashlib.sha256(video.read_bytes()).hexdigest()
     record: Json = {
         **cut_identity(SNAPSHOT),
+        "clipVersion": SNAPSHOT["clipVersion"],
         "artifacts": [
             {
                 "name": path.name,

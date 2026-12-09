@@ -9,7 +9,7 @@ import { mountGraphics } from "../../packages/project-service-host/browser/next/
 import { mountZ35, z35Templates } from "../../packages/project-service-host/browser/next/z35-visual-chrome.js";
 
 class Element {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.nodes = []; this.ownerDocument = dom; }
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.nodes = []; this.style = {}; this.ownerDocument = dom; }
   get children() { return this.nodes.filter(node => node instanceof Element); }
   setAttribute(key, value) { this.attrs[key] = String(value); }
   getAttribute(key) { return this.attrs[key] ?? null; }
@@ -32,7 +32,7 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
 const dom = { baseURI: "http://localhost/next/", createElementNS: (_, tag) => new Element(tag),
-  createTextNode: text => ({ text }) };
+  createTextNode: text => ({ text }), addEventListener() {}, removeEventListener() {} };
 
 function fixture() {
   const row = { type: "narration", state: "active", id: "row", text: "a b c d e f g h",

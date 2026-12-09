@@ -7,6 +7,7 @@ import type { SuiteIdentityPort } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createProjectApiHandler, MAX_PROJECT_API_BODY_BYTES } from "../src/api.js";
+import { PROJECT_SETTINGS_DEFAULTS, fingerprint, sha256 } from "../src/model.js";
 import { ProjectCommentService } from "../src/comments.js";
 import { documentFor, extrasDocumentFor, harness, initialProject, settingsFor } from "./helpers.js";
 import { researchCandidate, researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
@@ -546,7 +547,7 @@ describe("authenticated and bounded project-document API", () => {
     expect((await api(request(`/${initial.projectId}`, "GET", "owner"))).status).toBe(200);
     expect((await api(request(`/${initial.projectId}/document`, "GET", "viewer"))).status).toBe(403);
     expect((await api(request(`/${randomUUID()}/document`, "GET", "viewer"))).status).toBe(403);
-    expect((await api(request(`/${initial.projectId}/settings`, "GET", "owner"))).status).toBe(404);
+    expect((await api(request(`/${initial.projectId}/settings`, "GET", "owner"))).status).toBe(200);
     const mutation = { expectedRevision: 0, clientMutationId: randomUUID(),
       document: { ...initial.document, title: "New title" } };
     expect((await api(request(`/${initial.projectId}/document`, "PUT", "owner", mutation))).status).toBe(200);
@@ -586,6 +587,126 @@ describe("authenticated and bounded project-document API", () => {
     // Research IDs never become readable through STT membership.
     await expect(auth.authorizeRequest(initial.projectId, viewer, "read_research"))
       .rejects.toMatchObject({ status: 403 });
+  });
+
+  it("exposes effective defaults, per-setting merge, conflicts and historical receipts over HTTP", async () => {
+    const { api, auth, owner, editor, viewer } = await setup();
+    const initial = initialProject();
+    const path = `/${initial.projectId}/settings`;
+    expect((await api(request("", "POST", "owner", initial))).status).toBe(201);
+    await auth.changeMembership(initial.projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(initial.projectId, owner, viewer.principalId, "viewer");
+    const empty = { projectId: initial.projectId, settingsRevision: 0, digest: null,
+      settings: null, effective: PROJECT_SETTINGS_DEFAULTS };
+    for (const subject of ["owner", "editor", "viewer"]) {
+      const read = await api(request(path, "GET", subject));
+      expect(read.status).toBe(200);
+      expect(await body(read)).toEqual(empty);
+    }
+    const voice = { clientMutationId: randomUUID(), baseSettingsRevision: 0, setting: "narratorVoice",
+      value: PROJECT_SETTINGS_DEFAULTS.narratorVoice };
+    for (const subject of ["editor", "viewer"]) {
+      const denied = await api(request(path, "PATCH", subject, voice));
+      expect(denied.status).toBe(403);
+      expect(Object.keys(await body(denied))).toEqual(["error"]);
+    }
+    expect(await body(await api(request(path, "GET", "owner")))).toEqual(empty);
+    await auth.changeMembership(initial.projectId, owner, editor.principalId, "producer");
+    const first = await api(request(path, "PATCH", "editor", voice));
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    const receipt = await body(first);
+    expect(receipt).toEqual({ projectId: initial.projectId, clientMutationId: voice.clientMutationId,
+      settingsRevision: 1, digest: receipt.digest,
+      setting: voice.setting, value: voice.value, duplicateDelivery: false });
+    expect(receipt.digest).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    const pace = { clientMutationId: randomUUID(), baseSettingsRevision: 0, setting: "narrationPace",
+      value: { source: "manual", manualWordsPerMinute: 175 } };
+    const second = await api(request(path, "PATCH", "owner", pace));
+    expect(second.status).toBe(200);
+    expect(await body(second)).toMatchObject({ settingsRevision: 2, setting: pace.setting, value: pace.value });
+    const read = await body(await api(request(path, "GET", "viewer")));
+    expect(read).toMatchObject({ settingsRevision: 2, settings: { schemaVersion: "authoring-project-settings/v2",
+      narrationPace: pace.value, narratorVoice: voice.value }, effective: {
+      ...PROJECT_SETTINGS_DEFAULTS, narrationPace: pace.value } });
+    const stored = read.settings as Record<string, unknown>;
+    const { settingsHash, ...withoutHash } = stored;
+    expect(settingsHash).toBe(fingerprint(withoutHash));
+    expect(read.digest).toBe(sha256(JSON.stringify(stored)));
+    const conflict = await api(request(path, "PATCH", "owner", { ...voice, clientMutationId: randomUUID(), value: null }));
+    expect(conflict.status).toBe(409);
+    expect(await body(conflict)).toEqual({ error: "setting_conflict", setting: voice.setting,
+      currentValue: voice.value, currentSettingsRevision: 2 });
+    const replay = await api(request(path, "PATCH", "editor", voice));
+    expect(replay.status).toBe(200);
+    expect(await body(replay)).toEqual({ ...receipt, duplicateDelivery: true });
+    const reused = await api(request(path, "PATCH", "editor", { ...voice, value: null }));
+    expect(reused.status).toBe(409);
+    expect(await body(reused)).toEqual({ error: "idempotency_conflict" });
+    expect(await body(await api(request(path, "GET", "owner")))).toEqual(read);
+    const reset = await api(request(path, "PATCH", "owner", { ...pace, baseSettingsRevision: 2,
+      clientMutationId: randomUUID(), value: null }));
+    expect(reset.status).toBe(200);
+    expect(await body(reset)).toMatchObject({ settingsRevision: 3, value: null });
+    const resetView = await body(await api(request(path, "GET", "viewer")));
+    expect(resetView.effective).toEqual(PROJECT_SETTINGS_DEFAULTS);
+    expect(resetView.settings).not.toHaveProperty("narrationPace");
+  });
+
+  it("rejects malformed setting PATCH envelopes and unqualified values without writing", async () => {
+    const { api } = await setup();
+    const initial = initialProject();
+    expect((await api(request("", "POST", "owner", initial))).status).toBe(201);
+    const path = `/${initial.projectId}/settings`;
+    const patch = { clientMutationId: randomUUID(), baseSettingsRevision: 0, setting: "hideEncodedBars", value: false };
+    const bad = [
+      { ...patch, value: undefined }, { ...patch, extra: true }, { ...patch, setting: "unknown" },
+      { ...patch, clientMutationId: "invalid" }, { ...patch, baseSettingsRevision: -1 },
+      { ...patch, baseSettingsRevision: 1 }, { ...patch, baseSettingsRevision: "0" },
+      { ...patch, setting: "narrationPace", value: { source: "manual", manualWordsPerMinute: 59 } },
+      { ...patch, setting: "narrationPace", value: { source: "manual", manualWordsPerMinute: 261 } },
+      { ...patch, setting: "narrationPace", value: { source: "measured", manualWordsPerMinute: 150,
+        measured: { sampleMediaReferenceId: randomUUID(), spokenWords: 90, durationMs: 30000, wordsPerMinute: 150 } } },
+      { ...patch, setting: "narratorVoice", value: { profileId: "unknown" } },
+      { ...patch, setting: "videoFormat", value: { frameRate: "25", resolution: "1920x1080", audioSampleRateHz: 48000 } },
+      { ...patch, setting: "imageBackground", value: { mode: "solid", color: "#zzzzzz" } },
+      { ...patch, setting: "presenterImage", value: { framingProfile: PROJECT_SETTINGS_DEFAULTS.framingProfile } },
+    ];
+    for (const input of bad) {
+      expect((await api(request(path, "PATCH", "owner", input))).status, JSON.stringify(input)).toBe(400);
+    }
+    expect((await api(request(path + "?x=1", "PATCH", "owner", patch))).status).toBe(400);
+    expect((await api(request(path, "PATCH", "", patch))).status).toBe(401);
+    expect((await api(request(path, "PATCH", "owner", patch, { "content-length": String(MAX_PROJECT_API_BODY_BYTES + 1) }))).status).toBe(400);
+    expect(await body(await api(request(path, "GET", "owner")))).toMatchObject({ settingsRevision: 0, settings: null });
+    const ok = await api(request(path, "PATCH", "owner", patch));
+    expect(ok.status).toBe(200);
+    expect(await body(ok)).toMatchObject({ settingsRevision: 1, value: false });
+  });
+
+  it("accepts legacy create and PUT and v2 whole-document PUT without rewriting the legacy read digest", async () => {
+    const { api } = await setup();
+    const initial = initialProject();
+    const legacy = settingsFor(initial.projectId);
+    const path = `/${initial.projectId}/settings`;
+    expect((await api(request("", "POST", "owner", { ...initial, settings: legacy }))).status).toBe(201);
+    const view = await body(await api(request(path, "GET", "owner")));
+    expect(view).toEqual({ projectId: initial.projectId, settingsRevision: 1,
+      digest: sha256(JSON.stringify(legacy)), settings: { ...legacy, schemaVersion: "authoring-project-settings/v2" },
+      effective: PROJECT_SETTINGS_DEFAULTS });
+    const second = { ...legacy, version: 2, hideEncodedBars: true };
+    const put = { expectedSettingsRevision: 1, clientMutationId: randomUUID(), settings: second };
+    expect(await body(await api(request(path, "PUT", "owner", put)))).toMatchObject({ revision: 2, duplicateDelivery: false });
+    const stale = await api(request(path, "PUT", "owner", { ...put, clientMutationId: randomUUID() }));
+    expect(stale.status).toBe(409);
+    const third = { ...second, schemaVersion: "authoring-project-settings/v2", version: 3,
+      imageBackground: { mode: "blurred_copy" } };
+    const v2 = await api(request(path, "PUT", "owner", { ...put, expectedSettingsRevision: 2,
+      clientMutationId: randomUUID(), settings: third }));
+    expect(v2.status).toBe(200);
+    expect(await body(await api(request(path, "GET", "owner")))).toMatchObject({
+      settingsRevision: 3, settings: third, effective: { imageBackground: third.imageBackground },
+    });
   });
 
   it("authenticates before parsing and fails closed on oversize/invalid/missing identity", async () => {

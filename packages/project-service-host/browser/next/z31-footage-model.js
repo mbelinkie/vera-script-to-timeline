@@ -1,6 +1,7 @@
 import { isFootage } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
+import { projectReturnCards } from "./z35-data.js";
 
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
@@ -24,6 +25,20 @@ function selectedRange(payload, pin, binding, range) {
   return { startFrame: range.startFrame, durationFrames: range.durationFrames, endFrame: end };
 }
 
+// The receipt's own rate: the logged frames against the logged milliseconds of this
+// clip version (never a project or default fps). Null when either is missing.
+function selectedSeconds(selected, pin, binding) {
+  const ms = pin?.loggedSelection?.exportEndMs - pin?.loggedSelection?.exportStartMs;
+  const frames = binding?.loggedEndFrame - binding?.loggedStartFrame;
+  if (!selected || !binding || !(ms > 0) || !(frames > 0)) return null;
+  return selected.durationFrames * ms / frames / 1000;
+}
+
+// r36 needSeconds: the spoken words this card covers, at r36's 2.6 words a second (WPS).
+function needSeconds(row, slotId, blocks) {
+  const card = projectReturnCards(row, blocks).cards.find(item => item.slotId === slotId && !item.compact);
+  return card ? (card.endTokenIndexExclusive - card.startTokenIndex) / 2.6 : null;
+}
 
 function boundary(row, anchor, ordinal = false) {
   const offset = spokenBoundary(row, anchor);
@@ -63,7 +78,8 @@ function narratedOwners(row, blocks) {
   const slots = (row.primaryVisualSequence?.slots ?? []).filter(s => s.kind === "content");
   const overlays = row.overlayEvents ?? [];
   const candidates = [
-    ...slots.map(s => ({ id: s.id, kind: "primary", payload: s.payload, cue: start(row, s), order: start(row, s, true) })),
+    ...slots.map(s => ({ id: s.id, kind: "primary", payload: s.payload, cue: start(row, s), order: start(row, s, true),
+      cutaway: s.relation?.kind === "cutaway" })),
     ...overlays.map(e => ({ id: e.id, kind: "overlay", payload: e.payload,
       cue: overlayCue(row, e.timing?.start),
       order: overlayOrder(row, e, blocks), excluded: !!(e.lowerThird || e.quoteBox || e.table) })),
@@ -88,12 +104,13 @@ function narratedOwners(row, blocks) {
 // The saved script surface only. Attached hidden owners, Stash and audio are
 // never card sources. Each placement owns its own range, even for one pin.
 export function footageOccurrences(document, commentCounts = new Map()) {
-  z20Blocks(document); // Validate duplicate active row identity before any mount.
+  // Validates duplicate active row identity before any mount; r36 names rows by their words.
+  const names = new Map(z20Blocks(document).map(block => [block.id, block.name]));
   const blocks = document.activeDraft.blocks;
   const cards = [];
   const seen = new Set();
   const add = (row, owner, pin, binding, range) => {
-    const { id, kind, payload, cue = null, ordinal = null } = owner;
+    const { id, kind, payload, cue = null, ordinal = null, cutaway = false } = owner;
     if (!isFootage(payload, pin)) return;
     if (!identity(id) || !identity(payload.payloadId)) throw new Error("Invalid footage placement identity");
     const key = JSON.stringify([row.id, id]);
@@ -105,8 +122,10 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
     const comments = commentCounts.get(key);
     cards.push({
-      key, rowId: row.id, rowType: row.type, placementId: id, payloadId: payload.payloadId,
-      kind, cue, ordinal, title, transcript, selected, clipKey: clipKey(pin),
+      key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
+      kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),
+      selectedSeconds: selectedSeconds(selected, pin, binding),
+      needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,
       waiting: kind === "unattached", mediaUnavailable: true,

@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vera.video/contracts/authoring-project-settings-v2.schema.json",
+  "title": "AuthoringProjectSettingsV2",
+  "description": "Project settings with optional narration, delivery and still-image crop defaults.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "projectId",
+    "version",
+    "settingsHash"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "authoring-project-settings/v2"
+    },
+    "id": {
+      "$ref": "#/$defs/EntityId"
+    },
+    "projectId": {
+      "$ref": "#/$defs/EntityId"
+    },
+    "version": {
+      "$ref": "#/$defs/PositiveSafeInteger"
+    },
+    "settingsHash": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "presenterStill": {
+      "$ref": "#/$defs/PresenterStillReference"
+    },
+    "visualOnlyStillDurationMs": {
+      "$ref": "#/$defs/PositiveSafeInteger"
+    },
+    "imageMotionDefault": {
+      "$ref": "#/$defs/SettingsImageMotionV2",
+      "description": "Configured automatic image motion for new builds; older settings without this field retain legacy still behavior."
+    },
+    "hideEncodedBars": {
+      "type": "boolean",
+      "description": "Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off."
+    },
+    "narrationPace": {
+      "$ref": "#/$defs/SettingsNarrationPaceV2"
+    },
+    "narratorVoice": {
+      "$ref": "#/$defs/SettingsNarratorVoiceV2"
+    },
+    "videoFormat": {
+      "$ref": "#/$defs/SettingsVideoFormatV2"
+    },
+    "imageBackground": {
+      "$ref": "#/$defs/SettingsImageBackgroundV2"
+    },
+    "framingProfile": {
+      "$ref": "#/$defs/SettingsStillFramingProfileV2"
+    }
+  },
+  "$defs": {
+    "EntityId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "PositiveSafeInteger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "NonNegativeSafeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ContentHash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "ImageMotionFrameV1": {
+      "description": "Source-normalized focus and scale relative to authored framing; safe native delivery limits are qualified separately.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "focusX",
+        "focusY",
+        "scale"
+      ],
+      "properties": {
+        "focusX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "focusY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "SettingsImageMotionV2": {
+      "description": "Frozen configured motion intent; no numeric zoom preset is implied.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "none"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "start",
+            "end",
+            "easing"
+          ],
+          "properties": {
+            "mode": {
+              "const": "native_dynamic_zoom"
+            },
+            "start": {
+              "$ref": "#/$defs/ImageMotionFrameV1"
+            },
+            "end": {
+              "$ref": "#/$defs/ImageMotionFrameV1"
+            },
+            "easing": {
+              "enum": [
+                "linear",
+                "ease_in",
+                "ease_out",
+                "ease_in_out"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ProjectRelativePath": {
+      "description": "Canonical slash-separated project-relative locator; absolute paths and dot segments are not accepted.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?![A-Za-z][A-Za-z0-9+.-]*:)(?!.*(?:^|/)\\.\\.?(/|$))[^\\\\\\r\\n]+$"
+    },
+    "PresenterStillReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mediaReferenceId",
+        "artifactId",
+        "artifactVersion",
+        "contentHash",
+        "projectRelativeLocator",
+        "width",
+        "height",
+        "provenance"
+      ],
+      "properties": {
+        "mediaReferenceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "artifactVersion": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "contentHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "projectRelativeLocator": {
+          "$ref": "#/$defs/ProjectRelativePath"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "provenance": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LocalImportProvenance"
+            },
+            {
+              "$ref": "#/$defs/CapturedFrameProvenance"
+            }
+          ]
+        }
+      }
+    },
+    "LocalImportProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "originalFilename"
+      ],
+      "properties": {
+        "origin": {
+          "const": "local_import"
+        },
+        "originalFilename": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "CapturedFrameProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "sourceMediaReferenceId",
+        "sourceFrame"
+      ],
+      "properties": {
+        "origin": {
+          "const": "captured_frame"
+        },
+        "sourceMediaReferenceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceFrame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        }
+      }
+    },
+    "SettingsMeasuredPaceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sampleMediaReferenceId",
+        "spokenWords",
+        "durationMs",
+        "wordsPerMinute"
+      ],
+      "properties": {
+        "sampleMediaReferenceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "spokenWords": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "durationMs": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "wordsPerMinute": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 260
+        }
+      }
+    },
+    "SettingsNarrationPaceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "manualWordsPerMinute"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "manual",
+            "measured"
+          ]
+        },
+        "manualWordsPerMinute": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 260
+        },
+        "measured": {
+          "$ref": "#/$defs/SettingsMeasuredPaceV2"
+        }
+      },
+      "if": {
+        "properties": {
+          "source": {
+            "const": "measured"
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "properties": {
+          "measured": {
+            "$ref": "#/$defs/SettingsMeasuredPaceV2"
+          }
+        },
+        "required": [
+          "measured"
+        ]
+      }
+    },
+    "SettingsNarratorVoiceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId"
+      ],
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "SettingsVideoFormatV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frameRate",
+        "resolution",
+        "audioSampleRateHz"
+      ],
+      "properties": {
+        "frameRate": {
+          "enum": [
+            "23.976",
+            "25",
+            "29.97",
+            "30"
+          ]
+        },
+        "resolution": {
+          "enum": [
+            "1920x1080",
+            "3840x2160"
+          ]
+        },
+        "audioSampleRateHz": {
+          "const": 48000
+        }
+      }
+    },
+    "SettingsImageBackgroundV2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "black"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "blurred_copy"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "color"
+          ],
+          "properties": {
+            "mode": {
+              "const": "solid"
+            },
+            "color": {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{6}$"
+            }
+          }
+        }
+      ]
+    },
+    "SettingsStillCropV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zoomPercent",
+        "centerX",
+        "centerY"
+      ],
+      "properties": {
+        "zoomPercent": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 300
+        },
+        "centerX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "centerY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "SettingsStillFramingProfileV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stillContentHash",
+        "wide",
+        "tight"
+      ],
+      "properties": {
+        "stillContentHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "wide": {
+          "$ref": "#/$defs/SettingsStillCropV2"
+        },
+        "tight": {
+          "$ref": "#/$defs/SettingsStillCropV2"
+        }
+      }
+    }
+  },
+  "dependentRequired": {
+    "framingProfile": [
+      "presenterStill"
+    ]
+  }
+}

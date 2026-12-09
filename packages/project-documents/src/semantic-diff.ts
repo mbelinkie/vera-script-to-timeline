@@ -193,18 +193,17 @@ function stashRowPlacements(document: ScriptDocumentV2): Map<string, { parentId:
   const counts = new Map<string | null, number>();
   const result = new Map<string, { parentId: string | null; index: number }>();
   for (const entry of ordered) {
-    // Known gap, cut to #1297: unsectioned rows stashed in separate actions sit under different
-    // bundles, so reordering them is reported only as a stashOutline edit, not a row move.
-    const parentId = entry.parentRowId ?? entry.sectionId ?? bundleOf.get(entry.rowId)!;
+    // Note, section, or the shared unsectioned root; storage bundles are not parents.
+    const parentId = entry.parentRowId ?? entry.sectionId ?? null;
     const index = counts.get(parentId) ?? 0;
     counts.set(parentId, index + 1);
     result.set(entry.rowId, { parentId, index });
   }
-  // Rows missing from a (malformed) outline keep their bundle placement.
-  for (const [rowId, bundleId] of bundleOf) if (!result.has(rowId)) {
-    const index = counts.get(bundleId) ?? 0;
-    counts.set(bundleId, index + 1);
-    result.set(rowId, { parentId: bundleId, index });
+  // Defensive fallback for rows missing from an explicit outline: append to root.
+  for (const rowId of bundleOf.keys()) if (!result.has(rowId)) {
+    const index = counts.get(null) ?? 0;
+    counts.set(null, index + 1);
+    result.set(rowId, { parentId: null, index });
   }
   return result;
 }
@@ -262,7 +261,7 @@ function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
     add("supporting_item", item.id, "draft", null, index, ownContent(item)));
   let supportIndex = 0;
   // A saved row sits where the user sees it: under its note, else its Stash section,
-  // else its bundle. The outline (or legacy section rowIds) decides that, not the bundle.
+  // else the shared unsectioned root. The outline (or legacy section rowIds) decides placement.
   const placements = stashRowPlacements(document);
   for (const bundle of document.stash ?? []) {
     for (const block of bundle.rows) {

@@ -838,8 +838,8 @@ export function createAuthoringHandler(
     }));
     if (response.status === 404) return LEGACY_VISUAL_HOLD_MS;
     if (!response.ok) throw new Error("Project visual hold setting is unavailable.");
-    const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } };
-    return settings.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
+    const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
+    return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
   }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
@@ -1013,8 +1013,8 @@ export function createAuthoringHandler(
     }
     if (isResearchOverlap) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
-      // Trimmed occurrences are always unknown (no verified audio start offset); no media is read.
-      return await handleResearchFootageOverlap(request, research, readSavedHead, authorization);
+      // Trimmed occurrences require read-only verification of the exact pinned cut and offset.
+      return await handleResearchFootageOverlap(request, research, readSavedHead, authorization, researchMedia);
     }
     if (isResearchReplace || isResearchReplaceUndo) {
       const body: unknown = await request.json().catch(() => null);
