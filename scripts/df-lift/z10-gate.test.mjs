@@ -4,12 +4,13 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { headerFixtureKeys, headerFixtureFor } from "./z10-header.measure-state.mjs";
+import { REPOSITORY_ROOT, loadFidelityInputs } from "../visual-fidelity.mjs";
 
 test("Z10 unchanged gate covers all eight pending regions at both sizes", { timeout: 900_000 }, async () => {
-  const states = ["default", "role-producer", "role-viewer", "sync-offline", "sync-hold",
-    "presence-jonah", "long-title", "made-viewer"];
-  const ids = states.map((state) => "s03.dfz-z10.header-row1." + state);
+  const ids = headerFixtureKeys.map((state) => "s03.dfz-z10.header-row1." + state);
+  const inputs = await loadFidelityInputs();
+  assert.equal(ids.length, 8);
   const viewports = ["1280x800", "1024x768"];
   const parent = path.join(REPOSITORY_ROOT, "out", "fidelity");
   await mkdir(parent, { recursive: true });
@@ -20,7 +21,7 @@ test("Z10 unchanged gate covers all eight pending regions at both sizes", { time
   const report = JSON.parse(await readFile(path.join(evidence, "report.json"), "utf8"));
   assert.equal(report.results.length, 16);
   const markdown = ["## Z10 regional fidelity evidence", "",
-    "Unchanged gate diagnostics and independent seeded /next/ comparisons. Non-producer states are explicit synthetic fixtures; no masks or ignored properties.", ""];
+    "Unchanged gate diagnostics and independent seeded /next/ comparisons. Only role-producer is live; the presence-jonah fixture shares its r2 reference but has explicit synthetic presence. All other states are synthetic presentations; no masks or ignored properties.", ""];
   for (const id of ids) {
     for (const viewport of viewports) {
       const matches = report.results.filter((item) => item.region === id && item.viewport === viewport);
@@ -35,11 +36,21 @@ test("Z10 unchanged gate covers all eight pending regions at both sizes", { time
         assert.equal(result.app.captureFailed, true);
         assert.match(result.app.reason, /unknown app state next-project/);
       }
-      const state = id.slice("s03.dfz-z10.header-row1.".length);
+      const region = inputs.regions.regions.find(item => item.id === id);
+      assert.ok(region);
+      const entry = headerFixtureFor(region);
+      assert.ok(entry, "exact r2 fixture mapping");
+      const state = entry.fixture;
       const independent = JSON.parse(await readFile(path.join(REPOSITORY_ROOT, "out", "df-lift",
         "next-seeded", "z10-" + state + "-" + viewport + ".json"), "utf8"));
       assert.equal(independent.region, id);
       assert.equal(independent.viewport, viewport);
+      assert.equal(independent.state, state);
+      assert.equal(independent.designState, region.state);
+      assert.equal(independent.template, entry.template);
+      assert.equal(independent.fixture, entry.live ? "live seeded producer" : "synthetic state on saved seed");
+      assert.deepEqual(independent.presence, state === "presence-jonah"
+        ? { label: "Synthetic participant activity", initials: "SP" } : null);
       assert.ok(Number.isSafeInteger(independent.structure.differenceCount));
       const pixels = independent.pixels;
       const pixelSummary = pixels.geometryMatch ? pixels.changedPixels + " differing pixels" :

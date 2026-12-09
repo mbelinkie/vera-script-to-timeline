@@ -143,3 +143,52 @@ test("Z10 mount switches only its own row on viewport change and releases the li
   assert.deepEqual(host.children, []);
   assert.equal(listener, undefined);
 });
+
+test("Z10 measurement maps exact registered r2 states, not legacy or arbitrary variants", async () => {
+  const { headerFixtureFor, headerFixtureKeys, setupHeader, restoreHeader, stateHook } =
+    await import("./z10-header.measure-state.mjs");
+  const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
+  const prefix = "s03.dfz-z10.header-row1.";
+  const expected = {
+    default: "authoring-editor", "role-producer": "authoring-producer",
+    "role-viewer": "authoring-viewer", "sync-offline": "signin-unavailable-in-app",
+    "sync-hold": "signin-reconnect-checking", "presence-jonah": "authoring-producer",
+    "long-title": "authoring-long-name", "made-viewer": "other-demoted",
+  };
+  const regions = (await loadFidelityInputs()).regions.regions.filter(r => r.id.startsWith(prefix));
+  assert.equal(regions.length, 8);
+  assert.deepEqual(headerFixtureKeys, Object.keys(expected));
+  for (const r of regions) {
+    const fixture = r.id.slice(prefix.length), template = expected[fixture];
+    assert.ok(template);
+    assert.equal(r.state, "tl1104." + template);
+    assert.deepEqual(headerFixtureFor(r), { fixture, template, live: fixture === "role-producer" });
+    assert.ok(stateHook.matches(r));
+    const plan = stateHook.plan(r);
+    assert.deepEqual(plan.query, {});
+    assert.equal(plan.restore, restoreHeader);
+    assert.equal(plan.label, fixture === "role-producer" ? "live seeded producer" : "synthetic state on saved seed");
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const calls = [];
+      const page = { evaluate: async (_fn, args) => calls.push(args), locator: selector => {
+        assert.equal(selector, r.app.selector);
+        return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? "z10-header-" + template : viewport };
+      } };
+      await plan.setup({ page, viewport });
+      assert.deepEqual(calls, [{ viewport, state: fixture, template }]);
+      await plan.verify({ page, viewport });
+      await assert.rejects(plan.verify({ page, viewport: viewport === "1280x800" ? "1024x768" : "1280x800" }), /wrong seeded state/);
+      await plan.restore({ page, viewport });
+      assert.equal(calls.at(-1), viewport);
+    }
+    for (const invalid of [{ ...r, id: prefix + "unsupported" }, { ...r, id: "unrelated." + fixture },
+      { ...r, state: "s03." + fixture }, { ...r, state: "tl1104.authoring-researcher" },
+      { ...r, state: "tl1104." + (template === "authoring-editor" ? "authoring-viewer" : "authoring-editor") }]) {
+      assert.equal(headerFixtureFor(invalid), null);
+      assert.equal(stateHook.plan(invalid), null);
+    }
+  }
+  for (const state of ["authoring-producer", "constructor", "__proto__", "unsupported"]) {
+    await assert.rejects(setupHeader({ state, page: { evaluate: () => assert.fail("invalid fixture reached browser") } }), /unsupported header state/);
+  }
+});
