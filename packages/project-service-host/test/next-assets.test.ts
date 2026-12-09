@@ -12,7 +12,7 @@ const upstream = vi.fn(() => Promise.resolve(new Response(null, { status: 500 })
 const host = createAuthoringHandler(origin, "synthetic", upstream);
 const get = (path: string, method = "GET") => host.handle(new Request(origin + path, { method }));
 
-it("serves the independent shell, module, CSS and exact bundled font without changing the old root", async () => {
+it("serves the independent shell, module, CSS and the bundled Inter faces without changing the old root", async () => {
   const root = await get("/");
   expect(await root?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   expect(root?.headers.get("x-content-type-options")).toBeNull();
@@ -36,12 +36,12 @@ it("serves the independent shell, module, CSS and exact bundled font without cha
   const redirect = await get("/next?project=synthetic");
   expect(redirect?.status).toBe(308);
   expect(redirect?.headers.get("location")).toBe("/next/?project=synthetic");
-  const font = await get("/next/Inter.ttc");
+  // The faces come from the locked collection; next-font.test.ts checks each one.
+  expect(createHash("sha256").update(await readFile(new URL("../../../design/fidelity/fonts/Inter.ttc", import.meta.url))).digest("hex"))
+    .toBe("ea4e3d9970b9b6b566110a1b0e13635fe235280b83dd2443dcb3faca1e2456ef");
+  const font = await get("/next/fonts/Inter-Regular.ttf");
   expect(font?.status).toBe(200);
-  expect(font?.headers.get("content-type")).toBe("font/collection");
-  const bytes = Buffer.from(await font!.arrayBuffer());
-  expect(bytes.subarray(0, 4).toString()).toBe("ttcf");
-  expect(createHash("sha256").update(bytes).digest("hex")).toBe("ea4e3d9970b9b6b566110a1b0e13635fe235280b83dd2443dcb3faca1e2456ef");
+  expect(font?.headers.get("content-type")).toBe("font/ttf");
   expect(upstream).not.toHaveBeenCalled();
 });
 
