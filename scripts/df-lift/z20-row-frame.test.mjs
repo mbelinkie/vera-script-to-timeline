@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 
 test("Z20 generated shells have both responsive variants, no sample children and explicit role chrome", async () => {
-  const templates = ["section", "row", "rowstrip", "section-viewer", "rowstrip-viewer"];
+  const templates = ["section", "row", "rowstrip", "rowmarks", "section-viewer", "rowstrip-viewer"];
   for (const name of templates) {
     const base = new URL("../../packages/project-service-host/browser/next/z20-" + name + ".generated", import.meta.url);
     const { variants } = await import(base.href + ".js");
@@ -36,6 +36,9 @@ test("Z20 generated shells have both responsive variants, no sample children and
         assert.deepEqual(variant.tree.children.map((child) => Object.keys(child.attrs)), [["data-leftcell"], ["data-rowid"]]);
         assert.ok(variant.tree.children.every((child) => child.boundary && child.children.length === 0));
         assert.equal(variant.slots.length, 3);
+      } else if (name === "rowmarks") {
+        assert.deepEqual(variant.slots.map((s) => s.kind),
+          ["data-cmt-rowmarks", "data-cmt-addrow", "aria-label", "text"]);
       } else {
         const menu = name.startsWith("section") ? "data-secmore" : "data-rowmenu";
         assert.equal(variant.slots.some((s) => s.kind === menu), !name.endsWith("-viewer"));
@@ -68,11 +71,40 @@ test("Z20 projects active blocks in saved order, including empty and trailing se
   assert.throws(() => z20Blocks({ activeDraft: { blocks: [blocks[0], blocks[0]] } }), /duplicate/);
   assert.deepEqual(z20Blocks({ activeDraft: { blocks: [{ type: "unknown", id: "future" }] } }), []);
   assert.equal(z20Blocks({ activeDraft: { blocks: [{ type: "section", id: "h" }] } })[0].title, "Untitled section");
+  assert.equal(z20Blocks({ activeDraft: { blocks: [{ type: "section", id: "h" }] } })[0].menuTitle, "untitled section");
+});
+
+test("Z20 names rows by their content the way r36 does, never by row number", async () => {
+  const { z20Blocks, z20RowName } = await import("../../packages/project-service-host/browser/next/z20-model.js");
+  const names = (blocks, stash) => z20Blocks({ activeDraft: { blocks }, stash })
+    .filter((item) => item.kind === "row").map((item) => item.name);
+  // The first five words, trailing punctuation dropped, then an ellipsis.
+  assert.deepEqual(names([
+    { id: "a", type: "narration", text: "Across the channel, the keeper checks the same instrument." },
+    { id: "b", type: "narration", text: "Short line." },
+    { id: "c", type: "narration", text: "  [Beat]   Five   words exactly here now;  " },
+    { id: "d", type: "visual_only", clearedNarration: true },
+    { id: "e", type: "note_draft", text: "[only a direction]" },
+  ]), ["Across the channel, the keeper…", "Short line", "Five words exactly here now", "New empty row", "New empty row"]);
+  // Rows sharing five or more opening words are named by where they first differ,
+  // including rows parked in the Stash.
+  const shared = "The keeper checks the same gauge";
+  assert.deepEqual(names([
+    { id: "a", type: "narration", text: shared + " at dawn before the ferry leaves the dock" },
+    { id: "b", type: "narration", text: shared + " at dusk" },
+  ], [{ rows: [{ id: "s", text: shared + " at dawn when fog lifts" }] }]),
+  ["The keeper checks… before the ferry leaves the…", "The keeper checks… dusk"]);
+  // A row identical to another one keeps its opening.
+  assert.deepEqual(names([
+    { id: "a", type: "narration", text: "one two three four five six" },
+    { id: "b", type: "narration", text: "one two three four five six" },
+  ]), ["one two three four five…", "one two three four five…"]);
+  assert.equal(z20RowName("", []), "New empty row");
 });
 
 test("Z20 generated shell bindings are literal saved values and stable mounts at both sizes", async () => {
   const { createZ20Block } = await import("../../packages/project-service-host/browser/next/z20-row-frame.js");
-  const names = ["section", "section-viewer", "row", "rowstrip", "rowstrip-viewer"];
+  const names = ["section", "section-viewer", "row", "rowstrip", "rowmarks", "rowstrip-viewer"];
   for (const name of names) {
     const { variants } = await import("../../packages/project-service-host/browser/next/z20-" + name + ".generated.js");
     // In-place responsive switching relies on identical tree and slot schemas.
@@ -87,24 +119,42 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
   const title = "<img src=x onerror=alert(1)>";
   for (const viewport of ["1280x800", "1024x768"]) {
     for (const role of [undefined, "viewer"]) {
-      const heading = createZ20Block(document, { kind: "heading", id: "h", title }, viewport, role);
+      const heading = createZ20Block(document, { kind: "heading", id: "h", title, menuTitle: title }, viewport, role);
       assert.equal(heading.attrs["data-z20-block"], "h");
       assert.equal(heading.children[0].children[0].children[0].text, title);
       assert.equal(heading.children.length, role === "viewer" ? 2 : 3);
-      const row = createZ20Block(document, { kind: "row", id: "r", type: "direction", sectionId: "h", label: title }, viewport, role);
+      const row = createZ20Block(document, { kind: "row", id: "r", type: "direction", sectionId: "h", label: title, name: title }, viewport, role);
       assert.equal(row.attrs["data-z20-row-kind"], "direction");
-      assert.equal(row.attrs["aria-label"], title);
+      // r36 names the band through its controls, not with a label of its own.
+      assert.equal(row.attrs["aria-label"], undefined);
       assert.equal(row.attrs["data-z20-section-id"], "h");
       assert.equal(row.children[0].attrs["data-z20-mount"], "left");
       assert.equal(row.children[0].attrs["data-leftcell"], "r");
+      const marks = row.children[0].children[0];
+      assert.equal(marks.attrs["data-cmt-rowmarks"], "r");
+      assert.equal(row.children[0].children.length, 1, "the left cell holds only the row marks until the prose mounts");
       assert.equal(row.children[1].attrs["data-z20-mount"], "right");
       assert.equal(row.children[1].attrs["data-rowid"], "r");
       const strip = row.children[1].children[0];
       assert.equal(strip.attrs["data-df-variant"], viewport);
       assert.equal(strip.children.length, role === "viewer" ? 1 : 2);
       if (role !== "viewer") {
-        assert.equal(strip.children[1].attrs.type, "button");
-        assert.equal(strip.children[1].attrs.id, "z20-row-menu-r");
+        const menu = strip.children[1];
+        assert.equal(menu.attrs.type, "button");
+        assert.equal(menu.attrs.id, "rm-r");
+        assert.equal(menu.attrs["aria-label"], "Row actions for “" + title + "”: Stash, Delete row");
+        assert.equal(menu.attrs["data-z20-unwired"], "");
+        const add = marks.children[0];
+        assert.equal(add.attrs["data-cmt-addrow"], "r");
+        assert.equal(add.attrs["aria-label"], "Start a discussion on the whole row “" + title + "”");
+        assert.equal(add.children[0].text, "+ Comment on row");
+        assert.equal(add.attrs["data-z20-unwired"], "");
+        const more = heading.children[2];
+        assert.equal(more.attrs["aria-label"], "Section actions for " + title + ": Rename, Delete break");
+        assert.equal(more.attrs["data-z20-unwired"], "");
+      } else {
+        // A Viewer has no editing controls (r36 hides them with r32Edit).
+        assert.equal(marks.children.length, 0);
       }
     }
   }

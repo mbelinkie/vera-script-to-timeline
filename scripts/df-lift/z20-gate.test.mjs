@@ -27,7 +27,7 @@ test("Z20 unchanged gate and independent seeded evidence cover both regions at b
     const matches = report.results.filter((item) => item.region === id && item.viewport === viewport);
     assert.equal(matches.length, 1, id + " " + viewport);
     const result = matches[0];
-    assert.equal(result.status, "pending");
+    assert.equal(result.status, id === "s03.dfz-z20-section.default" ? "locked" : "pending");
     assert.equal(result.selfCheck.pass, true);
     if (!result.app.measured) {
       assert.equal(result.app.captureFailed, true);

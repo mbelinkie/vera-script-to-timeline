@@ -1,0 +1,54 @@
+/* r36's hover and focus rules for the row frame and section headings
+   (S03 Integrated Authoring r36.dc.html): the ⋯ menus and "+ Comment on row"
+   rest at opacity 0 and show while the pointer is over their heading or row
+   (r11SecHover, hoverRow) or while they have keyboard focus (style-focus). */
+#z20-script [data-sechead]:hover > [data-secmore],
+#z20-script [data-rowband]:hover [data-rowmenu],
+#z20-script [data-rowband]:hover [data-cmt-addrow] {
+  opacity: 1;
+}
+#z20-script [data-secmore]:hover {
+  background: #f1f2f4;
+}
+#z20-script [data-secmore]:focus-visible,
+#z20-script [data-rowmenu]:focus-visible {
+  opacity: 1;
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#z20-script [data-cmt-addrow]:focus-visible {
+  opacity: 1;
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so. The note is a pseudo-element, so nothing is
+   added to the row's elements and the control itself never moves. */
+#z20-script [data-z20-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* The menus sit at the right edge of their heading or row; the note keeps that edge. */
+#z20-script [data-secmore][data-z20-unwired]::after,
+#z20-script [data-rowmenu][data-z20-unwired]::after {
+  right: 0;
+}
+#z20-script [data-cmt-addrow][data-z20-unwired]::after {
+  left: 0;
+}
+#z20-script [data-z20-unwired]:hover::after,
+#z20-script [data-z20-unwired]:focus-visible::after {
+  display: block;
+}

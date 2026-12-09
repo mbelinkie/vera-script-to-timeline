@@ -4,6 +4,14 @@ import { instantiate as viewerSection } from "./z20-section-viewer.generated.js"
 import { instantiate as row } from "./z20-row.generated.js";
 import { instantiate as strip } from "./z20-rowstrip.generated.js";
 import { instantiate as viewerStrip } from "./z20-rowstrip-viewer.generated.js";
+import { instantiate as rowMarks } from "./z20-rowmarks.generated.js";
+
+// r36's own ids: "rm-" + safeId(row).
+const safeId = id => String(id).replace(/[^A-Za-z0-9_-]/gu, "_");
+const quoted = name => "“" + name + "”";
+// These controls look exactly as designed but are not wired yet. Each says
+// "Not available yet" on hover or keyboard focus (z20-row-frame.css) and does nothing.
+const unwired = element => { element.setAttribute("data-z20-unwired", ""); return element; };
 
 // Role is supplied only by a caller with authoritative access information.
 // The current /next/ receipt has no role; its default chrome is purely inert.
@@ -18,24 +26,34 @@ export function createZ20Block(document, block, viewport, role) {
     };
     element = viewer ? viewerSection(document, viewport, values) : section(document, viewport, {
       ...values, "0.2:data-secmore": block.id, "0.2:aria-haspopup": "menu",
-      "0.2:aria-label": "Section menu: " + block.title, "0.2.0:text": "⋯",
+      "0.2:aria-label": "Section actions for " + block.menuTitle + ": Rename, Delete break", "0.2.0:text": "⋯",
     });
+    if (!viewer) unwired(element.children[2]);
   } else {
     element = row(document, viewport, {
       "0:data-rowband": block.id, "0.0:data-leftcell": block.id, "0.1:data-rowid": block.id,
     });
     element.setAttribute("data-z20-row-kind", block.type);
-    element.setAttribute("aria-label", block.label);
     if (block.sectionId !== null) element.setAttribute("data-z20-section-id", block.sectionId);
     const left = element.children[0];
     const right = element.children[1];
     left.setAttribute("data-z20-mount", "left");
     right.setAttribute("data-z20-mount", "right");
-    const values = { "0:data-rowstrip": block.id };
-    right.append(viewer ? viewerStrip(document, viewport, values) : strip(document, viewport, {
-      ...values, "0.1:data-rowmenu": block.id, "0.1:id": "z20-row-menu-" + block.id,
-      "0.1:aria-haspopup": "menu", "0.1:aria-label": "Row menu: " + block.label, "0.1.0:text": "⋯",
+    // The row's comment marks come first in the left cell; the prose mounts after them.
+    const marks = { "0:data-cmt-rowmarks": block.id };
+    left.append(viewer ? rowMarks(document, viewport, marks, { shallow: true }) : rowMarks(document, viewport, {
+      ...marks, "0.0:data-cmt-addrow": block.id,
+      "0.0:aria-label": "Start a discussion on the whole row " + quoted(block.name), "0.0.0:text": "+ Comment on row",
     }));
+    if (!viewer) unwired(left.children[0].children[0]);
+    const values = { "0:data-rowstrip": block.id };
+    const rowStrip = viewer ? viewerStrip(document, viewport, values) : strip(document, viewport, {
+      ...values, "0.1:data-rowmenu": block.id, "0.1:id": "rm-" + safeId(block.id),
+      "0.1:aria-haspopup": "menu", "0.1:aria-label": "Row actions for " + quoted(block.name) + ": Stash, Delete row",
+      "0.1.0:text": "⋯",
+    });
+    if (!viewer) unwired(rowStrip.children[1]);
+    right.append(rowStrip);
   }
   element.setAttribute("data-z20-block", block.id);
   element.setAttribute("data-z20-kind", block.kind);

@@ -187,6 +187,15 @@ jobs:
           cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
           fc-cache -f
           fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Draw installed fonts without hinting, as the app's web fonts are
+        # The runner's default hintslight applies to the design's installed Inter
+        # but not to the app's served Inter, a 552 px difference in DF-20's heading
+        # (#1141). design/fidelity/fonts/no-hinting.conf says why.
+        run: |
+          mkdir -p ~/.config/fontconfig/conf.d
+          cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
+          fc-cache -f
+          fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
       - name: Locked designs match their hashes
         run: npm run fidelity:verify
       - name: Compare the app with the designs
