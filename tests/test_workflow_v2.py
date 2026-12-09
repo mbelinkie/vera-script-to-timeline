@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -3931,6 +3932,7 @@ _ISSUE769_NATIVE_WRITES = {
     "configure_project",
     "create_bin",
     "import_media",
+    "import_verified_otio",
     "create_timeline",
     "configure_tracks",
     "place_event",
@@ -4029,9 +4031,11 @@ def _issue769_run(
     external_scripting: str | None = "Local",
     qualified_route: bool = True,
     bar_removal: bool = False,
+    source_audio: bool = False,
+    configure_package: Callable[[workflow_v2.VerifiedPackageV2], None] | None = None,
 ) -> tuple[dict[str, Any], _Issue769Adapter]:
     attestation, digest, _ = _make_package(
-        tmp_path, frame_rate=rate, visual_event_count=4
+        tmp_path, frame_rate=rate, visual_event_count=4, source_audio=source_audio
     )
     package = workflow_v2.load_verified_package_v2(attestation, digest)
     visual_ids = tuple(
@@ -4056,6 +4060,8 @@ def _issue769_run(
             "decision": "apply",
             "zoom": 1.25,
         }
+    if configure_package is not None:
+        configure_package(package)
     monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
     adapter = _Issue769Adapter(*identity, visual_ids)
     before = _tree_digest(tmp_path / "package")
@@ -4330,6 +4336,123 @@ def test_issue1034_conflicting_build_refuses_by_name_before_write(
     if conflict == "bar-removal":
         assert "black-bar removal" in result["refusal"]
     assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    "incompatible",
+    [
+        "still-source",
+        "intentional-placeholder",
+        "placeholder-kind",
+        "music",
+        "other-event-kind",
+        "gain",
+        "stereo-narration",
+        "nonzero-start",
+        "non-local-scripting",
+    ],
+)
+def test_issue1076_incompatible_applied_wipe_refuses_before_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    incompatible: str,
+) -> None:
+    def configure(package: workflow_v2.VerifiedPackageV2) -> None:
+        # Exercise dispatch after verification, not the package signing/schema
+        # boundary. Keep the unrelated route predicates compatible.
+        view, manifest = package.view, package.manifest
+        visual = view["events"][-1]
+        if incompatible in {"still-source", "intentional-placeholder"}:
+            view["sources"][0]["kind"] = "still"
+            if incompatible == "intentional-placeholder":
+                visual.update(
+                    kind="placeholder",
+                    pictureTreatment={
+                        "kind": "slate",
+                        "purpose": "intentional",
+                        "text": "Synthetic slate",
+                    },
+                )
+        elif incompatible in {"music", "stereo-narration"}:
+            # Reuse the verified synthetic audio sidecar as a narration/music
+            # event, not as source_audio (which has its own earlier guard).
+            audio = next(e for e in view["events"] if e["kind"] == "source_audio")
+            source = next(s for s in view["sources"] if s["id"] == audio["sourceId"])
+            kind = "music" if incompatible == "music" else "narration"
+            audio.update(kind=kind, gainDb=None)
+            audio["v2Event"].update(kind=kind, audio=None)
+            audio["v2Event"]["provenance"]["sourceId"] = source["id"]
+            manifest_source: dict[str, Any] = {
+                "id": source["id"],
+                "deliveredHash": source["contentHash"],
+            }
+            if incompatible == "stereo-narration":
+                manifest_source["narrationAudio"] = {
+                    "channels": 2,
+                    "sampleRate": 48000,
+                    "durationSamples": 20000,
+                    "audioHash": source["contentHash"],
+                }
+            manifest["sources"].append(manifest_source)
+        elif incompatible in {"placeholder-kind", "other-event-kind"}:
+            # No music/OTIO requirement, still source, or graphic setting:
+            # this is the independent event-kind predicate.
+            visual["kind"] = (
+                "placeholder" if incompatible == "placeholder-kind" else "child_visual"
+            )
+        elif incompatible == "gain":
+            visual["gainDb"] = -3
+        elif incompatible == "nonzero-start":
+            manifest["timeline"]["startFrame"] = view["timeline"]["startFrame"] = 24
+        assert workflow_v2._requires_native_otio(view) is (incompatible == "music")
+
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [_issue1034_wipe()],
+        action=action,
+        external_scripting="None" if incompatible == "non-local-scripting" else "Local",
+        source_audio=incompatible in {"music", "stereo-narration"},
+        configure_package=configure,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is False
+    assert result["discrepancies"] == []
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    assert result["nativePictureTreatmentsQualified"] is True
+    assert result["nativeMusicRateQualified"] is True
+    assert result["sourceAudioPresent"] is False
+    assert result["nativeRateQualified"] is True
+    assert result["nativeOtioMixedStillsQualified"] is (
+        incompatible not in {"still-source", "intentional-placeholder"}
+    )
+    if action == "build" and incompatible in {
+        "still-source",
+        "intentional-placeholder",
+    }:
+        # The general whole-OTIO still guard precedes connection on Build.
+        assert result["nativeOtioMixedStillsQualified"] is False
+        assert result["failureStage"] == "package validation"
+        refusal = "native OTIO mixed plain-still composition is unqualified"
+        assert adapter.calls == []
+    else:
+        assert result["failureStage"] == "Resolve connection preflight"
+        refusal = (
+            "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
+            "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+            "timeline through the supported CLI route. Change to Cut to build."
+        )
+        assert adapter.calls == ["connected_facts"]
+    assert result["refusal"] == refusal
+    with pytest.raises(NeedsAction) as caught:
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+    assert str(caught.value) == refusal
 
 
 def _issue1076_cut_wipe(boundary: int = 10) -> dict[str, Any]:
