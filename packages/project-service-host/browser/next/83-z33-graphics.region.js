@@ -3,7 +3,7 @@ import { graphicTemplate, mountGraphics } from "./z33-graphics.js";
 export default {
   id: "z33-graphics",
   styleOrder: 83,
-  styles: ["z33-graphic-base.generated.css"],
+  styles: ["z33-graphic-base.generated.css", "z33-graphics.css"],
   styleStates: ctx => [graphicTemplate(ctx.savedProject)],
   mount(ctx) {
     const mounted = mountGraphics(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
