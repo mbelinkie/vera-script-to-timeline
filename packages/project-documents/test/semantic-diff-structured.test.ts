@@ -237,6 +237,38 @@ describe("structured History comparison", () => {
       return { before: current, ids: [a.id, b.id, c.id] };
     }
 
+    it("reports a minimum row move for separately stashed unsectioned rows", () => {
+      const a = row(1), b = row(2);
+      const first = apply(doc(a, b, row(3)), { kind: "stash_rows", rowIds: [a.id], bundleId: id(70) });
+      const before = apply(first, { kind: "stash_rows", rowIds: [b.id], bundleId: id(71) });
+      expect(before.stash?.map(bundle => [bundle.id, bundle.rows.map(r => r.id)]))
+        .toEqual(expect.arrayContaining([[id(70), [a.id]], [id(71), [b.id]]]));
+      const entries = before.stashOutline!;
+      expect(entries).toHaveLength(2);
+      expect(entries.map(entry => entry.rowId).sort()).toEqual([a.id, b.id].sort());
+      expect(entries.every(entry => entry.parentRowId === null && entry.sectionId === null)).toBe(true);
+      const after = apply(before, { kind: "set_stash_outline", entries: [entries[1]!, entries[0]!] });
+      expect(after.stash).toEqual(before.stash);
+      const all = compare(before, after);
+      const changes = all.filter(change => change.surface === "row");
+      expect(changes).toHaveLength(1);
+      const change = changes[0]!;
+      const beforeIndex = entries.findIndex(entry => entry.rowId === change.entityId);
+      expect(beforeIndex).toBeGreaterThanOrEqual(0);
+      expect(change).toMatchObject({
+        kinds: ["moved"], fields: [],
+        before: { area: "stash", parentId: null, index: beforeIndex },
+        after: { area: "stash", parentId: null, index: 1 - beforeIndex },
+      });
+      expect(change.before?.content).toEqual(change.after?.content);
+      expect(all.find(item => item.surface === "document")).toMatchObject({
+        kinds: ["edited"], fields: ["stashOutline"],
+      });
+      expect(all).toHaveLength(2);
+      expectMirror(before, after);
+      expect(compare(after, after)).toEqual([]);
+    });
+
     it("reports a row moved into a Stash section as a row move with real locations", () => {
       const { before, ids: [a, b] } = stashed();
       const withSection = apply(before, { kind: "create_stash_section", sectionId: id(80), title: "Saved" });
