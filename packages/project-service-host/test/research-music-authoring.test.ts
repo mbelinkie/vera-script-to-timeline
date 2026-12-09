@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,8 @@ import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { PlaceRowAudioV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
+import { createProjectApiHandler } from "@vera/project-documents";
+import { harness } from "../../project-documents/test/helpers.js";
 import { createAuthoringHandler, placePreparedRowAudioV2 } from "../src/authoring.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource } from "../src/research-music-authoring.js";
 
@@ -41,7 +43,7 @@ function generatedWav() {
   return wav;
 }
 
-function setup() {
+function setup(projects: (request: Request) => Promise<Response> = () => Promise.resolve(new Response(null, { status: 500 }))) {
   const wav = generatedWav();
   const playbackHash = "sha256:" + createHash("sha256").update(wav).digest("hex");
   const item = {
@@ -86,7 +88,7 @@ function setup() {
       : Promise.resolve());
   const research = { catalog, authorizeTimelineProject };
   const config = { projectId: timelineId, mediaRoot: "/unused", cwd, python: join(cwd, ".venv/bin/python") };
-  const host = createAuthoringHandler(origin, editorBearer, () => Promise.resolve(new Response(null, { status: 500 })),
+  const host = createAuthoringHandler(origin, editorBearer, projects,
     research, false, authorizeTimelineProject, config);
   const listChoices = async () => {
     const enrolled = await host.handle(new Request(origin + "/authoring/session", {
@@ -124,6 +126,112 @@ describe("project Research Music", () => {
     state.visible = false;
     expect((await listChoices())?.status).toBe(403);
   });
+
+  it("#617 saves the command-created Music pin through authenticated document revisions", async () => {
+    const h = await harness();
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "vera-music-save-")));
+    try {
+      const projects = createProjectApiHandler({
+        identity: { authenticate: (request) => {
+          expect(request.headers.get("authorization")).toBe(editorBearer);
+          return Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" });
+        } },
+        authorization: h.auth, documents: h.service,
+      });
+      const { host, config, selection, state, item } = setup(projects);
+      config.mediaRoot = scratch;
+      const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+      const document = fixture.document;
+      document.projectId = timelineId;
+      delete document.rowAudioSpans;
+      const row = document.activeDraft.blocks.find(block => block.type === "narration");
+      if (!row) throw new Error("Expected a timed narration row");
+      const session = await host.handle(new Request(origin + "/authoring/session", {
+        method: "POST", headers: { ...browserHeaders, "x-vera-launch": host.launchCode },
+      }));
+      const { sessionProof } = await session!.json() as { sessionProof: string };
+      const send = async (path: string, method: string, body?: unknown) => {
+        const response = await host.handle(new Request(origin + "/authoring" + path, {
+          method, headers: { ...browserHeaders, "x-vera-session": sessionProof, "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }));
+        if (!response) throw new Error("Expected an authoring response");
+        return response;
+      };
+      const route = "/projects/" + timelineId + "/document";
+      const created = await send("/projects", "POST", {
+        projectId: timelineId, title: document.title, document, clientRequestId: randomUUID(),
+      });
+      expect(created.status, await created.clone().text()).toBe(201);
+      const read = async () => {
+        const response = await send(route, "GET");
+        expect(response.status).toBe(200);
+        return await response.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+      };
+      const original = await read();
+      const command = { kind: "create_row_audio_span", cueId: randomUUID(), rowId: row.id,
+        expectedRowVersion: row.version, selection };
+      const submit = (candidate: unknown, doc = original.document, expectedRowEditRevision = doc.rowEditRevision ?? 0) =>
+        send("/command", "POST", { document: doc, command: candidate, expectedRowEditRevision });
+      const save = (candidate: ScriptDocumentV2, expectedRevision: number) =>
+        send(route, "PUT", { document: candidate, expectedRevision, clientMutationId: randomUUID() });
+      const unchanged = async () => { expect(await read()).toEqual(original); };
+      expect((await submit(command, original.document, (original.document.rowEditRevision ?? 0) + 1)).status).toBe(409);
+      await unchanged();
+      expect((await submit({ ...command, expectedRowVersion: row.version + 1 })).status).toBe(409);
+      await unchanged();
+      item.version++;
+      expect((await submit(command)).status).toBe(409);
+      await unchanged();
+      item.version--;
+      state.absent = true;
+      expect((await submit(command)).status).toBe(404);
+      await unchanged();
+      state.absent = false;
+      const response = await submit(command);
+      expect(response.status, await response.clone().text()).toBe(200);
+      const added = await response.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(added.ok, JSON.stringify(added)).toBe(true);
+      const pin = added.document.rowAudioSpans![0]!;
+      expect(added.document.rowAudioSpans).toHaveLength(1);
+      expect(pin).toMatchObject({ id: command.cueId, startRowId: row.id, endRowId: row.id,
+        source: { researchSelection: selection }, settings: { gainDb: -12 } });
+      const bytes = await readFile(join(scratch, "Research Music", timelineId, pin.source.artifactId + ".wav"));
+      expect(pin.source.contentHash).toBe("sha256:" + createHash("sha256").update(bytes).digest("hex"));
+      expect(added.document.activeDraft).toEqual(original.document.activeDraft);
+      // Command returns a candidate, not a hidden storage mutation.
+      await unchanged();
+      expect((await save(added.document, original.revision)).status).toBe(200);
+      const saved = await read();
+      expect(saved.revision).toBe(original.revision + 1);
+      expect(saved.digest).not.toBe(original.digest);
+      expect(saved.document).toEqual(added.document);
+      expect(saved.document.rowAudioSpans).toEqual([pin]);
+      const duplicate = await submit(command, saved.document);
+      expect(duplicate.status).toBe(200);
+      expect(await duplicate.json()).toMatchObject({ ok: false, document: saved.document });
+      expect((await save(original.document, original.revision)).status).toBe(409);
+      expect(await read()).toEqual(saved);
+      const noTiming = await submit({ kind: "set_music_cue_fade_out", cueId: pin.id,
+        expectedRevision: saved.document.rowEditRevision, fadeOutMs: 500 }, saved.document);
+      expect(noTiming.status).toBe(422);
+      expect(await read()).toEqual(saved);
+      const removed = await submit({ kind: "delete_row_audio_span", cueId: pin.id }, saved.document);
+      expect(removed.status).toBe(200);
+      const deletion = await removed.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(deletion.ok).toBe(true);
+      expect(deletion.document.rowAudioSpans).toBeUndefined();
+      expect(deletion.document.activeDraft).toEqual(saved.document.activeDraft);
+      expect((await save(deletion.document, saved.revision)).status).toBe(200);
+      const final = await read();
+      expect(final.document).toEqual(deletion.document);
+      expect(final.revision).toBe(saved.revision + 1);
+      expect(await h.service.getDocumentRevision(timelineId, h.owner, saved.revision)).toMatchObject(saved);
+    } finally {
+      await h.db.close();
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 90_000);
 
   it("resolves the exact kept bytes and refuses stale, missing, corrupt or unauthorized choices", async () => {
     const { config, manifest, request, research, selection, source, state } = setup();
