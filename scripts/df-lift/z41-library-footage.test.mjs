@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { selectLibraryProject, savedLibraryUses, footageCatalogCards, readFootageCatalog } from "../../packages/project-service-host/browser/next/z41-library-data.js";
 import { renderFootageCard, mountLibraryFootage } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
-import { readProject } from "../../packages/project-service-host/browser/next/read-project.js";
+import { readProject, readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
+import descriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
+import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
 const a = "00000000-0000-4000-8000-000000000001";
 const b = "00000000-0000-4000-8000-000000000002";
@@ -76,7 +79,20 @@ test("catalog reader denies stale/ambiguous/malformed access without fallback", 
   assert.equal((await readFootageCatalog(async () => response({projects:[{id:b}]}),t,doc)).cards,null);
 });
 
-test("optional catalog uses existing authorized GET closure only after valid saved receipt", async () => {
+test("core reader and app expose only core options, not region imports or projections", async () => {
+  const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+  for (const file of ["read-project.js", "read-project.d.ts", "app.js"]) {
+    const source = await readFile(new URL(file, base), "utf8");
+    if (file === "read-project.js") {
+      assert.match(source, /request = fetch, \{ includeHeaderContext = false, includePictureHeaders = false \} = \{\}/);
+    } else if (file === "read-project.d.ts") {
+      assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
+    }
+    assert.doesNotMatch(source, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|(?:import|from)\s*\(?\s*["']\.\/z\d|libraryFootage|libraryStatus|commentView|commentPanelView/);
+  }
+});
+
+test("Z41 catalog uses existing authorized GET closure only after valid saved receipt", async () => {
   const calls = [];
   const head = {projectId:t,revision:1,digest:"sha256:"+"0".repeat(64),document:doc};
   const request = async (path,options) => {
@@ -87,21 +103,28 @@ test("optional catalog uses existing authorized GET closure only after valid sav
     if (path.endsWith("/clips")) return response({clips:[clip]});
     return response({project:{projectId:t,title:"Test"}});
   };
-  const result = await readProject(t,"",request,{includeLibraryFootage:true});
+  const read = async (proof, request) => {
+    const { savedProject, get } = await readProjectSession(t, proof, request);
+    assert.deepEqual(Object.keys(savedProject).sort(), ["head", "project"]);
+    const runtime = createRegionRuntime({ params: new URLSearchParams() }, [descriptor]);
+    await runtime.readRegions(savedProject, get);
+    return savedProject;
+  };
+  const result = await read("", request);
   assert.deepEqual(result.head,head);
   assert.equal(result.libraryFootage.status,"available");
   assert.ok(calls.every(([,o])=>o.method==="GET" && o.credentials==="same-origin" && o.cache==="no-store" && o.redirect==="error"));
   assert.ok(calls.slice(1).every(([,o])=>o.headers["X-VERA-CSRF"]==="synthetic"));
   calls.length=0;
-  await readProject(t,"a".repeat(64),async (path,opts)=> path === "/authoring/account" ? Response.json({mode:"local"},{status:404}) : request(path,opts),{includeLibraryFootage:true});
+  await read("a".repeat(64),async (path,opts)=> path === "/authoring/account" ? Response.json({mode:"local"},{status:404}) : request(path,opts));
   assert.ok(calls.every(([,o])=>o.headers["X-VERA-Session"]==="a".repeat(64)));
   calls.length=0;
-  await assert.rejects(readProject(t,"",async (path,opts)=> path === "/authoring/account" ? Response.json({mode:"local"},{status:404}) : request(path,opts),{includeLibraryFootage:true}));
+  await assert.rejects(read("",async (path,opts)=> path === "/authoring/account" ? Response.json({mode:"local"},{status:404}) : request(path,opts)));
   assert.equal(calls.length,0);
   await readProject(t,"",request);
   assert.ok(calls.every(([path])=>!path.includes("/research/")));
   calls.length=0;
-  await assert.rejects(readProject(t,"",async (path,opts)=>path.endsWith("/document") ? response({...head,projectId:b}) : request(path,opts),{includeLibraryFootage:true}));
+  await assert.rejects(read("",async (path,opts)=>path.endsWith("/document") ? response({...head,projectId:b}) : request(path,opts)));
   assert.ok(calls.every(([path])=>!path.includes("/research/")));
 });
 

@@ -2,7 +2,7 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProjectSession(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeLibraryFootage = false, includeLibraryStatus = false, includePictureHeaders = false } = {}) {
+export async function readProjectSession(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
@@ -45,16 +45,6 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
   const result = { project, head };
   // Card pictures reuse exactly the verified headers of this read.
   if (includePictureHeaders) result.pictureHeaders = { ...headers };
-  if (includeLibraryFootage) {
-    // Only readers requesting the optional footage projection need its module.
-    const { readFootageCatalog } = await import("./z41-library-data.js");
-    result.libraryFootage = await readFootageCatalog(get, projectId, document);
-  }
-  if (includeLibraryStatus) {
-    // Library-wide empty / pictures-unavailable evidence from the same authorized catalog.
-    const { readLibraryStatus } = await import("./z43-library-state-data.js");
-    result.libraryStatus = await readLibraryStatus(get, projectId, result.libraryFootage);
-  }
   if (!includeHeaderContext) return { savedProject: result, get };
   const headerContext = { mode: identity.mode, role: null, memberCount: null };
   try {
