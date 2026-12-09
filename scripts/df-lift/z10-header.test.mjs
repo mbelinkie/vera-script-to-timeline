@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
-import { renderHeader, mountHeader } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates } from "../../packages/project-service-host/browser/next/z10-header.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
@@ -12,9 +12,19 @@ const fakeDocument = {
     return {
       namespace, tag, attrs: {}, children: [],
       setAttribute(key, value) { this.attrs[key] = value; },
+      getAttribute(key) { return this.attrs[key] ?? null; },
+      hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
       removeAttribute(key) { delete this.attrs[key]; },
-      append(value) { this.children.push(value); },
-      querySelectorAll(selector) { return descendants(this).filter((node) => node.tag === selector); },
+      append(value) { value.parent = this; this.children.push(value); },
+      remove() { this.parent.children = this.parent.children.filter(node => node !== this); },
+      querySelectorAll(selector) {
+        return descendants(this).slice(1).filter(node => selector.split(",").some(part => {
+          part = part.trim();
+          if (part.startsWith("[")) return node.hasAttribute?.(part.slice(1, -1));
+          return node.tag === part;
+        }));
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
     };
   },
 };
@@ -24,57 +34,95 @@ function descendants(node) {
 const find = (root, attr) => descendants(root).find((node) => node.attrs?.[attr] !== undefined);
 const textOf = (node) => descendants(node).map((item) => item.text ?? "").join("");
 
-test("Z10 labels reflect the saved receipt, never infer role or roster permission", () => {
+test("Z10 saved receipt never infers roles, presence or roster permission", () => {
   assert.equal(producer.title, title);
-  assert.equal(headerLabels(producer, "1280x800").context, "Timeline project · 7 members");
-  assert.equal(headerLabels(producer, "1024x768").context, "Timeline project");
-  for (const role of ["editor", "viewer", null, "invented"]) {
+  assert.equal(producer.memberCount, 7);
+  for (const role of ["editor", "viewer", "researcher", null, "invented"]) {
     const model = headerModel(receipt({ mode: "account", role, memberCount: 7 }));
     assert.equal(model.memberCount, null);
-    assert.equal(headerLabels(model, "1280x800").context, "Timeline project");
+    if (!["editor", "viewer"].includes(role)) {
+      assert.equal(model.role, null);
+      assert.equal(headerLabels(model).role, "Read only");
+    }
   }
   assert.equal(headerModel(receipt({ role: "viewer" })).saveStatus, "");
   assert.equal(headerModel(receipt(undefined)).role, null);
   assert.equal(headerModel(receipt({ role: "producer", memberCount: -1 })).memberCount, null);
   assert.equal(producer.saveStatus, "Saved");
   assert.equal(producer.presence, null);
+  assert.equal(headerLabels({ ...producer, role: "researcher" }).role, "Researcher · read only");
+  assert.equal(headerStyleStates(receipt({ role: "producer" }))[0], headerTemplate(headerState(producer)));
 });
 
-test("Z10 all sixteen locked templates bind real text and explicit synthetic state fixtures", () => {
+test("Z10 r2 templates bind saved text, four roles and explicit synthetic states at both sizes", () => {
   const base = headerModel(receipt({ mode: "account", role: "editor" }));
-  const cases = {
-    default: base,
-    "role-producer": producer,
-    "role-viewer": { ...base, role: "viewer", saveStatus: "" },
-    "sync-offline": { ...base, saveStatus: "Offline" },
-    "sync-hold": { ...base, saveStatus: "Saved" },
-    "presence-jonah": { ...base, presence: { label: "Synthetic participant activity", initials: "SP" } },
-    "long-title": { ...base, title: title.repeat(12) },
-    "made-viewer": { ...base, role: "viewer", saveStatus: "" },
-  };
-  for (const [state, model] of Object.entries(cases)) {
+  const cases = [
+    ["authoring-editor", base],
+    ["authoring-producer", producer],
+    ["authoring-viewer", { ...base, role: "viewer", saveStatus: "" }],
+    ["authoring-researcher", { ...base, role: "researcher", saveStatus: "" }],
+    ["signin-unavailable-in-app", { ...base, saveStatus: "Offline · changes kept here" }],
+    ["signin-reconnect-checking", { ...base, saveStatus: "Checking before saving" }],
+    ["authoring-long-name", { ...base, title: title.repeat(12) }],
+    ["other-demoted", { ...base, role: "viewer", saveStatus: "" }],
+    ["authoring-producer", { ...producer, presence: { label: "Synthetic participant activity", initials: "SP" } }],
+  ];
+  for (const [state, model] of cases) {
     for (const viewport of ["1280x800", "1024x768"]) {
       const root = renderHeader(fakeDocument, viewport, model, state);
       assert.equal(root.attrs["data-df-lift"], "z10-header-" + state);
       assert.equal(root.attrs["data-df-variant"], viewport);
-      assert.equal(textOf(find(root, "data-toptitle")), model.title);
-      assert.equal(find(root, "data-r35proj-btn").attrs["aria-label"], headerLabels(model, viewport).projectLabel);
-      assert.ok(textOf(root).includes(headerLabels(model, viewport).context));
-      assert.equal(textOf(find(root, "data-r32chip")), headerLabels(model, viewport).role);
-      assert.equal(textOf(find(root, "data-r32sync")), model.saveStatus);
-      assert.equal(Boolean(find(root, "data-r32pres")), state === "presence-jonah");
-      if (model.presence) assert.equal(find(root, "data-r32pres").attrs["aria-label"], model.presence.label);
-      assert.doesNotMatch(textOf(root), /Alex Rivera|Jonah edited|Harbor Lights Explainer|4 members/);
-      for (const button of root.querySelectorAll("button")) {
-        assert.equal(button.attrs.type, "button");
-        assert.equal(button.attrs["aria-disabled"], "true");
-        assert.equal(button.attrs["aria-controls"], undefined);
-        assert.equal(button.attrs.onclick, undefined);
+      const heading = find(root, "data-toptitle");
+      assert.equal(heading.tag, "h1");
+      assert.equal(textOf(heading), model.title);
+      assert.equal(heading.attrs.title, model.title);
+      assert.equal(textOf(find(root, "data-chip")), headerLabels(model).role);
+      assert.equal(find(root, "data-chip").attrs["aria-label"], headerLabels(model).roleLabel);
+      assert.equal(textOf(find(root, "data-sync")), model.saveStatus);
+      const presence = find(root, "data-pres");
+      assert.equal(Boolean(presence), Boolean(model.presence));
+      if (model.presence) {
+        assert.equal(presence.attrs["aria-label"], model.presence.label);
+        assert.equal(textOf(presence), model.presence.initials + (viewport === "1280x800" ? model.presence.label : ""));
       }
+      const links = root.querySelectorAll("a");
+      assert.equal(links.length, 3);
+      assert.equal(find(root, "data-vera-home").attrs["aria-label"], "VERA home");
+      const research = links.find(node => node.attrs["data-mode"] === "research");
+      const authoring = links.find(node => node.attrs["data-mode"] === "authoring");
+      assert.equal(textOf(research), "Research");
+      assert.equal(textOf(authoring), "Authoring");
+      assert.equal(authoring.attrs["aria-current"], "page");
+      assert.notEqual(research.attrs["aria-current"], "page");
+      assert.equal(find(root, "data-gear").attrs["aria-label"], "Project settings");
+      assert.equal(textOf(find(root, "data-gear")), "⚙");
+      assert.equal(find(root, "data-gear").attrs.title, "Project settings");
+      const account = find(root, "data-acct-btn");
+      assert.equal(account.attrs["aria-label"], model.account);
+      assert.equal(account.attrs.title, model.account);
+      assert.equal(textOf(account), model.accountInitials + (viewport === "1280x800" ? model.account : "") + "▾");
+      assert.ok(find(root, "data-vs-btn"));
+      assert.doesNotMatch(textOf(root), /Alex Rivera|Jonah edited|Harbor Lights Explainer|4 members|Timeline project|Script to Timeline|Members/);
+      for (const control of root.querySelectorAll("a,button")) {
+        assert.equal(control.attrs["aria-disabled"], "true");
+        assert.equal(control.attrs["aria-controls"], undefined);
+        assert.equal(control.attrs["aria-describedby"], undefined);
+        assert.equal(control.attrs.onclick, undefined);
+        assert.equal(control.attrs.href, undefined);
+        if (control.tag === "button") assert.equal(control.attrs.type, "button");
+        else {
+          assert.equal(control.attrs.role, "link");
+          assert.equal(control.attrs.tabindex, "0");
+        }
+      }
+      for (const attr of ["data-r35suite-btn", "data-r35proj-btn", "data-r32chip"]) assert.equal(find(root, attr), undefined);
     }
   }
-  assert.throws(() => renderHeader(fakeDocument, "1280x800", base, "presence-jonah"), /Missing/);
+  assert.throws(() => renderHeader(fakeDocument, "1280x800", { ...base, presence: { label: "Synthetic participant" } }), /Missing/);
   assert.throws(() => renderHeader(fakeDocument, "1280x800", base, "not-a-state"), /Unknown/);
+  assert.throws(() => renderHeader(fakeDocument, "1280x800", { ...base, title: undefined }), /Missing text.attribute binding/);
+  const unknown = headerModel(receipt({ role: "invented", memberCount: 7 }));
+  assert.equal(textOf(find(renderHeader(fakeDocument, "1280x800", unknown), "data-chip")), "Read only");
 });
 
 test("Z10 mount switches only its own row on viewport change and releases the listener", () => {
@@ -87,11 +135,60 @@ test("Z10 mount switches only its own row on viewport change and releases the li
   };
   const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer", memberCount: 7 }), media);
   assert.equal(host.children[0].attrs["data-df-variant"], "1280x800");
-  assert.equal(host.children[0].attrs["data-df-lift"], "z10-header-role-producer");
+  assert.equal(host.children[0].attrs["data-df-lift"], "z10-header-authoring-producer");
   media.matches = true; listener();
   assert.equal(host.children[0].attrs["data-df-variant"], "1024x768");
   assert.doesNotMatch(textOf(host.children[0]), /7 members/);
   cleanup();
   assert.deepEqual(host.children, []);
   assert.equal(listener, undefined);
+});
+
+test("Z10 measurement maps exact registered r2 states, not legacy or arbitrary variants", async () => {
+  const { headerFixtureFor, headerFixtureKeys, setupHeader, restoreHeader, stateHook } =
+    await import("./z10-header.measure-state.mjs");
+  const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
+  const prefix = "s03.dfz-z10.header-row1.";
+  const expected = {
+    default: "authoring-editor", "role-producer": "authoring-producer",
+    "role-viewer": "authoring-viewer", "sync-offline": "signin-unavailable-in-app",
+    "sync-hold": "signin-reconnect-checking", "presence-jonah": "authoring-producer",
+    "long-title": "authoring-long-name", "made-viewer": "other-demoted",
+  };
+  const regions = (await loadFidelityInputs()).regions.regions.filter(r => r.id.startsWith(prefix));
+  assert.equal(regions.length, 8);
+  assert.deepEqual(headerFixtureKeys, Object.keys(expected));
+  for (const r of regions) {
+    const fixture = r.id.slice(prefix.length), template = expected[fixture];
+    assert.ok(template);
+    assert.equal(r.state, "tl1104." + template);
+    assert.deepEqual(headerFixtureFor(r), { fixture, template, live: fixture === "role-producer" });
+    assert.ok(stateHook.matches(r));
+    const plan = stateHook.plan(r);
+    assert.deepEqual(plan.query, {});
+    assert.equal(plan.restore, restoreHeader);
+    assert.equal(plan.label, fixture === "role-producer" ? "live seeded producer" : "synthetic state on saved seed");
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const calls = [];
+      const page = { evaluate: async (_fn, args) => calls.push(args), locator: selector => {
+        assert.equal(selector, r.app.selector);
+        return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? "z10-header-" + template : viewport };
+      } };
+      await plan.setup({ page, viewport });
+      assert.deepEqual(calls, [{ viewport, state: fixture, template }]);
+      await plan.verify({ page, viewport });
+      await assert.rejects(plan.verify({ page, viewport: viewport === "1280x800" ? "1024x768" : "1280x800" }), /wrong seeded state/);
+      await plan.restore({ page, viewport });
+      assert.equal(calls.at(-1), viewport);
+    }
+    for (const invalid of [{ ...r, id: prefix + "unsupported" }, { ...r, id: "unrelated." + fixture },
+      { ...r, state: "s03." + fixture }, { ...r, state: "tl1104.authoring-researcher" },
+      { ...r, state: "tl1104." + (template === "authoring-editor" ? "authoring-viewer" : "authoring-editor") }]) {
+      assert.equal(headerFixtureFor(invalid), null);
+      assert.equal(stateHook.plan(invalid), null);
+    }
+  }
+  for (const state of ["authoring-producer", "constructor", "__proto__", "unsupported"]) {
+    await assert.rejects(setupHeader({ state, page: { evaluate: () => assert.fail("invalid fixture reached browser") } }), /unsupported header state/);
+  }
 });

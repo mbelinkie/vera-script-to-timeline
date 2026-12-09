@@ -1468,6 +1468,13 @@ export interface RowStashBundleV2 {
   ];
   supportingItems: SupportingItemV2[];
   originalGap?: RowGapV2;
+  /**
+   * Historical next section heading immediately after the original last parked row.
+   */
+  originalFollowingSection?: {
+    rowId: string;
+    sectionId: string;
+  };
 }
 export interface RowGapV2 {
   sectionId: string | null;

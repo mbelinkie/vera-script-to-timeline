@@ -3404,6 +3404,16 @@
         },
         "originalGap": {
           "$ref": "#/$defs/RowGapV2"
+        },
+        "originalFollowingSection": {
+          "description": "Historical next section heading immediately after the original last parked row.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rowId", "sectionId"],
+          "properties": {
+            "rowId": { "$ref": "#/$defs/EntityId" },
+            "sectionId": { "$ref": "#/$defs/EntityId" }
+          }
         }
       }
     },

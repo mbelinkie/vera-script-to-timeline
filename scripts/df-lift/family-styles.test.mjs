@@ -85,7 +85,7 @@ test("the runtime loads exactly the deltas the regions' live mounts will render"
 const receipt = headerContext => ({ project: { title: "Saved" }, headerContext });
 
 test("each region names the template its live mount renders, with that state's delta file", () => {
-  for (const [role, name] of [["producer", "z10-header-role-producer"], ["viewer", "z10-header-role-viewer"], ["editor", "z10-header-default"], [undefined, "z10-header-default"]]) {
+  for (const [role, name] of [["producer", "z10-header-authoring-producer"], ["viewer", "z10-header-authoring-viewer"], ["editor", "z10-header-authoring-editor"], [undefined, "z10-header-authoring-viewer"], ["researcher", "z10-header-authoring-viewer"]]) {
     const [selected] = headerStyleStates(receipt({ mode: "local", role }));
     assert.equal(selected.name, name);
     assert.equal(selected.family, "z10-header");
@@ -152,7 +152,15 @@ test("each region names the template its live mount renders, with that state's d
     assert.deepEqual(z35.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) }).map(template => template.name), names);
   }
   const viewer = { project: { title: "Saved" }, headerContext: { role: "viewer" } };
-  assert.equal(regions.find(region => region.id === "z10-header").styleStates({ savedProject: viewer })[0].name, "z10-header-role-viewer");
+  const z10 = regions.find(region => region.id === "z10-header");
+  assert.equal(z10.styleStates({ savedProject: viewer })[0].name, "z10-header-authoring-viewer");
+  for (const [role, query, name] of [
+    ["producer", "z10-state=role-viewer", "z10-header-authoring-producer"],
+    ["viewer", "z10-state=role-producer", "z10-header-authoring-viewer"],
+    ["editor", "z10-state=signin-unavailable-in-app", "z10-header-authoring-editor"],
+  ]) {
+    assert.equal(z10.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) })[0].name, name);
+  }
   assert.equal(regions.find(region => region.id === "z21-narration").styleStates({ params: new URLSearchParams("thumbs=0") })[0].name, "z21-prose-thumbs-off");
 });
 

@@ -69,6 +69,7 @@ const mockDocument = {
 function element(tag) {
   return { tag, attrs: {}, children: [], ownerDocument: mockDocument,
     setAttribute(key, value) { this.attrs[key] = value; },
+    removeAttribute(key) { delete this.attrs[key]; },
     append(child) { this.children.push(child); },
     replaceChildren(fragment) { this.children = fragment.children; },
   };
@@ -101,4 +102,62 @@ test("all lifted state/size combinations bind saved text and word IDs without co
       assert.equal(JSON.stringify(document), before);
     }
   }
+});
+
+// r36 (S03 Integrated Authoring, the prose chunks/words/runs builder): one chunk per
+// visual segment, and every word carries its own trailing space in its own style.
+const shape = paragraph => paragraph.children.map(chunk => [chunk.attrs["data-df-node"],
+  chunk.children.map(wrapper => wrapper.children.map(run => run.attrs["data-df-node"] + ":" + textOf(run)))]);
+test("gaps take the preceding word's style; chunks change only with camera coverage", () => {
+  const text = "  Across the channel. A ferry [pause] wakes. Then calm. ";
+  const values = ["Across", "the", "channel.", "A", "ferry", "pause", "wakes.", "Then", "calm."];
+  let cursor = 0;
+  const tokens = values.map((value, index) => {
+    const startOffset = text.indexOf(value, cursor);
+    cursor = startOffset + value.length;
+    return { id: "t" + index, value, startOffset, endOffset: cursor, spoken: index !== 5 };
+  });
+  const row = { id: "r", type: "narration", text, tokens };
+  const runs = narrationRuns(row, new Set(["t0", "t1", "t2", "t7", "t8"]));
+  const paragraph = createNarrationRow(mockDocument, row, "1280x800", narrationTemplate(new URLSearchParams()), { runs });
+  assert.equal(textOf(paragraph), text);
+  assert.deepEqual(shape(paragraph), [
+    ["0.0", [
+      ["0.0.1.0.0:  ", "0.0.1.0:Across", "0.0.1.0.0: "],
+      ["0.0.1.0:the", "0.0.1.0.0: "],
+      ["0.0.1.0:channel.", "0.0.1.0.0: "],
+    ]],
+    ["0.1", [
+      ["0.1.1.0:A", "0.1.1.0.0: "],
+      ["0.1.1.0:ferry", "0.1.1.0.0: ", "0.0.0.0.0:["],
+      ["0.0.0.0:pause", "0.0.0.0.0:]", "0.0.0.0.0: "],
+      ["0.1.1.0:wakes.", "0.1.1.0.0: "],
+    ]],
+    ["0.0", [
+      ["0.0.1.0:Then", "0.0.1.0.0: "],
+      ["0.0.1.0:calm.", "0.0.1.0.0: "],
+    ]],
+  ]);
+  const wrappers = paragraph.children.flatMap(chunk => chunk.children.map(wrapper => wrapper.attrs["data-df-node"]));
+  assert.deepEqual(wrappers, ["0.0.1", "0.0.1", "0.0.1", "0.1.1", "0.1.1", "0.0.0", "0.1.1", "0.0.1", "0.0.1"]);
+  // A row of only directions, or with no words, is one chunk of literal text.
+  const plain = createNarrationRow(mockDocument, { id: "d", type: "direction", text: "[quiet] " }, "1280x800");
+  assert.deepEqual(shape(plain), [["0.0", [["0.0.0.0.0:[quiet] "]]]]);
+});
+
+test("labels name the row by its words, and a Viewer gets r36's plain paragraph", () => {
+  const row = { id: "r", type: "narration", text: "Hello there", tokens: [] };
+  const template = narrationTemplate(new URLSearchParams());
+  const named = createNarrationRow(mockDocument, row, "1280x800", template, { name: "Hello there" });
+  assert.equal(named.attrs["aria-label"], "Narration: Hello there");
+  assert.equal(named.attrs.role, "textbox");
+  assert.equal(named.attrs["aria-readonly"], "true");
+  const direction = createNarrationRow(mockDocument, { ...row, type: "direction" }, "1280x800", template, { name: "Hello there" });
+  assert.equal(direction.attrs["aria-label"], "Stage direction: Hello there");
+  assert.equal(createNarrationRow(mockDocument, row, "1280x800", template).attrs["aria-label"], "Narration");
+  const viewer = createNarrationRow(mockDocument, row, "1280x800", template, { name: "Hello there", viewer: true });
+  for (const attribute of ["role", "aria-label", "aria-multiline", "aria-readonly"]) {
+    assert.ok(!Object.hasOwn(viewer.attrs, attribute), attribute);
+  }
+  assert.equal(viewer.attrs["data-prose"], "r");
 });

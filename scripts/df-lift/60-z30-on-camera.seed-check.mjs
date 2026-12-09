@@ -31,8 +31,9 @@ async function assertCards(next, expected, viewport, viewer = false) {
     startTokenIndex: Number(el.getAttribute("data-next-card-start")),
     endTokenIndexExclusive: Number(el.getAttribute("data-z30-end")),
     variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
-    readOnly: [el, ...el.querySelectorAll("button")].every(control =>
-      control.getAttribute("aria-disabled") === "true" && control.tabIndex === -1),
+    // Unwired controls keep r36's semantics and focus order; CSS says "Not available yet".
+    unwired: [...el.querySelectorAll("button")].every(control => control.hasAttribute("data-z30-unwired")) &&
+      [el, ...el.querySelectorAll("button")].every(control => !control.hasAttribute("aria-disabled")),
     frames: [...el.querySelectorAll("[data-frame]")].map(control => [
       control.getAttribute("data-frame"), control.getAttribute("aria-pressed")]),
     buttons: el.querySelectorAll("button").length,
@@ -48,12 +49,14 @@ async function assertCards(next, expected, viewport, viewer = false) {
     assert.equal(card.key, card.slotId + ":" + card.startTokenIndex);
     assert.equal(card.variant, viewport);
     assert.equal(card.template, "z30-oc-" + (viewer ? "viewer-" : "") + card.framing);
-    assert.ok(card.readOnly && card.rect.width > 0 && card.rect.height > 0);
+    assert.ok(card.unwired && card.rect.width > 0 && card.rect.height > 0);
     assert.match(card.text, /On Camera/);
     assert.equal(card.buttons, viewer ? 0 : 3);
     assert.deepEqual(card.frames, viewer ? [] : [
-      ["wide", String(card.framing === "wide")], ["tight", String(card.framing === "tight")],
+      [card.blockId + ":" + card.slotId + ":frame:wide", String(card.framing === "wide")],
+      [card.blockId + ":" + card.slotId + ":frame:tight", String(card.framing === "tight")],
     ]);
+    assert.match(card.text, viewer ? /Framing: (Wide|Tight)/ : card.framing === "tight" ? /Wide\s*✓ Tight/ : /✓ Wide\s*Tight/);
   }
   assert.equal(new Set(observed.map(card => card.blockId + ":" + card.key)).size, observed.length);
 }
@@ -68,7 +71,8 @@ export default {
     assert.ok(expected.find(row => row.blockId === report.allRows.s02).cards[0].startTokenIndex > 0, "first full camera after still");
     const regions = inputs.regions.regions.filter(region => region.id.startsWith("s03.dfz-z30-"));
     assert.equal(regions.length, 4);
-    assert.ok(regions.every(region => region.status === "pending"));
+    assert.deepEqual(regions.filter(region => region.status === "locked").map(region => region.id),
+      ["s03.dfz-z30-oc-tight.default"]);
     return { expected, regions };
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
@@ -77,6 +81,30 @@ export default {
     await frame.dispatchEvent("click");
     await frame.dispatchEvent("keydown", { key: "Enter" });
     await assertCards(next, expected, viewport);
+    // "Not available yet" shows only on hover or keyboard focus, and the controls do nothing.
+    const note = locator => locator.evaluate(el => {
+      const after = getComputedStyle(el, "::after");
+      return after.display === "none" ? null : after.content;
+    });
+    const card = next.locator("[data-z30-card]").first();
+    const menu = card.locator("[data-vmore]");
+    assert.equal(await note(menu), null);
+    await menu.hover();
+    assert.equal(await note(menu), '"Not available yet"');
+    await next.mouse.move(0, 0);
+    assert.equal(await note(menu), null);
+    await card.focus();
+    await next.keyboard.press("Tab");
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(menu), '"Not available yet"');
+    for (const key of ["Enter", " "]) await next.keyboard.press(key);
+    await next.keyboard.press("Tab");
+    const selected = card.locator('[data-frame][aria-pressed="true"]');
+    assert.equal(await selected.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(selected), '"Not available yet"');
+    for (const key of ["ArrowRight", "ArrowLeft", "Enter", " "]) await next.keyboard.press(key);
+    await assertCards(next, expected, viewport);
+    await next.evaluate(() => document.activeElement?.blur());
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {

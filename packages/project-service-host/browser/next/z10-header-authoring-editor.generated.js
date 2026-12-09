@@ -13,83 +13,21 @@ export const variants = {
       },
       "children": [
         {
-          "tag": "div",
+          "tag": "a",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
           "path": "0.0",
           "attrs": {
-            "data-r35suite": {
-              "slot": "0.0:data-r35suite"
+            "data-vera-home": {
+              "slot": "0.0:data-vera-home"
+            },
+            "aria-label": {
+              "slot": "0.0:aria-label"
             }
           },
           "children": [
             {
-              "tag": "button",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.0.0",
-              "attrs": {
-                "data-r35suite-btn": {
-                  "slot": "0.0.0:data-r35suite-btn"
-                },
-                "aria-haspopup": {
-                  "slot": "0.0.0:aria-haspopup"
-                },
-                "aria-expanded": "false",
-                "aria-label": {
-                  "slot": "0.0.0:aria-label"
-                },
-                "type": "button"
-              },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.0.0.0.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.1",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.0.0.1.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.0.0.1.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.2",
-                  "attrs": {
-                    "aria-hidden": "true"
-                  },
-                  "children": [
-                    {
-                      "slot": "0.0.0.2.0:text"
-                    }
-                  ]
-                }
-              ]
+              "slot": "0.0.0:text"
             }
           ]
         },
@@ -104,94 +42,31 @@ export const variants = {
           "children": []
         },
         {
-          "tag": "div",
+          "tag": "h1",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
           "path": "0.2",
           "attrs": {
-            "data-r35proj": {
-              "slot": "0.2:data-r35proj"
+            "data-toptitle": {
+              "slot": "0.2:data-toptitle"
+            },
+            "data-trunc": {
+              "slot": "0.2:data-trunc"
+            },
+            "title": {
+              "slot": "0.2:title"
             }
           },
           "children": [
             {
-              "tag": "button",
+              "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.2.0",
-              "attrs": {
-                "data-r35proj-btn": {
-                  "slot": "0.2.0:data-r35proj-btn"
-                },
-                "aria-haspopup": {
-                  "slot": "0.2.0:aria-haspopup"
-                },
-                "aria-expanded": "false",
-                "aria-label": {
-                  "slot": "0.2.0:aria-label"
-                },
-                "type": "button"
-              },
+              "attrs": {},
               "children": [
                 {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.2.0.0",
-                  "attrs": {
-                    "data-toptitle": {
-                      "slot": "0.2.0.0:data-toptitle"
-                    }
-                  },
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.2.0.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.2.0.0.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.2.0.1",
-                  "attrs": {
-                    "aria-hidden": "true"
-                  },
-                  "children": [
-                    {
-                      "slot": "0.2.0.1.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.2.0.2",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.2.0.2.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.2.0.2.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
+                  "slot": "0.2.0.0:text"
                 }
               ]
             }
@@ -203,8 +78,8 @@ export const variants = {
           "supported": true,
           "path": "0.3",
           "attrs": {
-            "data-topstatus": {
-              "slot": "0.3:data-topstatus"
+            "data-modeswitch": {
+              "slot": "0.3:data-modeswitch"
             },
             "role": "group",
             "aria-label": {
@@ -213,17 +88,70 @@ export const variants = {
           },
           "children": [
             {
-              "tag": "span",
+              "tag": "a",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.3.0",
               "attrs": {
-                "data-r32chip": {
-                  "slot": "0.3.0:data-r32chip"
+                "data-mode": {
+                  "slot": "0.3.0:data-mode"
+                },
+                "aria-current": "false",
+                "aria-disabled": "false"
+              },
+              "children": [
+                {
+                  "slot": "0.3.0.0:text"
+                }
+              ]
+            },
+            {
+              "tag": "a",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.3.1",
+              "attrs": {
+                "data-mode": {
+                  "slot": "0.3.1:data-mode"
+                },
+                "aria-current": "page",
+                "aria-disabled": "false"
+              },
+              "children": [
+                {
+                  "slot": "0.3.1.0:text"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.4",
+          "attrs": {
+            "data-topstatus": {
+              "slot": "0.4:data-topstatus"
+            },
+            "role": "group",
+            "aria-label": {
+              "slot": "0.4:aria-label"
+            }
+          },
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.0",
+              "attrs": {
+                "data-chip": {
+                  "slot": "0.4.0:data-chip"
                 },
                 "role": "status",
                 "aria-label": {
-                  "slot": "0.3.0:aria-label"
+                  "slot": "0.4.0:aria-label"
                 }
               },
               "children": [
@@ -231,11 +159,11 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.3.0.0",
+                  "path": "0.4.0.0",
                   "attrs": {},
                   "children": [
                     {
-                      "slot": "0.3.0.0.0:text"
+                      "slot": "0.4.0.0.0:text"
                     }
                   ]
                 }
@@ -245,14 +173,14 @@ export const variants = {
               "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
-              "path": "0.3.1",
+              "path": "0.4.1",
               "attrs": {},
               "children": [
                 {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.3.1.0",
+                  "path": "0.4.1.0",
                   "attrs": {
                     "aria-hidden": "true"
                   },
@@ -262,30 +190,116 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.3.1.1",
+                  "path": "0.4.1.1",
                   "attrs": {
-                    "data-r32sync": {
-                      "slot": "0.3.1.1:data-r32sync"
+                    "data-sync": {
+                      "slot": "0.4.1.1:data-sync"
                     },
-                    "role": "status",
-                    "aria-label": {
-                      "slot": "0.3.1.1:aria-label"
-                    }
+                    "role": "status"
                   },
                   "children": [
                     {
                       "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.3.1.1.0",
+                      "path": "0.4.1.1.0",
                       "attrs": {},
                       "children": [
                         {
-                          "slot": "0.3.1.1.0.0:text"
+                          "slot": "0.4.1.1.0.0:text"
                         }
                       ]
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.2",
+              "attrs": {
+                "data-pres": {
+                  "slot": "0.4.2:data-pres"
+                },
+                "role": "status",
+                "aria-label": {
+                  "slot": "0.4.2:aria-label"
+                },
+                "aria-hidden": "false",
+                "title": {
+                  "slot": "0.4.2:title"
+                }
+              },
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.4.2.0",
+                  "attrs": {
+                    "aria-hidden": "true"
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.2.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.4.2.0.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.4.2.1",
+                  "attrs": {
+                    "aria-hidden": "true"
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.2.1.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.4.2.1.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.3",
+              "attrs": {
+                "data-chip-pad": {
+                  "slot": "0.4.3:data-chip-pad"
+                },
+                "aria-hidden": "true"
+              },
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.4.3.0",
+                  "attrs": {},
+                  "children": []
                 }
               ]
             }
@@ -295,7 +309,7 @@ export const variants = {
           "tag": "span",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
-          "path": "0.4",
+          "path": "0.5",
           "attrs": {
             "aria-hidden": "true"
           },
@@ -305,80 +319,10 @@ export const variants = {
           "tag": "div",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
-          "path": "0.5",
-          "attrs": {
-            "data-r34ps": {
-              "slot": "0.5:data-r34ps"
-            }
-          },
-          "children": [
-            {
-              "tag": "button",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.5.0",
-              "attrs": {
-                "data-r34ps-btn": {
-                  "slot": "0.5.0:data-r34ps-btn"
-                },
-                "aria-label": {
-                  "slot": "0.5.0:aria-label"
-                },
-                "title": {
-                  "slot": "0.5.0:title"
-                },
-                "aria-haspopup": {
-                  "slot": "0.5.0:aria-haspopup"
-                },
-                "aria-expanded": "false",
-                "aria-controls": {
-                  "slot": "0.5.0:aria-controls"
-                },
-                "type": "button"
-              },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.5.0.0",
-                  "attrs": {
-                    "aria-hidden": "true"
-                  },
-                  "children": [
-                    {
-                      "slot": "0.5.0.0.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.5.0.1",
-                  "attrs": {
-                    "data-r35ps-label": {
-                      "slot": "0.5.0.1:data-r35ps-label"
-                    }
-                  },
-                  "children": [
-                    {
-                      "slot": "0.5.0.1.0:text"
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "tag": "div",
-          "namespace": "http://www.w3.org/1999/xhtml",
-          "supported": true,
           "path": "0.6",
           "attrs": {
-            "data-r33view": {
-              "slot": "0.6:data-r33view"
+            "data-popwrap": {
+              "slot": "0.6:data-popwrap"
             }
           },
           "children": [
@@ -388,8 +332,11 @@ export const variants = {
               "supported": true,
               "path": "0.6.0",
               "attrs": {
-                "data-r33view-btn": {
-                  "slot": "0.6.0:data-r33view-btn"
+                "data-gear": {
+                  "slot": "0.6.0:data-gear"
+                },
+                "aria-label": {
+                  "slot": "0.6.0:aria-label"
                 },
                 "aria-haspopup": {
                   "slot": "0.6.0:aria-haspopup"
@@ -402,28 +349,16 @@ export const variants = {
               },
               "children": [
                 {
-                  "slot": "0.6.0.0:text"
-                },
-                {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.6.0.1",
+                  "path": "0.6.0.0",
                   "attrs": {
                     "aria-hidden": "true"
                   },
                   "children": [
                     {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.6.0.1.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.6.0.1.0.0:text"
-                        }
-                      ]
+                      "slot": "0.6.0.0.0:text"
                     }
                   ]
                 }
@@ -437,8 +372,8 @@ export const variants = {
           "supported": true,
           "path": "0.7",
           "attrs": {
-            "data-r35acct": {
-              "slot": "0.7:data-r35acct"
+            "data-popwrap": {
+              "slot": "0.7:data-popwrap"
             }
           },
           "children": [
@@ -448,14 +383,69 @@ export const variants = {
               "supported": true,
               "path": "0.7.0",
               "attrs": {
-                "data-r35acct-btn": {
-                  "slot": "0.7.0:data-r35acct-btn"
+                "data-vs-btn": {
+                  "slot": "0.7.0:data-vs-btn"
                 },
+                "aria-haspopup": {
+                  "slot": "0.7.0:aria-haspopup"
+                },
+                "aria-expanded": "false",
+                "aria-controls": {
+                  "slot": "0.7.0:aria-controls"
+                },
+                "type": "button"
+              },
+              "children": [
+                {
+                  "slot": "0.7.0.0:text"
+                },
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.7.0.1",
+                  "attrs": {
+                    "aria-hidden": "true"
+                  },
+                  "children": [
+                    {
+                      "slot": "0.7.0.1.0:text"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.8",
+          "attrs": {
+            "data-popwrap": {
+              "slot": "0.8:data-popwrap"
+            }
+          },
+          "children": [
+            {
+              "tag": "button",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.8.0",
+              "attrs": {
+                "data-acct-btn": {
+                  "slot": "0.8.0:data-acct-btn"
+                },
+                "aria-haspopup": {
+                  "slot": "0.8.0:aria-haspopup"
+                },
+                "aria-expanded": "false",
                 "aria-label": {
-                  "slot": "0.7.0:aria-label"
+                  "slot": "0.8.0:aria-label"
                 },
                 "title": {
-                  "slot": "0.7.0:title"
+                  "slot": "0.8.0:title"
                 },
                 "type": "button"
               },
@@ -464,13 +454,22 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.7.0.0",
+                  "path": "0.8.0.0",
                   "attrs": {
                     "aria-hidden": "true"
                   },
                   "children": [
                     {
-                      "slot": "0.7.0.0.0:text"
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.8.0.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.8.0.0.0.0:text"
+                        }
+                      ]
                     }
                   ]
                 },
@@ -478,11 +477,27 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.7.0.1",
-                  "attrs": {},
+                  "path": "0.8.0.1",
+                  "attrs": {
+                    "data-trunc": {
+                      "slot": "0.8.0.1:data-trunc"
+                    },
+                    "title": {
+                      "slot": "0.8.0.1:title"
+                    }
+                  },
                   "children": [
                     {
-                      "slot": "0.7.0.1.0:text"
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.8.0.1.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.8.0.1.0.0:text"
+                        }
+                      ]
                     }
                   ]
                 },
@@ -490,13 +505,13 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.7.0.2",
+                  "path": "0.8.0.2",
                   "attrs": {
                     "aria-hidden": "true"
                   },
                   "children": [
                     {
-                      "slot": "0.7.0.2.0:text"
+                      "slot": "0.8.0.2.0:text"
                     }
                   ]
                 }
@@ -513,83 +528,48 @@ export const variants = {
         "semantic": "div"
       },
       {
-        "key": "0.0:data-r35suite",
-        "kind": "data-r35suite",
-        "semantic": "div"
+        "key": "0.0:media-href",
+        "kind": "media-href",
+        "semantic": "a"
       },
       {
-        "key": "0.0.0:data-r35suite-btn",
-        "kind": "data-r35suite-btn",
-        "semantic": "button"
+        "key": "0.0:data-vera-home",
+        "kind": "data-vera-home",
+        "semantic": "a"
       },
       {
-        "key": "0.0.0:aria-haspopup",
-        "kind": "aria-haspopup",
-        "semantic": "button"
-      },
-      {
-        "key": "0.0.0:aria-label",
+        "key": "0.0:aria-label",
         "kind": "aria-label",
-        "semantic": "button"
+        "semantic": "a"
       },
       {
-        "key": "0.0.0.0.0:text",
+        "key": "0.0.0:text",
         "kind": "text",
-        "semantic": "span"
+        "semantic": "a"
       },
       {
-        "key": "0.0.0.1.0.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.0.0.2.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.2:data-r35proj",
-        "kind": "data-r35proj",
-        "semantic": "div"
-      },
-      {
-        "key": "0.2.0:data-r35proj-btn",
-        "kind": "data-r35proj-btn",
-        "semantic": "button"
-      },
-      {
-        "key": "0.2.0:aria-haspopup",
-        "kind": "aria-haspopup",
-        "semantic": "button"
-      },
-      {
-        "key": "0.2.0:aria-label",
-        "kind": "aria-label",
-        "semantic": "button"
-      },
-      {
-        "key": "0.2.0.0:data-toptitle",
+        "key": "0.2:data-toptitle",
         "kind": "data-toptitle",
-        "semantic": "span"
+        "semantic": "h1"
       },
       {
-        "key": "0.2.0.0.0.0:text",
+        "key": "0.2:data-trunc",
+        "kind": "data-trunc",
+        "semantic": "h1"
+      },
+      {
+        "key": "0.2:title",
+        "kind": "title",
+        "semantic": "h1"
+      },
+      {
+        "key": "0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.2.0.1.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.2.0.2.0.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.3:data-topstatus",
-        "kind": "data-topstatus",
+        "key": "0.3:data-modeswitch",
+        "kind": "data-modeswitch",
         "semantic": "group"
       },
       {
@@ -598,88 +578,113 @@ export const variants = {
         "semantic": "group"
       },
       {
-        "key": "0.3.0:data-r32chip",
-        "kind": "data-r32chip",
+        "key": "0.3.0:media-href",
+        "kind": "media-href",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.0:data-mode",
+        "kind": "data-mode",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.0.0:text",
+        "kind": "text",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.1:media-href",
+        "kind": "media-href",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.1:data-mode",
+        "kind": "data-mode",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.1.0:text",
+        "kind": "text",
+        "semantic": "a"
+      },
+      {
+        "key": "0.4:data-topstatus",
+        "kind": "data-topstatus",
+        "semantic": "group"
+      },
+      {
+        "key": "0.4:aria-label",
+        "kind": "aria-label",
+        "semantic": "group"
+      },
+      {
+        "key": "0.4.0:data-chip",
+        "kind": "data-chip",
         "semantic": "status"
       },
       {
-        "key": "0.3.0:aria-label",
+        "key": "0.4.0:aria-label",
         "kind": "aria-label",
         "semantic": "status"
       },
       {
-        "key": "0.3.0.0.0:text",
+        "key": "0.4.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.3.1.1:data-r32sync",
-        "kind": "data-r32sync",
+        "key": "0.4.1.1:data-sync",
+        "kind": "data-sync",
         "semantic": "status"
       },
       {
-        "key": "0.3.1.1:aria-label",
-        "kind": "aria-label",
-        "semantic": "status"
-      },
-      {
-        "key": "0.3.1.1.0.0:text",
+        "key": "0.4.1.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.5:data-r34ps",
-        "kind": "data-r34ps",
-        "semantic": "div"
+        "key": "0.4.2:data-pres",
+        "kind": "data-pres",
+        "semantic": "status"
       },
       {
-        "key": "0.5.0:data-r34ps-btn",
-        "kind": "data-r34ps-btn",
-        "semantic": "button"
-      },
-      {
-        "key": "0.5.0:aria-label",
+        "key": "0.4.2:aria-label",
         "kind": "aria-label",
-        "semantic": "button"
+        "semantic": "status"
       },
       {
-        "key": "0.5.0:title",
+        "key": "0.4.2:title",
         "kind": "title",
-        "semantic": "button"
+        "semantic": "status"
       },
       {
-        "key": "0.5.0:aria-haspopup",
-        "kind": "aria-haspopup",
-        "semantic": "button"
-      },
-      {
-        "key": "0.5.0:aria-controls",
-        "kind": "aria-controls",
-        "semantic": "button"
-      },
-      {
-        "key": "0.5.0.0.0:text",
+        "key": "0.4.2.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.5.0.1:data-r35ps-label",
-        "kind": "data-r35ps-label",
-        "semantic": "span"
-      },
-      {
-        "key": "0.5.0.1.0:text",
+        "key": "0.4.2.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.6:data-r33view",
-        "kind": "data-r33view",
+        "key": "0.4.3:data-chip-pad",
+        "kind": "data-chip-pad",
+        "semantic": "span"
+      },
+      {
+        "key": "0.6:data-popwrap",
+        "kind": "data-popwrap",
         "semantic": "div"
       },
       {
-        "key": "0.6.0:data-r33view-btn",
-        "kind": "data-r33view-btn",
+        "key": "0.6.0:data-gear",
+        "kind": "data-gear",
+        "semantic": "button"
+      },
+      {
+        "key": "0.6.0:aria-label",
+        "kind": "aria-label",
         "semantic": "button"
       },
       {
@@ -693,39 +698,34 @@ export const variants = {
         "semantic": "button"
       },
       {
-        "key": "0.6.0.0:text",
-        "kind": "text",
-        "semantic": "button"
-      },
-      {
-        "key": "0.6.0.1.0.0:text",
+        "key": "0.6.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.7:data-r35acct",
-        "kind": "data-r35acct",
+        "key": "0.7:data-popwrap",
+        "kind": "data-popwrap",
         "semantic": "div"
       },
       {
-        "key": "0.7.0:data-r35acct-btn",
-        "kind": "data-r35acct-btn",
+        "key": "0.7.0:data-vs-btn",
+        "kind": "data-vs-btn",
         "semantic": "button"
       },
       {
-        "key": "0.7.0:aria-label",
-        "kind": "aria-label",
+        "key": "0.7.0:aria-haspopup",
+        "kind": "aria-haspopup",
         "semantic": "button"
       },
       {
-        "key": "0.7.0:title",
-        "kind": "title",
+        "key": "0.7.0:aria-controls",
+        "kind": "aria-controls",
         "semantic": "button"
       },
       {
-        "key": "0.7.0.0.0:text",
+        "key": "0.7.0.0:text",
         "kind": "text",
-        "semantic": "span"
+        "semantic": "button"
       },
       {
         "key": "0.7.0.1.0:text",
@@ -733,12 +733,58 @@ export const variants = {
         "semantic": "span"
       },
       {
-        "key": "0.7.0.2.0:text",
+        "key": "0.8:data-popwrap",
+        "kind": "data-popwrap",
+        "semantic": "div"
+      },
+      {
+        "key": "0.8.0:data-acct-btn",
+        "kind": "data-acct-btn",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0:aria-haspopup",
+        "kind": "aria-haspopup",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0:aria-label",
+        "kind": "aria-label",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0:title",
+        "kind": "title",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0.0.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.8.0.1:data-trunc",
+        "kind": "data-trunc",
+        "semantic": "span"
+      },
+      {
+        "key": "0.8.0.1:title",
+        "kind": "title",
+        "semantic": "span"
+      },
+      {
+        "key": "0.8.0.1.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.8.0.2.0:text",
         "kind": "text",
         "semantic": "span"
       }
     ],
     "diagnostics": [
+      "unbound-media: href",
       "unresolved-custom-property: --font-mono",
       "unresolved-custom-property: --font-ui",
       "unresolved-custom-property: --type-action-family",
@@ -771,83 +817,21 @@ export const variants = {
       },
       "children": [
         {
-          "tag": "div",
+          "tag": "a",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
           "path": "0.0",
           "attrs": {
-            "data-r35suite": {
-              "slot": "0.0:data-r35suite"
+            "data-vera-home": {
+              "slot": "0.0:data-vera-home"
+            },
+            "aria-label": {
+              "slot": "0.0:aria-label"
             }
           },
           "children": [
             {
-              "tag": "button",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.0.0",
-              "attrs": {
-                "data-r35suite-btn": {
-                  "slot": "0.0.0:data-r35suite-btn"
-                },
-                "aria-haspopup": {
-                  "slot": "0.0.0:aria-haspopup"
-                },
-                "aria-expanded": "false",
-                "aria-label": {
-                  "slot": "0.0.0:aria-label"
-                },
-                "type": "button"
-              },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.0.0.0.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.1",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.0.0.1.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.0.0.1.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.2",
-                  "attrs": {
-                    "aria-hidden": "true"
-                  },
-                  "children": [
-                    {
-                      "slot": "0.0.0.2.0:text"
-                    }
-                  ]
-                }
-              ]
+              "slot": "0.0.0:text"
             }
           ]
         },
@@ -862,94 +846,31 @@ export const variants = {
           "children": []
         },
         {
-          "tag": "div",
+          "tag": "h1",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
           "path": "0.2",
           "attrs": {
-            "data-r35proj": {
-              "slot": "0.2:data-r35proj"
+            "data-toptitle": {
+              "slot": "0.2:data-toptitle"
+            },
+            "data-trunc": {
+              "slot": "0.2:data-trunc"
+            },
+            "title": {
+              "slot": "0.2:title"
             }
           },
           "children": [
             {
-              "tag": "button",
+              "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.2.0",
-              "attrs": {
-                "data-r35proj-btn": {
-                  "slot": "0.2.0:data-r35proj-btn"
-                },
-                "aria-haspopup": {
-                  "slot": "0.2.0:aria-haspopup"
-                },
-                "aria-expanded": "false",
-                "aria-label": {
-                  "slot": "0.2.0:aria-label"
-                },
-                "type": "button"
-              },
+              "attrs": {},
               "children": [
                 {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.2.0.0",
-                  "attrs": {
-                    "data-toptitle": {
-                      "slot": "0.2.0.0:data-toptitle"
-                    }
-                  },
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.2.0.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.2.0.0.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.2.0.1",
-                  "attrs": {
-                    "aria-hidden": "true"
-                  },
-                  "children": [
-                    {
-                      "slot": "0.2.0.1.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.2.0.2",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.2.0.2.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.2.0.2.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
+                  "slot": "0.2.0.0:text"
                 }
               ]
             }
@@ -961,8 +882,8 @@ export const variants = {
           "supported": true,
           "path": "0.3",
           "attrs": {
-            "data-topstatus": {
-              "slot": "0.3:data-topstatus"
+            "data-modeswitch": {
+              "slot": "0.3:data-modeswitch"
             },
             "role": "group",
             "aria-label": {
@@ -971,17 +892,70 @@ export const variants = {
           },
           "children": [
             {
-              "tag": "span",
+              "tag": "a",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.3.0",
               "attrs": {
-                "data-r32chip": {
-                  "slot": "0.3.0:data-r32chip"
+                "data-mode": {
+                  "slot": "0.3.0:data-mode"
+                },
+                "aria-current": "false",
+                "aria-disabled": "false"
+              },
+              "children": [
+                {
+                  "slot": "0.3.0.0:text"
+                }
+              ]
+            },
+            {
+              "tag": "a",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.3.1",
+              "attrs": {
+                "data-mode": {
+                  "slot": "0.3.1:data-mode"
+                },
+                "aria-current": "page",
+                "aria-disabled": "false"
+              },
+              "children": [
+                {
+                  "slot": "0.3.1.0:text"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.4",
+          "attrs": {
+            "data-topstatus": {
+              "slot": "0.4:data-topstatus"
+            },
+            "role": "group",
+            "aria-label": {
+              "slot": "0.4:aria-label"
+            }
+          },
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.0",
+              "attrs": {
+                "data-chip": {
+                  "slot": "0.4.0:data-chip"
                 },
                 "role": "status",
                 "aria-label": {
-                  "slot": "0.3.0:aria-label"
+                  "slot": "0.4.0:aria-label"
                 }
               },
               "children": [
@@ -989,11 +963,11 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.3.0.0",
+                  "path": "0.4.0.0",
                   "attrs": {},
                   "children": [
                     {
-                      "slot": "0.3.0.0.0:text"
+                      "slot": "0.4.0.0.0:text"
                     }
                   ]
                 }
@@ -1003,14 +977,14 @@ export const variants = {
               "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
-              "path": "0.3.1",
+              "path": "0.4.1",
               "attrs": {},
               "children": [
                 {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.3.1.0",
+                  "path": "0.4.1.0",
                   "attrs": {
                     "aria-hidden": "true"
                   },
@@ -1020,30 +994,112 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.3.1.1",
+                  "path": "0.4.1.1",
                   "attrs": {
-                    "data-r32sync": {
-                      "slot": "0.3.1.1:data-r32sync"
+                    "data-sync": {
+                      "slot": "0.4.1.1:data-sync"
                     },
-                    "role": "status",
-                    "aria-label": {
-                      "slot": "0.3.1.1:aria-label"
-                    }
+                    "role": "status"
                   },
                   "children": [
                     {
                       "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.3.1.1.0",
+                      "path": "0.4.1.1.0",
                       "attrs": {},
                       "children": [
                         {
-                          "slot": "0.3.1.1.0.0:text"
+                          "slot": "0.4.1.1.0.0:text"
                         }
                       ]
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.2",
+              "attrs": {
+                "data-pres": {
+                  "slot": "0.4.2:data-pres"
+                },
+                "role": "status",
+                "aria-label": {
+                  "slot": "0.4.2:aria-label"
+                },
+                "aria-hidden": "false",
+                "title": {
+                  "slot": "0.4.2:title"
+                }
+              },
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.4.2.0",
+                  "attrs": {
+                    "aria-hidden": "true"
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.2.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.4.2.0.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.4.2.1",
+                  "attrs": {
+                    "aria-hidden": "true"
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.2.1.0",
+                      "attrs": {},
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.3",
+              "attrs": {
+                "data-chip-pad": {
+                  "slot": "0.4.3:data-chip-pad"
+                },
+                "aria-hidden": "true"
+              },
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.4.3.0",
+                  "attrs": {},
+                  "children": []
                 }
               ]
             }
@@ -1053,7 +1109,7 @@ export const variants = {
           "tag": "span",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
-          "path": "0.4",
+          "path": "0.5",
           "attrs": {
             "aria-hidden": "true"
           },
@@ -1063,80 +1119,10 @@ export const variants = {
           "tag": "div",
           "namespace": "http://www.w3.org/1999/xhtml",
           "supported": true,
-          "path": "0.5",
-          "attrs": {
-            "data-r34ps": {
-              "slot": "0.5:data-r34ps"
-            }
-          },
-          "children": [
-            {
-              "tag": "button",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.5.0",
-              "attrs": {
-                "data-r34ps-btn": {
-                  "slot": "0.5.0:data-r34ps-btn"
-                },
-                "aria-label": {
-                  "slot": "0.5.0:aria-label"
-                },
-                "title": {
-                  "slot": "0.5.0:title"
-                },
-                "aria-haspopup": {
-                  "slot": "0.5.0:aria-haspopup"
-                },
-                "aria-expanded": "false",
-                "aria-controls": {
-                  "slot": "0.5.0:aria-controls"
-                },
-                "type": "button"
-              },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.5.0.0",
-                  "attrs": {
-                    "aria-hidden": "true"
-                  },
-                  "children": [
-                    {
-                      "slot": "0.5.0.0.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.5.0.1",
-                  "attrs": {
-                    "data-r35ps-label": {
-                      "slot": "0.5.0.1:data-r35ps-label"
-                    }
-                  },
-                  "children": [
-                    {
-                      "slot": "0.5.0.1.0:text"
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "tag": "div",
-          "namespace": "http://www.w3.org/1999/xhtml",
-          "supported": true,
           "path": "0.6",
           "attrs": {
-            "data-r33view": {
-              "slot": "0.6:data-r33view"
+            "data-popwrap": {
+              "slot": "0.6:data-popwrap"
             }
           },
           "children": [
@@ -1146,8 +1132,11 @@ export const variants = {
               "supported": true,
               "path": "0.6.0",
               "attrs": {
-                "data-r33view-btn": {
-                  "slot": "0.6.0:data-r33view-btn"
+                "data-gear": {
+                  "slot": "0.6.0:data-gear"
+                },
+                "aria-label": {
+                  "slot": "0.6.0:aria-label"
                 },
                 "aria-haspopup": {
                   "slot": "0.6.0:aria-haspopup"
@@ -1160,28 +1149,16 @@ export const variants = {
               },
               "children": [
                 {
-                  "slot": "0.6.0.0:text"
-                },
-                {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.6.0.1",
+                  "path": "0.6.0.0",
                   "attrs": {
                     "aria-hidden": "true"
                   },
                   "children": [
                     {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.6.0.1.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.6.0.1.0.0:text"
-                        }
-                      ]
+                      "slot": "0.6.0.0.0:text"
                     }
                   ]
                 }
@@ -1195,8 +1172,8 @@ export const variants = {
           "supported": true,
           "path": "0.7",
           "attrs": {
-            "data-r35acct": {
-              "slot": "0.7:data-r35acct"
+            "data-popwrap": {
+              "slot": "0.7:data-popwrap"
             }
           },
           "children": [
@@ -1206,14 +1183,69 @@ export const variants = {
               "supported": true,
               "path": "0.7.0",
               "attrs": {
-                "data-r35acct-btn": {
-                  "slot": "0.7.0:data-r35acct-btn"
+                "data-vs-btn": {
+                  "slot": "0.7.0:data-vs-btn"
                 },
+                "aria-haspopup": {
+                  "slot": "0.7.0:aria-haspopup"
+                },
+                "aria-expanded": "false",
+                "aria-controls": {
+                  "slot": "0.7.0:aria-controls"
+                },
+                "type": "button"
+              },
+              "children": [
+                {
+                  "slot": "0.7.0.0:text"
+                },
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.7.0.1",
+                  "attrs": {
+                    "aria-hidden": "true"
+                  },
+                  "children": [
+                    {
+                      "slot": "0.7.0.1.0:text"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.8",
+          "attrs": {
+            "data-popwrap": {
+              "slot": "0.8:data-popwrap"
+            }
+          },
+          "children": [
+            {
+              "tag": "button",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.8.0",
+              "attrs": {
+                "data-acct-btn": {
+                  "slot": "0.8.0:data-acct-btn"
+                },
+                "aria-haspopup": {
+                  "slot": "0.8.0:aria-haspopup"
+                },
+                "aria-expanded": "false",
                 "aria-label": {
-                  "slot": "0.7.0:aria-label"
+                  "slot": "0.8.0:aria-label"
                 },
                 "title": {
-                  "slot": "0.7.0:title"
+                  "slot": "0.8.0:title"
                 },
                 "type": "button"
               },
@@ -1222,13 +1254,22 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.7.0.0",
+                  "path": "0.8.0.0",
                   "attrs": {
                     "aria-hidden": "true"
                   },
                   "children": [
                     {
-                      "slot": "0.7.0.0.0:text"
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.8.0.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.8.0.0.0.0:text"
+                        }
+                      ]
                     }
                   ]
                 },
@@ -1236,25 +1277,13 @@ export const variants = {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.7.0.1",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.7.0.1.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.7.0.2",
+                  "path": "0.8.0.1",
                   "attrs": {
                     "aria-hidden": "true"
                   },
                   "children": [
                     {
-                      "slot": "0.7.0.2.0:text"
+                      "slot": "0.8.0.1.0:text"
                     }
                   ]
                 }
@@ -1271,83 +1300,48 @@ export const variants = {
         "semantic": "div"
       },
       {
-        "key": "0.0:data-r35suite",
-        "kind": "data-r35suite",
-        "semantic": "div"
+        "key": "0.0:media-href",
+        "kind": "media-href",
+        "semantic": "a"
       },
       {
-        "key": "0.0.0:data-r35suite-btn",
-        "kind": "data-r35suite-btn",
-        "semantic": "button"
+        "key": "0.0:data-vera-home",
+        "kind": "data-vera-home",
+        "semantic": "a"
       },
       {
-        "key": "0.0.0:aria-haspopup",
-        "kind": "aria-haspopup",
-        "semantic": "button"
-      },
-      {
-        "key": "0.0.0:aria-label",
+        "key": "0.0:aria-label",
         "kind": "aria-label",
-        "semantic": "button"
+        "semantic": "a"
       },
       {
-        "key": "0.0.0.0.0:text",
+        "key": "0.0.0:text",
         "kind": "text",
-        "semantic": "span"
+        "semantic": "a"
       },
       {
-        "key": "0.0.0.1.0.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.0.0.2.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.2:data-r35proj",
-        "kind": "data-r35proj",
-        "semantic": "div"
-      },
-      {
-        "key": "0.2.0:data-r35proj-btn",
-        "kind": "data-r35proj-btn",
-        "semantic": "button"
-      },
-      {
-        "key": "0.2.0:aria-haspopup",
-        "kind": "aria-haspopup",
-        "semantic": "button"
-      },
-      {
-        "key": "0.2.0:aria-label",
-        "kind": "aria-label",
-        "semantic": "button"
-      },
-      {
-        "key": "0.2.0.0:data-toptitle",
+        "key": "0.2:data-toptitle",
         "kind": "data-toptitle",
-        "semantic": "span"
+        "semantic": "h1"
       },
       {
-        "key": "0.2.0.0.0.0:text",
+        "key": "0.2:data-trunc",
+        "kind": "data-trunc",
+        "semantic": "h1"
+      },
+      {
+        "key": "0.2:title",
+        "kind": "title",
+        "semantic": "h1"
+      },
+      {
+        "key": "0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.2.0.1.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.2.0.2.0.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.3:data-topstatus",
-        "kind": "data-topstatus",
+        "key": "0.3:data-modeswitch",
+        "kind": "data-modeswitch",
         "semantic": "group"
       },
       {
@@ -1356,88 +1350,108 @@ export const variants = {
         "semantic": "group"
       },
       {
-        "key": "0.3.0:data-r32chip",
-        "kind": "data-r32chip",
+        "key": "0.3.0:media-href",
+        "kind": "media-href",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.0:data-mode",
+        "kind": "data-mode",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.0.0:text",
+        "kind": "text",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.1:media-href",
+        "kind": "media-href",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.1:data-mode",
+        "kind": "data-mode",
+        "semantic": "a"
+      },
+      {
+        "key": "0.3.1.0:text",
+        "kind": "text",
+        "semantic": "a"
+      },
+      {
+        "key": "0.4:data-topstatus",
+        "kind": "data-topstatus",
+        "semantic": "group"
+      },
+      {
+        "key": "0.4:aria-label",
+        "kind": "aria-label",
+        "semantic": "group"
+      },
+      {
+        "key": "0.4.0:data-chip",
+        "kind": "data-chip",
         "semantic": "status"
       },
       {
-        "key": "0.3.0:aria-label",
+        "key": "0.4.0:aria-label",
         "kind": "aria-label",
         "semantic": "status"
       },
       {
-        "key": "0.3.0.0.0:text",
+        "key": "0.4.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.3.1.1:data-r32sync",
-        "kind": "data-r32sync",
+        "key": "0.4.1.1:data-sync",
+        "kind": "data-sync",
         "semantic": "status"
       },
       {
-        "key": "0.3.1.1:aria-label",
-        "kind": "aria-label",
-        "semantic": "status"
-      },
-      {
-        "key": "0.3.1.1.0.0:text",
+        "key": "0.4.1.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.5:data-r34ps",
-        "kind": "data-r34ps",
-        "semantic": "div"
+        "key": "0.4.2:data-pres",
+        "kind": "data-pres",
+        "semantic": "status"
       },
       {
-        "key": "0.5.0:data-r34ps-btn",
-        "kind": "data-r34ps-btn",
-        "semantic": "button"
-      },
-      {
-        "key": "0.5.0:aria-label",
+        "key": "0.4.2:aria-label",
         "kind": "aria-label",
-        "semantic": "button"
+        "semantic": "status"
       },
       {
-        "key": "0.5.0:title",
+        "key": "0.4.2:title",
         "kind": "title",
-        "semantic": "button"
+        "semantic": "status"
       },
       {
-        "key": "0.5.0:aria-haspopup",
-        "kind": "aria-haspopup",
-        "semantic": "button"
-      },
-      {
-        "key": "0.5.0:aria-controls",
-        "kind": "aria-controls",
-        "semantic": "button"
-      },
-      {
-        "key": "0.5.0.0.0:text",
+        "key": "0.4.2.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.5.0.1:data-r35ps-label",
-        "kind": "data-r35ps-label",
+        "key": "0.4.3:data-chip-pad",
+        "kind": "data-chip-pad",
         "semantic": "span"
       },
       {
-        "key": "0.5.0.1.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.6:data-r33view",
-        "kind": "data-r33view",
+        "key": "0.6:data-popwrap",
+        "kind": "data-popwrap",
         "semantic": "div"
       },
       {
-        "key": "0.6.0:data-r33view-btn",
-        "kind": "data-r33view-btn",
+        "key": "0.6.0:data-gear",
+        "kind": "data-gear",
+        "semantic": "button"
+      },
+      {
+        "key": "0.6.0:aria-label",
+        "kind": "aria-label",
         "semantic": "button"
       },
       {
@@ -1451,39 +1465,34 @@ export const variants = {
         "semantic": "button"
       },
       {
-        "key": "0.6.0.0:text",
-        "kind": "text",
-        "semantic": "button"
-      },
-      {
-        "key": "0.6.0.1.0.0:text",
+        "key": "0.6.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.7:data-r35acct",
-        "kind": "data-r35acct",
+        "key": "0.7:data-popwrap",
+        "kind": "data-popwrap",
         "semantic": "div"
       },
       {
-        "key": "0.7.0:data-r35acct-btn",
-        "kind": "data-r35acct-btn",
+        "key": "0.7.0:data-vs-btn",
+        "kind": "data-vs-btn",
         "semantic": "button"
       },
       {
-        "key": "0.7.0:aria-label",
-        "kind": "aria-label",
+        "key": "0.7.0:aria-haspopup",
+        "kind": "aria-haspopup",
         "semantic": "button"
       },
       {
-        "key": "0.7.0:title",
-        "kind": "title",
+        "key": "0.7.0:aria-controls",
+        "kind": "aria-controls",
         "semantic": "button"
       },
       {
-        "key": "0.7.0.0.0:text",
+        "key": "0.7.0.0:text",
         "kind": "text",
-        "semantic": "span"
+        "semantic": "button"
       },
       {
         "key": "0.7.0.1.0:text",
@@ -1491,12 +1500,43 @@ export const variants = {
         "semantic": "span"
       },
       {
-        "key": "0.7.0.2.0:text",
+        "key": "0.8:data-popwrap",
+        "kind": "data-popwrap",
+        "semantic": "div"
+      },
+      {
+        "key": "0.8.0:data-acct-btn",
+        "kind": "data-acct-btn",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0:aria-haspopup",
+        "kind": "aria-haspopup",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0:aria-label",
+        "kind": "aria-label",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0:title",
+        "kind": "title",
+        "semantic": "button"
+      },
+      {
+        "key": "0.8.0.0.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.8.0.1.0:text",
         "kind": "text",
         "semantic": "span"
       }
     ],
     "diagnostics": [
+      "unbound-media: href",
       "unresolved-custom-property: --font-mono",
       "unresolved-custom-property: --font-ui",
       "unresolved-custom-property: --type-action-family",
@@ -1517,9 +1557,9 @@ export const variants = {
     ]
   }
 };
-export const name = "z10-header-long-title";
+export const name = "z10-header-authoring-editor";
 export const family = "z10-header";
-export const styleFiles = {"base":"z10-header-base.generated.css","delta":"z10-header-long-title.generated.css"};
+export const styleFiles = {"base":"z10-header-base.generated.css","delta":"z10-header-authoring-editor.generated.css"};
 export function instantiate(document, viewport, values, { path = "0", shallow = false } = {}) {
   const variant = variants[viewport];
   if (!variant) throw Error("Unknown template viewport");
