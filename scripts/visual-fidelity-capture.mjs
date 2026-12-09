@@ -523,12 +523,11 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "next-project") {
-    const { recordNextRequests } = await import("./df-lift/measure-seed.mjs");
-    const { settled } = recordNextRequests(page, app.origin);
     await page.goto(nextProjectUrl(app, plan?.query), { waitUntil: "load" });
     await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
-    // Card pictures arrive after the frame is ready; measure once they have painted.
-    await settled();
+    // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
+    // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
+    await page.waitForLoadState("networkidle", { timeout: 60_000 });
     await plan?.setup?.({ page, viewport: viewportName });
     await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
