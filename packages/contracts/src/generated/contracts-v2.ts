@@ -798,6 +798,7 @@ export interface VeraContractsV2 {
   boundaryTokenEvidence: BoundaryTokenEvidenceV1;
   boundaryVerification: ReviewedBoundaryVerificationV1 | MeasuredBoundaryVerificationV1;
   wordAudibleEndAnchor: WordAudibleEndAnchor;
+  authoringProjectSettingsV2: AuthoringProjectSettingsV2;
 }
 /**
  * Editor-independent ScriptDocument with structural primary visuals and independent overlay timing.
@@ -2704,4 +2705,107 @@ export interface ManualCompletionItemV2 {
   kind: "placeholder" | "manual_operation" | "editor_review";
   message: string;
   entity: EntityReferenceV2;
+}
+/**
+ * Project settings with optional narration, delivery and still-image crop defaults.
+ */
+export interface AuthoringProjectSettingsV2 {
+  schemaVersion: "authoring-project-settings/v2";
+  id: string;
+  projectId: string;
+  version: number;
+  settingsHash: string;
+  presenterStill?: PresenterStillReference2;
+  visualOnlyStillDurationMs?: number;
+  /**
+   * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
+   */
+  imageMotionDefault?:
+    | {
+        mode: "none";
+      }
+    | {
+        mode: "native_dynamic_zoom";
+        start: ImageMotionFrameV12;
+        end: ImageMotionFrameV12;
+        easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
+      };
+  /**
+   * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
+   */
+  hideEncodedBars?: boolean;
+  narrationPace?: SettingsNarrationPaceV2;
+  narratorVoice?: SettingsNarratorVoiceV2;
+  videoFormat?: SettingsVideoFormatV2;
+  imageBackground?:
+    | {
+        mode: "black";
+      }
+    | {
+        mode: "blurred_copy";
+      }
+    | {
+        mode: "solid";
+        color: string;
+      };
+  framingProfile?: SettingsStillFramingProfileV2;
+}
+export interface PresenterStillReference2 {
+  mediaReferenceId: string;
+  artifactId: string;
+  artifactVersion: number;
+  contentHash: string;
+  /**
+   * Canonical slash-separated project-relative locator; absolute paths and dot segments are not accepted.
+   */
+  projectRelativeLocator: string;
+  width: number;
+  height: number;
+  provenance: LocalImportProvenance2 | CapturedFrameProvenance2;
+}
+export interface LocalImportProvenance2 {
+  origin: "local_import";
+  originalFilename: string;
+}
+export interface CapturedFrameProvenance2 {
+  origin: "captured_frame";
+  sourceMediaReferenceId: string;
+  sourceFrame: number;
+}
+/**
+ * Source-normalized focus and scale relative to authored framing; safe native delivery limits are qualified separately.
+ */
+export interface ImageMotionFrameV12 {
+  focusX: number;
+  focusY: number;
+  scale: number;
+}
+export interface SettingsNarrationPaceV2 {
+  source: "manual" | "measured";
+  manualWordsPerMinute: number;
+  measured?: SettingsMeasuredPaceV2;
+}
+export interface SettingsMeasuredPaceV2 {
+  sampleMediaReferenceId: string;
+  spokenWords: number;
+  durationMs: number;
+  wordsPerMinute: number;
+}
+export interface SettingsNarratorVoiceV2 {
+  profileId: string;
+}
+export interface SettingsVideoFormatV2 {
+  frameRate: "23.976" | "25" | "29.97" | "30";
+  resolution: "1920x1080" | "3840x2160";
+  audioSampleRateHz: 48000;
+}
+export interface SettingsStillFramingProfileV2 {
+  stillContentHash: string;
+  wide: SettingsStillCropV2;
+  tight: SettingsStillCropV2;
+}
+export interface SettingsStillCropV2 {
+  zoomPercent: number;
+  centerX: number;
+  centerY: number;
 }

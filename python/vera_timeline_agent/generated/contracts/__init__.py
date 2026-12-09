@@ -2,6 +2,7 @@
 
 from .alignment_artifact_v1_schema import AlignmentArtifactV1
 from .authoring_project_settings_v1_schema import AuthoringProjectSettingsV1
+from .authoring_project_settings_v2_schema import AuthoringProjectSettingsV2
 from .build_report_v1_schema import BuildReportV1
 from .build_report_v2_schema import BuildReportV2, CompilerResultV2
 from .compiler_dependencies_v1_schema import CompilerDependenciesV1
@@ -28,6 +29,7 @@ from .timeline_manifest_v2_schema import TimelineManifestV2
 __all__ = [
     "AlignmentArtifactV1",
     "AuthoringProjectSettingsV1",
+    "AuthoringProjectSettingsV2",
     "BoundaryTokenEvidenceV1",
     "BoundaryVerificationV1",
     "BuildReportV1",
