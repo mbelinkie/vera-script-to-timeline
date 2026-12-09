@@ -467,9 +467,10 @@ describe("#585 visuals-only ordered cards", () => {
   });
 
   it.each([
-    { endpoint: "timelineIn", edge: "start", keepsOrigin: false },
-    { endpoint: "timelineOut", edge: "end", keepsOrigin: true },
-  ] as const)("#1376 offers a cue on the destination after moving $endpoint", ({ endpoint, edge, keepsOrigin }) => {
+    { endpoint: "timelineIn", edge: "start", keepsOrigin: false, crossesSection: false },
+    { endpoint: "timelineOut", edge: "end", keepsOrigin: true, crossesSection: false },
+    { endpoint: "timelineOut", edge: "end", keepsOrigin: false, crossesSection: true },
+  ] as const)("#1376 projects the moved $endpoint (section crossing: $crossesSection)", ({ endpoint, edge, keepsOrigin, crossesSection }) => {
     const { document } = fixture();
     const row = document.activeDraft.blocks[0] as VisualOnlyBlockV2;
     row.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
@@ -477,6 +478,9 @@ describe("#585 visuals-only ordered cards", () => {
       ...row, id: id(137601), orderKey: "z0",
       payload: { ...row.payload, payloadId: id(137602) },
     };
+    if (crossesSection) document.activeDraft.blocks.push({
+      type: "section", id: id(137603), orderKey: "y0", version: 1, title: "Next section",
+    });
     document.activeDraft.blocks.push(other);
     const cue = musicCue(137610, row.id);
     cue.timing = { sourceInFrame: 24, sourceOutFrame: 120,
@@ -502,7 +506,7 @@ describe("#585 visuals-only ordered cards", () => {
     expect(projection.find((item) => item.payloadId === row.payload.payloadId)?.choices)
       .toEqual(keepsOrigin ? [choice] : undefined);
     expect(projection.find((item) => item.payloadId === other.payload.payloadId)?.choices)
-      .toEqual([choice]);
+      .toEqual(crossesSection ? undefined : [choice]);
 
     if (endpoint === "timelineIn") {
       const matched = createRowEditSessionV2(reloaded.document).apply({
