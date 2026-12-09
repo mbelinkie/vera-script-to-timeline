@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createSortingProjectionV2, projectSortingDocumentV2, updateSortingProjectionV2 } from "../src/authoring-v2-sorting-projection.js";
 import { describe, expect, it } from "vitest";
 import {
   applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, projectPrimarySequenceV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
@@ -586,6 +587,19 @@ describe("Table highlight word range through event edges and parked rows", () =>
     table.payload.payloadId = uid(0x811);
     earlier.overlayEvents.push(table);
     expect(diagnosticsOf(remaining)).toContainEqual(expect.objectContaining({ code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: a.id, entityId: table.id }));
+  });
+
+  it("preserves section-end evidence when Sorting-only restores a deleted parked Table", () => {
+    const { row, parked } = sectionEnd(true, false);
+    const command = { kind: "delete_rows" as const, rowIds: [row.id] };
+    const deleted = applyRowEditV2(parked, 1, command);
+    expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
+    const projection = updateSortingProjectionV2(createSortingProjectionV2(parked), parked, deleted.document, command);
+    const restored = projectSortingDocumentV2(projection, deleted.document, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stash![0]!.originalFollowingSection).toEqual(parked.stash![0]!.originalFollowingSection);
+    expect(diagnosticsOf(restored.document)).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document)).ok).toBe(true);
   });
 
   it("keeps old ordinary parked Tables readable without heading evidence", () => {
