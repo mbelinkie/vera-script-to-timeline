@@ -116,9 +116,12 @@ function fontRequest(getFace: ReturnType<typeof createInterFaceCache>, name: str
 it("shares one lazy collection read and one cut per face across concurrent and repeated requests", async () => {
   let reads = 0;
   const cuts: number[] = [];
+  let suspendRead = false;
   let finishRead!: (bytes: Uint8Array) => void;
   const getFace = createInterFaceCache(() => {
     reads += 1;
+    // A broken refusal must fail its assertion, not hang on the deferred read.
+    if (!suspendRead) return Promise.resolve(collection);
     return new Promise<Uint8Array>((resolve) => { finishRead = resolve; });
   }, (bytes, index) => {
     cuts.push(index);
@@ -136,6 +139,7 @@ it("shares one lazy collection read and one cut per face across concurrent and r
   expect(reads).toBe(0);
   expect(cuts).toEqual([]);
 
+  suspendRead = true;
   const names = ["Inter-Regular", "Inter-Bold", "Inter-Regular", "Inter-Bold"];
   const requests = names.map((name) => fontRequest(getFace, name));
   await Promise.resolve();
