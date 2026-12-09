@@ -773,6 +773,7 @@ def deliver_compiled(
     existing_project: str | None = None,
     package_cache: Path | None = None,
     resolve_app: Path | None = None,
+    quote_template_registry: QuoteTemplateRegistry | None = None,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
     checked, attestation, digest = package_compiled(
@@ -806,6 +807,7 @@ def deliver_compiled(
             attestation,
             digest,
             action="build",
+            quote_template_registry=quote_template_registry,
             authorize_new_nonproduction=True,
             external_scripting="Local",
             qualified_route=QUALIFIED_CLI_ROUTE,
@@ -893,4 +895,5 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         existing_project=options.existing_project,
         package_cache=options.package_cache or default_cache_root(),
         resolve_app=options.resolve_app,
+        quote_template_registry=options.quote_template_registry,
     )

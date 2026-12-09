@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
+from .quote_box_native import QUOTE_BOX_TEMPLATE_REVISION, InstalledQuoteTemplate
 
 _HASH = re.compile(r"sha256:[a-f0-9]{64}")
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -363,6 +363,14 @@ class QuoteTemplateRegistry:
         self._check_authority(identity)
         self._setting(identity)
         return record
+
+    def installed_template(self, record: QuoteInstallRecord) -> InstalledQuoteTemplate:
+        """Resolve the exact receipt again and return a verified host-only locator."""
+        if self.resolve(record.identity).frozen_binding() != record.frozen_binding():
+            raise QuoteRegistryError("Quote receipt changed before native admission")
+        template = InstalledQuoteTemplate(self._locate(record.identity), record.profile)
+        template.verify()
+        return template
 
     def resolve(self, identity: QuoteInstallIdentity) -> QuoteInstallRecord:
         self._check_authority(identity)
