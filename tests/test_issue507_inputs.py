@@ -22,6 +22,7 @@ from test_issue382_build_agent import (
     manifest,
     service,
 )
+from vera_timeline_agent import build_submission_inputs
 from vera_timeline_agent.build_agent_service import (
     AgentTransportRefusal,
     _same_frozen_authority,
@@ -220,6 +221,173 @@ def test_bar_removal_uses_frozen_project_setting(
 
     assert frozen["authoringDefaults"].get("hideEncodedBars") is expected
     assert deps["authoringDefaults"].get("hideEncodedBars") is compiler_value
+
+
+_DEFAULT_FORMAT = {
+    "frameRate": "23.976",
+    "resolution": "1920x1080",
+    "audioSampleRateHz": 48000,
+}
+
+
+def _with_format(value: dict[str, Any], fmt: Any) -> None:
+    settings = json.loads(value["settingsJson"])
+    settings["videoFormat"] = fmt
+    value["settingsJson"] = json.dumps(settings)
+    value["settingsDigest"] = digest(value["settingsJson"])
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_matching_frozen_format_preserves_timing_and_hashes(explicit: bool) -> None:
+    value = manifest()
+    if explicit:
+        _with_format(value, _DEFAULT_FORMAT)
+    deps = complete_dependencies(value)
+    deps["timeline"].update(startFrame=86400, durationFrames=137)
+    before = copy.deepcopy(deps)
+    manifest_before = copy.deepcopy(value)
+
+    assert json.loads(checked_compiler_dependencies(deps, value, {})) == before
+    assert deps == before
+    assert value == manifest_before
+
+
+@pytest.mark.parametrize(
+    ("field", "wrong"),
+    [
+        ("frameRate", {"numerator": 25, "denominator": 1}),
+        ("frameRate", {"numerator": 48000, "denominator": 2002}),
+        ("width", 3840),
+        ("height", 2160),
+        ("audioSampleRate", 44100),
+    ],
+)
+def test_frozen_format_mismatch(field: str, wrong: Any) -> None:
+    value = manifest()
+    deps = complete_dependencies(value)
+    deps["timeline"][field] = wrong
+    with pytest.raises(
+        FrozenInputRefusal, match="compiler metadata differs from frozen video format"
+    ):
+        checked_compiler_dependencies(deps, value, {})
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        None,
+        {},
+        "23.976",
+        {**_DEFAULT_FORMAT, "frameRate": "24"},
+        {**_DEFAULT_FORMAT, "audioSampleRateHz": 48000.0},
+        {**_DEFAULT_FORMAT, "extra": True},
+    ],
+)
+def test_explicit_invalid_format_never_defaults(fmt: Any) -> None:
+    value = manifest()
+    _with_format(value, fmt)
+    with pytest.raises(FrozenInputRefusal, match="invalid frozen video format"):
+        checked_compiler_dependencies(complete_dependencies(value), value, {})
+
+
+def test_matching_unqualified_format_refused() -> None:
+    value = manifest()
+    _with_format(value, {**_DEFAULT_FORMAT, "frameRate": "25"})
+    deps = complete_dependencies(value)
+    deps["timeline"]["frameRate"] = {"numerator": 25, "denominator": 1}
+    with pytest.raises(
+        FrozenInputRefusal, match="video format is not qualified for native builds"
+    ):
+        checked_compiler_dependencies(deps, value, {})
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_withdrawn_format_refused_on_next_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    records = json.loads(build_submission_inputs._QUALIFICATION_RECORD.read_text())
+    path = tmp_path / "qualification.json"
+    path.write_text(json.dumps(records))
+    monkeypatch.setattr(build_submission_inputs, "_QUALIFICATION_RECORD", path)
+    transport, port = FakeTransport(), FakePort()
+    agent = service(tmp_path, transport, port)
+    assert agent.run_one(JOB) == "queued"
+    assert port.calls == 1
+
+    records[0]["status"] = "failed"
+    path.write_text(json.dumps([] if removed else records))
+    value = transport.data
+    with pytest.raises(
+        FrozenInputRefusal, match="video format is not qualified for native builds"
+    ):
+        checked_compiler_dependencies(complete_dependencies(value), value, {})
+    with pytest.raises(
+        AgentTransportRefusal, match="trusted frozen build inputs unavailable"
+    ):
+        agent.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+    assert port.calls == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "json",
+        "not_list",
+        "duplicate",
+        "status",
+        "format",
+        "evidence_missing",
+        "evidence_absolute",
+        "evidence_parent",
+        "version",
+        "date",
+        "malformed_failed_row",
+    ],
+)
+def test_invalid_qualification_record_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    records = json.loads(build_submission_inputs._QUALIFICATION_RECORD.read_text())
+    row = records[0]
+    path = tmp_path / "qualification.json"
+    if fault == "json":
+        path.write_text("[")
+    elif fault != "missing":
+        if fault == "not_list":
+            records = row
+        elif fault == "duplicate":
+            records.append({**row, "status": "failed"})
+        elif fault == "status":
+            row["status"] = "unknown"
+        elif fault == "format":
+            row["format"]["frameRate"] = "24"
+        elif fault == "evidence_missing":
+            row["evidence"] = "docs/not-existing-qualification-evidence.md"
+        elif fault == "evidence_absolute":
+            row["evidence"] = str(tmp_path / "qualification.json")
+        elif fault == "evidence_parent":
+            row["evidence"] = "docs/../README.md"
+        elif fault == "version":
+            row["resolveVersion"] = " "
+        elif fault == "date":
+            row["recordedAt"] = "2026-02-30"
+        elif fault == "malformed_failed_row":
+            records.append(
+                {
+                    **row,
+                    "format": {**_DEFAULT_FORMAT, "frameRate": "25"},
+                    "status": "failed",
+                    "evidence": "",
+                }
+            )
+        path.write_text(json.dumps(records))
+    monkeypatch.setattr(build_submission_inputs, "_QUALIFICATION_RECORD", path)
+    value = manifest()
+    with pytest.raises(
+        FrozenInputRefusal, match="video format qualification record unavailable"
+    ):
+        checked_compiler_dependencies(complete_dependencies(value), value, {})
 
 
 @pytest.mark.parametrize(
