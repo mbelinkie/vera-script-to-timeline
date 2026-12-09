@@ -405,6 +405,96 @@
         }
       }
     },
+    "SettingsImageBackgroundV2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "black"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "blurred_copy"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "color"
+          ],
+          "properties": {
+            "mode": {
+              "const": "solid"
+            },
+            "color": {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{6}$"
+            }
+          }
+        }
+      ]
+    },
+    "CompilerStillCropV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zoomPercent",
+        "centerX",
+        "centerY"
+      ],
+      "properties": {
+        "zoomPercent": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 300
+        },
+        "centerX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "centerY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "PresenterFramingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "wide",
+        "tight"
+      ],
+      "properties": {
+        "stillContentHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "wide": {
+          "$ref": "#/$defs/CompilerStillCropV2"
+        },
+        "tight": {
+          "$ref": "#/$defs/CompilerStillCropV2"
+        }
+      }
+    },
     "AuthoringDefaultsV2": {
       "type": "object",
       "additionalProperties": false,
@@ -438,6 +528,12 @@
         "hideEncodedBars": {
           "type": "boolean",
           "description": "Frozen opt-in to detect stable baked-in bars on eligible video clips; absent means off."
+        },
+        "imageBackground": {
+          "$ref": "#/$defs/SettingsImageBackgroundV2"
+        },
+        "presenterFraming": {
+          "$ref": "#/$defs/PresenterFramingV2"
         },
         "sourceAudioLevelPolicy": {
           "type": "object",

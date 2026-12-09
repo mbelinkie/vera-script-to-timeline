@@ -1840,11 +1840,33 @@ export interface AuthoringDefaultsV2 {
    * Frozen opt-in to detect stable baked-in bars on eligible video clips; absent means off.
    */
   hideEncodedBars?: boolean;
+  imageBackground?:
+    | {
+        mode: "black";
+      }
+    | {
+        mode: "blurred_copy";
+      }
+    | {
+        mode: "solid";
+        color: string;
+      };
+  presenterFraming?: PresenterFramingV2;
   sourceAudioLevelPolicy: {
     version: string;
     quietGainDb: -18;
     fullGainDb: 0 | -0.1;
   };
+}
+export interface PresenterFramingV2 {
+  stillContentHash?: string;
+  wide: CompilerStillCropV2;
+  tight: CompilerStillCropV2;
+}
+export interface CompilerStillCropV2 {
+  zoomPercent: number;
+  centerX: number;
+  centerY: number;
 }
 export interface TimelineSettingsV2 {
   frameRate: RationalRate;

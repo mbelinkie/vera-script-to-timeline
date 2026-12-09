@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import { effectiveSettings, type ProjectSettings } from "@vera/project-documents";
 
 import {
   type ProjectAuthorizationService, type SqlClient, type SqlPool,
@@ -263,12 +264,28 @@ export class ProjectBuildStatusService {
           "FROM stt_build_evidence WHERE project_id=$1 AND job_id=$2 ORDER BY created_at,id",
         [projectId, jobId],
       )).rows;
+      const raw = JSON.parse(frozen.row.settings_json) as ProjectSettings;
+      const effective = effectiveSettings(raw);
+      const appliedSettings = {
+        videoFormat: effective.videoFormat,
+        imageBackground: effective.imageBackground,
+        presenterImage: {
+          stillContentHash: raw.schemaVersion === "authoring-project-settings/v2"
+            ? raw.framingProfile?.stillContentHash ?? null : null,
+          wide: effective.framingProfile.wide,
+          tight: effective.framingProfile.tight,
+        },
+        hideEncodedBars: raw.hideEncodedBars === true,
+        imageMotionDefault: raw.imageMotionDefault ?? null,
+        visualOnlyStillDurationMs: raw.visualOnlyStillDurationMs ?? null,
+      };
       return {
         jobId, targetId: frozen.row.target_id, buildClass: frozen.row.build_class,
         mode: frozen.row.mode, revision: safeNumber(frozen.row.expected_revision),
         documentDigest: frozen.row.document_digest,
         settingsRevision: safeNumber(frozen.row.settings_revision),
         settingsDigest: frozen.row.settings_digest,
+        appliedSettings,
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
         status: dispatch.status, reasonCode: dispatch.reason_code,

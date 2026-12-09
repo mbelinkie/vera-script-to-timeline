@@ -27,7 +27,13 @@ from vera_timeline_agent.build_jobs import (
     StageContext,
     publish_immutable_output,
 )
-from vera_timeline_agent.build_submission_inputs import AcceptedSourceFile
+from vera_timeline_agent.build_submission_inputs import (
+    DEFAULT_IMAGE_BACKGROUND,
+    DEFAULT_PRESENTER_FRAMING,
+    AcceptedSourceFile,
+    FrozenInputRefusal,
+    checked_compiler_dependencies,
+)
 
 PROJECT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -351,3 +357,65 @@ def test_missing_compiler_metadata_cannot_fall_back_to_placeholder(
     with pytest.raises(AgentTransportRefusal, match="trusted compiler metadata"):
         agent.run_one(JOB)
     assert port.calls == 0
+
+
+def test_project_settings_defaults_parity() -> None:
+    fixture = json.loads(
+        (Path(__file__).parent / "data/project-settings-defaults.json").read_text()
+    )
+    assert fixture["imageBackground"] == DEFAULT_IMAGE_BACKGROUND
+    assert fixture["framingProfile"] == DEFAULT_PRESENTER_FRAMING
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_frozen_settings_own_compiler_background_and_framing(stored: bool) -> None:
+    value = manifest()
+    settings = {
+        "projectId": PROJECT,
+        "schemaVersion": "authoring-project-settings/v2"
+        if stored
+        else "authoring-project-settings/v1",
+        "presenterStill": {"contentHash": digest("presenter")},
+    }
+    profile = {
+        "stillContentHash": digest("presenter"),
+        "wide": {"zoomPercent": 125, "centerX": 0.3, "centerY": 0.4},
+        "tight": {"zoomPercent": 250, "centerX": 0.7, "centerY": 0.6},
+    }
+    background = {"mode": "solid", "color": "#336699"}
+    if stored:
+        settings.update(imageBackground=background, framingProfile=profile)
+    value["settingsJson"] = json.dumps(settings)
+    value["settingsDigest"] = digest(value["settingsJson"])
+    raw = complete_dependencies(value)
+    raw["authoringDefaults"].update(
+        imageBackground={"mode": "blurred_copy"},
+        presenterFraming={**profile, "stillContentHash": digest("other")},
+    )
+    before = json.dumps(raw)
+    projected = json.loads(checked_compiler_dependencies(raw, value, {}))
+    defaults = projected["authoringDefaults"]
+    assert defaults["imageBackground"] == (
+        background if stored else DEFAULT_IMAGE_BACKGROUND
+    )
+    assert defaults["presenterFraming"] == (
+        profile if stored else DEFAULT_PRESENTER_FRAMING
+    )
+    assert defaults["settingsHash"] == value["settingsDigest"]
+    assert json.dumps(raw) == before
+    raw["authoringDefaults"]["settingsHash"] = digest("other-settings")
+    with pytest.raises(FrozenInputRefusal, match="differs from frozen submission"):
+        checked_compiler_dependencies(raw, value, {})
+
+
+def test_invalid_frozen_framing_refused_after_overlay() -> None:
+    value = manifest()
+    settings = json.loads(value["settingsJson"])
+    settings["framingProfile"] = {
+        **DEFAULT_PRESENTER_FRAMING,
+        "wide": {"zoomPercent": 99, "centerX": 0.5, "centerY": 0.5},
+    }
+    value["settingsJson"] = json.dumps(settings)
+    value["settingsDigest"] = digest(value["settingsJson"])
+    with pytest.raises(FrozenInputRefusal, match="invalid frozen compiler defaults"):
+        checked_compiler_dependencies(complete_dependencies(value), value, {})
