@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { QUOTE_TEMPLATE_VALIDATOR, validateQuoteTemplateProfile, verifyQuoteInstallProof, type QuoteInstallProof, type QuoteTemplateProfile } from "./quote-template-profile.js";
+import { QUOTE_TEMPLATE_VALIDATOR, validateQuoteTemplateProfile, verifyQuoteInstallProof, validateQuoteTemplateFields, type SelectableQuoteTemplate, type QuoteInstallProof, type QuoteTemplateProfile } from "./quote-template-profile.js";
 
 export type Capability =
   | "project:create"
@@ -477,6 +477,27 @@ export class TemplateLibraryService {
       )
       .map((revision) => this.#revisionView(revision));
     return { ok: true, value: result };
+  }
+
+  /** New-use chooser: ordinary template discovery is not installed quote authority. */
+  listSelectableQuoteTemplates(actor: Actor, projectId: string): ServiceResult<SelectableQuoteTemplate[]> {
+    const listed = this.listAvailableTemplates(actor, projectId);
+    if (!listed.ok) return listed;
+    const choices: SelectableQuoteTemplate[] = [];
+    for (const view of listed.value) {
+      const revision = this.#projectRevisions.get(view.id)!;
+      const registered = this.#registered.get(revision.registeredRevisionId);
+      const profile = registered?.manifest.quoteTemplateProfile;
+      if (!registered || registered.withdrawn || !profile || !rightsAllowProject(registered.manifest, projectId)) continue;
+      try {
+        verifyQuoteInstallProof(profile, projectId, view.id, view.packageDigest,
+          this.#quoteInstallProof?.(projectId, view.packageDigest));
+        choices.push({ projectId, projectRevisionId: view.id, displayName: view.displayName,
+          revisionLabel: view.externalRevisionLabel, settingSha256: profile.settingSha256,
+          attribution: validateQuoteTemplateFields(profile.fields) });
+      } catch { /* Unverified or no longer installed: unavailable for new use. */ }
+    }
+    return { ok: true, value: choices };
   }
 
   createProjectWithTemplates(input: {

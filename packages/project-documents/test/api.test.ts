@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+import { EV24_QUOTE_REVISION, selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { applyRowEditV2, withResearchClipUseRangeV2, type TableHighlightCommandV2 } from "@vera/contracts/authoring-v2";
+import { placeResearchQuoteV2, applyRowEditV2, withResearchClipUseRangeV2, type TableHighlightCommandV2 } from "@vera/contracts/authoring-v2";
 import type { SuiteIdentityPort } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -45,8 +46,8 @@ function request(path: string, method: string, subject: string, json?: unknown, 
     ...(json === undefined ? {} : { body: JSON.stringify(json) }),
   });
 }
-async function setup() {
-  const h = await harness();
+async function setup(quoteTemplates?: Parameters<typeof harness>[0]) {
+  const h = await harness(quoteTemplates);
   cleaners.push(async () => { await h.db.close(); });
   const comments = new ProjectCommentService(h.pool, h.auth);
   return { ...h, comments, api: createProjectApiHandler({ identity, authorization: h.auth,
@@ -561,6 +562,67 @@ describe("authenticated and bounded project-document API", () => {
       { ...mutation, clientMutationId: randomUUID(), expectedRevision: 1,
         document: documentFor(randomUUID()) }));
     expect(wrongIdentity.status).toBe(400);
+  });
+
+  it("#647 authorizes and CAS-saves exact quote defaults without rewriting saved uses", async () => {
+    const initial = initialProject();
+    const projectId = initial.projectId;
+    const choice: SelectableQuoteTemplate = { projectId, projectRevisionId: "revision_" + "b".repeat(24),
+      displayName: "Separate quote", revisionLabel: "r2", settingSha256: "sha256:" + "c".repeat(64), attribution: "separate" };
+    let choices: SelectableQuoteTemplate[] = [choice];
+    const registry = vi.fn(() => ({ ok: true as const, value: choices }));
+    const { api, auth, owner, editor, viewer, service } = await setup({ listSelectableQuoteTemplates: registry });
+    const placed = placeResearchQuoteV2(initial.document, {
+      researchQuoteId: randomUUID(), researchProjectId: randomUUID(), researchSourceId: randomUUID(),
+      researchQuoteVersion: 1, spokenText: "A saved quotation", displayText: "A saved quotation",
+      speakerName: "Ada", speakerTitle: "Historian", citationText: "Source", italicSpan: null,
+      ...selectNewQuoteTemplatePin(projectId, undefined, []),
+    }, null, { expectedDocumentRevision: 0,
+      destination: { kind: "gap", sectionId: null, afterRowId: null, beforeRowId: null } });
+    if (!placed.ok) throw new Error(JSON.stringify(placed.diagnostics));
+    initial.document = placed.document;
+    expect((await api(request("", "POST", "owner", initial))).status).toBe(201);
+    const route = `/${projectId}/settings`;
+    const list = `/${projectId}/quote-template-options`;
+    expect((await api(request(list, "GET", "viewer"))).status).toBe(403);
+    expect(registry).not.toHaveBeenCalled();
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
+    expect(await body(await api(request(list, "GET", "viewer")))).toEqual({ projectId, settings: null, choices: [choice] });
+    const savedBefore = await service.getDocument(projectId, owner);
+    const settings = { ...settingsFor(projectId), quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    const put = (subject: string, revision: number, data: unknown = settings) => api(request(route, "PUT", subject,
+      { expectedSettingsRevision: revision, clientMutationId: randomUUID(), settings: data }));
+    expect((await put("editor", 0)).status).toBe(403);
+    expect((await put("viewer", 0)).status).toBe(403);
+    expect((await put("owner", 0, { ...settings, quoteTemplateProjectRevisionId: "revision_" + "d".repeat(24) })).status).toBe(400);
+    choices = [{ ...choice, projectId: randomUUID() }];
+    expect((await put("owner", 0)).status).toBe(400);
+    choices = [choice];
+    expect((await put("owner", 0)).status).toBe(200);
+    expect((await put("owner", 0)).status).toBe(409);
+    expect((await put("owner", 0, { ...settings, id: randomUUID() })).status).toBe(409);
+    expect((await service.getSettings(projectId, owner)).settings).toEqual(settings);
+    expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
+    const row = savedBefore.document.activeDraft.blocks[0];
+    if (row?.type !== "narration" || !row.overlayEvents[0]?.quoteBox) throw new Error("Missing saved quote");
+    expect(row.overlayEvents[0].quoteBox.templateRevision).toBe(EV24_QUOTE_REVISION);
+    const modified = structuredClone(savedBefore.document);
+    const modifiedRow = modified.activeDraft.blocks[0];
+    if (modifiedRow?.type !== "narration" || !modifiedRow.overlayEvents[0]?.quoteBox) throw new Error("Missing quote");
+    Object.assign(modifiedRow.overlayEvents[0].quoteBox, selectNewQuoteTemplatePin(projectId, settings, choices));
+    expect((await api(request(`/${projectId}/document`, "PUT", "owner", {
+      expectedRevision: savedBefore.revision, clientMutationId: randomUUID(), document: modified,
+    }))).status).toBe(409);
+    expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
+    choices = [];
+    expect((await put("owner", 1)).status).toBe(400);
+    const unavailable = await body(await api(request(list, "GET", "owner")));
+    expect(unavailable.choices).toEqual([]);
+    expect(unavailable.settings).toMatchObject({ settingsRevision: 1, settings });
+    const legacy = settingsFor(projectId, settings.id);
+    expect((await put("owner", 1, { ...legacy, version: 2 })).status).toBe(200);
+    expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
   });
 
   it("keeps producer setup separate from Research access and blocks unwanted fields", async () => {

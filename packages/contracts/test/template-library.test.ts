@@ -473,6 +473,14 @@ describe("quote-only registration boundary", () => {
     expect(result.packageDigest).not.toBe(proof.settingSha256);
     expect(lib.createTemplateUse(admin, sourceB.id, result.projectRevision.id, "sha256:resolved").ok).toBe(false);
     expect(lib.createTemplateUse(admin, sourceA.id, result.projectRevision.id, "sha256:resolved").ok).toBe(true);
+    expect(lib.listSelectableQuoteTemplates(admin, sourceA.id)).toEqual({ ok: true, value: [{
+      projectId: sourceA.id, projectRevisionId: result.projectRevision.id, settingSha256: proof.settingSha256,
+      displayName: "Quote", revisionLabel: "r1", attribution: "separate",
+    }] });
+    expect(lib.listSelectableQuoteTemplates(admin, sourceB.id)).toEqual({ ok: true, value: [] });
+    expect(lib.listSelectableQuoteTemplates(registryAdmin(sourceB.id), sourceA.id).ok).toBe(false);
+    expect(lib.withdrawRegisteredRevision(admin, result.registeredRevisionId, "withdrawn").ok).toBe(true);
+    expect(lib.listSelectableQuoteTemplates(admin, sourceA.id)).toEqual({ ok: true, value: [] });
   });
   it("refuses missing native title or italic, wrong hash, collision, wrong scope and absent proof atomically", () => {
     const admin = registryAdmin(sourceA.id, sourceB.id);

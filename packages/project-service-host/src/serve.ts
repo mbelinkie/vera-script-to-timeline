@@ -5,6 +5,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ProjectAuthorizationService } from "@vera/project-authorization";
+import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
@@ -67,6 +68,8 @@ export interface QaHostInfrastructure {
   researchMedia?: ResearchMediaConfig;
   /** Without a token, Report a problem answers that it is not set up. */
   problemReports?: ProblemReportConfig;
+  /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
+  quoteTemplates?: Pick<TemplateLibraryService, "listSelectableQuoteTemplates">;
 }
 
 /**
@@ -166,7 +169,7 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });

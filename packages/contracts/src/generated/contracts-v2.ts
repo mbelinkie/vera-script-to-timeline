@@ -1178,6 +1178,10 @@ export interface QuoteBoxV2 {
     start: number;
     end: number;
   };
+  /**
+   * Immutable authorized project template revision paired with the raw setting SHA.
+   */
+  templateProjectRevisionId?: string;
   templateRevision: string;
   backgroundPayloadId: string;
 }
@@ -1534,6 +1538,10 @@ export interface StashResearchQuoteSnapshotV2 {
     start: number;
     end: number;
   };
+  /**
+   * Immutable authorized project template revision paired with the raw setting SHA.
+   */
+  templateProjectRevisionId?: string;
   templateRevision: string;
   spokenText: string;
 }
@@ -1723,6 +1731,10 @@ export interface AuthoringProjectSettingsV1 {
         end: ImageMotionFrameV11;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
+  /**
+   * Exact validated project template revision for new quote uses; absent means legacy EV24.
+   */
+  quoteTemplateProjectRevisionId?: string;
   /**
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */

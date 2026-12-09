@@ -14,8 +14,9 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import type { AuthoringProjectSettingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
+import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -104,7 +105,7 @@ export function isHistoryBrowserRoute(path: string, method: string): boolean {
   return method === "GET" ? !match[2] : method === "POST" && (!match[1] || !!match[2]);
 }
 
-const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document)?$/u;
+const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
@@ -672,6 +673,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
 /** Shared catalog conversion for Library insert and Stash capture. */
 async function resolveResearchQuote(
   catalog: AuthoringResearchCatalog, researchProjectId: string, quoteId: string, quoteVersion: number,
+  getPin: () => Promise<QuoteTemplatePin>,
 ) {
   if (!catalog.quote) throw new ResearchReadError(503, "Research quote unavailable.");
   const quote = await catalog.quote(researchProjectId, quoteId);
@@ -679,6 +681,7 @@ async function resolveResearchQuote(
     throw new ResearchReadError(503, "Research quote identity mismatch.");
   }
   if (quote.itemVersion !== quoteVersion) throw new ResearchReadError(409, "Research quote changed.");
+  const pin = await getPin();
   let picture: ResearchQuotePictureV2 | null = null;
   try {
     picture = await catalog.quotePicture?.(researchProjectId, quote) ?? null;
@@ -695,7 +698,7 @@ async function resolveResearchQuote(
       researchQuoteVersion: quoteVersion,
       spokenText: /[[\]]/u.test(quote.displayText) ? quote.text : quote.displayText,
       displayText: quote.displayText, speakerName: quote.speakerName ?? "", speakerTitle: quote.speakerTitle ?? "",
-      citationText: quote.citationText, italicSpan: quote.italicSpan, templateRevision: EV24_QUOTE_BOX_TEMPLATE_REVISION,
+      citationText: quote.citationText, italicSpan: quote.italicSpan, ...pin,
       ...(quote.citationOverridden ? { citationOverridden: true as const } : {}),
     },
     background: picture ? { kind: "still_image" as const, picture,
@@ -730,7 +733,10 @@ function researchStillError(error: unknown): Response {
   return researchResponse(503, { error: "research_unavailable" });
 }
 
+class QuoteTemplateUnavailable extends Error {}
+
 function researchQuoteError(error: unknown): Response {
+  if (error instanceof QuoteTemplateUnavailable) return researchResponse(409, { error: "quote_template_unavailable" });
   if (error instanceof ResearchReadError) {
     if (error.status === 404) return researchResponse(404, { error: "research_quote_unavailable" });
     if (error.status === 409) return researchResponse(409, { error: "research_quote_changed" });
@@ -851,6 +857,15 @@ export function createAuthoringHandler(
     const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
     return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
   }
+  async function projectQuotePin(projectId: string): Promise<QuoteTemplatePin> {
+    const options = await projects(new Request(`${origin}/v1/projects/${projectId}/quote-template-options`, { headers: { authorization } }));
+    if (!options.ok) throw new QuoteTemplateUnavailable();
+    const result = await options.json() as { projectId: string; settings: { settings: AuthoringProjectSettingsV1 } | null; choices: SelectableQuoteTemplate[] };
+    if (result.projectId !== projectId || !Array.isArray(result.choices) || !Object.hasOwn(result, "settings") ||
+        (result.settings !== null && !result.settings?.settings)) throw new QuoteTemplateUnavailable();
+    try { return selectNewQuoteTemplatePin(projectId, result.settings?.settings, result.choices); }
+    catch { throw new QuoteTemplateUnavailable(); }
+  }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
@@ -958,7 +973,7 @@ export function createAuthoringHandler(
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
-      (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
+      (route && (request.method === "GET" || route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
@@ -1607,7 +1622,7 @@ export function createAuthoringHandler(
           result = consumePlacedResearchStashAudioV2(document, item.id, body.cueId,
             placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, item.role, destination, prepared, rate));
         } else if (body.action === "capture_quote") {
-          const snapshot = await resolveResearchQuote(catalog, researchProjectId, body.itemId, body.itemVersion);
+          const snapshot = await resolveResearchQuote(catalog, researchProjectId, body.itemId, body.itemVersion, () => projectQuotePin(body.timelineProjectId));
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "quote", ...snapshot }, body.afterItemId);
         } else if (body.action === "capture_still") {
@@ -1678,7 +1693,7 @@ export function createAuthoringHandler(
         if (!visible.some(({ id }) => id.toLowerCase() === researchProjectId)) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
-        const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion);
+        const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion, () => projectQuotePin(body.timelineProjectId));
         const result = placeResearchQuoteV2(document, quote, background, body.request);
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);

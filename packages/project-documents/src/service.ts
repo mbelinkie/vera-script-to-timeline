@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
+import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
@@ -13,6 +15,7 @@ import {
 } from "@vera/project-authorization";
 
 import {
+  assertFrozenQuotePinsOnPut,
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
@@ -670,7 +673,21 @@ export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
+    private readonly quoteTemplates?: Pick<TemplateLibraryService, "listSelectableQuoteTemplates">,
   ) {}
+
+  private selectableQuoteTemplates(projectId: string, actor: string): SelectableQuoteTemplate[] {
+    const result = this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
+      { capability: "project:member", scope: projectId }, { capability: "template:discover", scope: projectId },
+    ] }, projectId);
+    return result?.ok ? result.value.filter((choice) => choice.projectId === projectId) : [];
+  }
+
+  private assertQuoteDefault(projectId: string, actor: string, settings: AuthoringProjectSettingsV1 | undefined): void {
+    if (!settings?.quoteTemplateProjectRevisionId) return;
+    try { selectNewQuoteTemplatePin(projectId, settings, this.selectableQuoteTemplates(projectId, actor)); }
+    catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
+  }
 
   private async transaction<T>(operation: (db: SqlClient) => Promise<T>): Promise<T> {
     return await retryTransaction(async () => {
@@ -813,6 +830,7 @@ export class ProjectDocumentService {
     next: { document: ScriptDocumentV2; documentJson: string; digest: string },
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
   ): Promise<MutationReceipt> {
+    if (!restore) assertFrozenQuotePinsOnPut(previousDocument, next.document);
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
     await db.query(
@@ -1211,6 +1229,7 @@ export class ProjectDocumentService {
         return { project: viewProject(project), documentRevision: int(head.rows[0].revision),
           documentDigest: head.rows[0].content_digest, duplicateDelivery: true };
       }
+      this.assertQuoteDefault(projectId, creator, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -1658,6 +1677,26 @@ export class ProjectDocumentService {
         [projectId],
       );
       return viewSettings(projectId, head.rows[0]);
+    });
+  }
+
+  async getQuoteTemplateOptions(projectIdInput: string, principal: PrincipalRef) {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db, actor) => {
+      await this.selectProject(db, projectId);
+      const head = await db.query<SettingsRow>(
+        "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+          "FROM stt_project_settings WHERE project_id=$1", [projectId]);
+      const row = head.rows[0];
+      let settings: SettingsView | null = null;
+      if (row) {
+        if (sha256(row.settings_json) !== row.content_digest) throw unavailable();
+        try {
+          settings = viewSettings(projectId, row);
+          checkedSettings(settings.settings, projectId, row.settings_id);
+        } catch { throw unavailable(); }
+      }
+      return { projectId, settings, choices: this.selectableQuoteTemplates(projectId, actor) };
     });
   }
 
@@ -2146,6 +2185,7 @@ export class ProjectDocumentService {
         throw conflict({ currentSettingsRevision: currentRevision,
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
+      this.assertQuoteDefault(projectId, actor, settings.settings);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
       await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);

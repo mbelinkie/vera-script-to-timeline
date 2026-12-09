@@ -54,6 +54,18 @@
       </div>
     </main>
 
+    <dialog id="quote-template-dialog" aria-labelledby="quote-template-heading">
+      <h2 id="quote-template-heading">Project quote template</h2>
+      <p>Applies to new quotes only. Existing quotes keep their exact template revision.</p>
+      <label for="quote-template-choice">Template for new quotes</label>
+      <select id="quote-template-choice" disabled></select>
+      <p id="quote-template-status" role="status" aria-live="polite"></p>
+      <div class="quote-template-actions">
+        <button id="quote-template-save" type="button" disabled>Save choice</button>
+        <button id="quote-template-close" type="button">Close</button>
+      </div>
+    </dialog>
+
     <div id="authoring-view" class="authoring-view" hidden>
       <header class="app-bar">
         <a id="project-home" class="home-link" href="/" aria-label="Home">VERA</a>
@@ -65,6 +77,7 @@
           <input id="project-title" name="project-title" type="text" autocomplete="off" maxlength="300" aria-label="Project name">
           </label>
           <div id="collaboration-status"></div>
+          <button id="open-quote-template" type="button">Quote template…</button>
         </div>
 
         <div class="toolbar-controls" role="group" aria-label="Script actions and view settings">

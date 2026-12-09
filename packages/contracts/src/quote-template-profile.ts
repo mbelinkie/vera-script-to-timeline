@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { QuoteBoxV2 } from "./generated/contracts-v2.js";
+import type { AuthoringProjectSettingsV1, QuoteBoxV2 } from "./generated/contracts-v2.js";
 
 export const QUOTE_TEMPLATE_VALIDATOR = "quote-template";
 export const EV24_QUOTE_REVISION = "sha256:b089282e6ccab68426eb5f0b39168cb11c051e6798cbe08230b41bf640ff3754";
@@ -130,4 +130,33 @@ export function verifyQuoteInstallProof(profile: QuoteTemplateProfile, projectId
       typeof proof.studioVersion !== "string" || !proof.studioVersion.trim() ||
       !Number.isFinite(proof.panelHeight) || proof.panelHeight <= 0 || !positiveInt(proof.timelineHeight) ||
       proof.panelHeight > proof.timelineHeight) throw new Error("Native quote graph or measured fit is unverified");
+}
+
+/** Public metadata only, from a host-owned, project-authorized validated registry. */
+export interface SelectableQuoteTemplate {
+  projectId: string;
+  projectRevisionId: string;
+  displayName: string;
+  revisionLabel: string;
+  settingSha256: string;
+  attribution: "combined" | "separate";
+}
+
+export type QuoteTemplatePin = Pick<QuoteBoxV2, "templateRevision" | "templateProjectRevisionId">;
+
+/** Select only for a NEW quote. Never call this to refresh an existing occurrence. */
+export function selectNewQuoteTemplatePin(
+  projectId: string,
+  settings: AuthoringProjectSettingsV1 | undefined,
+  choices: readonly SelectableQuoteTemplate[],
+): QuoteTemplatePin {
+  if (settings && settings.projectId.toLowerCase() !== projectId.toLowerCase()) throw new Error("Quote template settings belong to another project");
+  const selected = settings?.quoteTemplateProjectRevisionId;
+  if (selected === undefined) return { templateRevision: EV24_QUOTE_REVISION };
+  const matches = choices.filter((choice) => choice.projectId === projectId && choice.projectRevisionId === selected);
+  if (matches.length !== 1 || !/^revision_[a-f0-9]{24}$/.test(selected) ||
+      !/^sha256:[a-f0-9]{64}$/.test(matches[0]!.settingSha256)) {
+    throw new Error("Selected quote template is unavailable for this project");
+  }
+  return { templateRevision: matches[0]!.settingSha256, templateProjectRevisionId: selected };
 }
