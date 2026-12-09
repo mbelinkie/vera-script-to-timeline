@@ -195,6 +195,15 @@ export async function nextStatePlan(region, hooks) {
     `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
 }
 
+// State resolution is part of the app capture, not a group-level prerequisite.
+export async function captureRegionApp(region, measure, hooks) {
+  return captureAppSide(async () => {
+    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
+    if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
+    return measure(nextState?.plan);
+  });
+}
+
 /** Designs are served unmodified. Their React runtime comes from locked copies; nothing else leaves the machine. */
 async function routeDesignNetwork(context, references, log) {
   const runtime = new Map();
@@ -1017,18 +1026,16 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      let nextState = null;
       const [regionApp, regionContext] = onNext ? [nextApp, nextContext] : [app, appContext];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
       else if (!regionContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
       else if (!firstCapture?.base) appResult = { measured: false, reason: "the design side failed, so the app was not measured" };
-      else if (onNext && !(nextState = await nextStatePlan(region)).plan) appResult = { measured: false, reason: nextState.reason };
-      else appResult = await captureAppSide(async () => {
+      else appResult = await captureRegionApp(region, async (plan) => {
         let opened;
         let appCapture;
         try {
-          opened = await openApp(regionContext, regionApp, region, viewportName, nextState?.plan);
+          opened = await openApp(regionContext, regionApp, region, viewportName, plan);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
         } finally {
           await opened?.page.close().catch(() => undefined);

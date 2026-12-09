@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { appHostsFor, nextProjectUrl, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { appHostsFor, captureRegionApp, nextProjectUrl, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { blockingFailures } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
@@ -58,4 +59,60 @@ test("a /next/ state comes from the df-lift state hooks, and an unreachable one 
   const declared = await nextStatePlan({ ...base, state: "s03.stash-empty",
     app: { state: "next-project", unreachable: "The seeded project always has Stash items." } }, []);
   assert.equal(declared.reason, "The seeded project always has Stash items.");
+});
+
+test("invalid next state plans fail only their region; a later region is measured", async () => {
+  const base = { id: "default", state: "s03.default", app: { state: "next-project" } };
+  const reason = "The seeded project always has Stash items.";
+  const hook = { matches: (region) => region.id === "conflict", plan: () => ({ query: {} }) };
+  const hooks = [hook, { ...hook }];
+  const cases = [
+    [{ ...base, id: "short", app: { ...base.app, unreachable: "no" } }, /app.unreachable needs a specific reason/u],
+    [{ ...base, id: "typed", app: { ...base.app, unreachable: true } }, /app.unreachable needs a specific reason/u],
+    [{ ...base, id: "conflict" }, /ambiguous state hook/u],
+    [{ ...base, id: "contradiction", app: { ...base.app, unreachable: reason } }, /declared unreachable but the seeded app reaches it/u],
+  ];
+  const calls = [];
+  const measure = async (plan) => {
+    calls.push(plan);
+    return { measured: true, pass: true };
+  };
+  const results = [];
+  for (const [region, diagnostic] of cases) {
+    const app = await captureRegionApp(region, measure, hooks);
+    assert.equal(app.measured, false);
+    assert.equal(app.pass, false);
+    assert.equal(app.captureFailed, true);
+    assert.match(app.reason, diagnostic);
+    assert.ok(app.reason.includes(region.id));
+    results.push({ region: region.id, viewport: "1280x800", status: "pending", selfCheck: { pass: true }, app });
+  }
+  assert.deepEqual(calls, [], "invalid plans never open the app");
+  assert.deepEqual(await captureRegionApp(base, measure, hooks), { measured: true, pass: true });
+  assert.deepEqual(calls, [{ query: {}, label: "live seeded default" }]);
+  assert.deepEqual(blockingFailures(results), [], "pending capture failures are report-only");
+  const locked = { ...results[0], status: "locked" };
+  const failures = blockingFailures([locked, ...results.slice(1)]);
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /short at 1280x800: locked region: .*app.unreachable needs a specific reason/u);
+});
+
+test("the per-region capture preserves ordinary refusal, classic capture and measurement failures", async () => {
+  const base = { id: "stash", state: "s03.stash", app: { state: "next-project" } };
+  const reason = "The seeded project always has Stash items.";
+  const neverMeasure = () => assert.fail("unreachable region must not be measured");
+  assert.deepEqual(await captureRegionApp({ ...base, app: { ...base.app, unreachable: reason } }, neverMeasure, []),
+    { measured: false, reason });
+  assert.deepEqual(await captureRegionApp(base, neverMeasure, []),
+    { measured: false, reason: "the seeded /next/ cannot reach state s03.stash yet (no df-lift state hook)" });
+  assert.deepEqual(await captureRegionApp({ ...base, id: "header.role-viewer" }, neverMeasure, []),
+    { measured: false, reason: "the seeded /next/ cannot reach state s03.stash yet (no df-lift state hook)" });
+  const next = { ...base, state: "s03.default" };
+  assert.deepEqual(await captureRegionApp(next, async () => { throw new Error("selector missing\nextra details"); }, []),
+    { measured: false, pass: false, captureFailed: true, reason: "app side could not be captured: selector missing" });
+  const classic = { ...base, app: { state: "home" } };
+  assert.deepEqual(await captureRegionApp(classic, async (plan) => {
+    assert.equal(plan, undefined);
+    return { measured: true, pass: false };
+  }, [{ matches: () => assert.fail("classic capture must not resolve next state") }]), { measured: true, pass: false });
 });
