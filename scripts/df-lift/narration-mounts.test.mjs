@@ -8,6 +8,7 @@ class Node {
   setAttribute(name, value) { this.attrs[name] = value; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
+  removeAttribute(name) { delete this.attrs[name]; }
   append(...children) {
     for (const child of children) { child.remove(); child.parent = this; this.children.push(child); }
   }
@@ -116,4 +117,14 @@ test("failed publication rolls back previously appended prose; empty saved rows 
   mounted.resize("1024x768");
   mounted.dispose();
   assert.deepEqual(empty.children, []);
+});
+
+test("prose is labelled with the row's name from its saved words, as the row frame names it", () => {
+  const f = fixture();
+  mount(f);
+  assert.equal(f.first.left.children[0].getAttribute("aria-label"), "Narration: One two");
+  assert.equal(f.second.left.children[0].getAttribute("aria-label"), "Stage direction: New empty row");
+  const viewer = fixture();
+  mountNarration(viewer.root, viewer.saved, "1280x800", narrationTemplate(new URLSearchParams()), { viewer: true });
+  assert.equal(viewer.first.left.children[0].getAttribute("aria-label"), null);
 });
