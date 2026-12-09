@@ -69,6 +69,9 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
         expect(await outline(`[data-cmt-item="${whole}"]`)).toBe("none");
         const note = (selector: string) => panel.locator(selector).evaluate(node => getComputedStyle(node, "::after").display);
         expect(await note(`[data-cmt-item="${whole}"]`)).toBe("none");
+        // Opening the panel focuses the first thread without a "Not available yet" note:
+        // the note is for hover and the reader's own keyboard focus.
+        expect(await note(`[data-cmt-item="${text}"]`)).toBe("none");
         await panel.locator(`[data-cmt-item="${whole}"]`).hover();
         expect(await note(`[data-cmt-item="${whole}"]`)).toBe("block");
         await page.mouse.move(0, 0);
@@ -77,6 +80,19 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
           await panel.screenshot({ path: `${process.env.Z45_SHOTS}/account-${variant}.png` });
         }
       }
+      // Moving on by keyboard is the reader's own focus, so the note shows; coming back too.
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("data-cmt-item"))).toBe(whole);
+      expect(await panel.locator(`[data-cmt-item="${whole}"]`).evaluate(node => getComputedStyle(node, "::after").display)).toBe("block");
+      await page.keyboard.press("Shift+Tab");
+      expect(await panel.locator(`[data-cmt-item="${text}"]`).evaluate(node => getComputedStyle(node, "::after").display)).toBe("block");
+      // Clicking a blank part of the page leaves the panel; a resize does not pull focus back.
+      await page.mouse.click(5, 790);
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await expect.poll(() => panel.locator("[data-cmt-list]").getAttribute("data-df-variant")).toBe("1024x768");
+      expect(await page.evaluate(() => document.activeElement?.closest("[data-z45-comments-panel]") ?? null)).toBe(null);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(() => panel.locator("[data-cmt-list]").getAttribute("data-df-variant")).toBe("1280x800");
       // Resolved starts collapsed; opening it is view state only.
       const resolved = panel.locator('[data-cmt-grp="res"]');
       expect(await resolved.getAttribute("aria-expanded")).toBe("false");

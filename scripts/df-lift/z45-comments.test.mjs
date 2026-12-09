@@ -64,6 +64,9 @@ test("Z45 shortens long snippets and reports edited words", () => {
   const edited = thread("edited",{kind:"text",blockId:"r2",startTokenId:"w9",endTokenId:"w9"},{tokens:[{id:"w9",value:"Gone"}],quotedText:"Gone"});
   const view = commentPanelView({...raw,threads:[thread("long",{kind:"block",blockId:"r2"},{bodies:[body]}),edited]},head);
   assert.equal(view.groups[0].items[0].snippet, "x".repeat(108) + "…");
+  // A cut never splits a surrogate pair.
+  const emoji = commentPanelView({...raw,threads:[thread("emoji",{kind:"block",blockId:"r2"},{bodies:["x".repeat(107) + "😀".repeat(5)]})]},head);
+  assert.equal(emoji.groups[0].items[0].snippet, "x".repeat(107) + "…");
   assert.deepEqual([view.groups[1].items[0].target, view.groups[1].items[0].status], ["Words in “Other row”", "Words edited"]);
 });
 

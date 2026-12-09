@@ -5,6 +5,8 @@ const groupNames = Object.freeze({active: "Active", orph: "Orphaned comments", r
 const kindOrder = Object.freeze({text: 0, card: 1, block: 2, between_blocks: 3});
 const nonempty = value => typeof value === "string" && !!value.trim();
 const quote = text => "“" + text + "”";
+// r36 cuts at 108 code units; never leave half a surrogate pair before the "…".
+const cut = (text, length) => /[\uD800-\uDBFF]/u.test(text[length - 1] ?? "") ? text.slice(0, length - 1) : text.slice(0, length);
 const words = text => String(text ?? "").replace(/\[[^\]]*\]/gu, " ").split(/\s+/u).filter(Boolean);
 
 /** r36's r24FirstLast: up to eight words whole, else the first three and the last five. */
@@ -83,7 +85,7 @@ export function commentPanelView(view, head) {
     const full = anchor.kind === "text" && quotedText ? quote(quotedText) : last.body;
     const count = messages.length + (messages.length === 1 ? " comment" : " comments");
     threads.push({id: thread.id, key, target, status,
-      snippet: full.length > 110 ? full.slice(0, 108) + "…" : full, meta: count,
+      snippet: full.length > 110 ? cut(full, 108) + "…" : full, meta: count,
       aria: target + ". " + (status ? status + ". " : "") + count + ".",
       order: [position?.index ?? Number.MAX_SAFE_INTEGER, kindOrder[anchor.kind]]});
   }

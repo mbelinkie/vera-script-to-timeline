@@ -22,14 +22,36 @@ export default {
     // Z12 rebuilds the side panel on a resize before this region renders again,
     // so the reader's place is kept here, not read back from the old nodes.
     let place = null;
+    // The focus the panel gives on opening is not the reader's own, so it shows
+    // r36's focus ring but no "Not available yet" note until the reader moves.
+    let opened = false;
     const placeOf = node => [["data-cmt-item"], ["data-cmt-grp"], ["data-cmt-side-close"]]
       .map(([name]) => [name, node.getAttribute?.(name)]).find(([, value]) => value != null) ?? null;
     const focusPlace = () => {
-      if (place) panel.querySelector(`[${place[0]}="${CSS.escape(place[1])}"]`)?.focus();
+      const target = place && panel.querySelector(`[${place[0]}="${CSS.escape(place[1])}"]`);
+      if (!target) return;
+      if (opened) target.setAttribute("data-z45-opened", "");
+      target.focus();
     };
     const focusin = event => { place = placeOf(event.target); };
     const focusout = event => {
-      if (event.relatedTarget && !owned?.some(node => node.contains(event.relatedTarget))) place = null;
+      const left = event.target;
+      const leave = () => {
+        left.removeAttribute?.("data-z45-opened");
+        opened = false;
+      };
+      if (event.relatedTarget) {
+        leave();
+        if (!owned?.some(node => node.contains(event.relatedTarget))) place = null;
+        return;
+      }
+      // No new target: focus went to the page itself (a blank click), or Z12
+      // removed the node while rebuilding the panel. Only the first leaves.
+      queueMicrotask(() => {
+        if (!left.isConnected) return;
+        leave();
+        place = null;
+      });
     };
     const click = event => {
       const button = event.target.closest?.("[data-cmt-grp]");
@@ -65,6 +87,11 @@ export default {
     });
     // Opening the panel puts focus on its first thread or group, as r36's
     // cmToggleView does (`cmFocus("[data-cmt-item], [data-cmt-grp]")`).
-    panel.querySelector("[data-cmt-item], [data-cmt-grp]")?.focus();
+    const first = panel.querySelector("[data-cmt-item], [data-cmt-grp]");
+    if (first) {
+      opened = true;
+      place = placeOf(first);
+      focusPlace();
+    }
   },
 };
