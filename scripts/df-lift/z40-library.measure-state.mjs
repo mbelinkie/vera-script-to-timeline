@@ -30,7 +30,7 @@ export const stateHook = {
         await assertUnique(args.page, region.app.selector, "app");
         await verifySidePanelHeader({ ...args, title: "Library", bodySelector: "[data-fpanel]" });
         assert.equal(await args.page.locator("#next-side-panel [data-fp-count]").innerText(), "Library count unavailable");
-        assert.equal(await args.page.locator("[data-foot-btn]").getAttribute("aria-label"), "Library, count unavailable (read-only draft)");
+        assert.equal(await args.page.locator("[data-foot-btn]").getAttribute("aria-label"), "Library, 4 quotes and 10 clips. Closes the library panel.");
         await verifyTemplate({
           ...args,
           selector: "#next-side-panel [data-fpanel]",

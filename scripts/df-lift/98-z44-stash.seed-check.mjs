@@ -38,7 +38,7 @@ async function assertInert(root, page) {
 
 async function assertHeader(next, viewport, count) {
   await verifySidePanelHeader({ page: next, viewport, title: "Stash", bodySelector: "[data-cmt-stash]" });
-  assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-label"), `Stash, ${count} items (read-only draft)`);
+  assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-label"), `Stash, ${count} ${count === 1 ? "item" : "items"}. Closes Stash in the sidebar.`);
   const url = next.url();
   await next.locator('#next-side-panel > [data-df-lift="z40-library-header"] button').evaluate(button => button.click());
   assert.equal(next.url(), url);

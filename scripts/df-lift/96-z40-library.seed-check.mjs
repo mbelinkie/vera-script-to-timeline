@@ -41,7 +41,7 @@ const expectedControls = {
   count: "Library count unavailable",
 };
 
-async function assertFrame(next, viewport) {
+async function assertFrame(next, viewport, catalogAvailable = true) {
   const panel = next.locator(library);
   assert.equal(await panel.count(), 1, "one Library interior in the shared side panel");
   assert.ok(await panel.isVisible());
@@ -56,7 +56,7 @@ async function assertFrame(next, viewport) {
     assert.equal(await list.getAttribute("data-df-variant"), viewport);
   }
   await verifySidePanelHeader({ page: next, viewport, title: "Library", bodySelector: "[data-fpanel]" });
-  assert.equal(await next.locator("[data-foot-btn]").getAttribute("aria-label"), "Library, count unavailable (read-only draft)");
+  assert.equal(await next.locator("[data-foot-btn]").getAttribute("aria-label"), catalogAvailable ? "Library, 4 quotes and 10 clips. Closes the library panel." : "Library, count unavailable. Closes the library panel.");
   // Saved placements are not proof of an authorized Library catalog.
   // Future independently owned lists may contain authorized data. The frame
   // itself must never invent cards or catalog state.
@@ -128,7 +128,7 @@ export default {
     // An authorized empty Script still gets the read-only chrome, not a fabricated empty Library.
     const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
     assert.deepEqual(receipt.head, emptySaved);
-    await assertFrame(next, viewport);
+    await assertFrame(next, viewport, false);
     await assertInert(next, requests);
     assertReads(requests, origin);
   },

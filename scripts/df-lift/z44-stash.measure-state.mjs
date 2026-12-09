@@ -17,7 +17,7 @@ export const stateHook = {
       async verify(args) {
         await verifySidePanelHeader({ ...args, title: "Stash", bodySelector: "[data-cmt-stash]" });
         assert.equal(await args.page.locator("#next-side-panel [data-breakdown]").innerText(), "8 items · 5 notes · 3 clips · 0 saved rows");
-        assert.equal(await args.page.locator("[data-stash-btn]").getAttribute("aria-label"), "Stash, 8 items (read-only draft)");
+        assert.equal(await args.page.locator("[data-stash-btn]").getAttribute("aria-label"), "Stash, 8 items. Closes Stash in the sidebar.");
         await verifyTemplate({ ...args, selector: root, template: "z44-stash-populated" });
         await assertUnique(args.page, region.app.selector, "app");
       },
