@@ -1,13 +1,17 @@
 // A saved snapshot, not a live synchronization or presence feed.
+const receiptRoles = new Set(["producer", "editor", "viewer"]);
 const roles = {
   producer: ["Producer", "Your role: Producer"],
   editor: ["Editor", "Your role: Editor"],
+  researcher: ["Researcher · read only", "Your role: Researcher, read only"],
   viewer: ["Viewer · read only", "Your role: Viewer, read only"],
 };
 
 export function headerModel(receipt) {
   const context = receipt.headerContext;
-  const role = Object.hasOwn(roles, context?.role) ? context.role : null;
+  // Researcher is a presentation role only; the current authorized receipt
+  // contract has three roles. Never infer a role or grant membership here.
+  const role = receiptRoles.has(context?.role) ? context.role : null;
   return {
     title: receipt.project.title,
     role,
@@ -15,20 +19,16 @@ export function headerModel(receipt) {
       context.memberCount > 0 ? context.memberCount : null,
     account: context?.mode === "local" ? "Local browser" : "Account",
     accountInitials: context?.mode === "local" ? "LB" : "A",
-    saveStatus: role === "viewer" ? "" : "Saved",
+    saveStatus: role === "viewer" || role === null ? "" : "Saved",
     presence: null,
   };
 }
 
-export function headerLabels(model, viewport) {
+export function headerLabels(model) {
   const [role, roleLabel] = Object.hasOwn(roles, model.role) ? roles[model.role] :
     ["Read only", "Your role: unavailable; read only"];
-  const count = model.memberCount;
   return {
     role, roleLabel,
-    context: viewport === "1280x800" && model.role === "producer" && Number.isSafeInteger(count) && count > 0
-      ? `Timeline project · ${count} ${count === 1 ? "member" : "members"}` : "Timeline project",
-    projectLabel: `Project: ${model.title}. Switch Script to Timeline project`,
     saveLabel: model.saveStatus ? `Save status: ${model.saveStatus}` : "",
   };
 }
