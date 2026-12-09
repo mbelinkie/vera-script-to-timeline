@@ -45,10 +45,9 @@ function controlGroup(values, root, key, names, label, markerName) {
 }
 
 // Not disabled: a disabled control renders differently from the design and
-// cannot take focus. aria-disabled says it does nothing; z40-library.js keeps
-// its value from changing.
+// cannot take focus. As in Z11, nothing else about it changes (the gate
+// compares aria too); z40-library.js keeps its value from changing.
 function unwire(control) {
-  control.setAttribute("aria-disabled", "true");
   control.setAttribute("data-z40-unwired", "");
 }
 

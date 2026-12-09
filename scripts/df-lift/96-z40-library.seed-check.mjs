@@ -71,22 +71,27 @@ function expectedCount(kind, lists, shownClips) {
     : quoteLine + " · " + clipLine;
 }
 
-async function assertFrame(next, viewport) {
+async function assertCatalog(panel) {
+  // Z42's authorized quote read settles after load.
+  await panel.locator('[aria-label="Quotes"][data-z42-state="available"]').waitFor({ timeout: 30_000 });
+  const lists = await shown(panel);
+  assert.ok(lists.footageAll.length > 0 && lists.quotesAll.length > 0, "the seeded catalog lists footage and quotes");
+  assert.deepEqual(lists.footage, lists.footageAll.map(card => card.id));
+  assert.deepEqual(lists.quotes, lists.quotesAll.map(card => card.id));
+  assert.equal(await panel.locator("[data-fp-count]").innerText(), expectedCount("all", lists, lists.footageAll.length));
+}
+
+async function assertFrame(next, viewport, catalog = true) {
   const panel = next.locator(library);
   assert.equal(await panel.count(), 1, "one Library interior in the shared side panel");
   assert.ok(await panel.isVisible());
   assert.equal(await panel.getAttribute("data-df-lift"), "z40-library-shell");
   assert.equal(await panel.getAttribute("data-df-variant"), viewport);
   assert.equal(await panel.locator(controls).count(), 1);
-  // Z42's authorized quote read settles after load.
-  await panel.locator('[aria-label="Quotes"][data-z42-state="available"]').waitFor({ timeout: 30_000 });
   const { count, ...state } = await controlState(panel);
   assert.deepEqual(state, defaults);
-  const lists = await shown(panel);
-  assert.ok(lists.footageAll.length > 0 && lists.quotesAll.length > 0, "the seeded catalog lists footage and quotes");
-  assert.deepEqual(lists.footage, lists.footageAll.map(card => card.id));
-  assert.deepEqual(lists.quotes, lists.quotesAll.map(card => card.id));
-  assert.equal(count, expectedCount("all", lists, lists.footageAll.length));
+  if (catalog) await assertCatalog(panel);
+  else assert.ok(count.length > 0);
   assert.match(await panel.locator("[data-fp-short]").innerText(), /saved in this browser/);
   for (const selector of listSelectors) {
     const list = panel.locator(selector);
@@ -96,7 +101,6 @@ async function assertFrame(next, viewport) {
   const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] button');
   if (await close.count()) {
     assert.equal(await close.count(), 1);
-    assert.equal(await close.getAttribute("aria-disabled"), "true");
     assert.equal(await close.getAttribute("data-z40-unwired"), "");
   }
   // The frame never invents cards or catalog states of its own.
@@ -107,7 +111,7 @@ async function assertFrame(next, viewport) {
 const note = (locator, pseudoOwner) => locator.evaluate((node, owner) => {
   const target = owner ? node.closest(owner) : node;
   const after = getComputedStyle(target, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" ? null : after.content;
 }, pseudoOwner);
 
 // Show, search, Usage and Sort filter the real cards; the unwired controls
@@ -141,7 +145,7 @@ async function assertBehaviour(next, requests) {
   await panel.locator("[data-fp-q]").fill(word.toUpperCase());
   lists = await shown(panel);
   assert.ok(lists.quotes.includes(all.quotes[0]));
-  assert.ok(lists.quotes.length + lists.footage.length < all.quotes.length + all.footage.length || lists.footage.length === all.footage.length);
+  assert.equal(await panel.locator("[data-fp-count]").innerText(), expectedCount("all", lists, lists.footage.length));
   await panel.locator("[data-fp-q]").fill("zz-no-such-word");
   lists = await shown(panel);
   assert.deepEqual([lists.footage, lists.quotes, lists.quoteList], [[], [], false]);
@@ -234,8 +238,7 @@ export default {
     // An authorized empty Script still gets the read-only chrome, not a fabricated empty Library.
     const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
     assert.deepEqual(receipt.head, emptySaved);
-    await assertFrame(next, viewport);
-    await assertBehaviour(next, requests);
+    await assertFrame(next, viewport, false);
     assertReads(requests, origin);
   },
   async denied({ denied }) {

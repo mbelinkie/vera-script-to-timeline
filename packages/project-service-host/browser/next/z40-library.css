@@ -19,20 +19,28 @@
   color: #2b2f36;
 }
 
+/* r30's inline accent colours. The shared lift's property list has no
+   accent-color, so the native checkbox and range would draw Chromium's blue. */
+#next-side-panel [data-fpanel] [data-fp-shortcb] {
+  accent-color: #3f4650;
+}
+#next-side-panel [data-fpanel] [data-fp-thumb] {
+  accent-color: #c49b50;
+}
+
 /* A control that is not wired yet looks exactly as designed. Only on hover or
-   keyboard focus does it say so. The note is a pseudo-element on the control,
-   or on its wrapper for inputs and selects (which draw no ::after); position
-   alone never moves the control. */
-#next-side-panel [data-cmt-side-close][data-z40-unwired],
-#next-side-panel [data-fpanel] [data-z40-note],
-#next-side-panel [data-fpanel] [data-z40-note-select] {
+   keyboard focus does it say so: then, and only then, the control (or the
+   wrapper of an input or select, which draw no ::after) becomes the note's
+   positioned anchor. Position alone never moves it. */
+#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible),
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within),
+#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible)) {
   position: relative;
 }
-#next-side-panel [data-cmt-side-close][data-z40-unwired]::after,
-#next-side-panel [data-fpanel] [data-z40-note]::after,
-#next-side-panel [data-fpanel] [data-z40-note-select]::after {
+#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
+#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
   content: "Not available yet";
-  display: none;
   position: absolute;
   z-index: 90;
   top: calc(100% + 4px);
@@ -45,15 +53,10 @@
   white-space: nowrap;
   pointer-events: none;
 }
-#next-side-panel [data-cmt-side-close][data-z40-unwired]::after {
+#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after {
   right: 0;
 }
-#next-side-panel [data-fpanel] [data-z40-note]::after,
-#next-side-panel [data-fpanel] [data-z40-note-select]::after {
-  left: 0;
-}
-#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
 #next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
 #next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
-  display: block;
+  left: 0;
 }

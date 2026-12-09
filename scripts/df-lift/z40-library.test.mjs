@@ -65,7 +65,7 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
     for (const node of root.querySelectorAll("input, select, button")) assert.equal(node.attrs.disabled, undefined);
     assert.deepEqual(root.querySelectorAll("[data-z40-unwired]").map(node => Object.keys(node.attrs).find(key => key.startsWith("data-fp-"))),
       ["data-fp-shortcb", "data-fp-logger", "data-fp-label", "data-fp-thumb"]);
-    for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], "true");
+    for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], undefined);
     for (const key of ["data-q30kind", "data-fp-use"]) {
       assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node => node.tabIndex ?? Number(node.attrs.tabindex)), [0, -1, -1]);
     }
@@ -78,7 +78,6 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
     assert.equal(content(root.querySelector("[data-fp-count]")), "Library count unavailable");
     const title = renderLibraryHeader(document, viewport, header);
     assert.match(content(title), /Library/);
-    assert.equal(title.querySelector("button").attrs["aria-disabled"], "true");
     assert.equal(title.querySelector("button").attrs["data-z40-unwired"], "");
     assert.equal(title.querySelector("button").attrs.disabled, undefined);
     for (const [template, label] of [[quotes, "Quotes"], [footage, "Project footage"]]) {
