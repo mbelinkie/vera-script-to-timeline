@@ -53,3 +53,28 @@ export function ttcFace(collection: Uint8Array, index: number): Uint8Array<Array
   }
   return font;
 }
+
+/** Lazily share the immutable bundled collection and only its public faces for the process lifetime. */
+export function createInterFaceCache(
+  readCollection: () => Promise<Uint8Array>,
+  cut: typeof ttcFace = ttcFace,
+): (index: number) => Promise<Uint8Array<ArrayBuffer>> {
+  let collection: Promise<Uint8Array> | undefined;
+  const faces = new Map<number, Uint8Array<ArrayBuffer>>();
+  return async (index) => {
+    if (!INTER_FACES.some((face) => face.index === index)) throw new Error("unknown Inter face");
+    const existing = faces.get(index);
+    if (existing) return existing;
+    collection ??= Promise.resolve().then(readCollection).catch((error: unknown) => {
+      collection = undefined;
+      throw error;
+    });
+    const bytes = await collection;
+    // Concurrent requests may have cut this face while awaiting the shared read.
+    const raced = faces.get(index);
+    if (raced) return raced;
+    const font = cut(bytes, index);
+    faces.set(index, font);
+    return font;
+  };
+}

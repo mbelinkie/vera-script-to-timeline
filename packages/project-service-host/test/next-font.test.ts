@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
-import { INTER_FACES, ttcFace } from "../src/next-font.js";
+import { serveNextAsset } from "../src/next-assets.js";
+import { INTER_FACES, createInterFaceCache, ttcFace } from "../src/next-font.js";
 
 // DF-13 (#1137): /next/ uses the bundled Inter, one served face per weight and style,
 // cut from the locked collection design/fidelity/fonts/Inter.ttc without changing a byte of any table.
@@ -106,4 +107,82 @@ it("declares exactly those faces as the Inter family in the /next/ font sheet", 
     expect(body).not.toContain("local(");
   }
   expect(sheet).not.toMatch(/https?:|Next bundled/u);
+});
+
+function fontRequest(getFace: ReturnType<typeof createInterFaceCache>, name: string, method = "GET") {
+  return serveNextAsset(new Request(origin + "/next/fonts/" + name + ".ttf", { method }), undefined, getFace);
+}
+
+it("shares one lazy collection read and one cut per face across concurrent and repeated requests", async () => {
+  let reads = 0;
+  const cuts: number[] = [];
+  let finishRead!: (bytes: Uint8Array) => void;
+  const getFace = createInterFaceCache(() => {
+    reads += 1;
+    return new Promise<Uint8Array>((resolve) => { finishRead = resolve; });
+  }, (bytes, index) => {
+    cuts.push(index);
+    return ttcFace(bytes, index);
+  });
+  expect(reads).toBe(0);
+  for (const name of ["InterDisplay-Regular", "inter-regular", "0", "Inter-Unknown"]) {
+    expect((await fontRequest(getFace, name))?.status).toBe(404);
+  }
+  for (const method of ["POST", "PUT", "HEAD"]) {
+    expect((await fontRequest(getFace, "Inter-Regular", method))?.status).toBe(404);
+  }
+  // The cache itself also refuses Display faces and arbitrary indices before doing I/O.
+  for (const index of [18, -1, 1.5, 36]) await expect(getFace(index)).rejects.toThrow("unknown Inter face");
+  expect(reads).toBe(0);
+  expect(cuts).toEqual([]);
+
+  const names = ["Inter-Regular", "Inter-Bold", "Inter-Regular", "Inter-Bold"];
+  const requests = names.map((name) => fontRequest(getFace, name));
+  await Promise.resolve();
+  expect(reads).toBe(1);
+  expect(cuts).toEqual([]);
+  finishRead(collection);
+  const responses = await Promise.all(requests);
+  for (const [i, response] of responses.entries()) {
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe("font/ttf");
+    const face = INTER_FACES.find((candidate) => candidate.name === names[i])!;
+    const body = new Uint8Array(await response!.arrayBuffer());
+    expect(Buffer.from(body).equals(Buffer.from(ttcFace(collection, face.index)))).toBe(true);
+    // Consuming or mutating a response body must not affect another request.
+    body.fill(0);
+  }
+  const repeat = await fontRequest(getFace, "Inter-Regular");
+  expect(repeat?.status).toBe(200);
+  expect(Buffer.from(await repeat!.arrayBuffer()).equals(Buffer.from(ttcFace(collection, 0)))).toBe(true);
+  expect(reads).toBe(1);
+  expect(cuts.slice().sort((a, b) => a - b)).toEqual([0, 14]);
+});
+
+it("retries a failed shared read and a failed cut without caching either failure", async () => {
+  let reads = 0;
+  let cuts = 0;
+  const getFace = createInterFaceCache(() => {
+    if (++reads === 1) return Promise.reject(new Error("temporary read failure"));
+    return Promise.resolve(collection);
+  }, (bytes, index) => {
+    if (++cuts === 1) throw new Error("temporary cut failure");
+    return ttcFace(bytes, index);
+  });
+  const request = () => fontRequest(getFace, "Inter-Regular");
+  const failedRead = await Promise.all([request(), request()]);
+  expect(failedRead.map((response) => response?.status)).toEqual([404, 404]);
+  expect(reads).toBe(1);
+  expect(cuts).toBe(0);
+  const failedCut = await request();
+  expect(failedCut?.status).toBe(404);
+  expect(failedCut?.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(reads).toBe(2);
+  expect(cuts).toBe(1);
+  for (const response of await Promise.all([request(), request()])) {
+    expect(response?.status).toBe(200);
+    expect(Buffer.from(await response!.arrayBuffer()).equals(Buffer.from(ttcFace(collection, 0)))).toBe(true);
+  }
+  expect(reads).toBe(2);
+  expect(cuts).toBe(2);
 });
