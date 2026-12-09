@@ -163,11 +163,34 @@ test("Z40 measurement hook never fabricates the five nondefault live states", ()
     const plan = stateHook.plan(region);
     if (region.state === "s03.default") {
       assert.deepEqual(plan.query, {});
-      assert.match(plan.label, /catalog not loaded/);
+      assert.match(plan.label, /seeded Library default/);
       assert.equal(typeof plan.verify, "function");
     } else assert.equal(plan, null, region.state);
   }
   assert.equal(stateHook.matches({ id: "s03.dfz-z41-library.default" }), false);
+});
+
+test("Z40 filter and header regions: every state the design shows them in, reached as the book does", async () => {
+  const { regions } = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z40-filters.json", import.meta.url), "utf8"));
+  const ids = regions.map(region => region.id);
+  assert.deepEqual(ids.filter(id => id.includes("-filters.")).map(id => id.split(".").pop()),
+    ["default", "library-quotes", "library-footage", "library-unavailable", "quote-caret", "quote-select"]);
+  assert.deepEqual(ids.filter(id => id.includes("-header.")).map(id => id.split(".").pop()),
+    ["default", "library-quotes", "library-footage", "library-empty", "library-unavailable", "research-none", "quote-caret", "quote-select"]);
+  for (const region of regions) {
+    assert.ok(stateHook.matches(region));
+    assert.equal(region.state, "s03." + region.id.split(".").pop());
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    const plan = stateHook.plan(region);
+    assert.deepEqual(plan.query, {});
+    const clicks = [];
+    const page = { locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => undefined }) };
+    await plan.setup?.({ page });
+    await plan.restore?.({ page });
+    const kind = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" }[region.state];
+    assert.deepEqual(clicks, region.id.includes("-filters.") && kind
+      ? ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'] : []);
+  }
 });
 
 test("Z40 only mounts within an authorized saved project and respects the existing sidebar preview", () => {

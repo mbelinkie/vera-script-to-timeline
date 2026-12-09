@@ -1,0 +1,341 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z40-filters.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] [data-fpanel] > div:has(> [data-q30kinds])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-df-family=\"z40-library-controls\"]"
+      },
+      "note": "DF-40 filter block (Show, search, Short transcripts, Logged by, Label, Sort, Usage, Thumbnails, count line) over the seeded authorized catalog. Quotes and Footage are reached by clicking the kind, as the state book does; the other states change only cards or the editor, so the app's All filter block is measured."
+    },
+    {
+      "id": "s03.dfz-z40-filters.library-quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-quotes",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] [data-fpanel] > div:has(> [data-q30kinds])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-df-family=\"z40-library-controls\"]"
+      },
+      "note": "DF-40 filter block (Show, search, Short transcripts, Logged by, Label, Sort, Usage, Thumbnails, count line) over the seeded authorized catalog. Quotes and Footage are reached by clicking the kind, as the state book does; the other states change only cards or the editor, so the app's All filter block is measured."
+    },
+    {
+      "id": "s03.dfz-z40-filters.library-footage",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-footage",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] [data-fpanel] > div:has(> [data-q30kinds])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-df-family=\"z40-library-controls\"]"
+      },
+      "note": "DF-40 filter block (Show, search, Short transcripts, Logged by, Label, Sort, Usage, Thumbnails, count line) over the seeded authorized catalog. Quotes and Footage are reached by clicking the kind, as the state book does; the other states change only cards or the editor, so the app's All filter block is measured."
+    },
+    {
+      "id": "s03.dfz-z40-filters.library-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-unavailable",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] [data-fpanel] > div:has(> [data-q30kinds])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-df-family=\"z40-library-controls\"]"
+      },
+      "note": "DF-40 filter block (Show, search, Short transcripts, Logged by, Label, Sort, Usage, Thumbnails, count line) over the seeded authorized catalog. Quotes and Footage are reached by clicking the kind, as the state book does; the other states change only cards or the editor, so the app's All filter block is measured."
+    },
+    {
+      "id": "s03.dfz-z40-filters.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-caret",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] [data-fpanel] > div:has(> [data-q30kinds])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-df-family=\"z40-library-controls\"]"
+      },
+      "note": "DF-40 filter block (Show, search, Short transcripts, Logged by, Label, Sort, Usage, Thumbnails, count line) over the seeded authorized catalog. Quotes and Footage are reached by clicking the kind, as the state book does; the other states change only cards or the editor, so the app's All filter block is measured."
+    },
+    {
+      "id": "s03.dfz-z40-filters.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-select",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] [data-fpanel] > div:has(> [data-q30kinds])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-df-family=\"z40-library-controls\"]"
+      },
+      "note": "DF-40 filter block (Show, search, Short transcripts, Logged by, Label, Sort, Usage, Thumbnails, count line) over the seeded authorized catalog. Quotes and Footage are reached by clicking the kind, as the state book does; the other states change only cards or the editor, so the app's All filter block is measured."
+    },
+    {
+      "id": "s03.dfz-z40-header.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.library-quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-quotes",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.library-footage",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-footage",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.library-empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.library-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-unavailable",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.research-none",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.research-none",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-caret",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    },
+    {
+      "id": "s03.dfz-z40-header.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.quote-select",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z40-library-header\"]"
+      },
+      "note": "DF-40 sidebar header (Library title and close). It does not change with the Library's state."
+    }
+  ]
+}
