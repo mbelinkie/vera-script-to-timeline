@@ -2239,6 +2239,69 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
 const transitionSettingsFor = (deps: CompilerDependenciesV2): TrustedTransitionSettingsV2 =>
   (document, divider, settings) => resolveAuthoringTransitionSettingsV2(document, deps, divider, settings);
 
+describe("#617 mixed saved Music and picture transitions", () => {
+  it("keeps exact music, picture and narration ranges independent across a section divider, occurrence edit and Cut", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    delete doc.rowTransitions;
+    const [from, to] = doc.activeDraft.blocks;
+    doc.activeDraft.blocks.splice(1, 0, { type: "section", id: id(201), title: "Act two", orderKey: "a05", version: 1 });
+    const music = threeRowMusicFixture();
+    const span = music.doc.rowAudioSpans![0]!;
+    deps.musicBindings = music.deps.musicBindings;
+    deps.roles.musicTrackId = "music-a5";
+    deps.tracks.push({ id: "music-a5", kind: "audio", index: 5, name: "A5 Music" });
+    const session = createRowEditSessionV2(doc, undefined, [span.source], transitionSettingsFor(deps));
+    const applied = session.apply({ kind: "create_row_audio_span", cueId: span.id, rowId: from!.id,
+      expectedRowVersion: from!.version, source: span.source });
+    expect(applied.ok, JSON.stringify(applied.diagnostics)).toBe(true);
+    const moved = session.apply({ kind: "move_music_cue_endpoint", cueId: span.id, endpoint: "timelineOut",
+      expectedRevision: session.revision, point: { kind: "row_edge", blockId: to!.id, edge: "end" } });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const pair = { transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
+      expectedFromVersion: from!.version, expectedToVersion: to!.version };
+    const add = session.apply({ kind: "add_row_transition", ...pair });
+    expect(add.ok, JSON.stringify(add.diagnostics)).toBe(true);
+    expect(add.document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 12, alignment: "center" });
+    expect(add.document.rowAudioSpans).toEqual(moved.document.rowAudioSpans);
+    const edit = { kind: "edit_row_transition" as const, ...pair, settings: { durationFrames: 24, alignment: "center" as const } };
+    const depth = session.undoDepth;
+    expect(session.apply({ ...edit, settings: { ...edit.settings, durationFrames: 11 } }).ok).toBe(false);
+    expect(session.apply({ ...edit, expectedToVersion: to!.version + 1 }).ok).toBe(false);
+    expect(session.undoDepth).toBe(depth);
+    expect(session.document).toEqual(add.document);
+    const edited = session.apply(edit);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    const roundTrip = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(edited.document));
+    if (!roundTrip.ok) throw new Error(JSON.stringify(roundTrip.diagnostics));
+    const built = compileTimelineV2(roundTrip.document, deps);
+    if (!built.ok) throw new Error(JSON.stringify(built.diagnostics));
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.transitions).toMatchObject([{ id: pair.transitionId, boundaryFrame: 96,
+      startFrame: 84, endFrame: 108, disposition: "apply" }]);
+    const ranges = [{ startFrame: 0, endFrame: 96 }, { startFrame: 96, endFrame: 192 }];
+    for (const kind of ["primary_visual", "narration"]) {
+      expect(built.manifest.events.filter(event => event.kind === kind).map(event => event.recordRange)).toEqual(ranges);
+    }
+    expect(built.manifest.events.find(event => event.kind === "script_marker")?.recordRange).toEqual({ startFrame: 96, endFrame: 97 });
+    expect(built.manifest.events.filter(event => event.kind === "music")).toMatchObject([{
+      trackId: "music-a5", recordRange: { startFrame: 0, endFrame: 192 },
+      sourceRange: { startFrame: 0, endFrame: 192 }, music: { spanId: span.id },
+    }]);
+    const musicFree = structuredClone(roundTrip.document);
+    delete musicFree.rowAudioSpans;
+    const withoutMusic = compileTimelineV2(musicFree, deps);
+    if (!withoutMusic.ok) throw new Error(JSON.stringify(withoutMusic.diagnostics));
+    expect(withoutMusic.manifest.transitions).toEqual(built.manifest.transitions);
+    expect(withoutMusic.manifest.events).toEqual(built.manifest.events.filter(event => event.kind !== "music"));
+    const removed = session.apply({ kind: "remove_row_transition", ...pair });
+    expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+    expect(removed.document.rowAudioSpans).toEqual(edited.document.rowAudioSpans);
+    expect(removed.document.activeDraft).toEqual(edited.document.activeDraft);
+    expect(removed.document.rowTransitions).toBeUndefined();
+    expect(session.undo().document.rowTransitions).toEqual(edited.document.rowTransitions);
+  });
+});
+
 describe("#1029 trusted transition authoring geometry", () => {
   const divider = { transitionId: id(200), fromRowId: id(6), toRowId: id(60) };
   it("chooses twelve or a proven shorter even default without mutating saved inputs", () => {

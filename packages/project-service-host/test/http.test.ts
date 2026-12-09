@@ -1,9 +1,20 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { request as nodeRequest } from "node:http";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
 
+import { transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { harness } from "../../project-documents/test/helpers.js";
+import { createAuthoringHandler } from "../src/authoring.js";
+import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 import { listenQaHttp, QaHttpRefusal } from "../src/http.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -35,6 +46,108 @@ async function rawRequest(port: number, path: string, chunks: readonly Buffer[] 
 afterEach(async () => { for (const close of closers.splice(0)) await close(); });
 
 describe("restricted Node HTTP to Web Request bridge", () => {
+  it("#617 admits only current saved transition commands over real HTTP and persists explicit menu replacement", async () => {
+    const h = await harness();
+    const dir = await mkdtemp(join(tmpdir(), "vera-617-transition-http-"));
+    try {
+      const { document } = JSON.parse(readFileSync(new URL(
+        "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+      const first = document.activeDraft.blocks[0]!;
+      if (first.type !== "narration" || !first.primaryVisualSequence) throw new Error("Expected a full-row picture");
+      const second = structuredClone(first);
+      second.id = randomUUID();
+      second.orderKey = "b0";
+      second.tokens = second.tokens.map(token => ({ ...token, id: randomUUID() }));
+      second.primaryVisualSequence!.id = randomUUID();
+      const slot = second.primaryVisualSequence!.slots[0]!;
+      if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected clip");
+      slot.id = randomUUID();
+      slot.payload.payloadId = randomUUID();
+      document.activeDraft.blocks.push({ type: "section", id: randomUUID(), title: "Act two", orderKey: "a5", version: 1 }, second);
+      document.scriptSettings = { transitionMenu: [cross, wipe] };
+      prepareTransitionFixture(document);
+      const port = await unusedLoopbackPort();
+      const base = `http://127.0.0.1:${port}`;
+      const bearer = "Bearer synthetic-617";
+      const projects = createProjectApiHandler({
+        identity: { authenticate: request => {
+          expect(request.headers.get("authorization")).toBe(bearer);
+          return Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" });
+        } }, authorization: h.auth, documents: h.service,
+      });
+      const host = createAuthoringHandler(base, bearer, projects, undefined, false, undefined, undefined, undefined,
+        { projectId: document.projectId, preparedInputs: dir, resolveTarget: transitionTargetFixture });
+      const server = await listenQaHttp("127.0.0.1", port, async request => await host.handle(request) ?? new Response(null, { status: 404 }));
+      const close = async () => { await new Promise<void>(resolve => server.close(() => resolve())); };
+      closers.push(close);
+      const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: base, "content-type": "application/json" };
+      const enrolled = await fetch(base + "/authoring/session", { method: "POST", headers: { ...headers, "x-vera-launch": host.launchCode }, body: "{}" });
+      expect(enrolled.status).toBe(200);
+      const { sessionProof } = await enrolled.json() as { sessionProof: string };
+      const send = (path: string, method: string, body?: unknown) => fetch(base + "/authoring" + path, {
+        method, headers: { ...headers, "x-vera-session": sessionProof }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const route = "/projects/" + document.projectId + "/document";
+      const created = await send("/projects", "POST", { projectId: document.projectId, title: document.title, document, clientRequestId: randomUUID() });
+      expect(created.status, await created.clone().text()).toBe(201);
+      const read = async () => {
+        const response = await send(route, "GET");
+        expect(response.status).toBe(200);
+        return await response.json() as DocumentView;
+      };
+      const original = await read();
+      await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(original.document, original.revision)));
+      const command = async (head: DocumentView, edit: unknown) => {
+        const response = await send("/command", "POST", { document: head.document, expectedRowEditRevision: head.document.rowEditRevision ?? 0, command: edit });
+        expect(response.status, await response.clone().text()).toBe(200);
+        return await response.json() as { ok: boolean; document: ScriptDocumentV2; diagnostics: unknown[] };
+      };
+      const save = async (head: DocumentView, candidate: ScriptDocumentV2) => {
+        const response = await send(route, "PUT", { document: candidate, expectedRevision: head.revision, clientMutationId: randomUUID() });
+        expect(response.status, await response.clone().text()).toBe(200);
+        const next = await read();
+        expect(next.revision).toBe(head.revision + 1);
+        expect(next.document).toEqual(candidate);
+        return next;
+      };
+      const pair = { transitionId: randomUUID(), fromRowId: first.id, toRowId: second.id,
+        expectedFromVersion: first.version, expectedToVersion: second.version };
+      const add = { kind: "add_row_transition", ...pair, choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } };
+      const unsupported = await command(original, { ...add, choice: { ...add.choice, settings: { durationFrames: 12, alignment: "center" } } });
+      expect(unsupported).toMatchObject({ ok: false, document: original.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      const added = await command(original, add);
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      expect(await read()).toEqual(original);
+      const saved = await save(original, added.document);
+      const opening = { kind: "add_row_transition", transitionId: randomUUID(), toRowId: first.id,
+        expectedToVersion: first.version, choice: { menuId: cross, settings: { durationFrames: 24, alignment: "right" } } };
+      const withOpening = await command(saved, opening);
+      expect(withOpening.ok, JSON.stringify(withOpening.diagnostics)).toBe(true);
+      expect(withOpening.document.rowTransitions?.at(-1)).toMatchObject({ id: opening.transitionId, toRowId: first.id, settings: opening.choice.settings });
+      expect(withOpening.document.rowTransitions?.at(-1)).not.toHaveProperty("fromRowId");
+      // Do not save the opening candidate: it must not participate in the replacement of the saved occurrence.
+      const removal = { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(saved.document, cross),
+          actions: [{ kind: "replace", transitionId: pair.transitionId, menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } }] }] };
+      expect(await command(original, removal)).toMatchObject({ ok: false, document: original.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      const replaced = await command(saved, removal);
+      expect(replaced.ok, JSON.stringify(replaced.diagnostics)).toBe(true);
+      expect(await read()).toEqual(saved);
+      const final = await save(saved, replaced.document);
+      expect(final.document.scriptSettings?.transitionMenu).toEqual([wipe]);
+      expect(final.document.rowTransitions).toEqual([{ id: pair.transitionId, fromRowId: first.id, toRowId: second.id,
+        effect: "Edge Wipe", state: "active", settings: { durationFrames: 24, alignment: "center", angle: 180 } }]);
+      expect(final.document.activeDraft).toEqual(original.document.activeDraft);
+      expect(await command(saved, removal)).toMatchObject({ ok: false, document: saved.document });
+      expect((await send(route, "PUT", { document: saved.document, expectedRevision: saved.revision, clientMutationId: randomUUID() })).status).toBe(409);
+      expect(await read()).toEqual(final);
+    } finally {
+      for (const close of closers.splice(0)) await close();
+      await h.db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("preserves raw method, path, body and response status/headers without trusting forwarded URL", async () => {
     const called = vi.fn((req: Request) => Promise.resolve(new Response("{\"ok\":true}", {
       status: 207, headers: { "x-service-result": "retained", "x-seen-method": req.method, "Cache-Control": "no-store" },
