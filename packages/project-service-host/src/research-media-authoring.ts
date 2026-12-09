@@ -23,6 +23,8 @@ export interface ResearchMediaConfig {
   python: string;
   cwd: string;
   preparedInputs?: string;
+  /** One bounded evidence budget for the whole overlap read (default 60 seconds). */
+  overlapEvidenceBudgetMs?: number;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;

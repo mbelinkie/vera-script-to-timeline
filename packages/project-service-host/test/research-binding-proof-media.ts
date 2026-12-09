@@ -69,21 +69,26 @@ if sys.argv[3] == "create":
                           "byteSize": len(data)})
     record = {**cut_identity(snapshot), "artifacts": artifacts}
     clock = json.loads(sys.argv[4])
+    offset = json.loads(sys.argv[5])
     if clock:
         digest = next(item["sha256"] for item in artifacts if item["name"] == f"{clip_id}.mp4")
-        record.update(transcriptVersionId=clock["transcriptVersionId"],
+        record.update(clipVersion=snapshot["clipVersion"], transcriptVersionId=clock["transcriptVersionId"],
                       transcriptClock={**clock, "mediaSha256": digest})
+    if offset is not None:
+        record["audioStartOffset"] = offset
     (folder / f"{clip_id}.json").write_text(json.dumps(record))
 _, media, descriptor = bind_research_cut(row, folder, MediaTools())
 print(json.dumps({"binding": row["frameBinding"], "descriptor": descriptor,
-                  "digest": media.content_hash}))
+                  "digest": media.content_hash, "python": sys.executable}))
 `;
 
 /** Builds a real disposable cut with a source frame number encoded in each picture. */
 export async function makeResearchBindingProofMedia(
   root: string, snapshot: ResearchClipSnapshotV2, rowId: string, payloadId: string,
   clock?: Omit<ResearchCutTranscriptClock, "mediaSha256">,
+  audioStartOffset?: { numerator: number; denominator: number },
 ) {
+  if (audioStartOffset && !clock) throw new Error("Offset requires a clock commitment");
   const proofRoot = await realpath(root);
   const folder = join(proofRoot, "verified-cut");
   await mkdir(folder);
@@ -111,11 +116,25 @@ export async function makeResearchBindingProofMedia(
   if (clock) {
     const fields = [...Object.keys(clock), "denominator", "numerator"].sort();
     const payload = createHash("sha256").update(JSON.stringify(clock, fields)).digest();
-    const header = Buffer.alloc(24);
-    header.writeUInt32BE(header.length + payload.length);
-    header.write("uuid", 4);
-    header.write("8a4266a98b524776bd451c894db33d53", 8, "hex");
-    await appendFile(path, Buffer.concat([header, payload]));
+    const box = (uuid: string, digest: Buffer) => {
+      const header = Buffer.alloc(24);
+      header.writeUInt32BE(header.length + digest.length);
+      header.write("uuid", 4);
+      header.write(uuid, 8, "hex");
+      return Buffer.concat([header, digest]);
+    };
+    if (audioStartOffset) {
+      // Independent Research #220 producer commitment: the offset box precedes the clock box.
+      const evidence = {
+        audioStartOffset: { denominator: audioStartOffset.denominator, numerator: audioStartOffset.numerator },
+        clipId: snapshot.clipId, clipVersion: snapshot.clipVersion,
+        exportEndMs: snapshot.loggedSelection.exportEndMs, exportStartMs: snapshot.loggedSelection.exportStartMs,
+        projectId: snapshot.researchProjectId, transcriptClockSha256: payload.toString("hex"),
+      };
+      const offsetDigest = createHash("sha256").update(JSON.stringify(evidence)).digest();
+      await appendFile(path, box("c30e9fa558be458a9873487a4c1824c6", offsetDigest));
+    }
+    await appendFile(path, box("8a4266a98b524776bd451c894db33d53", payload));
   }
   await writeFile(join(folder, `${snapshot.clipId}.en.srt`),
     "1\n00:00:00,042 --> 00:00:00,292\nGenerated media proof\n");
@@ -123,12 +142,13 @@ export async function makeResearchBindingProofMedia(
   async function bind(row: unknown, action: "create" | "rebind") {
     const { stdout } = await execFile(python ?? "uv", [
       ...(python ? [] : ["run", "--no-sync", "--frozen", "python"]),
-      "-c", verify, JSON.stringify(row), folder, action, JSON.stringify(clock ?? null),
+      "-c", verify, JSON.stringify(row), folder, action, JSON.stringify(clock ?? null), JSON.stringify(audioStartOffset ?? null),
     ], { cwd: repository, env: { ...process.env, PYTHONPATH: join(repository, "python") } });
     return JSON.parse(stdout) as {
       binding: ResearchFrameBindingV2;
       descriptor: OccurrenceMediaResolutionV2;
       digest: string;
+      python: string;
     };
   }
   const proof = await bind({ id: rowId, researchClip: snapshot, payload: { payloadId },
@@ -150,5 +170,5 @@ export async function makeResearchBindingProofMedia(
       sourceFrameMap.decodedPackageFrameRate.denominator !== 1001) {
     throw new Error("Generated cut's verified frame bounds or cadence changed");
   }
-  return { path, digest: proof.digest, rebind };
+  return { path, folder, digest: proof.digest, binding: proof.binding, python: proof.python, rebind };
 }
