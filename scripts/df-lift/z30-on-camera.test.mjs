@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
-import { mountCamera, cameraViewer } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
+import { mountCamera, cameraViewer, PRESENTER } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
 import { stateHook } from "./z30-on-camera.measure-state.mjs";
 
 test("Z30 standalone Wide cards replay locked state controls; only the default pair is seeded", async () => {
@@ -80,7 +80,7 @@ test("stale anchors and missing returns never imply camera; empty saved base rem
   assert.deepEqual(fullCameraCards(empty), []);
 });
 class Node {
-  constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.ownerDocument = dom; }
+  constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.style = {}; this.ownerDocument = dom; }
   setAttribute(name,value) { this.attrs[name] = value; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs,name); }
@@ -126,8 +126,28 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   assert.equal(a.getAttribute("data-z30-card"),"oc-a:0");
   assert.equal(b.getAttribute("data-z30-card"),"oc-b:2");
   assert.equal(f.second.right.children[2],sibling);
-  assert.deepEqual(a.querySelectorAll("button").filter(n => n.hasAttribute("data-frame")).map(n => n.getAttribute("aria-pressed")),["false","true"]);
-  assert.ok([a,...a.querySelectorAll("button")].every(n => n.getAttribute("aria-disabled")==="true" && n.getAttribute("tabindex")==="-1"));
+  const frames = n => n.querySelectorAll("button").filter(b => b.hasAttribute("data-frame"));
+  assert.deepEqual(frames(a).map(n => n.getAttribute("aria-pressed")),["false","true"]);
+  // r36's own labels and text, from the saved row's words; only the selected framing carries "✓ ".
+  assert.deepEqual(frames(a).map(n => [n.getAttribute("aria-label"), n.textContent]),[["Wide","Wide"],["Tight","✓ Tight"]]);
+  assert.deepEqual(frames(b).map(n => n.textContent),["✓ Wide","Tight"]);
+  assert.deepEqual(frames(a).map(n => n.getAttribute("data-frame")),["a:oc-a:frame:wide","a:oc-a:frame:tight"]);
+  const group = a.querySelectorAll("span").find(n => n.getAttribute("role") === "group");
+  assert.equal(group.getAttribute("aria-label"),
+    "Camera framing for “a b c d e…” On Camera — picture only, the presenter recording and dialogue continue");
+  const menu = a.querySelector("[data-vmore]");
+  assert.equal(menu.getAttribute("aria-label"),"Visual actions: Trim, Change type, Stash, Comment, Delete");
+  assert.equal(menu.getAttribute("aria-haspopup"),"menu");
+  // The presenter silhouette is r36's own picture for the saved framing, not sample media.
+  const picture = n => n.querySelectorAll("span").find(s => s.getAttribute("role") === "img");
+  assert.equal(picture(a).getAttribute("aria-label"),"On Camera");
+  assert.equal(picture(a).style.backgroundImage,'url("' + PRESENTER.tight + '")');
+  assert.equal(picture(b).style.backgroundImage,'url("' + PRESENTER.wide + '")');
+  assert.match(PRESENTER.tight,/^data:image\/svg\+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22/);
+  // Unwired controls keep the design's focus order and say "Not available yet" on hover or focus (CSS).
+  assert.ok([a,...a.querySelectorAll("button")].every(n => !n.hasAttribute("aria-disabled")));
+  assert.equal(a.getAttribute("tabindex"),"0");
+  assert.deepEqual(a.querySelectorAll("button").map(n => n.hasAttribute("data-z30-unwired")),[true,true,true]);
   m.resize("1024x768"); assert.equal(f.first.right.children[1],a);
   assert.equal(a.getAttribute("data-df-variant"),"1024x768");
   assert.throws(() => mountCamera(f.root,f.saved,"1280x800",false),/populated/);
@@ -136,7 +156,8 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   assert.deepEqual(f.first.right.children,[f.first.strip]);
   const v = mountCamera(f.root,f.saved,"1280x800",true);
   assert.equal(f.first.right.children[1].querySelectorAll("button").length,0);
-  assert.match(f.first.right.children[1].textContent,/Tight/);
+  assert.equal(f.first.right.children[1].querySelector("[data-r32framing]").textContent,"Framing: Tight");
+  assert.equal(picture(f.first.right.children[1]).style.backgroundImage,'url("' + PRESENTER.tight + '")');
   v.dispose();
   assert.equal(cameraViewer({headerContext:{role:"viewer"}}),true);
   assert.equal(cameraViewer({headerContext:{role:"producer"}}),false);
