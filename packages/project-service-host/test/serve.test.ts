@@ -1,12 +1,21 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request as nodeRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { SqlClient } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import * as formatsModule from "ajv-formats";
+import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
+import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
+import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
+import { checkTable } from "../browser/table-paste.js";
+import type { TableLimits } from "../browser/table-paste.js";
+import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -17,10 +26,13 @@ import { boundPrimaryFixture, researchCandidate, researchId, researchNote, resea
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
-import { createAuthoringHandler } from "../src/authoring.js";
+import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
+import { listenQaHttp } from "../src/http.js";
+import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
 const dirs: string[] = [];
 const running: QaRunningServer[] = [];
@@ -60,9 +72,9 @@ function pictureMoveFixture() {
 }
 
 async function authoringRequests(projects: (request: Request) => Promise<Response> = vi.fn(() =>
-  Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })))) {
+  Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 }))), researchMedia?: ResearchMediaConfig, transitionEvidence?: TransitionEvidenceConfig) {
   const origin = "http://127.0.0.1:38429";
-  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects);
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, false, undefined, researchMedia, undefined, transitionEvidence ?? researchMedia);
   const request = async (path: string, body: unknown, opts: { session?: string; origin?: string; site?: string } = {}) =>
     await host.handle(new Request(`${origin}/authoring/${path}`, {
       method: "POST",
@@ -81,6 +93,62 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
     request(path, body, { session: sessionProof, ...opts });
   return { request, authorized, sessionProof, projects, host };
 }
+
+it("serves the pinned EV24 Table schema and parser limits without project access", async () => {
+  const origin = "http://127.0.0.1:38429";
+  const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects);
+  const url = origin + "/ev24-table-schema.js";
+  const response = await host.handle(new Request(url));
+  if (!response) throw new Error("Expected the Table schema response");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
+  expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+
+  const source = await response.text();
+  expect(source.startsWith("export default ")).toBe(true);
+  expect(source.endsWith(";\n")).toBe(true);
+  const schema = JSON.parse(source.slice("export default ".length, -2)) as {
+    revision: string;
+    values: Record<string, unknown>;
+    defaults: unknown;
+    limits: TableLimits;
+  };
+  expect(Object.keys(schema).sort()).toEqual(["defaults", "limits", "revision", "values"]);
+  expect(schema.revision).toBe(EV24_TABLE_SETTING_HASH);
+  expect(schema.defaults).toEqual(EV24_TABLE_DEFAULTS);
+  expect(schema.limits).toEqual({
+    single: { maxColumns: EV24_TABLE_LIMITS.single.maxColumns, maxRows: EV24_TABLE_LIMITS.single.maxBodyRows },
+    twoGroups: {
+      minColumns: EV24_TABLE_LIMITS.two_groups.minColumns,
+      maxColumns: EV24_TABLE_LIMITS.two_groups.maxColumns,
+      maxRows: EV24_TABLE_LIMITS.two_groups.maxBodyRows,
+    },
+  });
+  expect(checkTable(tableRows(3, schema.limits.single.maxRows), "auto", schema.limits))
+    .toEqual({ ok: true, layout: "single" });
+  expect(checkTable(tableRows(3, schema.limits.single.maxRows + 1), "auto", schema.limits))
+    .toEqual({ ok: true, layout: "two_groups" });
+  expect(checkTable(tableRows(3, schema.limits.twoGroups.maxRows + 1), "auto", schema.limits).ok).toBe(false);
+
+  const { $defs, ...values } = schema.values;
+  expect(values).toEqual(scriptDocumentSchema.$defs.TableValuesV2);
+  expect($defs).toEqual({
+    WordInpointAnchor: scriptDocumentSchema.$defs.WordInpointAnchor,
+    EntityId: scriptDocumentSchema.$defs.EntityId,
+    EntityVersion: scriptDocumentSchema.$defs.EntityVersion,
+    PositiveSafeInteger: scriptDocumentSchema.$defs.PositiveSafeInteger,
+  });
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  formatsModule.default.default(ajv);
+  const validate = ajv.compile(schema.values);
+  expect(validate(singleTable())).toBe(true);
+  expect(validate({ ...singleTable(), highlightWord: wordAnchor(2) })).toBe(true);
+  expect(validate({ ...singleTable(), highlightWord: { ...wordAnchor(2), anchorVersion: 0 } })).toBe(false);
+  expect(await host.handle(new Request(url, { method: "POST" }))).toBeUndefined();
+  expect(await host.handle(new Request(url + "/"))).toBeUndefined();
+  expect(projects).not.toHaveBeenCalled();
+});
 
 describe("browser Extras operation boundary (#78)", () => {
   const origin = "http://127.0.0.1:38429";
@@ -538,13 +606,121 @@ describe("saved prompter export HTTP boundary", () => {
   });
 });
 
-type CommandResult = { ok: boolean; document: ScriptDocumentV2; diagnostics: Array<{ code: string }>;
+type CommandResult = { ok: boolean; document: ScriptDocumentV2; diagnostics: Array<{ code: string; message?: string }>;
   evidence?: { kind: string; blockIds: string[]; payloadIds: string[] } };
 
 async function commandResult(response: Response): Promise<CommandResult> {
   expect(response.status).toBe(200);
   return await response.json() as CommandResult;
 }
+
+it("routes Table highlight edits only through the authorized exact revisioned command", async () => {
+  const document = tableDocument({ ...singleTable(), highlightRows: [] });
+  const { request, authorized, projects } = await authoringRequests();
+  const command: TableHighlightCommandV2 = {
+    kind: "edit_table_highlights", rowId: tableIds.row, overlayId: tableIds.overlay,
+    expectedRowVersion: 1, expectedOverlayVersion: 1, edit: { kind: "set_rows", rows: [5, 2] },
+  };
+  const envelope = { document, command, expectedRowEditRevision: 0 };
+  expect((await request("command", envelope)).status).toBe(401);
+  expect((await authorized("command", envelope, { session: "f".repeat(64) })).status).toBe(401);
+  expect((await authorized("command", envelope, { origin: "http://127.0.0.1:38430" })).status).toBe(403);
+  expect((await authorized("command", envelope, { site: "cross-site" })).status).toBe(403);
+  for (const bad of [
+    { ...envelope, expectedRowEditRevision: undefined },
+    { ...envelope, expectedRowEditRevision: -1 },
+    { ...envelope, expectedRowEditRevision: 1.5 },
+    { ...envelope, splitProof: "unexpected" },
+    { ...envelope, command: { ...command, extra: true } },
+    { ...envelope, command: { ...command, rowId: "not-uuid" } },
+    { ...envelope, command: { ...command, overlayId: "not-uuid" } },
+    { ...envelope, command: { ...command, expectedOverlayVersion: 0 } },
+    { ...envelope, command: { ...command, expectedRowVersion: "1" } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [2, 2] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [0] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [1.5] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: ["2"] } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_rows", rows: [2], extra: true } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_word", tokenId: "not-uuid" } } },
+    { ...envelope, command: { ...command, edit: { kind: "set_word", tokenId: tokenId(2), quotedWord: "gamma" } } },
+    { ...envelope, command: { ...command, edit: { kind: "clear_word", tokenId: tokenId(2) } } },
+    { ...envelope, command: { ...command, edit: { kind: "unknown" } } },
+  ]) {
+    const response = await authorized("command", bad);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_command" });
+  }
+
+  const selected = await commandResult(await authorized("command", envelope));
+  expect(selected.ok, JSON.stringify(selected.diagnostics)).toBe(true);
+  expect(selected.document).toEqual(applyRowEditV2(document, 0, command).document);
+  expect(selected.document.rowEditRevision).toBe(1);
+  expect(selected.document.activeDraft.blocks[0]).toMatchObject({
+    version: 1, overlayEvents: [{ version: 2, table: { values: { highlightRows: [2, 5] } } }],
+  });
+  const wordCommand: TableHighlightCommandV2 = {
+    ...command, expectedOverlayVersion: 2, edit: { kind: "set_word", tokenId: tokenId(2) },
+  };
+  const next = { document: selected.document, command: wordCommand, expectedRowEditRevision: 1 };
+  for (const { input, code } of [
+    { input: { ...next, expectedRowEditRevision: 0 }, code: "ROW_REVISION_STALE" },
+    { input: { ...next, command: { ...wordCommand, expectedRowVersion: 2 } }, code: "TABLE_HIGHLIGHT_STALE" },
+    { input: { ...next, command: { ...wordCommand, expectedOverlayVersion: 1 } }, code: "TABLE_HIGHLIGHT_STALE" },
+    { input: { ...next, command: { ...wordCommand, overlayId: randomUUID() } }, code: "TABLE_HIGHLIGHT_TARGET_INVALID" },
+    { input: { ...next, command: { ...wordCommand, edit: { kind: "set_word", tokenId: tokenId(4) } } }, code: "TABLE_HIGHLIGHT_WORD_INVALID" },
+    { input: { ...next, command: { ...wordCommand, edit: { kind: "set_rows", rows: [6] } } }, code: "TABLE_HIGHLIGHT_ROW_INVALID" },
+  ]) {
+    const refused = await commandResult(await authorized("command", input));
+    expect(refused).toMatchObject({ ok: false, document: selected.document });
+    expect(refused.diagnostics.map((item) => item.code)).toContain(code);
+  }
+  const word = await commandResult(await authorized("command", next));
+  expect(word.ok, JSON.stringify(word.diagnostics)).toBe(true);
+  expect(word.document).toEqual(applyRowEditV2(selected.document, 1, wordCommand).document);
+  expect(word.document.rowEditRevision).toBe(2);
+  expect(word.document.activeDraft.blocks[0]).toMatchObject({
+    version: 1, overlayEvents: [{ version: 3, table: { values: {
+      highlightRows: [2, 5], highlightWord: wordAnchor(2),
+    } } }],
+  });
+  expect(projects).not.toHaveBeenCalled();
+});
+
+it("checks current account membership before computing a Table highlight candidate", async () => {
+  const document = tableDocument({ ...singleTable(), highlightRows: [] });
+  const origin = "http://127.0.0.1:38429";
+  let role = "viewer";
+  const projects = vi.fn((request: Request) => {
+    expect(request.method).toBe("GET");
+    expect(request.url).toBe(`${origin}/v1/projects/${document.projectId}/access`);
+    return Promise.resolve(Response.json({ role }));
+  });
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, true);
+  const command: TableHighlightCommandV2 = {
+    kind: "edit_table_highlights", rowId: tableIds.row, overlayId: tableIds.overlay,
+    expectedRowVersion: 1, expectedOverlayVersion: 1, edit: { kind: "set_rows", rows: [2] },
+  };
+  const post = async () => {
+    const response = await host.handle(new Request(`${origin}/authoring/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: origin },
+      body: JSON.stringify({ document, command, expectedRowEditRevision: 0 }),
+    }));
+    if (!response) throw new Error("Missing account response");
+    return response;
+  };
+  const denied = await post();
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  role = "editor";
+  const accepted = await commandResult(await post());
+  expect(accepted.ok, JSON.stringify(accepted.diagnostics)).toBe(true);
+  expect(accepted.document).toEqual(applyRowEditV2(document, 0, command).document);
+  role = "viewer";
+  expect((await post()).status).toBe(403);
+  expect(projects).toHaveBeenCalledTimes(3);
+});
 
 describe("browser transition commands (#677)", () => {
   it("projects the named pair through the enrolled host and removes only that intent", async () => {
@@ -555,16 +731,94 @@ describe("browser transition commands (#677)", () => {
       ...structuredClone(root), id: randomUUID(),
       payload: { ...root.payload, payloadId: randomUUID() },
     };
-    const { authorized, projects } = await authoringRequests();
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const dir = await mkdtemp(join(tmpdir(), "transition-evidence-"));
+    dirs.push(dir);
+    const evidencePath = join(dir, "compiler-dependencies.json");
+    const savedRevision = (input: ScriptDocumentV2) => (input.rowEditRevision ?? 0) + 1;
+    const view = (input: ScriptDocumentV2): DocumentView => ({
+      projectId: input.projectId, document: input, revision: savedRevision(input), digest: input.liveContentHash,
+    });
+    let current = document;
+    const history = new Map<number, DocumentView>();
+    const projects = vi.fn((request: Request) => {
+      const path = new URL(request.url).pathname;
+      const saved = path.endsWith("/document") ? view(current) : history.get(Number(path.split("/").at(-1)));
+      return Promise.resolve(saved ? Response.json(saved) : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const { authorized } = await authoringRequests(projects, {
+      projectId: document.projectId, mediaRoot: dir, preparedInputs: dir, cwd: dir, python: "unused",
+    });
+    const refresh = async (input: ScriptDocumentV2) => {
+      current = input;
+      history.set(savedRevision(input), view(input));
+      await writeFile(evidencePath, JSON.stringify(transitionEvidenceFixture(input, savedRevision(input))));
+    };
+    const absent = await authoringRequests();
     const command = { kind: "add_row_transition", transitionId: randomUUID(), fromRowId: source.id,
       toRowId: narrated.id, expectedFromVersion: source.version, expectedToVersion: narrated.version };
     const envelope = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const unavailable = (result: CommandResult, unchanged = document) => {
+      expect(result).toMatchObject({ ok: false, document: unchanged, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    };
+    unavailable(await commandResult(await absent.authorized("command", envelope)));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    const staleEvidence = transitionEvidenceFixture(document, savedRevision(document));
+    staleEvidence.document.liveHeadSequence += 1;
+    await writeFile(evidencePath, JSON.stringify(staleEvidence));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    const wrongRevision = transitionEvidenceFixture(document, savedRevision(document) + 1);
+    await writeFile(evidencePath, JSON.stringify(wrongRevision));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    const foreign = transitionEvidenceFixture(document, savedRevision(document));
+    foreign.document.projectId = randomUUID();
+    await writeFile(evidencePath, JSON.stringify(foreign));
+    unavailable(await commandResult(await authorized("command", envelope)));
+    await refresh(document);
+    const forged = structuredClone(document);
+    forged.title = "Not the saved head";
+    expect(await commandResult(await authorized("command", { ...envelope, document: forged }))).toMatchObject({
+      ok: false, document: forged, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }],
+    });
+    expect((await authorized("command", { ...envelope, command: { ...command, handles: 100 } })).status).toBe(400);
     const added = await commandResult(await authorized("command", envelope));
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     expect(added.document.rowTransitions).toEqual([{ id: command.transitionId, fromRowId: source.id,
-      toRowId: narrated.id, effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "center" }, state: "active" }]);
+      toRowId: narrated.id, effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active" }]);
     expect(added.document.activeDraft).toEqual(document.activeDraft);
     expect(added.document.rowEditRevision).toBe(envelope.expectedRowEditRevision + 1);
+    current = added.document;
+    const edit = { ...command, kind: "edit_row_transition", settings: { durationFrames: 20, alignment: "left" } };
+    const editEnvelope = { document: added.document, command: edit, expectedRowEditRevision: added.document.rowEditRevision };
+    expect(await commandResult(await authorized("command", { ...editEnvelope, expectedRowEditRevision: envelope.expectedRowEditRevision })))
+      .toMatchObject({ ok: false, document: added.document, diagnostics: [{ code: "ROW_REVISION_STALE" }] });
+    unavailable(await commandResult(await authorized("command", envelope)));
+    expect((await authorized("command", { ...editEnvelope, command: { ...edit, settings: { ...edit.settings, handles: 100 } } })).status).toBe(400);
+    expect((await authorized("command", { document: added.document, command: edit })).status).toBe(400);
+    const overlong = await commandResult(await authorized("command", {
+      ...editEnvelope, command: { ...edit, settings: { durationFrames: 200, alignment: "center" } },
+    }));
+    expect(overlong).toMatchObject({ ok: false, document: added.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    const edited = await commandResult(await authorized("command", editEnvelope));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(edited.document).toEqual({ ...added.document, rowEditRevision: (added.document.rowEditRevision ?? 0) + 1,
+      rowTransitions: [{ ...added.document.rowTransitions![0]!, settings: edit.settings }] });
+
+    const changed = { ...added.document, title: "Changed after preparation" };
+    current = changed;
+    unavailable(await commandResult(await authorized("command", { ...editEnvelope, document: changed })), changed);
+    const changedClip = structuredClone(added.document);
+    const row = changedClip.activeDraft.blocks[0];
+    const clip = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+    if (clip?.kind !== "content" || clip.payload.kind !== "visual") throw new Error("missing clip root");
+    clip.payload.sourceUsage = { sourceInFrame: 31 };
+    current = changedClip;
+    unavailable(await commandResult(await authorized("command", { ...editEnvelope, document: changedClip })), changedClip);
+    current = added.document;
+    history.delete(savedRevision(document));
+    unavailable(await commandResult(await authorized("command", editEnvelope)), added.document);
+
     const removed = await commandResult(await authorized("command", {
       document: added.document, command: { ...command, kind: "remove_row_transition" },
       expectedRowEditRevision: added.document.rowEditRevision,
@@ -576,12 +830,14 @@ describe("browser transition commands (#677)", () => {
     sectioned.activeDraft.blocks.splice(1, 0, {
       type: "section", id: randomUUID(), title: "Second act", orderKey: "a5", version: 1,
     });
+    await refresh(sectioned);
     const across = await commandResult(await authorized("command", { ...envelope, document: sectioned }));
     expect(across.ok, JSON.stringify(across.diagnostics)).toBe(true);
     expect(across.document.rowTransitions).toEqual(added.document.rowTransitions);
 
     const opening = { kind: "add_row_transition", transitionId: randomUUID(), toRowId: source.id,
       expectedToVersion: source.version };
+    current = across.document;
     const withOpening = await commandResult(await authorized("command", {
       document: across.document, command: opening, expectedRowEditRevision: across.document.rowEditRevision,
     }));
@@ -606,7 +862,290 @@ describe("browser transition commands (#677)", () => {
       }));
       expect(refused).toMatchObject({ ok: false, document: input, diagnostics: [{ code }] });
     }
-    expect(projects).not.toHaveBeenCalled();
+    expect(projects).toHaveBeenCalled();
+  });
+});
+
+describe("browser transition menu commands (#1033)", () => {
+  it.each(["keep-existing removal", "reorder"] as const)("#1196 edits a retained Cross Dissolve after %s without a Build adapter", async (curation) => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(),
+      payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    const reorder = curation === "reorder";
+    if (reorder) document.scriptSettings = { transitionMenu: [cross, wipe] };
+    const dir = await mkdtemp(join(tmpdir(), "retained-transition-edit-"));
+    dirs.push(dir);
+    const saved = new Map<number, ScriptDocumentV2>([[7, document]]);
+    let revision = 7;
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const projects = vi.fn((request: Request) => {
+      const history = /\/history\/([0-9]+)$/u.exec(new URL(request.url).pathname);
+      const at = history ? Number(history[1]) : revision;
+      const head = saved.get(at);
+      return Promise.resolve(head ? Response.json({ document: head, revision: at, digest: head.liveContentHash })
+        : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const evidence = { projectId: document.projectId, preparedInputs: dir };
+    const qualified = await authoringRequests(projects, undefined, { ...evidence, resolveTarget: transitionTargetFixture });
+    const { authorized } = await authoringRequests(projects, undefined, evidence);
+    const pair = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id,
+      expectedFromVersion: source.version, expectedToVersion: narrated.version };
+    const added = await commandResult(await qualified.authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { ...pair, kind: "add_row_transition", choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } } }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    saved.set(++revision, added.document);
+    const menu: TransitionMenuCommandV2 = reorder
+      ? { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] }
+      : { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(added.document, cross), actions: [] }] };
+    const curated = await commandResult(await authorized("command", { document: added.document,
+      expectedRowEditRevision: added.document.rowEditRevision, command: menu }));
+    expect(curated.ok, JSON.stringify(curated.diagnostics)).toBe(true);
+    expect(curated.document.scriptSettings?.transitionMenu).toEqual(menu.menu);
+    expect(curated.document.rowTransitions).toEqual(added.document.rowTransitions);
+    saved.set(++revision, curated.document);
+    const settings = { durationFrames: 12, alignment: "center" };
+    const envelope = { document: curated.document, expectedRowEditRevision: curated.document.rowEditRevision,
+      command: { ...pair, kind: "edit_row_transition", settings } };
+    const overlong = await commandResult(await authorized("command", { ...envelope,
+      command: { ...envelope.command, settings: { ...settings, durationFrames: 200 } } }));
+    expect(overlong).toMatchObject({ ok: false, document: curated.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    const edited = await commandResult(await authorized("command", envelope));
+    expect.soft(edited.ok, "retained edit: " + JSON.stringify(edited.diagnostics)).toBe(true);
+    expect.soft(edited.document.rowTransitions).toEqual([{ ...added.document.rowTransitions![0]!, settings }]);
+    const projection = await authorized("projection", { document: curated.document, includeTransitionMenu: true,
+      transitionDivider: { transitionId: pair.transitionId, fromRowId: source.id, toRowId: narrated.id } });
+    expect(projection.status).toBe(200);
+    const { transitionMenu } = await projection.json() as { transitionMenu: {
+      inMenu: Array<{ id: string; recoveries?: unknown[] }>; outsideMenu: Array<{ id: string; recoveries?: unknown[] }>;
+    } };
+    expect([...transitionMenu.inMenu, ...transitionMenu.outsideMenu].find(entry => entry.id === cross)?.recoveries,
+      "retained edit recoveries").toContainEqual(settings);
+  });
+
+  it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    document.scriptSettings = { transitionMenu: [cross] };
+    const dir = await mkdtemp(join(tmpdir(), "transition-edit-target-"));
+    dirs.push(dir);
+    let head = document;
+    let revision = 7;
+    let build = "21.2.0.6";
+    const refresh = async (next: ScriptDocumentV2) => {
+      head = next;
+      await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(head, revision)));
+    };
+    const { authorized } = await authoringRequests(() => Promise.resolve(Response.json({
+      document: head, revision, digest: head.liveContentHash,
+    })), undefined, { projectId: document.projectId, preparedInputs: dir,
+      resolveTarget: () => ({ ...transitionTargetFixture(), build }) });
+    await refresh(document);
+    const pair = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id,
+      expectedFromVersion: source.version, expectedToVersion: narrated.version };
+    const add = await commandResult(await authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { ...pair, kind: "add_row_transition", choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } } }));
+    expect(add.ok, JSON.stringify(add.diagnostics)).toBe(true);
+    revision++;
+    await refresh(add.document);
+    const edit = { ...pair, kind: "edit_row_transition", settings: { durationFrames: 12, alignment: "center" } };
+    const envelope = { document: head, command: edit, expectedRowEditRevision: head.rowEditRevision };
+    const denied = await commandResult(await authorized("command", envelope));
+    expect(denied).toMatchObject({ ok: false, document: head, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    expect(denied.diagnostics[0]?.message).toContain("24-frame");
+    build = "21.1.1.10";
+    const allowed = await commandResult(await authorized("command", envelope));
+    expect(allowed.ok, JSON.stringify(allowed.diagnostics)).toBe(true);
+    expect(allowed.document.rowTransitions?.[0]?.settings).toEqual(edit.settings);
+    expect(allowed.document.activeDraft).toEqual(head.activeDraft);
+  });
+
+  it("carries timing evidence across transition-only saves when the saved basis is otherwise identical", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...root.payload, payloadId: randomUUID() },
+    };
+    blank.state = "excluded";
+    prepareTransitionFixture(document);
+    document.scriptSettings = { transitionMenu: [cross, wipe] };
+    const dir = await mkdtemp(join(tmpdir(), "transition-menu-carry-"));
+    dirs.push(dir);
+    // Evidence was prepared once, for storage revision 7, and is not refreshed.
+    await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(document, 7)));
+    const saved = new Map<number, ScriptDocumentV2>([[7, document]]);
+    let revision = 7;
+    const projects = vi.fn((request: Request) => {
+      const history = /\/history\/([0-9]+)$/u.exec(new URL(request.url).pathname);
+      const at = history ? Number(history[1]) : revision;
+      const body = saved.get(at);
+      return Promise.resolve(body ? Response.json({ document: body, revision: at, digest: body.liveContentHash })
+        : Response.json({ error: "not_found" }, { status: 404 }));
+    });
+    const { authorized } = await authoringRequests(projects, undefined, {
+      projectId: document.projectId, preparedInputs: dir, resolveTarget: () => ({ ...transitionTargetFixture(), build: "21.1.1.10" }),
+    });
+    const save = (next: ScriptDocumentV2) => saved.set(++revision, next);
+    const reordered = await commandResult(await authorized("command", { document, expectedRowEditRevision: document.rowEditRevision ?? 0,
+      command: { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] } }));
+    expect(reordered.ok, JSON.stringify(reordered.diagnostics)).toBe(true);
+    save(reordered.document);
+    // After reload the chooser still resolves current geometry for the divider.
+    const divider = { transitionId: randomUUID(), fromRowId: source.id, toRowId: narrated.id };
+    const projection = await (await authorized("projection", { document: reordered.document, includeTransitionMenu: true,
+      transitionDivider: divider })).json() as { transitionMenu: { inMenu: Array<{ id: string; recoveries?: unknown[] }> } };
+    expect(projection.transitionMenu.inMenu.find(entry => entry.id === cross)?.recoveries?.length).toBeGreaterThan(0);
+    const add = { kind: "add_row_transition", ...divider, expectedFromVersion: source.version, expectedToVersion: narrated.version,
+      choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } };
+    const added = await commandResult(await authorized("command", { document: reordered.document,
+      expectedRowEditRevision: reordered.document.rowEditRevision, command: add }));
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowTransitions).toEqual([{ id: divider.transitionId, fromRowId: source.id, toRowId: narrated.id,
+      effect: "Cross Dissolve", state: "active", settings: { durationFrames: 24, alignment: "center" } }]);
+    save(added.document);
+    // A later transition-only save still reuses the same evidence.
+    const edited = await commandResult(await authorized("command", { document: added.document,
+      expectedRowEditRevision: added.document.rowEditRevision, command: { ...add, kind: "edit_row_transition", choice: undefined,
+        settings: { durationFrames: 12, alignment: "center" } } }));
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+
+    // Any other saved change since the evidence revision fails closed.
+    const renamed = { ...reordered.document, title: "Changed after preparation" };
+    saved.set(revision = 8, renamed);
+    saved.delete(9);
+    expect(await commandResult(await authorized("command", { document: renamed,
+      expectedRowEditRevision: renamed.rowEditRevision, command: add }))).toMatchObject({
+      ok: false, document: renamed, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    // Unreadable history also fails closed.
+    saved.set(8, reordered.document);
+    saved.delete(7);
+    expect(await commandResult(await authorized("command", { document: reordered.document,
+      expectedRowEditRevision: reordered.document.rowEditRevision, command: add }))).toMatchObject({
+      ok: false, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+  });
+
+  it("binds qualification and all selected replacements to the current saved revision", async () => {
+    const { document, source, narrated, blank } = pictureMoveFixture();
+    const root = source.primaryVisualSequence!.slots[0]!;
+    if (root.kind !== "content" || root.payload.kind !== "visual") throw new Error("missing clip root");
+    const visualPayload = root.payload;
+    narrated.primaryVisualSequence!.slots[0] = {
+      ...structuredClone(root), id: randomUUID(), payload: { ...visualPayload, payloadId: randomUUID() },
+    };
+    const extra = ["c0", "d0"].map(orderKey => {
+      const row = structuredClone(narrated);
+      row.id = randomUUID();
+      row.orderKey = orderKey;
+      row.tokens = row.tokens.map(token => ({ ...token, id: randomUUID() }));
+      row.primaryVisualSequence!.id = randomUUID();
+      row.primaryVisualSequence!.slots[0] = {
+        ...structuredClone(root), id: randomUUID(), payload: { ...visualPayload, payloadId: randomUUID() },
+      };
+      return row;
+    });
+    blank.orderKey = "e0";
+    blank.state = "excluded";
+    document.activeDraft.blocks.splice(2, 0, ...extra);
+    prepareTransitionFixture(document);
+    document.scriptSettings = { ...document.scriptSettings, transitionMenu: [cross, wipe] };
+    document.rowTransitions = [[source, narrated], extra].map(pair => ({
+      id: randomUUID(), fromRowId: pair[0]!.id, toRowId: pair[1]!.id, effect: "Cross Dissolve",
+      state: "active", settings: { durationFrames: 24, alignment: "center" },
+    }));
+    const original = structuredClone(document);
+    const dir = await mkdtemp(join(tmpdir(), "transition-menu-evidence-"));
+    dirs.push(dir);
+    const path = join(dir, "compiler-dependencies.json");
+    const revision = 7;
+    let head = document;
+    let racing = false;
+    let reads = 0;
+    const projects = vi.fn(() => Promise.resolve(Response.json({
+      document: head, revision: revision + (racing && ++reads === 2 ? 1 : 0), digest: head.liveContentHash,
+    })));
+    const { authorized } = await authoringRequests(projects, undefined, {
+      projectId: document.projectId, preparedInputs: dir, resolveTarget: transitionTargetFixture,
+    });
+    const absent = await authoringRequests(projects);
+    const command: TransitionMenuCommandV2 = {
+      kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe],
+      removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(document, cross),
+        actions: document.rowTransitions.map(intent => ({ transitionId: intent.id, kind: "replace", menuId: wipe,
+          settings: { durationFrames: 24, alignment: "center", angle: 180 } })) }],
+    };
+    const envelope = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const post = async () => commandResult(await authorized("command", envelope));
+    const refused = (result: CommandResult) => {
+      expect(result).toMatchObject({ ok: false, document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    };
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const projection = await authorized("projection", { document, includeTransitionMenu: true });
+    expect(projection.status).toBe(200);
+    expect(await projection.json()).toMatchObject({ transitionMenuEditable: true,
+      transitionMenu: { inMenu: [{ id: cross, availability: { available: true } }, { id: wipe, availability: { available: true } }] } });
+    refused(await commandResult(await absent.authorized("command", envelope)));
+    expect((await authorized("command", { ...envelope, command: { ...command, target: transitionTargetFixture() } })).status).toBe(400);
+    head = { ...document, title: "New saved head" };
+    refused(await post());
+    head = document;
+    racing = true;
+    reads = 0;
+    refused(await post());
+    racing = false;
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(document, revision + 1)));
+    refused(await post());
+
+    // First pair is qualified, but a second incoming clip has only two frames of lead-in.
+    const short = structuredClone(document);
+    const last = short.activeDraft.blocks.find(row => row.id === extra[1]!.id);
+    if (last?.type !== "narration") throw new Error("missing second incoming row");
+    const slot = last.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing incoming clip");
+    slot.payload.sourceUsage = { sourceInFrame: 2 };
+    head = short;
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(short, revision)));
+    const failed = await commandResult(await authorized("command", { ...envelope, document: short }));
+    expect(failed).toMatchObject({ ok: false, document: short, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+    head = document;
+    await writeFile(path, JSON.stringify(transitionEvidenceFixture(document, revision)));
+    const replaced = await post();
+    expect(replaced.ok, JSON.stringify(replaced.diagnostics)).toBe(true);
+    expect(replaced.document).toEqual({ ...document, rowEditRevision: envelope.expectedRowEditRevision + 1,
+      scriptSettings: { ...document.scriptSettings, transitionMenu: [wipe] },
+      rowTransitions: document.rowTransitions.map(intent => ({ ...intent, effect: "Edge Wipe",
+        settings: { durationFrames: 24, alignment: "center", angle: 180 } })) });
+
+    const cut = { ...command, removals: [{ ...command.removals[0]!,
+      actions: [{ kind: "cut", transitionId: document.rowTransitions[0]!.id }] }] };
+    const cutResult = await commandResult(await absent.authorized("command", { ...envelope, command: cut }));
+    expect(cutResult.ok, JSON.stringify(cutResult.diagnostics)).toBe(true);
+    expect(cutResult.document.rowTransitions).toEqual(document.rowTransitions.slice(1));
+    expect(cutResult.document.scriptSettings?.transitionMenu).toEqual([wipe]);
+    expect(document).toEqual(original);
+
+    // An enrolled account editor cannot use the preview command as an atomic CRDT mutation.
+    const origin = "http://127.0.0.1:38429";
+    const live = createAuthoringHandler(origin, `Bearer ${privateToken}`,
+      () => Promise.resolve(Response.json({ role: "producer" })), undefined, true);
+    const liveResponse = await live.handle(new Request(`${origin}/authoring/command`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: origin }, body: JSON.stringify({ ...envelope, command: cut }),
+    }));
+    if (!liveResponse) throw new Error("missing account response");
+    refused(await commandResult(liveResponse));
   });
 });
 
@@ -679,7 +1218,10 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
-    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false };
+    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
+    // #919: a revised current range and a fuller transcript workspace than the cue-only default.
+    selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
+    transcriptOverride: undefined as unknown, extraClips: [] as unknown[] };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -774,7 +1316,9 @@ function fakeResearchCatalog() {
       { headers: { "Content-Type": "image/webp", "Content-Length": String(thumbnailBytes.length) } },
     ));
     const candidate = researchCandidate();
+    if (state.selectionOverride) Object.assign(candidate.selection, state.selectionOverride);
     if (pathname === `${project}/videos/${candidate.catalogVideoId}/transcript`) {
+      if (state.transcriptOverride !== undefined) return Promise.resolve(Response.json(state.transcriptOverride));
       const { selection, video } = candidate;
       return Promise.resolve(Response.json({
         schemaVersion: 1, catalogState: "active_verified", projectId: state.transcriptProject,
@@ -792,7 +1336,7 @@ function fakeResearchCatalog() {
     const clip = { ...candidate, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip]));
+    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
     return Promise.resolve(Response.json({ error: "unexpected_research_path" }, { status: 500 }));
   };
@@ -807,8 +1351,7 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests(media?: ResearchMediaConfig) {
-  const origin = "http://127.0.0.1:38429";
+async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429") {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
@@ -820,9 +1363,10 @@ async function researchBrowserRequests(media?: ResearchMediaConfig) {
   }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
-    origin?: string; site?: string; marker?: string; body?: unknown;
+    origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
   } = {}) => await host.handle(new Request(`${origin}/authoring/${path}`, {
     method: opts.method ?? "GET",
+    ...(opts.signal ? { signal: opts.signal } : {}),
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
@@ -836,7 +1380,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig) {
   const { sessionProof } = await session.json() as { sessionProof: string };
   const read = (path: string, opts: Parameters<typeof browser>[1] = {}) =>
     browser(path, { session: sessionProof, ...opts });
-  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects };
+  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects, host };
 }
 
 describe("same-origin, independently authorized Research catalog", () => {
@@ -1455,6 +1999,64 @@ describe("protected Research quote placement", () => {
 });
 
 describe("protected Research clip insertion", () => {
+  it("aborts the actual authoring cut worker on TCP disconnect without saving a binding", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "vera-research-disconnect-"));
+    dirs.push(directory);
+    const marker = join(directory, "started");
+    const worker = join(directory, "worker");
+    await writeFile(worker, `#!/usr/bin/env node
+const fs = require("node:fs");
+process.stdin.resume();
+process.stdin.on("end", () => {
+  fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+  setTimeout(() => process.exit(1), 10000);
+});
+`, { mode: 0o700 });
+    const port = await unusedLoopbackPort();
+    const origin = `http://127.0.0.1:${port}`;
+    const h = await researchBrowserRequests({ projectId: TIMELINE_PROJECT,
+      mediaRoot: directory, cwd: directory, python: worker }, origin);
+    const { doc: document } = researchStashFixture(false);
+    document.projectId = TIMELINE_PROJECT;
+    const row = researchOccurrence(886500, false);
+    document.activeDraft.blocks = [row];
+    const head = { document, revision: 1, digest: `sha256:${"a".repeat(64)}` };
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(head)));
+    let handled: ReturnType<typeof h.host.handle> | undefined;
+    const server = await listenQaHttp("127.0.0.1", port, async request => {
+      handled = h.host.handle(request);
+      return (await handled) ?? new Response(null, { status: 404 });
+    });
+    const client = nodeRequest({ hostname: "127.0.0.1", port, path: "/authoring/research-media", method: "POST",
+      headers: { Origin: origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1",
+        "X-VERA-Session": h.sessionProof } });
+    client.on("error", () => undefined);
+    let pid: number | undefined;
+    try {
+      client.end(JSON.stringify({ timelineProjectId: TIMELINE_PROJECT, clipRowId: row.id, action: "bind",
+        expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: 0 }));
+      await vi.waitFor(async () => {
+        const startedPid = Number(await readFile(marker, "utf8"));
+        expect(Number.isSafeInteger(startedPid) && startedPid > 0).toBe(true);
+        pid = startedPid;
+      }, { timeout: 4000 });
+      client.destroy();
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+      }, { timeout: 2000 });
+      pid = undefined;
+      await expect(handled).rejects.toMatchObject({ name: "AbortError" });
+      expect(h.projects.mock.calls.map(([request]) => request.method)).toEqual(["GET"]);
+    } finally {
+      client.destroy();
+      if (pid !== undefined) {
+        try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await handled?.catch(() => undefined);
+    }
+  }, 10000);
+
   it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
     const h = await researchBrowserRequests({
       projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
@@ -2029,6 +2631,61 @@ describe("development QA service bootstrap and shutdown", () => {
     }
   }, 90_000);
 
+  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type", async () => {
+    const h = await harness();
+    try {
+      const { document, source } = pictureMoveFixture();
+      await h.service.createProject(h.owner, { projectId: document.projectId, document,
+        title: "Synthetic still", clientRequestId: randomUUID() });
+      const api = createProjectApiHandler({ authorization: h.auth, documents: h.service,
+        identity: { authenticate: () => Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" }) } });
+      const { authorized, host, sessionProof } = await authoringRequests(api);
+      const path = `http://127.0.0.1:38429/authoring/projects/${document.projectId}/document`;
+      const headers = { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+        "Sec-Fetch-Site": "same-origin", Origin: "http://127.0.0.1:38429", "X-VERA-Session": sessionProof };
+      const head = await (await host.handle(new Request(path, { headers })))!.json() as DocumentView;
+      const row = head.document.activeDraft.blocks.find((block) => block.id === source.id) as NarrationBlockV2;
+      const slotId = randomUUID();
+      const payloadId = randomUUID();
+      const added = await commandResult(await authorized("command", { document: head.document,
+        expectedSequenceVersion: row.primaryVisualSequence!.version,
+        command: { kind: "add_visual_on_selection", blockId: row.id, slotId, payloadId,
+          startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[0]!.id, visualType: "need_to_find" } }));
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      const retype = (to: unknown) => ({ document: added.document,
+        expectedSequenceVersion: row.primaryVisualSequence!.version + 1,
+        command: { kind: "change_visual_type", blockId: row.id, slotId, to } });
+      // Every media type that needs a pick is still refused with nothing picked or with a pick
+      // (the media pickers own those); only the picture-less Still Image is let through.
+      const media = { kind: "media_reference", mediaId: randomUUID() };
+      for (const to of [{ type: "footage" }, { type: "web_capture" }, { type: "graphic" },
+        { type: "still_image", source: media }, { type: "footage", source: media },
+        { type: "still_image", extra: true }, { type: "still_image", source: undefined, description: "x" }]) {
+        expect((await authorized("command", retype(to))).status, JSON.stringify(to)).toBe(400);
+      }
+      const still = await commandResult(await authorized("command", retype({ type: "still_image" })));
+      expect(still.ok, JSON.stringify(still.diagnostics)).toBe(true);
+      expect(validateScriptDocumentV2(still.document).valid).toBe(true);
+      const saved = await host.handle(new Request(path, { method: "PUT", headers,
+        body: JSON.stringify({ expectedRevision: head.revision, clientMutationId: randomUUID(), document: still.document }) }));
+      expect(saved?.status).toBe(200);
+      const fresh = await authoringRequests(api);
+      const reloaded = await fresh.host.handle(new Request(path, {
+        headers: { ...headers, "X-VERA-Session": fresh.sessionProof },
+      }));
+      expect(reloaded?.status).toBe(200);
+      const view = await reloaded!.json() as DocumentView;
+      const card = (view.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2)
+        .primaryVisualSequence!.slots.find((slot) => slot.id === slotId);
+      // Still Image, with an empty picture: no media, waiting for an image to be chosen.
+      expect(card).toMatchObject({ kind: "content", payload: { kind: "visual", payloadId, pictureKind: "unresolved_visual",
+        source: { kind: "unresolved_visual", wantedPictureKind: "image" }, sourceUsage: null } });
+      expect(view.document.activeDraft.blocks).toEqual(still.document.activeDraft.blocks);
+    } finally {
+      await h.db.close();
+    }
+  }, 90_000);
+
   it("requires the destination wordless row revision when moving a narrated visual", async () => {
     const { document, source, blank } = pictureMoveFixture();
     const { authorized } = await authoringRequests();
@@ -2345,4 +3002,284 @@ describe("saved occurrence trim HTTP boundary", () => {
     h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await read()).status).toBe(403);
   });
+});
+
+describe("range-aware Library footage counts: exact for full-range occurrences, unknown for trims (#919)", () => {
+  // The cut manifest carries no verified audio start offset, so a trimmed occurrence's position in the
+  // original video's player time cannot be proven. Only untrimmed (full-range) occurrences, which use
+  // their frozen logged bounds (exportStartMs 500, exportEndMs 4500), get exact counts.
+  const OLD_VERSION = 2;
+  const MEDIA = researchId(710008);
+  const binding = { clipId: RESEARCH_CLIP, clipVersion: OLD_VERSION, mediaReferenceId: MEDIA, loggedStartFrame: 0, loggedEndFrame: 8 };
+  const range = (startMs: number, endMs: number) =>
+    ({ exportStartMs: startMs, exportEndMs: endMs, transcriptStartMs: startMs, transcriptEndMs: endMs });
+
+  interface Scenario { trims?: number; full?: number }
+
+  /** A saved script with `trims` trimmed and `full` untrimmed occurrences, plus the Stash's untrimmed footage. */
+  function fixture({ trims = 0, full = 0 }: Scenario = {}) {
+    const { doc } = researchStashFixture(false);
+    doc.projectId = TIMELINE_PROJECT;
+    const trim = (rowNumber: number, startFrame: number, durationFrames: number) => {
+      const row = researchOccurrence(rowNumber);
+      row.researchClip!.clipVersion = OLD_VERSION;
+      row.frameBinding = { ...binding };
+      row.payload.source = { kind: "media_reference", mediaReferenceId: MEDIA };
+      row.visualOnlyTiming.selectedSourceRange = { startFrame, durationFrames };
+      return row;
+    };
+    const trimmed = Array.from({ length: trims }, (_, index) => trim(919100 + 100 * index, index === 0 ? 1 : 5, index === 0 ? 2 : 3));
+    const untrimmed = Array.from({ length: full }, (_, index) => researchOccurrence(919300 + index, false));
+    doc.activeDraft.blocks = [...trimmed, ...untrimmed];
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
+    const saved = checkedDocument(doc, TIMELINE_PROJECT);
+    const head = { projectId: TIMELINE_PROJECT, revision: 7, digest: saved.digest, document: saved.document };
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: doc.rowEditRevision ?? 0 };
+    return { doc, head, body, trimmed, untrimmed };
+  }
+
+  type Surface = { count: number | null; confirmedUses: Array<{ rowId: string }> };
+
+  async function overlapSetup(scenario: Scenario = {}) {
+    const h = await researchBrowserRequests();
+    const f = fixture(scenario);
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    const read = (body: unknown = f.body) => h.read("research-footage-overlap", { method: "POST", body });
+    const candidateOf = async (body: unknown = f.body) => {
+      const response = await read(body);
+      expect(response.status).toBe(200);
+      const result = await response.json() as {
+        basis: unknown; candidates: Array<{ clipId: string; clipVersion: number; script: Surface; stash: Surface }>;
+      };
+      return { result, entry: result.candidates[0]! };
+    };
+    return { h, f, read, candidateOf };
+  }
+
+  it("counts full-range occurrences exactly, including an exact zero for a disjoint candidate", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ full: 1 });
+    const before = structuredClone(f.head.document);
+    h.fake.state.selectionOverride = range(600, 700);
+    const { result, entry } = await candidateOf();
+    expect(result.basis).toEqual({ revision: 7, digest: f.head.digest, rowEditRevision: f.doc.rowEditRevision ?? 0 });
+    expect(entry).toMatchObject({ clipId: RESEARCH_CLIP, clipVersion: researchCandidate().version });
+    expect(entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: f.untrimmed[0]!.id }] });
+    expect(entry.stash.count).toBe(1);
+    h.fake.state.selectionOverride = range(5000, 6000);
+    expect((await candidateOf()).entry.script).toEqual({ count: 0, confirmedUses: [] });
+    expect((await candidateOf()).entry.stash.count).toBe(0);
+    // The exact frozen edges: [500, 4500) touches nothing at 4500 and nothing ending at 500.
+    h.fake.state.selectionOverride = range(4500, 4600);
+    expect((await candidateOf()).entry.script.count).toBe(0);
+    h.fake.state.selectionOverride = range(4499, 4600);
+    expect((await candidateOf()).entry.script.count).toBe(1);
+    expect(f.head.document).toEqual(before);
+  }, 120_000);
+
+  it("reports every trimmed occurrence as unknown, never a guessed overlap or zero, and leaves the Stash exact", async () => {
+    const { h, candidateOf } = await overlapSetup({ trims: 2 });
+    for (const selection of [range(600, 700), range(900, 1000), range(5000, 6000)]) {
+      h.fake.state.selectionOverride = selection;
+      const { entry } = await candidateOf();
+      expect(entry.script).toEqual({ count: null, confirmedUses: [] });
+    }
+    h.fake.state.selectionOverride = range(600, 700);
+    expect((await candidateOf()).entry.stash.count).toBe(1);
+  }, 120_000);
+
+  it("keeps an unknown trim from hiding an untrimmed use: the count is unknown but the confirmed use is listed", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ trims: 1, full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const { entry } = await candidateOf();
+    expect(entry.script.count).toBeNull();
+    expect(entry.script.confirmedUses.map(use => use.rowId)).toEqual([f.untrimmed[0]!.id]);
+  }, 120_000);
+
+  it("keeps a player-marked catalog clip from suppressing the supported counts and gives it an unknown result alone", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const playerClip = { ...researchCandidate(), id: researchId(919500), version: 2,
+      selection: { selectionType: "player_time_range", sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000,
+        exportEndMs: 2000, origin: "manual_player", speechStatus: "no_speech" } };
+    h.fake.state.extraClips = [playerClip];
+    const { result } = await candidateOf();
+    expect(result.candidates).toHaveLength(2);
+    expect(result.candidates[0]!.script.count).toBe(1);
+    expect(result.candidates[1]).toEqual({ clipId: researchId(919500), clipVersion: 2,
+      script: { count: null, confirmedUses: [] }, stash: { count: null, confirmedUses: [] } });
+    // The ordinary clip detail route still refuses what it cannot read, and garbage is still an error.
+    h.fake.state.extraClips = [{ ...playerClip, selection: { selectionType: "nonsense" } }];
+    expect((await h.read("research-footage-overlap", { method: "POST", body: f.body })).status).toBe(503);
+  }, 120_000);
+
+  it("stays bound to the authorized project and exact saved head and returns no usage when a gate refuses", async () => {
+    const { h, f, read } = await overlapSetup({ full: 1 });
+    const refused = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      const text = await response.text();
+      expect(text).not.toContain("candidates");
+      expect(text).not.toContain("confirmedUses");
+      expect(text).not.toContain("count");
+    };
+    expect((await read()).status).toBe(200);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "view_document");
+    expect(h.authorizeTimelineProject.mock.calls.every(call => call[1] === "view_document")).toBe(true);
+
+    // Another Timeline project and a revoked Timeline permission never reach the saved head or Research.
+    h.projects.mockClear();
+    h.fake.calls.length = 0;
+    await refused(await read({ ...f.body, timelineProjectId: researchId(919777) }), 403);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await refused(await read(), 403);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.fake.calls).toEqual([]);
+
+    // A stale basis is refused before Research is touched.
+    await refused(await read({ ...f.body, expectedRevision: 6 }), 409);
+    await refused(await read({ ...f.body, expectedDigest: `sha256:${"b".repeat(64)}` }), 409);
+    await refused(await read({ ...f.body, expectedRowEditRevision: 11 }), 409);
+    expect(h.fake.calls).toEqual([]);
+
+    // An unreadable Research project is refused before the catalog candidates are read.
+    h.fake.state.visible = false;
+    await refused(await read(), 403);
+    expect(h.fake.calls.map(call => call.pathname)).toEqual(["/api/projects"]);
+    h.fake.state.visible = true;
+
+    // The head can change while the candidates are read; the old result is never published.
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ ...f.head, revision: 8 })));
+    await refused(await read(), 409);
+    // Permission can be revoked while the candidates are read.
+    h.projects.mockImplementation(vi.fn()
+      .mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ error: "action_not_allowed" }, { status: 403 })));
+    await refused(await read(), 403);
+  }, 120_000);
+
+  it("makes the authorized saved-head check the last awaited step, after the final Research request", async () => {
+    const { h, f, read } = await overlapSetup({ full: 1 });
+    const refused = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain("confirmedUses");
+    };
+    const projects = h.fake.catalog.projects.bind(h.fake.catalog);
+    let calls = 0;
+    let whenPending: () => void = () => undefined;
+    h.fake.catalog.projects = async () => {
+      // The second call is the final Research visibility request.
+      if (++calls === 2) whenPending();
+      return await projects();
+    };
+    // A save completes while that Research request is pending.
+    whenPending = () => h.projects.mockImplementation(() => Promise.resolve(Response.json({ ...f.head, revision: 8 })));
+    await refused(await read(), 409);
+    expect(calls).toBe(2);
+    // Timeline access is revoked while it is pending.
+    calls = 0;
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    whenPending = () => h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await refused(await read(), 403);
+    // Research access is revoked while it is pending: an error-only 403 and no usage.
+    calls = 0;
+    whenPending = () => { h.fake.state.visible = false; };
+    const revoked = await read();
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: "research_project_forbidden" });
+    h.fake.state.visible = true;
+    // Neither change: the same request still succeeds.
+    calls = 0;
+    whenPending = () => undefined;
+    expect((await read()).status).toBe(200);
+  }, 120_000);
+
+  it("counts a recoverable saved document and matches Research UUIDs in any case, never a false exact zero", async () => {
+    const { h, f, read, candidateOf } = await overlapSetup({ full: 1 });
+    h.fake.state.selectionOverride = range(600, 700);
+    const row = f.head.document.activeDraft.blocks[0] as (typeof f.untrimmed)[0];
+    // A removed matched music cue (MUSIC_MATCH_INVALID) is recoverable authoring state, not an outage.
+    row.visualOnlyTiming.matchAudioDuration = { cueId: researchId(919901) };
+    expect(validateScriptDocumentV2(f.head.document).diagnostics.map(item => item.code)).toContain("MUSIC_MATCH_INVALID");
+    expect((await candidateOf()).entry.script.count).toBe(1);
+    const pin = row.researchClip!;
+    Object.assign(pin, { researchProjectId: pin.researchProjectId.toUpperCase(), clipId: pin.clipId.toUpperCase(),
+      catalogVideoId: pin.catalogVideoId.toUpperCase() });
+    expect((await candidateOf()).entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: row.id }] });
+    // A YouTube ID stays case-sensitive.
+    pin.video.youtubeVideoId = pin.video.youtubeVideoId.replace(/[a-z]/u, letter => letter.toUpperCase());
+    expect((await candidateOf()).entry.script.count).toBe(0);
+    // Mixed project-ID casing is the same project; a genuinely different saved project is refused.
+    f.head.projectId = f.head.document.projectId = TIMELINE_PROJECT.toUpperCase();
+    const mixed = await candidateOf({ ...f.body, timelineProjectId: TIMELINE_PROJECT.toUpperCase(),
+      researchProjectId: RESEARCH_PROJECT.toUpperCase() });
+    expect(mixed.result).toMatchObject({ timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT });
+    f.head.projectId = f.head.document.projectId = researchId(919902);
+    expect((await read()).status).toBe(503);
+  }, 120_000);
+
+  it("never flushes a pending live edit: startQaServer reads the plain saved head for the count", async () => {
+    const config = await setup();
+    const h = infra();
+    const fake = fakeResearchCatalog();
+    const f = fixture();
+    const row = { document_id: f.head.document.id, revision: String(f.head.revision),
+      document_json: JSON.stringify(f.head.document), content_digest: f.head.digest };
+    const member = h.query.getMockImplementation()!;
+    h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
+      rows: [{ id: randomUUID(), role: "viewer", active: true, version: 1, disabled_at: null }] })
+      : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [row] as never[] }) : member(sql));
+    const pending = vi.spyOn(ProjectCollaborationService.prototype, "hasPending").mockReturnValue(true);
+    const flush = vi.spyOn(ProjectCollaborationService.prototype, "flush").mockResolvedValue(null);
+    try {
+      const server = await startQaServer({ ...config, authoringToken: privateToken }, { ...h, researchCatalog: fake.catalog });
+      running.push(server);
+      const origin = `http://127.0.0.1:${config.port}`;
+      const headers = { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin };
+      const { sessionProof } = await (await fetch(`${origin}/authoring/session`, { method: "POST",
+        headers: { ...headers, "X-VERA-Launch": server.authoringLaunchCode! } })).json() as { sessionProof: string };
+      const session = { ...headers, "X-VERA-Session": sessionProof };
+      const counted = await fetch(`${origin}/authoring/research-footage-overlap`, { method: "POST", headers: session,
+        body: JSON.stringify(f.body) });
+      expect(counted.status).toBe(200);
+      expect(await counted.json()).toMatchObject({ basis: { revision: f.head.revision, digest: f.head.digest } });
+      expect(h.query.mock.calls.some(([sql]) => /stt_documents|document_json/u.test(sql))).toBe(true);
+      expect(flush).not.toHaveBeenCalled();
+      // Control: an ordinary document read through the same server flushes the pending edit.
+      await fetch(`${origin}/authoring/projects/${TIMELINE_PROJECT}/document`, { headers: session });
+      expect(flush).toHaveBeenCalled();
+    } finally {
+      pending.mockRestore();
+      flush.mockRestore();
+    }
+  });
+
+  it("validates the request shape and never accepts documents, pins, clocks or paths from the browser", async () => {
+    const { h, f, read } = await overlapSetup({ full: 1 });
+    for (const extra of [{ document: f.head.document }, { pin: {} }, { transcriptClock: {} }, { path: "/etc" }, { clipId: RESEARCH_CLIP }]) {
+      expect((await read({ ...f.body, ...extra })).status).toBe(400);
+    }
+    for (const bad of [{ expectedDigest: "not-a-digest" }, { expectedRevision: -1 }, { expectedRowEditRevision: 1.5 },
+      { timelineProjectId: "nope" }, { researchProjectId: "nope" }]) {
+      expect((await read({ ...f.body, ...bad })).status).toBe(400);
+    }
+    const missing: Record<string, unknown> = { ...f.body };
+    delete missing.researchProjectId;
+    expect((await read(missing)).status).toBe(400);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect((await h.read("research-footage-overlap")).status).toBe(404);
+    expect((await h.browser("research-footage-overlap", { method: "POST", body: f.body })).status).toBe(401);
+  }, 120_000);
+
+  it("reads without exporting, materializing, rewriting a script or changing a pin or build", async () => {
+    const { h, f, candidateOf } = await overlapSetup({ trims: 1, full: 1 });
+    const saved = structuredClone(f.head);
+    h.fake.state.selectionOverride = range(600, 700);
+    await candidateOf();
+    await candidateOf();
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect(h.fake.calls.every(call => (call.method ?? "GET") === "GET")).toBe(true);
+    expect(f.head).toEqual(saved);
+  }, 120_000);
 });

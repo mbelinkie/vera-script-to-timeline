@@ -1,0 +1,12 @@
+{
+  "commands": [
+    {
+      "family": "z44-stash",
+      "args": ["--design", "s03-r36", "--selector", "[data-cmt-stash=\"1\"], [data-cmt-sidebar]:not(:has([data-cmt-stash=\"1\"]))"],
+      "states": [
+        {"name": "populated", "args": ["--state", "s03.stash"]},
+        {"name": "empty", "args": ["--state", "s03.stash-empty"]}
+      ]
+    }
+  ]
+}

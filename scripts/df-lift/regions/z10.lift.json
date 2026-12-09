@@ -1,0 +1,19 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-product-nav=\"1\"]","--shell","--name","z10-header-shell"],
+    {
+      "family": "z10-header",
+      "args": ["--design","tl1104-shell-r2","--selector","[data-topline1]"],
+      "states": [
+        {"name": "authoring-editor", "args": ["--state","tl1104.authoring-editor"]},
+        {"name": "authoring-producer", "args": ["--state","tl1104.authoring-producer"]},
+        {"name": "authoring-viewer", "args": ["--state","tl1104.authoring-viewer"]},
+        {"name": "authoring-researcher", "args": ["--state","tl1104.authoring-researcher"]},
+        {"name": "signin-unavailable-in-app", "args": ["--state","tl1104.signin-unavailable-in-app"]},
+        {"name": "signin-reconnect-checking", "args": ["--state","tl1104.signin-reconnect-checking"]},
+        {"name": "authoring-long-name", "args": ["--state","tl1104.authoring-long-name"]},
+        {"name": "other-demoted", "args": ["--state","tl1104.other-demoted"]}
+      ]
+    }
+  ]
+}

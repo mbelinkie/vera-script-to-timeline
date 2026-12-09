@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { withResearchClipUseRangeV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, withResearchClipUseRangeV2, type TableHighlightCommandV2 } from "@vera/contracts/authoring-v2";
 import type { SuiteIdentityPort } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +10,7 @@ import { createProjectApiHandler, MAX_PROJECT_API_BODY_BYTES } from "../src/api.
 import { ProjectCommentService } from "../src/comments.js";
 import { documentFor, extrasDocumentFor, harness, initialProject, settingsFor } from "./helpers.js";
 import { researchCandidate, researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
+import { singleTable, tableDocument, tableIds, tokenId, twoGroupsTable, wordAnchor } from "../../contracts/test/table-fixtures.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Injected fake suite identity for HTTP tests only. */
 vi.setConfig({ testTimeout: 90_000 });
@@ -53,6 +54,152 @@ async function setup() {
 afterEach(async () => { for (const cleanup of cleaners.splice(0)) await cleanup(); });
 
 describe("authenticated and bounded project-document API", () => {
+  it("persists and reloads an EV24 Table through ordinary document revisions", async () => {
+    const { api, owner, service } = await setup();
+    const projectId = randomUUID();
+    const document = tableDocument();
+    document.projectId = projectId;
+    const route = `/${projectId}/document`;
+    const created = await api(request("", "POST", "owner", {
+      projectId, title: document.title, clientRequestId: randomUUID(), document,
+    }));
+    expect(created.status).toBe(201);
+    expect(await body(created)).toMatchObject({ documentRevision: 0 });
+    const original = await service.getDocument(projectId, owner);
+    expect(original).toMatchObject({ revision: 0, document });
+    const firstRevision = await service.getDocumentRevision(projectId, owner, 0);
+    expect(firstRevision).toMatchObject({ revision: 0, document, digest: original.digest });
+
+    const edited = structuredClone(original.document);
+    const row = edited.activeDraft.blocks[0];
+    if (row?.type !== "narration" || !row.overlayEvents[0]?.table) {
+      throw new Error("Expected the fixture's Table overlay");
+    }
+    // Exercise more than a title edit: preserve the pin and save the full
+    // two-group rectangle, blank cells, widths and fit settings.
+    row.overlayEvents[0].table.values = {
+      ...twoGroupsTable(), title: "Edited voting split", tableTextSize: 48,
+    };
+    const saved = await api(request(route, "PUT", "owner", {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: edited,
+    }));
+    expect(saved.status).toBe(200);
+    const reloaded = await service.getDocument(projectId, owner);
+    expect(reloaded.revision).toBe(1);
+    expect(reloaded.document).toEqual(edited);
+    expect(await body(saved)).toMatchObject({ revision: 1, digest: reloaded.digest });
+    const read = await api(request(route, "GET", "owner"));
+    expect(read.status).toBe(200);
+    expect(await body(read)).toEqual(reloaded);
+    expect(await service.getDocumentRevision(projectId, owner, 0)).toEqual(firstRevision);
+
+    const malformed = structuredClone(edited);
+    const malformedRow = malformed.activeDraft.blocks[0];
+    if (malformedRow?.type !== "narration" || !malformedRow.overlayEvents[0]?.table) {
+      throw new Error("Expected the edited Table overlay");
+    }
+    // Each row still satisfies the JSON schema; only rectangle semantics fail.
+    malformedRow.overlayEvents[0].table.values.tableData[1] = ["ragged"];
+    const refused = await api(request(route, "PUT", "owner", {
+      expectedRevision: 1, clientMutationId: randomUUID(), document: malformed,
+    }));
+    expect(refused.status).toBe(400);
+    expect(await body(refused)).toEqual({ error: "invalid_request" });
+    expect(await service.getDocument(projectId, owner)).toEqual(reloaded);
+    expect(await service.getDocumentRevision(projectId, owner, 0)).toEqual(firstRevision);
+    expect(await service.getDocumentRevision(projectId, owner, 1))
+      .toMatchObject({ revision: 1, document: edited, digest: reloaded.digest });
+  });
+
+  it("saves and reloads active, dormant and cleared Table highlight words without rewriting history", async () => {
+    const { api, owner, service } = await setup();
+    const projectId = randomUUID();
+    const document = tableDocument({ ...singleTable(), highlightRows: [] });
+    document.projectId = projectId;
+    const route = `/${projectId}/document`;
+    expect((await api(request("", "POST", "owner", {
+      projectId, title: document.title, clientRequestId: randomUUID(), document,
+    }))).status).toBe(201);
+    let head = await service.getDocument(projectId, owner);
+    expect(head).toMatchObject({ revision: 0, document });
+    const first = await service.getDocumentRevision(projectId, owner, 0);
+    const occurrence = (input: ScriptDocumentV2) => {
+      const row = input.activeDraft.blocks[0];
+      if (row?.type !== "narration" || !row.overlayEvents[0]?.table) throw new Error("Expected Table");
+      return { row, event: row.overlayEvents[0], values: row.overlayEvents[0].table.values };
+    };
+    const put = (candidate: ScriptDocumentV2, expectedRevision = head.revision, subject = "owner") =>
+      api(request(route, "PUT", subject, {
+        expectedRevision, clientMutationId: randomUUID(), document: candidate,
+      }));
+    const steps: Array<{ edit: TableHighlightCommandV2["edit"]; rows: number[]; word?: number }> = [
+      { edit: { kind: "set_rows", rows: [5, 2] }, rows: [2, 5] },
+      { edit: { kind: "set_word", tokenId: tokenId(2) }, rows: [2, 5], word: 2 },
+      { edit: { kind: "set_word", tokenId: tokenId(3) }, rows: [2, 5], word: 3 },
+      { edit: { kind: "set_rows", rows: [] }, rows: [], word: 3 },
+      { edit: { kind: "set_rows", rows: [2] }, rows: [2], word: 3 },
+      { edit: { kind: "clear_word" }, rows: [2] },
+    ];
+    const history = [first];
+    for (const { edit, rows, word } of steps) {
+      const { row, event } = occurrence(head.document);
+      const result = applyRowEditV2(head.document, head.document.rowEditRevision ?? 0, {
+        kind: "edit_table_highlights", rowId: tableIds.row, overlayId: tableIds.overlay,
+        expectedRowVersion: row.version, expectedOverlayVersion: event.version, edit,
+      });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      const prior = head;
+      const saved = await put(result.document);
+      expect(saved.status).toBe(200);
+      head = await service.getDocument(projectId, owner);
+      expect(head.revision).toBe(prior.revision + 1);
+      expect(head.digest).not.toBe(prior.digest);
+      expect(head.document).toEqual(result.document);
+      expect(await body(saved)).toMatchObject({ revision: head.revision, digest: head.digest });
+      const read = await api(request(route, "GET", "owner"));
+      expect(read.status).toBe(200);
+      expect(await body(read)).toEqual(head);
+      const current = occurrence(head.document);
+      expect(current.values.highlightRows).toEqual(rows);
+      if (word === undefined) expect(current.values).not.toHaveProperty("highlightWord");
+      else expect(current.values.highlightWord).toEqual(wordAnchor(word));
+      expect(current.event.version).toBe(event.version + 1);
+      expect(current.event.timing).toEqual(event.timing);
+      expect(current.event.table?.templateRevision).toBe(event.table?.templateRevision);
+      history.push(await service.getDocumentRevision(projectId, owner, head.revision));
+    }
+    // Independently exercise the untrusted PUT boundary, bypassing the command parser.
+    const badWord = structuredClone(head.document);
+    occurrence(badWord).values.highlightRows = [];
+    occurrence(badWord).values.highlightWord = wordAnchor(4);
+    const badRows = structuredClone(head.document);
+    occurrence(badRows).values.highlightRows = [6];
+    const beforeRefusals = await service.listDocumentRevisions(projectId, owner);
+    expect(beforeRefusals.revisions.map((revision) => revision.revision)).toEqual([6, 5, 4, 3, 2, 1, 0]);
+    for (const invalid of [badWord, badRows]) {
+      const refused = await put(invalid);
+      expect(refused.status).toBe(400);
+      expect(await body(refused)).toEqual({ error: "invalid_request" });
+      expect(await service.getDocument(projectId, owner)).toEqual(head);
+    }
+    const stale = await put(history[2]!.document, 2);
+    expect(stale.status).toBe(409);
+    expect(await body(stale)).toMatchObject({ error: "version_conflict", currentRevision: head.revision });
+    expect((await put(history[2]!.document, head.revision, "viewer")).status).toBe(403);
+    expect(await service.getDocument(projectId, owner)).toEqual(head);
+    expect(await service.listDocumentRevisions(projectId, owner)).toEqual(beforeRefusals);
+    expect(occurrence(history[2]!.document).values.highlightWord).toEqual(wordAnchor(2));
+    expect(occurrence(history[4]!.document).values).toMatchObject({
+      highlightRows: [], highlightWord: wordAnchor(3),
+    });
+    for (const [revision, original] of history.entries()) {
+      expect(await service.getDocumentRevision(projectId, owner, revision)).toEqual(original);
+    }
+    const read = await api(request(route, "GET", "owner"));
+    expect(read.status).toBe(200);
+    expect(await body(read)).toEqual(head);
+  });
+
   it("rejects ordinary PUT source retargets but allows insert, trim, reorder and deletion", async () => {
     const { api, owner, service } = await setup();
     const projectId = randomUUID();

@@ -6,3 +6,36 @@
 .history-panel__body li > * { margin: 3px 6px 3px 0; }
 .history-panel__body input { display: block; width: 100%; box-sizing: border-box; }
 .history-panel__comparison:empty { display: none; }
+
+/* Non-modal History stays within the authoring frame at both r36 widths. */
+#history-sidebar {
+  position: fixed; z-index: 20; top: 5.2rem; right: .9rem; bottom: 1rem;
+  width: min(23rem, calc(100vw - 2rem)); box-sizing: border-box;
+  overflow-y: auto; padding: .75rem; border: 1px solid #c8d6d9;
+  border-radius: .75rem; background: #fbfbfa; color: #252932;
+  box-shadow: 0 .5rem 1.75rem rgb(24 30 38 / 16%);
+}
+#history-sidebar[hidden] { display: none; }
+#close-history { float: right; position: relative; }
+#history-sidebar :focus-visible { outline: 2px solid #8a661f; outline-offset: 2px; }
+#open-history[aria-expanded="true"] { outline: 2px solid #c49b50; }
+@media (min-width: 1000px) {
+  .authoring-view:has(#history-sidebar:not([hidden])) .script-stage { margin-right: 24rem; }
+}
+
+/* Undo labels and collaboration recovery controls vary in width. Let the
+   toolbar wrap at its actual available width, not a fixed breakpoint. */
+.app-bar:has(#open-history:not([hidden])) { flex-wrap: wrap; }
+.app-bar:has(#open-history:not([hidden])) .toolbar-controls {
+  gap: .4rem; flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;
+}
+.app-bar:has(#open-history:not([hidden])) #undo {
+  max-width: 100%; overflow-wrap: anywhere;
+}
+
+/* A wrapped sticky header must not sit underneath any fixed companion panel.
+   The occurrence inspector has its own positioning and is intentionally excluded. */
+#authoring-view :is(#footage-panel, #research-still-panel, #stash-panel, #comments-sidebar, #history-sidebar) {
+  top: var(--authoring-panel-top, 5.2rem);
+  max-height: calc(100dvh - var(--authoring-panel-top, 5.2rem) - 1rem);
+}

@@ -322,9 +322,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           }));
         }
         if (history[2] === "compare") {
-          const query = queryFields(url, ["fromRevision", "toRevision"], ["fromRevision", "toRevision"]);
+          const query = queryFields(url, ["fromRevision", "toRevision", "detail"], ["fromRevision", "toRevision"]);
+          const detail = query.detail;
+          if (detail !== undefined && detail !== "structured") {
+            throw new ProjectDocumentInputError("Invalid query parameters.");
+          }
           return response(200, await deps.documents.compareDocumentRevisions(id, principal,
-            numericParam(query.fromRevision!), numericParam(query.toRevision!)));
+            numericParam(query.fromRevision!), numericParam(query.toRevision!), detail));
         }
         queryFields(url, []);
         return response(200, await deps.documents.getDocumentRevision(id, principal, numericParam(history[2])));

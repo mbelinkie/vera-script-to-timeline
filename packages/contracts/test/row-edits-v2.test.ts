@@ -10,7 +10,12 @@ import {
   selectRowRangeV2,
   validateScriptDocumentV2,
   type RowEditCommandV2,
+  type TrustedTransitionSettingsV2,
+  transitionUseSnapshotsV2,
+  type TransitionMenuCommandV2,
+  type TrustedTransitionMenuV2,
 } from "@vera/contracts/authoring-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import type {
   ContentSlot,
   DirectionBlock,
@@ -220,6 +225,14 @@ function rows(document: ScriptDocumentV2): string[] {
 
 describe("#677 ordinary row transitions", () => {
   type TransitionCommand = Extract<RowEditCommandV2, { kind: "add_row_transition" | "remove_row_transition" }>;
+  // Unit-level host substitute; compiler-v2.test exercises the real evidence resolver.
+  const trusted: TrustedTransitionSettingsV2 = (_document, divider, settings) => ({
+    ok: true, settings: settings ?? (divider.fromRowId === undefined
+      ? { durationFrames: 24, alignment: "right" } : { durationFrames: 12, alignment: "center" }),
+  });
+  const applyTransitionEdit = (document: ScriptDocumentV2, revision: number, command: RowEditCommandV2) =>
+    applyRowEditV2(document, revision, command, undefined, undefined, [], undefined, trusted);
+  const transitionSession = (document: ScriptDocumentV2) => createRowEditSessionV2(document, undefined, [], trusted);
   const clipRow = (value: number): NarrationBlockV2 => {
     const block = row(value);
     const root = block.primaryVisualSequence!.slots[0] as ContentSlot;
@@ -236,27 +249,237 @@ describe("#677 ordinary row transitions", () => {
   });
   const intentFor = (command: TransitionCommand) => ({
     id: command.transitionId, ...(command.fromRowId === undefined ? {} : { fromRowId: command.fromRowId }), toRowId: command.toRowId,
-    effect: "Cross Dissolve", settings: { durationFrames: 24, alignment: "center" }, state: "active" as const,
+    effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active" as const,
   });
   const refuse = (document: ScriptDocumentV2, command: unknown, code: string, revision = document.rowEditRevision ?? 0) => {
     const original = structuredClone(document);
-    const result = applyRowEditV2(document, revision, command as RowEditCommandV2);
+    const result = applyTransitionEdit(document, revision, command as RowEditCommandV2);
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(false);
     expect(result.diagnostics[0]?.code).toBe(code);
     expect(result.document).toBe(document);
     expect(document).toEqual(original);
   };
 
+  describe("#1033 atomic saved transition menu", () => {
+    const fixture = () => {
+      const [a, b, c, d] = [10000, 20000, 30000, 40000].map(clipRow) as [NarrationBlockV2, NarrationBlockV2, NarrationBlockV2, NarrationBlockV2];
+      const document = documentWith([a, b, c, d], {
+        rowTransitions: [intentFor(commandFor(a, b)), intentFor(commandFor(c, d, 99002))],
+        rowAudioSpans: [audioSpan(99004, a.id, d.id)], supportingItems: [citation(a, 99005)],
+      });
+      document.scriptSettings = { transitionMenu: [cross, wipe] };
+      return document;
+    };
+    const trustedMenu: TrustedTransitionMenuV2 = {
+      target: { edition: "studio", build: "21.2.0.6", selectedIdentityVerified: true,
+        scripting: "Local", route: "qualified_external_cli", freshProject: true,
+        frameRate: { numerator: 24, denominator: 1 }, directCompositionQualified: true, edgeWipeCompositionQualified: true },
+      validateCandidate: () => ({ ok: true }),
+    };
+    const removal = (document: ScriptDocumentV2, actions: TransitionMenuCommandV2["removals"][number]["actions"] = []): TransitionMenuCommandV2 =>
+      ({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(document, cross), actions }] });
+    const replace = (transitionId: string) => ({ transitionId, kind: "replace" as const, menuId: wipe,
+      settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } });
+
+    it("#617 preserves the Music pin across a keep, reorder and explicitly selected Cut", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const kept = session.apply(removal(original));
+      expect(kept.ok, JSON.stringify(kept.diagnostics)).toBe(true);
+      expect(kept.document.rowAudioSpans).toEqual(original.rowAudioSpans);
+      expect(kept.document.rowTransitions).toEqual(original.rowTransitions);
+      const restored = session.undo().document;
+      const reordered = session.apply({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] });
+      expect(reordered.ok).toBe(true);
+      const stale = removal(restored, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]);
+      const depth = session.undoDepth;
+      expect(session.apply(stale).ok).toBe(false);
+      expect(session.undoDepth).toBe(depth);
+      expect(session.document).toEqual(reordered.document);
+      const cut = session.apply({ ...stale, expectedMenu: [wipe, cross] });
+      expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+      expect(cut.document.rowTransitions).toEqual([original.rowTransitions![1]]);
+      expect(cut.document.rowAudioSpans).toEqual(original.rowAudioSpans);
+      expect(cut.document.activeDraft).toEqual(original.activeDraft);
+      expect(session.undo().document.scriptSettings?.transitionMenu).toEqual([wipe, cross]);
+    });
+
+    it("reorders without geometry, keeps historical occurrences and records one Undo for each action", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const reorder = session.apply({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] });
+      expect(reorder.document).toEqual({ ...original, rowEditRevision: 1, scriptSettings: { transitionMenu: [wipe, cross] } });
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document.scriptSettings).toEqual(original.scriptSettings);
+      const keep = session.apply(removal(original));
+      expect(keep.ok, JSON.stringify(keep.diagnostics)).toBe(true);
+      expect(keep.document).toEqual({ ...original, rowEditRevision: 3, scriptSettings: { transitionMenu: [wipe] } });
+      expect(session.undo().document.rowTransitions).toEqual(original.rowTransitions);
+    });
+
+    it("Cuts only a selected subset, preserves other intent, and restores the whole change with one Undo", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const result = session.apply(removal(original, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...original, rowEditRevision: 1, scriptSettings: { transitionMenu: [wipe] },
+        rowTransitions: [original.rowTransitions![1]] });
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document).toEqual({ ...original, rowEditRevision: 2 });
+    });
+
+    it("Cuts an exact intact parked pair without changing its Stash bundle and undoes atomically", () => {
+      const original = fixture();
+      delete original.rowAudioSpans;
+      const pair = original.rowTransitions![0]!;
+      const session = createRowEditSessionV2(original);
+      const parked = session.apply({ kind: "stash_rows", rowIds: [pair.fromRowId!, pair.toRowId], bundleId: id(99010) });
+      expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+      expect(parked.document.rowTransitions![0]!.state).toBe("active");
+      const result = session.apply(removal(parked.document, [{ kind: "cut", transitionId: pair.id }]));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...parked.document, rowEditRevision: 2,
+        scriptSettings: { transitionMenu: [wipe] }, rowTransitions: [original.rowTransitions![1]] });
+      expect(session.undo().document).toEqual({ ...parked.document, rowEditRevision: 3 });
+    });
+
+    it("Cuts an exact reviewed occurrence split between Draft and Stash, but never replaces it", () => {
+      const original = fixture();
+      delete original.rowAudioSpans;
+      const pair = original.rowTransitions![0]!;
+      const session = createRowEditSessionV2(original);
+      const split = session.apply({ kind: "stash_rows", rowIds: [pair.fromRowId!], bundleId: id(99011) });
+      expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+      expect(split.document.rowTransitions![0]!.state).toBe("needs_review");
+      const replaced = applyRowEditV2(split.document, split.document.rowEditRevision ?? 0,
+        removal(split.document, [replace(pair.id)]), undefined, undefined, undefined, undefined, undefined, trustedMenu);
+      expect(replaced.ok).toBe(false);
+      expect(replaced.diagnostics[0]?.code).toBe("ROW_TRANSITION_PAIR_INVALID");
+      const result = session.apply(removal(split.document, [{ kind: "cut", transitionId: pair.id }]));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...split.document, rowEditRevision: 2,
+        scriptSettings: { transitionMenu: [wipe] }, rowTransitions: [original.rowTransitions![1]] });
+      expect(session.undo().document).toEqual({ ...split.document, rowEditRevision: 3 });
+      // A changed neighboring row version still invalidates the confirmed snapshot.
+      const stale = removal(split.document, [{ kind: "cut", transitionId: pair.id }]);
+      stale.removals[0]!.expectedUses[0]!.fromVersion = 99;
+      refuse(split.document, stale, "ROW_TRANSITION_STALE");
+      // Ordinary removal of the same exact reviewed occurrence follows the same rule.
+      const from = split.document.stash!.flatMap(bundle => bundle.rows).find(item => item.id === pair.fromRowId)!;
+      const to = split.document.activeDraft.blocks.find(item => item.id === pair.toRowId) as NarrationBlockV2;
+      const remove = { ...commandFor(from as NarrationBlockV2, to, 0), transitionId: pair.id, kind: "remove_row_transition" } as const;
+      const removed = applyTransitionEdit(split.document, split.document.rowEditRevision ?? 0, remove);
+      expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+      expect(removed.document.rowTransitions).toEqual([original.rowTransitions![1]]);
+      refuse(split.document, { ...remove, expectedFromVersion: from.version + 1 }, "ROW_TRANSITION_STALE");
+    });
+
+    it("refuses effects outside the saved or proposed menu even with valid target and geometry", () => {
+      const sole = fixture();
+      sole.scriptSettings = { transitionMenu: [cross] };
+      const pair = sole.rowTransitions![0]!;
+      // Removing the sole entry leaves Cut only; a replacement must be in the proposed menu.
+      refuse(sole, { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(sole, cross), actions: [replace(pair.id)] }] },
+      "ROW_TRANSITION_UNAVAILABLE");
+      const trusted = (document: ScriptDocumentV2, command: RowEditCommandV2) =>
+        applyRowEditV2(document, document.rowEditRevision ?? 0, command, undefined, undefined, undefined, undefined, undefined, trustedMenu);
+      const replacing = trusted(sole, { kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+        removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(sole, cross), actions: [replace(pair.id)] }] });
+      expect(replacing).toMatchObject({ ok: false, document: sole, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      // A direct Add from a Cut-only menu refuses a qualified effect at a free divider.
+      const cutOnly = fixture();
+      cutOnly.scriptSettings = { transitionMenu: [] };
+      delete cutOnly.rowTransitions;
+      const [, b, c] = cutOnly.activeDraft.blocks as NarrationBlockV2[];
+      const add = { ...commandFor(b!, c!, 99020), choice: { menuId: wipe, settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } } };
+      expect(trusted(cutOnly, add)).toMatchObject({ ok: false, document: cutOnly, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      // Positive control: the same Add succeeds once the effect is in the saved menu.
+      const listed = { ...cutOnly, scriptSettings: { transitionMenu: [wipe] } };
+      expect(trusted(listed, add).ok).toBe(true);
+    });
+
+    it("replaces exact IDs and validates both targets against one final candidate, atomically", () => {
+      const original = fixture();
+      const actions = original.rowTransitions!.map(item => replace(item.id));
+      let attempted = 0;
+      const refusing: TrustedTransitionMenuV2 = { ...trustedMenu,
+        validateCandidate: (basis, candidate, choices) => {
+          expect(basis).toEqual(original);
+          expect(candidate.rowEditRevision).toBeUndefined();
+          expect(candidate.rowTransitions?.map(item => item.effect)).toEqual(["Edge Wipe", "Edge Wipe"]);
+          expect(choices.map(item => item.transitionId)).toEqual(actions.map(item => item.transitionId));
+          attempted++;
+          return { ok: false, reason: "Second target lacks handles" };
+        } };
+      const refusedSession = createRowEditSessionV2(original, undefined, [], undefined, refusing);
+      const denied = refusedSession.apply(removal(original, actions));
+      expect(denied).toMatchObject({ ok: false, document: original, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      expect(attempted).toBe(1);
+      expect(refusedSession.undoDepth).toBe(0);
+      const session = createRowEditSessionV2(original, undefined, [], undefined, trustedMenu);
+      const result = session.apply(removal(original, actions));
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document).toEqual({ ...original, rowEditRevision: 1, scriptSettings: { transitionMenu: [wipe] },
+        rowTransitions: original.rowTransitions!.map(item => ({ ...item, effect: "Edge Wipe", settings: actions[0]!.settings })) });
+      expect(session.undoDepth).toBe(1);
+      expect(session.undo().document).toEqual({ ...original, rowEditRevision: 2 });
+      expect(original.rowTransitions?.map(item => item.effect)).toEqual(["Cross Dissolve", "Cross Dissolve"]);
+    });
+
+    it("refuses stale membership, settings, neighboring versions, revision and extra selections", () => {
+      const original = fixture();
+      const command = removal(original, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]);
+      const changedSettings = structuredClone(original);
+      changedSettings.rowTransitions![1]!.settings = { durationFrames: 24, alignment: "center" };
+      const changedRow = structuredClone(original);
+      changedRow.activeDraft.blocks[3]!.version++;
+      const changedMenu = structuredClone(original);
+      changedMenu.scriptSettings = { transitionMenu: [wipe, cross] };
+      const shortened = structuredClone(command);
+      shortened.removals[0]!.expectedUses.pop();
+      const duplicate = structuredClone(command);
+      duplicate.removals[0]!.actions.push(duplicate.removals[0]!.actions[0]!);
+      const extra = structuredClone(command);
+      extra.removals[0]!.actions.push({ kind: "cut", transitionId: id(99999) });
+      for (const [basis, edit, revision] of [
+        [changedSettings, command, 0], [changedRow, command, 0], [changedMenu, command, 0],
+        [original, shortened, 0], [original, duplicate, 0], [original, extra, 0], [original, command, 1],
+      ] as const) {
+        const snapshot = structuredClone(basis);
+        const result = applyRowEditV2(basis, revision, edit);
+        expect(result.ok).toBe(false);
+        expect(result.document).toBe(basis);
+        expect(basis).toEqual(snapshot);
+      }
+    });
+
+    it("refuses unavailable catalog additions and unrelated changes during removal", () => {
+      const original = fixture();
+      const legacy = structuredClone(original);
+      delete legacy.scriptSettings;
+      const add: TransitionMenuCommandV2 = { kind: "set_transition_menu", expectedMenu: [cross], menu: [cross, wipe], removals: [] };
+      expect(applyRowEditV2(legacy, 0, add).ok).toBe(false);
+      expect(applyRowEditV2(legacy, 0, add, undefined, undefined, [], undefined, undefined, trustedMenu).ok).toBe(true);
+      expect(applyRowEditV2(legacy, 0, { ...add, menu: [cross, "resolve/native/simple/unknown"] },
+        undefined, undefined, [], undefined, undefined, trustedMenu).ok).toBe(false);
+      expect(applyRowEditV2(original, 0, { ...removal(original), menu: [wipe, "resolve/native/simple/unknown"] }).ok).toBe(false);
+      expect(applyRowEditV2(original, 0, { ...removal(original), removals: [] }).ok).toBe(false);
+      expect(applyRowEditV2(original, 0, { kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [cross, wipe], removals: [] }).ok).toBe(false);
+    });
+  });
+
   it("adds one exact preset, persists it, removes it and records one Undo per action", () => {
     const [a, b, c, d] = [10000, 20000, 30000, 40000].map(clipRow) as [NarrationBlockV2, NarrationBlockV2, NarrationBlockV2, NarrationBlockV2];
     const add = commandFor(a, b);
-    const other = intentFor(commandFor(c, d, 99002));
+    const other = { ...intentFor(commandFor(c, d, 99002)), settings: { durationFrames: 24, alignment: "center" } };
     const initial = documentWith([a, b, c, d], {
       rowTransitions: [other], rowReferences: [{ id: id(99003), rowId: b.id, kind: "comment", anchor: { label: "Keep" } }],
       rowAudioSpans: [audioSpan(99004, a.id, d.id)], supportingItems: [citation(a, 99005)],
     });
     const snapshot = structuredClone(initial);
-    const session = createRowEditSessionV2(initial);
+    const session = transitionSession(initial);
     const added = session.apply(add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     expect(added.document).toEqual({ ...initial, rowTransitions: [other, intentFor(add)], rowEditRevision: 1 });
@@ -280,10 +503,10 @@ describe("#677 ordinary row transitions", () => {
     b.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 108 } };
     const initial = documentWith([a, b]);
     const add = commandFor(a, b);
-    const added = applyRowEditV2(initial, 0, add);
+    const added = applyTransitionEdit(initial, 0, add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     expect(added.document.rowTransitions).toEqual([intentFor(add)]);
-    const removed = applyRowEditV2(added.document, 1, { ...add, kind: "remove_row_transition" });
+    const removed = applyTransitionEdit(added.document, 1, { ...add, kind: "remove_row_transition" });
     expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
     expect(removed.document).toEqual({ ...initial, rowEditRevision: 2 });
     expect(Object.hasOwn(removed.document, "rowTransitions")).toBe(false);
@@ -296,7 +519,7 @@ describe("#677 ordinary row transitions", () => {
     b.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 108 } };
     const initial = documentWith([a, b]);
     const add = commandFor(a, b);
-    const added = applyRowEditV2(initial, 0, add);
+    const added = applyTransitionEdit(initial, 0, add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     const replacement: VisualOnlyBlockV2 = {
       ...b,
@@ -306,9 +529,9 @@ describe("#677 ordinary row transitions", () => {
     };
     const command = { kind: "edit_row" as const, rowId: b.id, row: replacement };
     refuse(added.document, command, "WALL_OF_TEXT_NOT_EXCLUSIVE");
-    const removed = applyRowEditV2(added.document, 1, { ...add, kind: "remove_row_transition" });
+    const removed = applyTransitionEdit(added.document, 1, { ...add, kind: "remove_row_transition" });
     expect(removed.ok).toBe(true);
-    const edited = applyRowEditV2(removed.document, 2, command);
+    const edited = applyTransitionEdit(removed.document, 2, command);
     expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
     expect(validateScriptDocumentV2(edited.document).valid).toBe(true);
     expect(edited.document.activeDraft.blocks[1]).toMatchObject({ payload: replacement.payload });
@@ -334,7 +557,7 @@ describe("#677 ordinary row transitions", () => {
       refuse(documentWith(blocks), add, "ROW_TRANSITION_PAIR_INVALID");
     }
     refuse(initial, { ...add, toRowId: a.id }, "ROW_TRANSITION_PAIR_INVALID");
-    const session = createRowEditSessionV2(initial);
+    const session = transitionSession(initial);
     expect(session.apply({ ...add, expectedToVersion: 2 }).ok).toBe(false);
     expect(session.revision).toBe(0);
     expect(session.undoDepth).toBe(0);
@@ -343,7 +566,7 @@ describe("#677 ordinary row transitions", () => {
   it("authors a section-crossing transition and preserves it across an unrelated edit", () => {
     const a = clipRow(10000), b = clipRow(20000);
     const heading = section(99010, "Next");
-    const session = createRowEditSessionV2(documentWith([a, heading, b]));
+    const session = transitionSession(documentWith([a, heading, b]));
     const add = commandFor(a, b);
     const added = session.apply(add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
@@ -364,7 +587,7 @@ describe("#677 ordinary row transitions", () => {
     refuse(initial, { ...add, fromRowId: b.id }, "ROW_COMMAND_INVALID");
     refuse(initial, { ...add, toRowId: b.id }, "ROW_TRANSITION_PAIR_INVALID");
 
-    const session = createRowEditSessionV2(initial);
+    const session = transitionSession(initial);
     const added = session.apply(add);
     expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
     const intent = { ...intentFor(add), settings: { durationFrames: 24, alignment: "right" } };
@@ -388,7 +611,7 @@ describe("#677 ordinary row transitions", () => {
     const opening = { kind: "add_row_transition" as const, transitionId: id(99001), toRowId: a.id, expectedToVersion: a.version };
     const crossing = commandFor(a, b, 99002);
     for (const commands of [[opening, crossing], [crossing, opening]]) {
-      const session = createRowEditSessionV2(initial);
+      const session = transitionSession(initial);
       for (const command of commands) expect(session.apply(command).ok).toBe(true);
       const saved = session.document;
       expect(saved.rowTransitions).toHaveLength(2);
@@ -409,7 +632,7 @@ describe("#677 ordinary row transitions", () => {
 
   it("keeps a saved transition active when both rows move through Stash together", () => {
     const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
-    const session = createRowEditSessionV2(documentWith([a, b, c]));
+    const session = transitionSession(documentWith([a, b, c]));
     const add = commandFor(a, b);
     expect(session.apply(add).ok).toBe(true);
     const saved = session.apply({ kind: "stash_rows", rowIds: [a.id, b.id], bundleId: id(99010) });
@@ -422,7 +645,7 @@ describe("#677 ordinary row transitions", () => {
 
   it("removes a reviewed opening fade from its exact Stash target", () => {
     const a = clipRow(10000), b = clipRow(20000);
-    const session = createRowEditSessionV2(documentWith([a, b]));
+    const session = transitionSession(documentWith([a, b]));
     const add = { kind: "add_row_transition" as const, transitionId: id(99001), toRowId: a.id, expectedToVersion: a.version };
     expect(session.apply(add).ok).toBe(true);
     const saved = session.apply({ kind: "stash_rows", rowIds: [a.id], bundleId: id(99010) });
@@ -475,7 +698,7 @@ describe("#677 ordinary row transitions", () => {
     const heading = section(99010, "Next");
     const add = commandFor(a, b);
     const other = intentFor(commandFor(c, d, 99002));
-    const session = createRowEditSessionV2(documentWith([a, b, heading, c, d], { rowTransitions: [other] }));
+    const session = transitionSession(documentWith([a, b, heading, c, d], { rowTransitions: [other] }));
     expect(session.apply(add).ok).toBe(true);
     const moved = session.apply({ kind: "move_rows", rowIds: [b.id], destination: gap(heading.id, d.id, null) });
     expect(moved.ok).toBe(true);
@@ -502,7 +725,7 @@ describe("#677 ordinary row transitions", () => {
   it("refuses removing a reviewed transition through a different current neighbor", () => {
     const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
     const add = commandFor(a, b);
-    const session = createRowEditSessionV2(documentWith([a, b, c]));
+    const session = transitionSession(documentWith([a, b, c]));
     expect(session.apply(add).ok).toBe(true);
     const moved = session.apply({ kind: "move_rows", rowIds: [b.id], destination: gap(null, c.id, null) });
     expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
@@ -514,6 +737,64 @@ describe("#677 ordinary row transitions", () => {
       fromRowId: a.id, toRowId: c.id, expectedFromVersion: version(a), expectedToVersion: version(c) });
     expect(refused).toMatchObject({ ok: false, document: moved.document, diagnostics: [{ code: "ROW_TRANSITION_NOT_FOUND" }] });
     expect(session.undoDepth).toBe(2);
+  });
+
+  it("edits one exact saved occurrence and restores legacy settings without touching its neighbors", () => {
+    const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000), d = clipRow(40000);
+    const add = commandFor(a, b);
+    const historical = { ...intentFor(add), settings: { durationFrames: 24 } };
+    const other = { ...intentFor(commandFor(c, d, 99002)), settings: { durationSeconds: { numerator: 1, denominator: 1 } } };
+    const initial = documentWith([a, b, c, d], {
+      rowTransitions: [historical, other], rowAudioSpans: [audioSpan(99004, a.id, d.id)],
+      supportingItems: [citation(a, 99005)],
+    });
+    const edit = { ...add, kind: "edit_row_transition" as const, settings: { durationFrames: 8, alignment: "left" as const } };
+    const session = transitionSession(initial);
+    const edited = session.apply(edit);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    expect(edited.document).toEqual({ ...initial, rowTransitions: [{ ...historical, settings: edit.settings }, other], rowEditRevision: 1 });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(edited.document))).toEqual({ ok: true, document: edited.document });
+    expect(session.apply(edit).diagnostics[0]?.code).toBe("ROW_EDIT_NO_CHANGE");
+    expect(session.undoDepth).toBe(1);
+    expect(session.undo().document).toEqual({ ...initial, rowEditRevision: 2 });
+    expect(session.redo().document).toEqual({ ...edited.document, rowEditRevision: 3 });
+    expect(session.undoDepth).toBe(1);
+  });
+
+  it("rejects forged settings, stale or detached occurrences and unavailable evidence without creating history", () => {
+    const a = clipRow(10000), b = clipRow(20000), c = clipRow(30000);
+    const add = commandFor(a, b);
+    const initial = documentWith([a, b, c], { rowTransitions: [intentFor(add)] });
+    const edit = { ...add, kind: "edit_row_transition" as const, settings: { durationFrames: 8, alignment: "center" as const } };
+    for (const malformed of [
+      { ...edit, geometry: {} }, { ...edit, settings: { ...edit.settings, durationSeconds: 1 } },
+      { ...edit, settings: { ...edit.settings, alignment: "middle" } },
+      { ...edit, settings: { ...edit.settings, durationFrames: 8.5 } },
+      { ...edit, settings: { durationFrames: 8 } }, { ...edit, expectedFromVersion: undefined },
+    ]) refuse(initial, malformed, "ROW_COMMAND_INVALID");
+    for (const durationFrames of [0, -2, 7]) refuse(initial, { ...edit, settings: { ...edit.settings, durationFrames } }, "ROW_TRANSITION_SETTINGS_INVALID");
+    refuse(initial, edit, "ROW_REVISION_STALE", 1);
+    refuse(initial, { ...edit, expectedToVersion: 2 }, "ROW_TRANSITION_STALE");
+    refuse(initial, { ...edit, transitionId: id(99999) }, "ROW_TRANSITION_NOT_FOUND");
+    refuse(initial, { ...edit, fromRowId: b.id, toRowId: c.id }, "ROW_TRANSITION_NOT_FOUND");
+    refuse(documentWith([a, b, c], { rowTransitions: [{ ...intentFor(add), state: "needs_review" }] }), edit, "ROW_TRANSITION_NOT_FOUND");
+    const absent = applyRowEditV2(initial, 0, edit);
+    expect(absent.document).toBe(initial);
+    expect(absent.diagnostics[0]?.code).toBe("ROW_TRANSITION_UNAVAILABLE");
+    const cut = documentWith([a, b, c]);
+    expect(applyRowEditV2(cut, 0, add).diagnostics[0]?.code).toBe("ROW_TRANSITION_UNAVAILABLE");
+    const session = createRowEditSessionV2(initial, undefined, [], () => ({ ok: false, reason: "No legal duration fits." }));
+    expect(session.apply(edit).document).toEqual(initial);
+    expect(session.undoDepth).toBe(0);
+    expect(session.revision).toBe(0);
+    const clamped = applyRowEditV2(initial, 0, edit, undefined, undefined, [], undefined,
+      () => ({ ok: true, settings: { durationFrames: 4, alignment: "center" } }));
+    expect(clamped.document).toBe(initial);
+    expect(clamped.diagnostics[0]?.code).toBe("ROW_TRANSITION_UNAVAILABLE");
+    const opening = { kind: "add_row_transition" as const, transitionId: id(99002), toRowId: a.id, expectedToVersion: a.version };
+    const openingSaved = applyTransitionEdit(initial, 0, opening).document;
+    refuse(openingSaved, { ...opening, kind: "edit_row_transition", settings: { durationFrames: 12, alignment: "right" } }, "ROW_TRANSITION_SETTINGS_INVALID");
+    refuse(openingSaved, { ...opening, kind: "edit_row_transition", settings: { durationFrames: 24, alignment: "center" } }, "ROW_TRANSITION_SETTINGS_INVALID");
   });
 
 });

@@ -3,7 +3,7 @@ import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
-import { mountVisualCardMenus, renderRows } from "./view.js";
+import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
   normalizedTextEdit, setNarrationSelection } from "./narration-editor.js";
@@ -15,6 +15,9 @@ import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
+import { mountAuthoringComments } from "./comments-authoring.js";
+import { mountHistoryPanel } from "./history-panel.js";
+import { mountHistoryCompare } from "./history-compare.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -37,8 +40,8 @@ const visualCommandKinds = new Set([
   "set_visual_range", "set_on_camera_framing", "set_research_still_credit",
   "move_visual_to_row", "attach_visual_to_words",
 ]);
-const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -66,6 +69,8 @@ let projectionGeneration = 0;
 let projectionTimer;
 let editRefused = false;
 let refusedMessage = "";
+let pendingNavigation = null;
+let sortingActionAwaitingFocus = null;
 let renderRequested = false;
 let forceRender = false;
 let renderTimer;
@@ -99,6 +104,10 @@ let occurrenceFootage;
 let researchStillPanel;
 let sortingTrial = null;
 let stashPanel;
+let comments;
+let historyControls;
+let historyContext;
+let historyDenied = false;
 let stashScriptDrag = null;
 let researchStashDrag = null;
 let stashPickerLocation = null;
@@ -230,6 +239,8 @@ function openResearchStashPicker(kind, location, from) {
   if (kind === "still") {
     researchPanel.close();
     stashPickerLocation = { location, model: editorDocument() };
+    closeHistory(false);
+    comments?.close();
     void researchStillPanel.open({ from, placement: null });
   } else {
     researchStillPanel.close();
@@ -367,13 +378,16 @@ function liveHeadReady() {
 function observeLiveAuthoring(binding) {
   if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
   const live = binding.read();
-  if (live.document && (!liveReadReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
-    liveReadReady = true;
+  const wasReady = liveReadReady;
+  liveReadReady = Boolean(live.documentReady && live.document);
+  if (liveReadReady && (!wasReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
     scriptDocument = live.document;
     lastSplit = null;
     clearPreparedPrompter("Save your script before exporting.");
     void refreshProjection(scriptDocument, true, visualProjection);
     scheduleRender(true);
+  } else if (wasReady && !liveReadReady) {
+    renderEditor();
   }
   const status = live.status;
   // Status carries the saved revision and its digest from the same transaction.
@@ -392,6 +406,7 @@ function observeLiveAuthoring(binding) {
     updateSortingControls();
     scheduleSortingRebase();
   }
+  comments?.sync();
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
@@ -435,6 +450,8 @@ function updateAccountAccess(access) {
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
+  comments?.sync();
+  syncHistory();
 }
 element("account-discard").addEventListener("click", async () => {
   const button = element("account-discard");
@@ -448,9 +465,16 @@ element("account-discard").addEventListener("click", async () => {
     documentDirty = false; editRefused = false; refusedMessage = "";
     composingRows.clear(); undoStack.length = 0;
     element("discard-edit").hidden = true;
+    // A socket refusal can precede the account panel's membership update.
+    // Consume that update while the old edit is still held, then reopen
+    // through the normal fresh-read and write-session path. A further
+    // membership change during reopening must still reinstate the hold.
+    const access = await accountPanel.refreshForDiscard();
+    if (!access || accountEnded) throw new ApiError(403, { error: "access_changed" });
     accountHold = false;
     await showScript(activeProjectId);
     element("account-notice").hidden = true;
+    flushNavigation();
   } catch { accountHold = true; element("account-notice-title").textContent = "Couldn’t load the saved script. Try again."; }
   finally { button.disabled = false; }
 });
@@ -703,6 +727,9 @@ async function showScript(projectId) {
     element("account-access-ended").hidden = true;
   }
   activeProjectId = projectId;
+  historyDenied = false;
+  syncHistory();
+  comments?.sync();
   await accountPanel.setProject(projectId);
   lifetime.signal.throwIfAborted();
   if (accountEnded || accountHold) throw new ApiError(403, { error: "access_changed" });
@@ -843,7 +870,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function renderEditor() {
-  if (liveAuthoring && !sortingTrial && composingRows.size) {
+  if (liveAuthoring && liveReadReady && !sortingTrial && composingRows.size) {
     scheduleRender(true);
     return;
   }
@@ -861,6 +888,7 @@ function renderEditor() {
     renderRows(root, model, { projection: editorProjection(), quotePicture: researchPlacedQuotePictureGet,
       lowerThird: { pinned: pinnedLowerThird } });
     selectedDropDrag?.afterRedraw();
+    comments?.paint();
     collaborationPanel?.resamplePresence();
     return;
   }
@@ -913,6 +941,7 @@ function renderEditor() {
     projection: editorProjection(), visualCommand: queueVisualCommand, reselect: beginReselect,
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
+    wallCopyEdit: editWallCopy, wallCopyScope: sortingTrial ?? accountGeneration,
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
     lowerThird: { pinned: pinnedLowerThird, edit: sortingTrial ? undefined : editLowerThird },
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
@@ -973,6 +1002,7 @@ function renderEditor() {
       chooseFootage: sortingTrial ? undefined : openFootageForWords,
       chooseStill: sortingTrial ? undefined : openStillForWords,
       chooseGraphic: sortingTrial ? undefined : openLowerThird,
+      commentWords: accountPanel.accountMode() && !accountHold ? (...args) => comments?.words(...args) : undefined,
       stashWords(rowId, selection, displayedText) {
         const row = editorDocument()?.activeDraft.blocks.find((item) => item.id === rowId);
         if (row?.text !== displayedText) {
@@ -989,6 +1019,7 @@ function renderEditor() {
   if (sortingTrial) decorateSortingRows(root, model);
   else narrationCleanup.push(mountMusicBrackets(root, model,
     (command, label) => queueCommand(command, label, { structural: true })));
+  comments?.paint();
   if (requestedCardFocus) {
     const row = [...root.querySelectorAll("[data-row-id]")]
       .find((item) => item.dataset.rowId === requestedCardFocus.rowId);
@@ -1096,14 +1127,33 @@ function addWordlessVisual(rowId, visualType) {
   const payloadId = crypto.randomUUID();
   const slotId = crypto.randomUUID();
   void queueCommand((latest) => {
-    if (projectId !== activeProjectId) throw new Error("The project changed before adding the picture.");
+    if (projectId !== activeProjectId || latest.projectId !== projectId) throw new Error("The project changed before adding the picture.");
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (visualType === "wall_of_text" && !canAddWallOfText(row, latest.rowTransitions)) {
+      throw new Error("Add Wall of Text only to an empty row without a transition.");
+    }
     if (row?.type !== "visual_only" &&
         !(row?.type === "narration" && row.text === "" && row.tokens.length === 0 && !row.plainDirection)) {
       throw new Error("Add pictures only to rows without narration.");
     }
     return { kind: "add_visual_to_wordless_row", rowId, payloadId, slotId, visualType };
   }, "Add visual", { structural: true });
+}
+
+function editWallCopy({ rowId, payloadId, previousText, text }) {
+  if (text === previousText) return Promise.resolve(false);
+  const projectId = activeProjectId;
+  return queueCommand((latest) => {
+    if (activeProjectId !== projectId || latest.projectId !== projectId) {
+      throw new Error("The project changed before saving the Wall of Text.");
+    }
+    const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (row?.type !== "visual_only" || !isWallOfText(row.payload) ||
+        row.payload.payloadId !== payloadId || row.payload.source.text !== previousText) {
+      throw new Error("The Wall of Text changed. Open the current copy before editing again.");
+    }
+    return { kind: "set_wall_of_text_copy", rowId, payloadId, text };
+  }, "Edit Wall of Text copy", { structural: true });
 }
 
 function matchVisualAudio(rowId, payloadId, cueId, previousCueId) {
@@ -1203,7 +1253,8 @@ function mountVisualCardDragging(root) {
     const card = event.target.closest("[data-visual-drag]");
     const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
     const row = rowFor(rowId);
-    if (!card || !event.dataTransfer || !row || row.type !== "narration" && row.type !== "visual_only") return;
+    if (!card || !event.dataTransfer || !row || isWallOfText(row.payload) ||
+        row.type !== "narration" && row.type !== "visual_only") return;
     const slotId = card.dataset.slotId;
     const payloadId = card.dataset.payloadId;
     const content = row.type === "narration" && (row.primaryVisualSequence?.slots.some((slot) =>
@@ -1228,7 +1279,7 @@ function mountVisualCardDragging(root) {
     const id = row?.dataset.rowId;
     const model = rowFor(id);
     return dragging && id && (id !== dragging.rowId || dragging.sourceType === "visual_only") &&
-      (model?.type === "narration" || model?.type === "visual_only") ? row : null;
+      (model?.type === "narration" || model?.type === "visual_only" && !isWallOfText(model.payload)) ? row : null;
   };
   const reorderBefore = (event, row) => {
     const card = event.target.closest(".visual-card[data-payload-id]");
@@ -1277,7 +1328,7 @@ function mountVisualCardDragging(root) {
       void queueCommand((latest) => {
         if (activeProjectId !== projectId) throw new Error("The project changed during the reorder.");
         const source = rowFor(from.rowId, latest);
-        const plan = planVisualOnlyReorder(source, from.payloadId, before);
+        const plan = !isWallOfText(source?.payload) && planVisualOnlyReorder(source, from.payloadId, before);
         if (!plan) throw new Error("The visual order was unchanged or is no longer available.");
         return plan;
       }, "Reorder visuals", { structural: true });
@@ -1289,7 +1340,7 @@ function mountVisualCardDragging(root) {
       if (activeProjectId !== from.projectId) throw new Error("The script changed while dragging the visual.");
       const source = rowFor(from.rowId, latest);
       const dest = rowFor(destinationId, latest);
-      if (source?.type !== from.sourceType || !dest ||
+      if (source?.type !== from.sourceType || !dest || isWallOfText(source.payload) || isWallOfText(dest.payload) ||
           dest.type !== "narration" && dest.type !== "visual_only") {
         throw new Error("The source or destination row changed during the drag.");
       }
@@ -1453,6 +1504,7 @@ function scheduleRender(force = false) {
     renderRequested = false;
     forceRender = false;
     renderEditor();
+    flushNavigation();
   }, 0);
 }
 
@@ -1970,8 +2022,9 @@ async function queueResearchAudioInsert(item, placement) {
     clearAudioTarget();
     return false;
   }
-  const role = item.role ? libraryAudioRole(item.role) :
-    await chooseAudioRole();
+  // A role-less file is placed at once as Music (row-audio-single-cue.md,
+  // package 1): no role chooser on Place.
+  const role = item.role ? libraryAudioRole(item.role) : "music";
   clearAudioTarget();
   if (!role || activeProjectId !== projectId) return false;
   if (placement.pointOnly && (role === "ambience" || role === "dialogue")) {
@@ -2531,6 +2584,7 @@ function openStillForWords({ rowId, text, selection, from }) {
   stashPickerLocation = null;
   occurrenceFootage?.close(false);
   stashPanel.close(false);
+  comments?.close();
   void researchStillPanel.open({ from, placement: (latest) => {
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
     if (row?.type !== "narration" || row.text !== text) {
@@ -3107,7 +3161,7 @@ export function beginSortingTrial() {
     projectId: activeProjectId, revision: documentRevision, digest: documentDigest,
     baseline: scriptDocument, document: scriptDocument, projection: visualProjection,
     operations: [], history: [], movedRowIds: [], expanded: new Set(), busy: false, pending: 0, queue: Promise.resolve(),
-    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null,
+    rebasing: false, conflict: null, attemptedKey: null, rebaseRetry: null, narrationPending: 0,
   };
   typingGroup = null;
   clearPreparedPrompter();
@@ -3214,9 +3268,14 @@ async function rebaseSortingTrial(trial) {
   Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
     document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
-  // A redraw would lose text mid-composition or refused text the writer has
-  // not discarded. The deferred renderer already guards both states.
-  if (composingRows.size || editRefused) { updateSortingControls(); scheduleRender(true); }
+  // A redraw would unmount a narration editor that is mid-composition and lose
+  // its input. The composition's end requests the forced redraw instead.
+  // Refused text is the only copy; discarding it redraws from the merged trial.
+  // Typed narration queued behind this merge exists only in the editor until
+  // it settles: defer the redraw (the scheduler waits for pending commands and
+  // never redraws refused text), so a refusal still finds the person's words.
+  if (editRefused) updateSortingControls();
+  else if (composingRows.size || trial.narrationPending) { updateSortingControls(); scheduleRender(true); }
   else if (trial.preview) renderEditor();
   else renderSorting(focusRowId, active?.dataset?.sortingMove);
 }
@@ -3236,6 +3295,8 @@ function scheduleSortingRebase() {
     trial.rebasing = false;
     trial.pending--;
     if (sortingTrial !== trial) return;
+    // A refusal that settled while this merge was queued left Discard disabled.
+    if (editRefused) element("discard-edit").disabled = trial.pending > 0;
     updateSortingControls();
     stashPanel?.update();
     // The head may have moved again while this one was being merged.
@@ -3271,6 +3332,8 @@ function queueSortingCommand(command, label, options) {
   const trial = sortingTrial;
   if (editRefused || trial.preview || trial.busy || trial.acceptance || options.structural && composingRows.size) return Promise.resolve(false);
   trial.pending++;
+  const typed = Boolean(options.expectedRow);
+  if (typed) trial.narrationPending++;
   updateSortingControls();
   trial.queue = trial.queue.then(async () => {
     // Follow a merged collaborator change before this edit, so it applies to the live head.
@@ -3332,7 +3395,12 @@ function queueSortingCommand(command, label, options) {
     }
     if (latest) {
       const originalLength = trial.operations.length;
-      if (!await updateSortingDocument(trial, operations, latest)) return false;
+      if (!await updateSortingDocument(trial, operations, latest)) {
+        // The head moved while this preview was in flight. Typed text exists
+        // only in the editor: refuse it visibly rather than drop it.
+        if (options.expectedRow && sortingTrial === trial) throw new Error("The script changed while you were typing.");
+        return false;
+      }
       trial.history.push(originalLength);
     }
     if (options.focusAfter) structuralFocus = options.focusAfter;
@@ -3355,6 +3423,7 @@ function queueSortingCommand(command, label, options) {
     return false;
   }).finally(() => {
     trial.pending--;
+    if (typed) trial.narrationPending--;
     if (sortingTrial === trial) {
       if (editRefused) element("discard-edit").disabled = trial.pending > 0;
       updateSortingControls();
@@ -3492,6 +3561,7 @@ function finishSorting(accepted) {
     setSaveStatus();
   }
   setSortingMode(false);
+  pendingNavigation = null;
   renderEditor();
   stashPanel?.update();
   updatePrompterControls();
@@ -3513,6 +3583,8 @@ function sortingButton(label, text) {
 
 function updateSortingControls() {
   if (!sortingTrial) return;
+  // Settled rebases, commands and refusals release a deferred discussion target.
+  if (pendingNavigation) queueMicrotask(flushNavigation);
   const { busy, pending, preview, operations, conflict } = sortingTrial;
   const waiting = busy || pending > 0 || composingRows.size > 0;
   // Until a collaborator's change is merged (or reported as a conflict), nothing may be saved.
@@ -3617,25 +3689,32 @@ function renderSorting(focusRowId, direction) {
 async function runSortingAction(action, rowId, direction) {
   const trial = sortingTrial;
   if (!trial || trial.busy || trial.pending || editRefused || composingRows.size) return;
-  const pending = action();
-  updateSortingControls();
-  sortingStatus("Checking trial…");
+  // The command queue settles before this action restores focus.
+  sortingActionAwaitingFocus = trial;
   try {
-    if (!await pending) {
-      sortingStatus(sortingStaleMessage(trial));
-      // Let a click retry a merge that is waiting on the host.
-      if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+    const pending = action();
+    updateSortingControls();
+    sortingStatus("Checking trial…");
+    try {
+      if (!await pending) {
+        sortingStatus(sortingStaleMessage(trial));
+        // Let a click retry a merge that is waiting on the host.
+        if (sortingHeadMoved(trial)) { trial.attemptedKey = null; scheduleSortingRebase(); }
+      }
+      else if (!sortingTrial) { finishSorting(true); return; }
+      else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
+    } catch (error) {
+      sortingStatus(error.message);
+      // A refused request may have blocked a merge of a head that moved meanwhile.
+      scheduleSortingRebase();
     }
-    else if (!sortingTrial) { finishSorting(true); return; }
-    else sortingStatus("Trial only. Accept to save this order, or discard to keep the original.");
-  } catch (error) {
-    sortingStatus(error.message);
-    // A refused request may have blocked a merge of a head that moved meanwhile.
-    scheduleSortingRebase();
-  }
-  if (sortingTrial === trial) {
-    renderSorting(rowId, direction);
-    if (!rowId) element("sorting-accept").focus();
+    if (sortingTrial === trial) {
+      renderSorting(rowId, direction);
+      if (!rowId) element("sorting-accept").focus();
+    }
+  } finally {
+    if (sortingActionAwaitingFocus === trial) sortingActionAwaitingFocus = null;
+    flushNavigation();
   }
 }
 
@@ -3893,7 +3972,7 @@ function rebaseNarrationEdit(row, command, basis, authoredEdit) {
 }
 
 function queueCommand(command, label, options = {}) {
-  if (!canEditAccount()) return Promise.resolve(false);
+  if (!canEditAccount() || liveAuthoring && !liveReadReady) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
   if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
@@ -4130,6 +4209,10 @@ function queueCommand(command, label, options = {}) {
       scriptDocument.activeDraft.blocks.findIndex((item) => item.id === resolved.rowId) - 1
     ] : null;
     const prior = scriptDocument;
+    if (["add_row_transition", "edit_row_transition"].includes(resolved.kind) &&
+        (!await waitForDocumentSave() || scriptDocument !== prior)) {
+      throw new Error("Save the current script and refresh timing before choosing a transition.");
+    }
     if (["set_music_cue_source_trim", "set_music_cue_fade_out"].includes(resolved.kind) &&
         (!await waitForDocumentSave() || scriptDocument !== prior)) {
       throw new Error("Save the current script before adjusting this music cue.");
@@ -4242,7 +4325,7 @@ function updateUndo() {
   const action = actions.at(-1);
   const label = action ? `Undo ${action.label}` : "Undo";
   button.disabled = Boolean(pendingExtras) || !action ||
-    Boolean(liveAuthoring && (!canEditAccount() || commandsPending || editRefused || conflicted));
+    Boolean(liveAuthoring && (!liveReadReady || !canEditAccount() || commandsPending || editRefused || conflicted));
   button.textContent = `↶ ${label}`;
   button.setAttribute("aria-label", label);
   button.title = action ? button.textContent : "Nothing to undo in this session";
@@ -4260,7 +4343,7 @@ function updateUndo() {
 }
 
 function runLiveHistory(direction) {
-  if (!liveAuthoring || !canEditAccount() || pendingExtras || sortingTrial ||
+  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || sortingTrial ||
       prompterDialog.open || composingRows.size || editRefused || conflicted) return;
   const action = liveAuthoring.history(direction).at(-1);
   if (!action) return;
@@ -4354,6 +4437,12 @@ element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
   if (document.querySelector("dialog[open]") || pendingExtras) return;
+  // Sidebar inputs own native text undo, never script or Sorting history.
+  if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
+  // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
+  // not the script's history. The toolbar Undo still reverses a saved copy.
+  if (event.target?.matches?.("[data-wall-copy-input]") &&
+      (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") return;
   if (sortingTrial) {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
         event.key.toLowerCase() === "z" && !event.defaultPrevented) {
@@ -4449,6 +4538,7 @@ async function openScript(projectId) {
     if (openRequest === request) {
       openRequest = undefined;
       opening = false;
+      syncHistory();
       updatePrompterControls();
       occurrenceFootage?.update();
     }
@@ -4492,6 +4582,7 @@ newForm.addEventListener("submit", async (event) => {
   } finally {
     newTitle.readOnly = false;
     opening = false;
+    syncHistory();
     updatePrompterControls();
   }
 });
@@ -4539,6 +4630,7 @@ function setSaveStatus(message = "Saved") {
   openSaved.hidden = action !== "conflict";
   updatePrompterControls();
   occurrenceFootage?.update();
+  syncHistory();
 }
 
 element("discard-edit").addEventListener("click", () => {
@@ -4551,6 +4643,7 @@ element("discard-edit").addEventListener("click", () => {
   renderRequested = false;
   renderEditor();
   setSaveStatus();
+  flushNavigation();
 });
 
 async function saveName() {
@@ -4623,7 +4716,7 @@ function hasPendingDraft() {
   return Boolean(sortingTrial?.operations.length || sortingTrial?.pending || sortingTrial?.busy ||
     sortingTrial?.acceptance || pendingExtras || pendingCreate || pendingName || pendingDocument || documentDirty ||
     documentSaving || commandsPending || editRefused || accountHold || composingRows.size ||
-    liveAuthoring?.read().hasUnsyncedChanges ||
+    liveAuthoring?.read().hasUnsyncedChanges || comments?.hasUnposted() ||
     project && projectTitle.value.trim() !== project.title);
 }
 function protectDraft(event) {
@@ -4671,7 +4764,7 @@ stashPanel = mountStashPanel({
   },
   selectedDropTarget: (event) => selectedDropDrag?.target(event),
   getScriptDrag: () => stashScriptDrag, clearScriptDrag: () => { stashScriptDrag = null; },
-  onOpen: () => occurrenceFootage?.close(false),
+  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage?.close(false); },
   pickResearch: openResearchStashPicker,
   startResearchDrag: (event, source, model) => {
     researchStashDrag = { source, model };
@@ -4711,11 +4804,13 @@ element("script-rows").addEventListener("click", event => {
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);
+  closeHistory(false);
+  comments?.close();
   occurrenceFootage.show(card.closest("[data-row-id]").dataset.rowId, card.dataset.footagePlacement);
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => occurrenceFootage.close(false),
+  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
@@ -4778,6 +4873,196 @@ researchStillPanel = mountResearchStillPanel({
   onClose: () => { stashPickerLocation = null; },
 });
 selectedDropDrag = mountSelectedDropDragging(element("script-rows"));
+// A discussion's target is shown only when nothing else owns the rows: refused
+// Sorting text, a rebase in flight or a pending command keep their redraw guard.
+function navigationBlocked() {
+  // Only a Sorting redraw can destroy refused text or race a rebase.
+  return Boolean(sortingTrial && !sortingTrial.preview) && Boolean(pendingExtras || editRefused || conflicted ||
+    accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size ||
+    sortingActionAwaitingFocus === sortingTrial);
+}
+function scrollToDiscussionTarget(anchor) {
+  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
+  const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
+    .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
+  const target = card || row;
+  if (!target) return;
+  // The app bar is sticky: start-aligned scrolling would leave the target behind it.
+  const bar = document.querySelector(".app-bar");
+  target.style.scrollMarginTop = `${(bar ? bar.getBoundingClientRect().height : 0) + 12}px`;
+  target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+function flushNavigation() {
+  if (!pendingNavigation || navigationBlocked()) return;
+  const anchor = pendingNavigation;
+  pendingNavigation = null;
+  if (sortingTrial && !sortingTrial.preview) renderEditor();
+  scrollToDiscussionTarget(anchor);
+}
+comments = mountAuthoringComments({
+  sidebar: element("comments-sidebar"), root: element("comments-panel"), toggle: element("open-comments"),
+  closeButton: element("close-comments"), feedback: element("comments-feedback"), rows: element("script-rows"),
+  request: async (path, options) => {
+    await connecting;
+    return accountFetch(path.replace(/^\/v1\/projects\//u, "/authoring/projects/"), {
+      ...options, headers: { ...options.headers, "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
+      signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(options.signal ? [options.signal] : [])]),
+    });
+  },
+  getContext: () => {
+    const member = accountPanel.accountMode() && !accountHold && !accountEnded &&
+      ["producer", "editor", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
+    return {
+      projectId: activeProjectId, actorId: accountAccess?.actorId,
+      canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
+      liveSequence: liveAuthoring?.read().status?.liveSequence,
+    };
+  },
+  getModel: editorDocument,
+  capture: async (basis, anchor) => {
+    const binding = liveAuthoring;
+    if (!binding || accountHold || accountEnded || !liveHeadReady() || composingRows.size ||
+        basis !== editorDocument() || basis?.projectId !== activeProjectId) return null;
+    // Sorting can move rows provisionally. Its order is not an anchor basis:
+    // only targets still identical to the synchronized document are eligible.
+    const row = basis.activeDraft.blocks.find(item => item.id === anchor.blockId);
+    const saved = scriptDocument.activeDraft.blocks.find(item => item.id === anchor.blockId);
+    if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
+    return binding.captureCommentAnchor(scriptDocument, anchor);
+  },
+  focusTarget(anchor) {
+    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+    // D103: navigation never touches the trial's commands, undo, or order. It
+    // only chooses which row is expanded, and redraws once nothing else owns the rows.
+    if (sortingTrial && !sortingTrial.preview) { sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId); }
+    pendingNavigation = anchor;
+    if (navigationBlocked()) {
+      if (editRefused) sortingStatus("Your unsaved text is kept. The discussion opens after you copy or discard it.");
+      scheduleRender(true);
+      return;
+    }
+    flushNavigation();
+  },
+  onOpen() {
+    closeHistory(false);
+    if (!element("footage-panel").hidden) researchPanel?.close();
+    if (!element("research-still-panel").hidden) researchStillPanel?.close();
+    if (!element("stash-panel").hidden) stashPanel?.close(false);
+    if (!element("occurrence-footage").hidden) occurrenceFootage?.close(false);
+  },
+});
+// History owns only saved revision/checkpoint controls. It never reloads the
+// editor, flushes a live head, or adopts a response as an editable document.
+function historyCapabilities() {
+  if (opening || authoring.hidden || !activeProjectId || project?.projectId !== activeProjectId ||
+      scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
+  const role = accountPanel.accountMode() ? accountRole : "producer";
+  if (!["producer", "editor", "viewer"].includes(role)) return [];
+  return ["view_history", ...(role !== "viewer" ? ["edit_document", "create_checkpoint"] : []),
+    ...(role === "producer" ? ["approve_checkpoint"] : [])];
+}
+function closeHistory(returnFocus = true) {
+  const sidebar = element("history-sidebar"), toggle = element("open-history");
+  if (sidebar.hidden) return;
+  sidebar.hidden = true;
+  historyControls?.clearComparison();
+  toggle.setAttribute("aria-expanded", "false");
+  if (returnFocus && !toggle.hidden) toggle.focus();
+}
+function syncHistory() {
+  if (!historyControls) return;
+  const capabilities = historyCapabilities();
+  const toggle = element("open-history");
+  toggle.hidden = !capabilities.includes("view_history");
+  if (toggle.hidden) closeHistory(false);
+  // Until first open, avoid fetching history during ordinary authoring.
+  if (!historyContext && element("history-sidebar").hidden) return;
+  const visibleCapabilities = historyDenied ? [] : capabilities;
+  const next = {
+    projectId: visibleCapabilities.length ? activeProjectId : null,
+    capabilities: visibleCapabilities,
+    savedHead: visibleCapabilities.length && prompterReady() && !liveAuthoring?.read().hasUnsyncedChanges ?
+      documentRevision : null,
+  };
+  if (historyContext?.projectId === next.projectId && historyContext.savedHead === next.savedHead &&
+      historyContext.capabilities.join() === next.capabilities.join()) return;
+  historyContext = next;
+  void historyControls.setContext(next);
+}
+async function historyRequest(projectId, suffix, method = "GET", body) {
+  const generation = accountGeneration;
+  if (projectId !== activeProjectId || historyDenied || !historyCapabilities().includes("view_history")) {
+    throw new ApiError(403, { error: "access_changed" });
+  }
+  try {
+    return await api(`/${projectId}/${suffix}`, method, body);
+  } catch (error) {
+    if (generation === accountGeneration && projectId === activeProjectId &&
+        [401, 403].includes(error.status)) {
+      // Immediately discard cached history, even before the membership poll.
+      // A later explicit open can retry; never remove the user's script draft.
+      historyDenied = true;
+      syncHistory();
+    }
+    throw error;
+  }
+}
+historyControls = mountHistoryPanel({
+  root: element("history-panel"),
+  showCheckpointDetails: true,
+  api: {
+    listDocumentRevisions: (id, query) => historyRequest(id, "history?" + new URLSearchParams(query)),
+    listCheckpoints: (id, query) => historyRequest(id, "checkpoints?" + new URLSearchParams(query)),
+    getCheckpoint: (id, checkpoint) => historyRequest(id, "checkpoints/" + checkpoint),
+    createCheckpoint: (id, input) => historyRequest(id, "checkpoints", "POST", input),
+    approveCheckpoint: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/approve", "POST", input),
+  },
+  onCompare: ({ mount, checkpoint, checkpoints, toRevision }) => {
+    const child = mountHistoryCompare({
+      root: mount, projectId: checkpoint.projectId, checkpoint, checkpoints, savedHead: toRevision,
+      getRevision: (id, revision) => historyRequest(id, "history/" + revision),
+      compareRevisions: (id, fromRevision, toRevision) => historyRequest(id, "history/compare?" +
+        new URLSearchParams({ fromRevision, toRevision })),
+    });
+    mount.querySelector("select")?.focus();
+    return child;
+  },
+  // #792 supplies the guarded Restore callback.
+});
+element("open-history").addEventListener("click", () => {
+  if (!element("history-sidebar").hidden) { closeHistory(); return; }
+  if (!historyCapabilities().includes("view_history")) return;
+  comments?.close();
+  researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false);
+  occurrenceFootage?.close(false);
+  const alreadyLoaded = historyContext?.projectId === activeProjectId;
+  historyDenied = false;
+  element("history-sidebar").hidden = false;
+  positionAuthoringPanels();
+  element("open-history").setAttribute("aria-expanded", "true");
+  syncHistory();
+  if (alreadyLoaded) void historyControls.refresh();
+  element("close-history").focus();
+});
+const authoringBar = document.querySelector(".app-bar");
+function positionAuthoringPanels() {
+  if (authoring.hidden) return;
+  // Fixed sidebars must clear the actual sticky header, including account
+  // controls, wrapped action labels, and changes while a panel is open.
+  authoring.style.setProperty("--authoring-panel-top",
+    Math.max(8, authoringBar.getBoundingClientRect().bottom + 8) + "px");
+}
+const authoringBarObserver = new ResizeObserver(positionAuthoringPanels);
+authoringBarObserver.observe(authoringBar);
+authoringBarObserver.observe(element("account-panel"));
+window.addEventListener("resize", positionAuthoringPanels);
+window.addEventListener("scroll", positionAuthoringPanels, { passive: true });
+element("close-history").addEventListener("click", () => closeHistory());
+element("history-sidebar").addEventListener("keydown", event => {
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeHistory(); }
+});
+
 const initialProject = new URLSearchParams(location.search).get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;

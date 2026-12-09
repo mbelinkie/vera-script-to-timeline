@@ -32,6 +32,7 @@ from vera_timeline_agent.music_input import music_event_id, resolve_music_bindin
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import PackageCache
 from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EDGE_WIPE,
     TransitionRefusal,
     validate_signed_transitions,
 )
@@ -238,6 +239,94 @@ def _music_package_case(
     ):
         path.write_bytes(canonical_json_bytes(value))
     return case, event_id, source_id
+
+
+@pytest.mark.parametrize(
+    ("role", "mutation"),
+    [
+        ("music", None),
+        ("ambience", None),
+        ("effects", None),
+        ("dialogue", None),
+        ("music", "gain"),
+        ("ambience", "attenuation"),
+        ("effects", "fade"),
+        ("dialogue", "geometry"),
+        ("dialogue", "false_acknowledgment"),
+    ],
+)
+def test_signed_s17_cue_checks_gain_fades_and_calculated_start(
+    tmp_path: Path, role: str, mutation: str | None
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    span = document["rowAudioSpans"][0]
+    span["settings"] = {"gainDb": -9, "level": "low", "fadeInMs": 125, "fadeOutMs": 0}
+    if role == "dialogue":
+        span["settings"]["narrationOverlapAcknowledged"] = (
+            mutation != "false_acknowledgment"
+        )
+    del span["timing"]["sourceInFrame"]
+    span["timing"]["sourceOutFrame"] = 12
+    dependencies["rowAudioLowAttenuationDb"] = -7
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    if role != "music":
+        lane = {"ambience": 6, "effects": 7, "dialogue": 8}[role]
+        track_id = f"{role}-a{lane}"
+        span["role"] = role
+        for payload in (dependencies, manifest):
+            del payload["roles"]["musicTrackId"]
+            payload["roles"][f"{role}TrackId"] = track_id
+            payload["tracks"][-1] = {
+                "id": track_id,
+                "kind": "audio",
+                "index": lane,
+                "name": f"A{lane}",
+            }
+        event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    event["recordRange"] = {"startFrame": 36, "endFrame": 48}
+    event["sourceRange"] = {"startFrame": 0, "endFrame": 12}
+    event["music"].update(
+        {"gainDb": -16, "fadeInFrames": 3, "fadeOutFrames": 0, "requestedEndFrame": 48}
+    )
+    if mutation == "gain":
+        event["music"]["gainDb"] = -9
+    elif mutation == "attenuation":
+        dependencies["rowAudioLowAttenuationDb"] = -8
+    elif mutation == "fade":
+        event["music"]["fadeInFrames"] = 2
+    elif mutation == "geometry":
+        event["recordRange"] = {"startFrame": 24, "endFrame": 36}
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({key: event[key] for key in ("kind", "trackId", "recordRange")})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    if mutation is None:
+        built = case.build()
+        verify_v2_package(built.project_root)
+    else:
+        with pytest.raises(
+            V2PackageError,
+            match={
+                "gain": "gain or fades",
+                "attenuation": "gain or fades",
+                "fade": "gain or fades",
+                "geometry": "three signed timing pins",
+                "false_acknowledgment": "writer acknowledgement",
+            }[mutation],
+        ):
+            case.build()
 
 
 @pytest.mark.parametrize("gain", [-12, -24])
@@ -1110,6 +1199,20 @@ def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles(
             signed["events"][1]["provenance"]["blockId"] = "changed-row"
         with pytest.raises(TransitionRefusal):
             validate_signed_transitions(doc, dependencies, signed, ready_report)
+
+
+def test_issue1034_signed_edge_wipe_cannot_change_authored_angle() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = document["rowTransitions"][0]
+    pair["effect"] = "Edge Wipe"
+    pair["settings"]["angle"] = 180
+    plan = manifest["transitions"][0]
+    plan.update(angle=180, effectIdentity=QUALIFIED_EDGE_WIPE)
+    assert validate_signed_transitions(document, deps, manifest, report) == (plan,)
+
+    plan["angle"] = 90
+    with pytest.raises(TransitionRefusal, match="signed Edge Wipe Angle"):
+        validate_signed_transitions(document, deps, manifest, report)
 
 
 @pytest.mark.parametrize("wordless", [False, True])

@@ -1,0 +1,700 @@
+[
+  {
+    "id": "edit-head-revision",
+    "guard": "Edit expected revision must match",
+    "find": "if (expected.revision !== base.revision || expected.revisionHash !== base.revisionHash)",
+    "replace": "if (expected.revisionHash !== base.revisionHash)",
+    "killedBy": [
+      "refuses a stale head field-by-field"
+    ]
+  },
+  {
+    "id": "edit-head-hash",
+    "guard": "Edit expected hash must match",
+    "find": "if (expected.revision !== base.revision || expected.revisionHash !== base.revisionHash)",
+    "replace": "if (expected.revision !== base.revision)",
+    "killedBy": [
+      "refuses a stale head field-by-field",
+      "C-6 [in]",
+      "S-3 [in]"
+    ]
+  },
+  {
+    "id": "edit-reorder-duplicates",
+    "guard": "Reorder requires unique IDs",
+    "find": " || new Set(edit.order).size !== groups.length",
+    "replace": "",
+    "killedBy": [
+      "reorder refuses duplicates and unknown ids"
+    ]
+  },
+  {
+    "id": "edit-move-index",
+    "guard": "Move index must be a safe integer inside target",
+    "find": "if (!Number.isSafeInteger(at) || at < 0 || at > target.regions.length) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "move_region refuses an index outside"
+    ]
+  },
+  {
+    "id": "edit-undo-capture",
+    "guard": "Undo may only restore the same capture",
+    "find": "if (!sameCapture(source.capture, base.capture)) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "Undo never carries geometry across captures"
+    ]
+  },
+  {
+    "id": "refresh-cancel",
+    "guard": "Cancel does not save",
+    "find": "if (commit.action === \"cancel\") return refuse(history, \"cancelled\");",
+    "replace": "",
+    "killedBy": [
+      "cancel leaves the previous revision"
+    ]
+  },
+  {
+    "id": "refresh-review-head-hash",
+    "guard": "Review's own hash must match current head",
+    "find": " || review.baseHead.revisionHash !== base.revisionHash",
+    "replace": "",
+    "killedBy": [
+      "the review's own base hash is checked independently"
+    ]
+  },
+  {
+    "id": "refresh-digest",
+    "guard": "Author digest binds the reviewed outcomes and decisions",
+    "find": "if (commit.confirmationDigest !== refreshConfirmationDigest(review, commit.decisions)) return refuse(history, \"review_changed\");",
+    "replace": "",
+    "killedBy": [
+      "a second review on the same raster"
+    ]
+  },
+  {
+    "id": "refresh-outcome-membership",
+    "guard": "Every saved region must have a corresponding outcome",
+    "find": " ||\n      !savedRegions.every((r) => outcomes.has(r.id))",
+    "replace": "",
+    "killedBy": [
+      "F7: a review whose outcome set names a foreign region"
+    ]
+  },
+  {
+    "id": "adapter-width",
+    "guard": "Confirmed raster width must match",
+    "find": "raster.width !== capture.width || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry without a #41 confirmation"
+    ]
+  },
+  {
+    "id": "adapter-height",
+    "guard": "Confirmed raster height must match",
+    "find": " || raster.height !== capture.height",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry without a #41 confirmation",
+      "S-8 [in]"
+    ]
+  },
+  {
+    "id": "adapter-digest",
+    "guard": "Confirmed geometry matches its digest",
+    "find": "if (value.geometryDigest !== spotlightDigest(geometry)) return undefined;",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry without a #41 confirmation"
+    ]
+  },
+  {
+    "id": "pin-capture",
+    "guard": "Pin capture must match resolved revision",
+    "find": " &&\n    rev.capture.captureId === pin.captureId",
+    "replace": "",
+    "killedBy": [
+      "a pin whose capture id disagrees"
+    ]
+  },
+  {
+    "id": "apply-authorized",
+    "guard": "Apply requires authorization",
+    "find": " || apply.authorized !== true",
+    "replace": "",
+    "killedBy": [
+      "an existing placement changes only through an authorized explicit apply"
+    ]
+  },
+  {
+    "id": "apply-placement",
+    "guard": "Apply must name the placement",
+    "find": "if (apply.placementId !== pin.placementId) return { ok: false, reason: \"placement_mismatch\" };",
+    "replace": "",
+    "killedBy": [
+      "an existing placement changes only through an authorized explicit apply"
+    ]
+  },
+  {
+    "id": "apply-version",
+    "guard": "Approval version must match current pin",
+    "find": " ||\n      apply.expectedPin.placementVersion !== pin.placementVersion",
+    "replace": "",
+    "killedBy": [
+      "F6: an approval cannot be replayed"
+    ]
+  },
+  {
+    "id": "apply-cues",
+    "guard": "Target must contain every cued group",
+    "find": "if (missingGroupIds.length > 0) return { ok: false, reason: \"cued_group_missing\", missingGroupIds };",
+    "replace": "",
+    "killedBy": [
+      "a missing cued group blocks the apply"
+    ]
+  },
+  {
+    "id": "stored-pin-owner",
+    "guard": "A stored pin belongs to its containing placement",
+    "find": "if (pin.placementId !== placementId) return fail(\"A stored Page pin belongs to placement \" + pin.placementId + \", not this one.\");",
+    "replace": "",
+    "killedBy": [
+      "F5: a stored pin must belong"
+    ]
+  },
+  {
+    "id": "json-depth",
+    "guard": "Translate native JSON recursion/clone overflow to a typed error",
+    "find": "    if (error instanceof RangeError) return fail(\"JSON nesting exceeds the supported depth.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "json-refusal",
+    "guard": "Adapters return their specified refusal on typed digest errors",
+    "find": "    if (error instanceof PageRevisionError) return refusal;",
+    "replace": "",
+    "killedBy": [
+      "adapter returns undefined on an unrepresentably deep geometry payload",
+      "refresh returns unchanged history for an invalid digest decision field"
+    ]
+  },
+  {
+    "id": "line-envelope",
+    "guard": "Line union requires an array of records and a capture record",
+    "find": "  if (!Array.isArray(lineBoxes) || lineBoxes.length === 0 || !lineBoxes.every(record) || !record(capture)) {\n    return fail(\"A text region needs line boxes and capture dimensions.\");\n  }",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "active-envelope",
+    "guard": "Active region access refuses nonrecord or nonarray geometry",
+    "find": "  if (!record(region) || (region.lineBoxes && !Array.isArray(region.lineBoxes))) return fail(\"Invalid region geometry.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "schema-label",
+    "guard": "Schema error never coerces an untrusted object",
+    "find": "const schemaLabel = (schema: unknown): string => typeof schema === \"string\" ? schema : typeof schema;",
+    "replace": "const schemaLabel = (schema: unknown): string => String(schema);",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "latest-envelope",
+    "guard": "History head needs a nonempty revision array",
+    "find": "  if (!record(history) || !Array.isArray(history.revisions) || !record(history.revisions.at(-1))) return fail(\"A Page history needs revisions.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "create-envelope",
+    "guard": "Create input must be a record",
+    "find": "  if (!record(input)) return fail(\"A Page needs input.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "edit-envelope",
+    "guard": "Edit head and edit must be records",
+    "find": "  if (!record(expected) || !record(edit)) return refuse(history, record(expected) ? \"invalid_edit\" : \"stale_head\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "edit-order-array",
+    "guard": "Reorder must receive an array",
+    "find": "      if (!Array.isArray(edit.order)) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "undo-revision-number",
+    "guard": "Undo revision index must be a positive safe integer",
+    "find": "      if (!posInt(edit.revision)) return refuse(history, \"unknown_target\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "restore-group-envelope",
+    "guard": "Cue repair group must be a record",
+    "find": "      if (!record(edit.group)) return refuse(history, \"invalid_edit\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "geometry-noop",
+    "guard": "No-op geometry keeps reviewed provenance",
+    "find": "      if (markerKey(region) !== before) delete region.remap;",
+    "replace": "      delete region.remap;",
+    "killedBy": [
+      "A1-1 identical text geometry after refresh"
+    ]
+  },
+  {
+    "id": "confirmation-type",
+    "guard": "Confirmation accepts upstream readonly OCR or manual geometry",
+    "find": "  geometry: readonly ({ id: string; granularity: \"word\" | \"line\" } & PageRect)[] | PageRect;",
+    "replace": "  geometry: ({ id: string; granularity: \"word\" | \"line\" } & PageRect)[];",
+    "killedBy": [
+      "S-2 typed conformance"
+    ]
+  },
+  {
+    "id": "adapter-capture-envelope",
+    "guard": "Confirmation destination capture must be a record",
+    "find": "  if (!record(capture)) return undefined;",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "digest-decision-shape",
+    "guard": "Digest sorting requires an array of string region ids",
+    "find": "  if (!Array.isArray(decisions) || !decisions.every((d) => record(d) && typeof d.regionId === \"string\")) return fail(\"Invalid refresh decisions.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "refresh-envelope",
+    "guard": "Refresh validates both nested heads and captures before dereference",
+    "find": "  if (!record(commit) || (commit.action !== \"cancel\" && (!record(review) ||\n      !record(commit.expected) || !record(review.baseHead) || !record(review.capture) || !record(commit.capture)))) {\n    return refuse(history, \"invalid_review\");\n  }",
+    "replace": "",
+    "killedBy": [
+      "S-5 [in]",
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "resolve-envelope",
+    "guard": "Pin resolution refuses malformed history, pin and numeric index",
+    "find": "  if (!record(history) || !Array.isArray(history.revisions) || !record(pin) || !posInt(pin.revision)) return undefined;",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "resolve-cues",
+    "guard": "Resolved pin cues must be groups on the pinned revision",
+    "find": " && Array.isArray(pin.cuedGroupIds) &&\n    pin.cuedGroupIds.every((id) => rev.groups.some((g) => g.id === id))",
+    "replace": "",
+    "killedBy": [
+      "S-6 [in]"
+    ]
+  },
+  {
+    "id": "pin-envelope",
+    "guard": "New pin input and supplied cues must have the right shape",
+    "find": "  if (!record(input) || (input.cuedGroupIds != null && !Array.isArray(input.cuedGroupIds))) return fail(\"A placement needs input and an array of cues.\");",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "apply-envelope",
+    "guard": "Apply validates envelope, pin, expected pin and target index",
+    "find": "  if (!record(apply) || !record(pin) || !record(apply.expectedPin) || !posInt(apply.toRevision)) {\n    return { ok: false, reason: !record(apply) || !record(pin) ? \"not_authorized\" :\n      !record(apply.expectedPin) ? \"stale_pin\" : \"unknown_revision\" };\n  }",
+    "replace": "",
+    "killedBy": [
+      "A2-2 [in]"
+    ]
+  },
+  {
+    "id": "apply-version-limit",
+    "guard": "Apply cannot emit a pin beyond the representable limit",
+    "find": "  if (!posInt(pin.placementVersion) || pin.placementVersion >= Number.MAX_SAFE_INTEGER) return { ok: false, reason: \"stale_pin\" };",
+    "replace": "",
+    "killedBy": [
+      "S-7 [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-remap",
+    "guard": "Require independently bound old-to-new remap chain",
+    "find": "  for (const o of review.regions) {\n    if (isFound(o) && !matchesTrustedRemap(evidence, base, o, review.capture)) return refuse(history, \"invalid_review\");\n  }",
+    "replace": "",
+    "killedBy": [
+      "S-1 [in]",
+      "A2-1 [in]",
+      "A2-3 [in]",
+      "A4-1 [in]",
+      "A4-2 [in]",
+      "A4-3 [in]"
+    ]
+  },
+  {
+    "id": "refresh-history-capture-envelope",
+    "guard": "Reject non-record captures in stored history before dereference",
+    "find": "  if (!history.revisions.every((r) => record(r) && record(r.capture))) return refuse(history, \"invalid_review\");",
+    "replace": "",
+    "killedBy": [
+      "A4-6 [in]"
+    ]
+  },
+  {
+    "id": "apply-cue-snapshot",
+    "guard": "Require approval snapshot including ordered cues",
+    "find": "  if (!Array.isArray(apply.expectedPin.cuedGroupIds) || apply.expectedPin.cuedGroupIds.length !== pin.cuedGroupIds.length ||\n      !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])) return { ok: false, reason: \"stale_pin\" };",
+    "replace": "",
+    "killedBy": [
+      "S-4 [in]",
+      "A4-4 [in]"
+    ]
+  },
+  {
+    "id": "apply-duplicate-cues",
+    "guard": "Do not emit duplicate cue IDs",
+    "find": "  if (new Set(pin.cuedGroupIds).size !== pin.cuedGroupIds.length) return { ok: false, reason: \"stale_pin\" };",
+    "replace": "",
+    "killedBy": [
+      "A4-5 [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-decision-kind",
+    "guard": "Trusted decision must be accept_remap independently of destination ID",
+    "find": "decision.decision !== \"accept_remap\" || ",
+    "replace": "",
+    "killedBy": [
+      "C-3a [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-decision-destination",
+    "guard": "Trusted decision must name the reviewed confirmation independently of kind",
+    "find": " || decision.newConfirmationId !== outcome.confirmation.recordId",
+    "replace": "",
+    "killedBy": [
+      "C-3b [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-page",
+    "guard": "Trusted evidence belongs to the exact Page",
+    "find": "evidence.pageId !== base.pageId || ",
+    "replace": "",
+    "killedBy": [
+      "C-4 page [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-head-number",
+    "guard": "Trusted evidence names the head revision",
+    "find": "evidence.baseHead.revision !== base.revision || ",
+    "replace": "",
+    "killedBy": [
+      "C-4 head-number [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-head-hash",
+    "guard": "Trusted evidence names the head hash",
+    "find": "evidence.baseHead.revisionHash !== base.revisionHash ||",
+    "replace": "",
+    "killedBy": [
+      "C-4 head-hash [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-id",
+    "guard": "Trusted proposal names the destination capture ID",
+    "find": "proposal.newRaster.captureRevisionId === capture.captureId && ",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-id [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-digest",
+    "guard": "Trusted proposal names the destination raster digest",
+    "find": "proposal.newRaster.rasterDigest === capture.rasterDigest &&",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-digest [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-width",
+    "guard": "Trusted proposal names the exact destination width",
+    "find": "proposal.newRaster.width === capture.width && ",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-width [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-raster-height",
+    "guard": "Trusted proposal names the exact destination height",
+    "find": " && proposal.newRaster.height === capture.height",
+    "replace": "",
+    "killedBy": [
+      "C-4 raster-height [in]"
+    ]
+  },
+  {
+    "id": "apply-cue-snapshot-order",
+    "guard": "Approval must match ordered cue IDs, even with unchanged count",
+    "find": " ||\n      !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])",
+    "replace": "",
+    "killedBy": [
+      "C-5a [in]",
+      "C-5b [in]"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-lookup-unique",
+    "guard": "Exactly one immutable confirmation matches the reviewed ID",
+    "find": "if (matches.length !== 1) return refuse(history, \"invalid_review\");",
+    "replace": "if (matches.length < 1) return refuse(history, \"invalid_review\");",
+    "killedBy": [
+      "phase7 trusted confirmation must exist exactly once"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-lookup-envelope",
+    "guard": "Trusted confirmation input must be an array",
+    "find": "Array.isArray(confirmations)\n      ? (evidence?.confirmations ?? []).filter((c) => record(c) && c.recordId === o.confirmation.recordId) : []",
+    "replace": "(evidence?.confirmations ?? []).filter((c) => record(c) && c.recordId === o.confirmation.recordId)",
+    "killedBy": [
+      "phase7 trusted confirmation must exist exactly once"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-lookup-record",
+    "guard": "Trusted confirmation entries must be records",
+    "find": "record(c) && c.recordId === o.confirmation.recordId",
+    "replace": "c.recordId === o.confirmation.recordId",
+    "killedBy": [
+      "phase7 trusted confirmation must exist exactly once"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-provenance",
+    "guard": "Review cannot erase independently loaded remap provenance",
+    "find": "if (trusted.remapDecisionId !== o.confirmation.remapDecisionId) return refuse(history, \"invalid_review\");",
+    "replace": "",
+    "killedBy": [
+      "phase7 independently loaded remap provenance",
+      "C-1 [in]"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-geometry",
+    "guard": "Review geometry digest must equal the immutable confirmation digest",
+    "find": "if (trusted.geometryDigest !== o.confirmation.geometryDigest) return refuse(history, \"invalid_review\");",
+    "replace": "",
+    "killedBy": [
+      "C-2 [in]"
+    ]
+  },
+  {
+    "id": "refresh-confirmation-adapter",
+    "guard": "Saved geometry is validated and obtained from the independent confirmation",
+    "find": "const trustedLines = pageLinesFromSpotlightConfirmation(trusted, review.capture);",
+    "replace": "const trustedLines = pageLinesFromSpotlightConfirmation(o.confirmation, review.capture);",
+    "killedBy": [
+      "phase7 trusted confirmation geometry itself"
+    ]
+  },
+  {
+    "id": "refresh-trusted-carryover",
+    "guard": "Only genuinely non-remap carry-over can omit remap linkage",
+    "find": "if (outcome.outcome === \"carried_over\" && outcome.confirmation.remapDecisionId === null) return true;",
+    "replace": "if (outcome.outcome === \"carried_over\") return true;",
+    "killedBy": [
+      "A4-2 [in]"
+    ]
+  },
+  {
+    "id": "refresh-trusted-remap-refusal",
+    "guard": "Propagate refusal from independent remap validation",
+    "find": "if (remapRefusal) return remapRefusal;",
+    "replace": "",
+    "killedBy": [
+      "A4-3 [in]",
+      "C-3a [in]"
+    ]
+  },
+  {
+    "id": "adapter-record-type",
+    "guard": "Adapter requires author confirmation",
+    "find": "value.recordType !== \"author_confirmation\" || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-source",
+    "guard": "Adapter requires OCR confirmation",
+    "find": "value.source !== \"ocr_proposal\" || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-raster-id",
+    "guard": "Adapter requires exact capture ID",
+    "find": "raster.captureRevisionId !== capture.captureId || ",
+    "replace": "",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-raster-digest",
+    "guard": "Adapter requires exact raster digest",
+    "find": "raster.rasterDigest !== capture.rasterDigest ||",
+    "replace": "false ||",
+    "killedBy": [
+      "F2: accepted geometry"
+    ]
+  },
+  {
+    "id": "adapter-granularity",
+    "guard": "Adapter requires consistent rectangle granularity",
+    "find": " || g.granularity !== granularity",
+    "replace": "",
+    "killedBy": [
+      "A10-1 [in]"
+    ]
+  },
+  {
+    "id": "review-remap-id",
+    "guard": "Remapped review needs a decision identity before independent lookup",
+    "find": " || (o.outcome === \"remapped\" && typeof o.confirmation.remapDecisionId !== \"string\")",
+    "replace": "",
+    "killedBy": [
+      "A10-2 [in]"
+    ]
+  },
+  {
+    "id": "edit-drop-marker",
+    "guard": "Changed geometry must discard outdated remap provenance",
+    "find": "if (markerKey(region) !== before) delete region.remap;",
+    "replace": "",
+    "killedBy": [
+      "a geometry edit drops"
+    ]
+  },
+  {
+    "id": "apply-expected-revision",
+    "guard": "Approval must name the pinned revision number",
+    "find": "apply.expectedPin.revision !== pin.revision || ",
+    "replace": "",
+    "killedBy": [
+      "a different capture needs"
+    ]
+  },
+  {
+    "id": "apply-expected-hash",
+    "guard": "Approval must name the pinned revision hash",
+    "find": "apply.expectedPin.revisionHash !== pin.revisionHash ||",
+    "replace": "false ||",
+    "killedBy": [
+      "a different capture needs"
+    ]
+  },
+  {
+    "id": "resolve-page",
+    "guard": "Resolve requires the correct Page identity",
+    "find": "rev.pageId === pin.pageId && ",
+    "replace": "",
+    "killedBy": [
+      "a tampered, foreign-page"
+    ]
+  },
+  {
+    "id": "resolve-hash",
+    "guard": "Resolve requires the exact saved hash",
+    "find": "rev.revisionHash === pin.revisionHash &&",
+    "replace": "true &&",
+    "killedBy": [
+      "a tampered, foreign-page"
+    ]
+  },
+  {
+    "id": "apply-comparison",
+    "guard": "Cross-capture apply requires the exact comparison",
+    "find": "if (target.capture.captureId !== current.capture.captureId &&",
+    "replace": "if (false &&",
+    "killedBy": [
+      "a different capture needs"
+    ]
+  },
+  {
+    "id": "refresh-outcome-box",
+    "guard": "Drawn boxes cannot be found text on refresh",
+    "find": "if (savedRegions.some((r) => {",
+    "replace": "if (false && savedRegions.some((r) => {",
+    "killedBy": [
+      "A10-3 [in]"
+    ]
+  },
+  {
+    "id": "refresh-commit-action",
+    "guard": "Only save action commits a refresh",
+    "find": "if (commit.action !== \"save\") return refuse(history, \"invalid_decision\");",
+    "replace": "",
+    "killedBy": [
+      "a refresh commit saves only"
+    ]
+  },
+  {
+    "id": "capture-ref-dimensions",
+    "guard": "Same capture includes exact width and height",
+    "find": " && a.width === b.width && a.height === b.height",
+    "replace": "",
+    "killedBy": [
+      "capture dimensions in the confirmation"
+    ]
+  }
+]

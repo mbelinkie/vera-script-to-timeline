@@ -6,9 +6,11 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +30,43 @@ from .research_cut_binding import (
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
 
-def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> None:
+def read_cut_clock(root: Path, request: dict[str, Any]) -> None:
+    """Read the exact pinned cut's verified clock for a usage count.
+
+    Only the project-local copy for this clip *version* is read. There is no
+    export-root fallback (that holds the latest cut only), no copy and no
+    preparation, and nothing but the binding and the optional verified
+    transcript clock is returned.
+    """
+    pin = request["pin"]
+    cut = find_cached_research_cut(research_clip_folder(root, pin), pin)
+    if cut is None:
+        raise FileNotFoundError("Verified project cut is missing")
+    row = {
+        "id": request["rowId"],
+        "payload": {"payloadId": request["payloadId"]},
+        "researchClip": pin,
+        "visualOnlyTiming": {"kind": "visual_only"},
+    }
+    _, media, _ = bind_research_cut(row, cut, MediaTools())
+    print(
+        json.dumps(
+            {
+                "binding": row["frameBinding"],
+                "transcriptClock": verified_transcript_clock(cut, pin, media),
+            }
+        )
+    )
+
+
+def resolve(
+    root: Path,
+    export_root: Path | None,
+    request: dict[str, Any],
+    cancel: threading.Event | None = None,
+) -> None:
+    tools = MediaTools(cancel=cancel)
+    tools.check_cancel()
     pin = request["pin"]
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
@@ -57,22 +95,23 @@ def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> No
         "researchClip": pin,
         "visualOnlyTiming": {"kind": "visual_only"},
     }
-    source, media, descriptor = bind_research_cut(row, cut, MediaTools())
+    source, media, descriptor = bind_research_cut(row, cut, tools)
+    tools.check_cancel()
     if request["action"] == "resolve":
-        print(
-            json.dumps(
-                {
-                    "binding": row["frameBinding"],
-                    "sourceFrameMap": descriptor["sourceFrameMap"],
-                    "descriptor": descriptor,
-                    **(
-                        {"transcriptClock": verified_transcript_clock(cut, pin, media)}
-                        if request.get("includeTranscriptClock")
-                        else {}
-                    ),
-                }
-            )
+        result = json.dumps(
+            {
+                "binding": row["frameBinding"],
+                "sourceFrameMap": descriptor["sourceFrameMap"],
+                "descriptor": descriptor,
+                **(
+                    {"transcriptClock": verified_transcript_clock(cut, pin, media)}
+                    if request.get("includeTranscriptClock")
+                    else {}
+                ),
+            }
         )
+        tools.check_cancel()
+        print(result)
         return
     if row["frameBinding"] != request["binding"]:
         raise ValueError("Saved binding differs from verified cut")
@@ -232,8 +271,26 @@ def main() -> int:
             )
         elif request["action"] == "music_settings_inputs":
             print(json.dumps(music_settings_inputs(root, request)))
+        elif request["action"] == "read_cut_clock":
+            read_cut_clock(root, request)
         else:
-            resolve(root, Path(sys.argv[2]) if len(sys.argv) == 3 else None, request)
+            cancel = None
+            # Only resolve uses the cooperative probe lifecycle. The separate
+            # preview/audio actions retain their existing process semantics.
+            if request["action"] == "resolve":
+                cancellation = threading.Event()
+                cancel = cancellation
+
+                def stop(_signum: int, _frame: Any) -> None:
+                    cancellation.set()
+
+                signal.signal(signal.SIGTERM, stop)
+            resolve(
+                root,
+                Path(sys.argv[2]) if len(sys.argv) == 3 else None,
+                request,
+                cancel,
+            )
     except ResearchCutAuthorizationError:
         return 5
     except FileNotFoundError:

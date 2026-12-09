@@ -1,0 +1,178 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z44-stash.controls",
+      "state": "s03.stash",
+      "design": {
+        "selector": "[data-cmt-stash] [data-stashctl]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-lift=\"z44-stash-populated\"] [data-stashctl]"
+      },
+      "note": "Complete populated Stash control area, including saved count and inert controls."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z44-stash.unsectioned",
+      "state": "s03.stash",
+      "design": {
+        "selector": "[data-cmt-stash] [data-block=\"_top\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"0\"]"
+      },
+      "note": "Complete unsectioned group; the design fixture has a contribution and a note."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z44-stash.openings",
+      "design": {
+        "selector": "[data-cmt-stash] [data-block=\"ss1\"], [data-cmt-sidebar]:not(:has([data-cmt-stash=\"1\"]))",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-stash-btn]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-secclip=\"ss1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"1\"]"
+      },
+      "note": "Complete first saved section, not a clipped subset. Replay locked setup then focus its last control to reveal the whole section; selector fallback permits initial sidebar wait only."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z44-stash.ending",
+      "design": {
+        "selector": "[data-cmt-stash] [data-block=\"ss2\"], [data-cmt-sidebar]:not(:has([data-cmt-stash=\"1\"]))",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-stash-btn]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-secclip=\"ss2\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"]"
+      },
+      "note": "Complete second saved section, including empty section guidance; replay setup and focus its last control to reveal it."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z44-stash.empty",
+      "state": "s03.stash-empty",
+      "design": {
+        "selector": "[data-cmt-stash=\"1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-lift=\"z44-stash-empty\"]",
+        "unreachable": "The shared measurement seed always contains saved Stash items; the genuine empty project is exercised by the Z44 seeded acceptance hook."
+      },
+      "note": "Complete empty Stash body with controls and guidance; seeded acceptance uses a genuine empty saved project. Shared fixed populated measurement seed cannot reach this state."
+    }
+  ]
+}

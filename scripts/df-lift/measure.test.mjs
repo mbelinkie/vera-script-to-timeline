@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { test } from "node:test";
+import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
+import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, measureCapturedRegion,
+  measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
+import { measureReference } from "./measure-seed.mjs";
+
+const sizes = Object.keys(VIEWPORTS);
+const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
+  viewports: sizes, design: { selector: "main" }, app: { state: "next-project", selector: "#region" } };
+const alternate = { ...region, state: "s03.future-state", id: "s03.dfz-future.alternate" };
+
+test("manifest-driven selection of a novel region, rejecting invalid and duplicate requests", () => {
+  const other = { ...region, id: "s04.other.default" };
+  assert.deepEqual(selectPairs([region, other], VIEWPORTS).map(p => p.viewport), sizes);
+  assert.equal(selectPairs([other], VIEWPORTS, { regions: [other.id], viewports: [sizes[1]] })[0].region, other);
+  assert.throws(() => selectPairs([region], VIEWPORTS, { regions: ["missing"] }), /not a pending/);
+  assert.throws(() => selectPairs([region], VIEWPORTS, { viewports: ["999x999"] }), /unknown viewport/);
+  assert.throws(() => selectPairs([{ ...region, status: "locked" }], VIEWPORTS, { regions: [region.id] }), /not a pending/);
+  assert.throws(() => selectPairs([region, region], VIEWPORTS), /duplicate region/);
+  assert.throws(() => selectPairs([region], VIEWPORTS, { regions: [region.id, region.id] }), /duplicate region/);
+  assert.throws(() => selectPairs([region], VIEWPORTS, { viewports: [sizes[0], sizes[0]] }), /duplicate viewport/);
+  assert.throws(() => selectPairs([{ ...region, viewports: [sizes[0]] }], VIEWPORTS), /unsupported viewport/);
+  assert.throws(() => selectPairs([{ ...region, app: { state: "next-project" } }], VIEWPORTS), /missing selector/);
+});
+
+test("default selection includes every pending S03 and S17 next-project region only", () => {
+  const floating = { ...region, id: "s17.dfz-z70-floating-base.fields", state: "s17.1b" };
+  const future = { ...floating, id: "s17.dfz-future-panel.default" };
+  const unreachable = {
+    ...floating, id: "s17.dfz-future-panel.unavailable",
+    app: { ...floating.app, unreachable: "this synthetic state is not available in the seed" },
+  };
+  const other = { ...region, id: "s04.dfz-future.default" };
+  const nearMatch = { ...region, id: "s17.dfz.future" };
+  const lockedS03 = { ...region, id: "s03.dfz-locked.default", status: "locked" };
+  const lockedS17 = { ...floating, id: "s17.dfz-locked.default", status: "locked" };
+  const wrongAppS03 = {
+    ...region, id: "s03.dfz-wrong-app.default", app: { ...region.app, state: "other" },
+  };
+  const wrongAppS17 = {
+    ...floating, id: "s17.dfz-wrong-app.default", app: { ...floating.app, state: "other" },
+  };
+  const noApp = { ...floating, id: "s17.dfz-no-app.default", app: undefined };
+  const manifest = [
+    floating, other, region, lockedS17, nearMatch, future, wrongAppS17,
+    lockedS03, alternate, wrongAppS03, noApp, unreachable,
+  ];
+  const expected = [floating, region, future, alternate, unreachable];
+  assert.deepEqual(selectPairs(manifest, VIEWPORTS),
+    expected.flatMap(region => sizes.map(viewport => ({ region, viewport }))));
+  const reversed = [...sizes].reverse();
+  assert.deepEqual(selectPairs(manifest, VIEWPORTS, { viewports: reversed }),
+    expected.flatMap(region => reversed.map(viewport => ({ region, viewport }))));
+  assert.deepEqual(selectPairs(manifest, VIEWPORTS, {
+    regions: [other.id, future.id], viewports: [sizes[1]],
+  }), [other, future].map(region => ({ region, viewport: sizes[1] })));
+});
+
+test("owned default requires setup; unsupported and ambiguous owners never fall back", () => {
+  const owned = { matches: r => r.app.selector === "#region", plan: () => ({ label: "synthetic", query: {} }) };
+  assert.equal(resolveState(region, [owned]).label, "synthetic");
+  assert.equal(resolveState(region, []).label, "live seeded default");
+  assert.equal(resolveState(alternate, []), null);
+  assert.equal(resolveState(region, [{ ...owned, plan: () => null }]), null);
+  assert.throws(() => resolveState(region, [owned, owned]), /ambiguous/);
+});
+
+test("all current manifest states resolve through discovered region owners", async () => {
+  const hooks = await discoverStateHooks();
+  const inputs = await loadFidelityInputs();
+  const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-") && r.app.state === "next-project");
+  assert.ok(regions.length > 0);
+  for (const r of regions) {
+    const plan = resolveState(r, hooks);
+    // Viewer states need a real viewer session; the seeded producer reaches none. Any other
+    // state the seed cannot reach is declared in its own manifest entry (`app.unreachable`).
+    if (isViewerState(r) || unreachableReason(r)) {
+      assert.equal(plan, null, r.id);
+      continue;
+    }
+    assert.ok(plan, r.id);
+    // Hooks only choose the query and verify the seeded state; the shared tool scrolls.
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore"].includes(key)), [], r.id);
+    // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
+    const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
+    if (r.app.selector.includes("z11-row2-") && z11Hover) {
+      const hovered = [];
+      await plan.setup({ page: { locator: selector => ({ hover: async () => { hovered.push(selector); } }) } });
+      assert.deepEqual(hovered, [r.app.selector + " " + z11Hover], r.id);
+    } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
+    if (r.app.selector === "#next-z10-header [data-topline1]") {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(plan.label, r.id.endsWith(".role-producer") ? "live seeded producer" : "synthetic state on saved seed");
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    } else if (r.app.selector.includes("z11-row2-")) {
+      assert.deepEqual(plan.query, { "z11-state": r.state.slice(4) });
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    } else if (r.app.selector.startsWith("#next-narration ")) {
+      assert.deepEqual(plan.query, r.state === "s03.text-small" ? { text: "small" }
+        : r.state === "s03.thumbs-off" ? { thumbs: "0" } : {});
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    }
+    if (plan.verify) {
+      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong",
+        evaluate: async () => ({ card: null }) }) };
+      await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
+        ? /expected saved occurrence/ : /wrong seeded state/);
+    }
+  }
+});
+
+test("a region declares an unreachable seeded state only with a reason, and never over a hook that reaches it", () => {
+  const declared = { ...alternate, app: { ...alternate.app, unreachable: "empty stash cannot exist in the populated seed" } };
+  assert.equal(unreachableReason(declared), "empty stash cannot exist in the populated seed");
+  assert.equal(resolveState(declared, []), null);
+  // The seeded default is always reachable, so declaring it unreachable is an error.
+  assert.throws(() => resolveState({ ...region, app: { ...region.app, unreachable: "the seeded default is a populated project" } }, []), /declared unreachable but the seeded app reaches it/);
+  // A viewer region still needs a valid reason, though it is skipped outside a viewer session.
+  const viewer = { ...alternate, id: "s03.dfz-future.role-viewer" };
+  assert.equal(resolveState({ ...viewer, app: { ...viewer.app, unreachable: "viewer sessions are not in the seed" } }, []), null);
+  assert.throws(() => resolveState({ ...viewer, app: { ...viewer.app, unreachable: "short" } }, []), /specific reason/);
+  assert.equal(unreachableReason(region), null);
+  assert.throws(() => resolveState({ ...alternate, app: { ...alternate.app, unreachable: "empty" } }, []), /specific reason/);
+  assert.throws(() => resolveState({ ...alternate, app: { ...alternate.app, unreachable: 7 } }, []), /specific reason/);
+  const reaches = { matches: () => true, plan: () => ({ label: "reached", query: {} }) };
+  assert.throws(() => resolveState(declared, [reaches]), /declared unreachable but the seeded app reaches it/);
+  assert.equal(resolveState(declared, [{ ...reaches, plan: () => null }]), null);
+});
+
+test("capture rejects missing or multiple elements", async () => {
+  for (const n of [0, 2]) await assert.rejects(
+    assertUnique({ locator: () => ({ count: async () => n }) }, "#region", "app"), /matched/);
+  await assertUnique({ locator: () => ({ count: async () => 1 }) }, "#region", "app");
+});
+
+function fixture({ width = 2, unstable = false, designStable = true, count = 1, empty = false,
+  changedDuringCapture = false } = {}) {
+  const page = (side, matches) => ({ side, locator: () => ({ count: async () => matches }),
+    evaluate: async () => {}, waitForTimeout: async () => {} });
+  const designPage = page("design", 1), appPage = page("app", count);
+  const designShot = Buffer.from([1]), appShot = Buffer.from([2]);
+  let shots = 0;
+  const operations = {
+    pauseClock: async p => assert.equal(p, designPage),
+    settle: async p => { assert.equal(p, designPage); return { stable: designStable, bytes: designShot }; },
+    screenshotRegion: async (p, selector) => {
+      assert.equal(selector, p === designPage ? "main" : "#region");
+      if (p === designPage) return designShot;
+      shots++;
+      return unstable || (changedDuringCapture && shots > 2) ? Buffer.from([shots + 10]) : appShot;
+    },
+    collectStructure: async p => p === designPage
+      ? [{ path: "main", tag: "main", style: Object.fromEntries(Array.from({ length: 50 }, (_, i) => ["p" + i, "design"])) }]
+      : empty ? [] : [{ path: "div", tag: "div", style: {} }, { tag: "span" }],
+    decode: bytes => bytes.equals(designShot)
+      ? { width: 2, height: 1, data: Uint8Array.from([0,0,0,255,0,0,0,255]) }
+      : { width, height: 1, data: Uint8Array.from([1,0,0,255,0,0,0,255]) },
+  };
+  return { args: { designPage, appPage, region, viewport: sizes[0] }, operations };
+}
+
+test("real comparators preserve full count and pixel or geometry semantics", async () => {
+  for (const width of [2, 1]) {
+    const { args, operations } = fixture({ width });
+    const result = await measureCapturedRegion(args, operations);
+    assert.equal(result.structure.differenceCount, 52);
+    assert.equal(result.structure.differences.length, 40);
+    const report = formatMeasurement(result);
+    assert.match(report, /Structure differences: 52/);
+    assert.match(report, /index -1.*element count.*design 1.*app 2/);
+    assert.match(report, /app \(undefined\)/);
+    assert.equal(report.split("\n").length, 13);
+    if (width === 2) {
+      assert.equal(result.pixels.changedPixels, 1);
+      assert.match(report, /Differing pixels: 1/);
+    } else {
+      assert.equal(Object.hasOwn(result.pixels, "changedPixels"), false);
+      assert.match(report, /Geometry differs: design 2x1; app 1x1/);
+      assert.doesNotMatch(report, /Differing pixels:/);
+    }
+  }
+});
+
+test("capture cannot succeed with unstable, absent, ambiguous or empty sides", async () => {
+  for (const [options, message] of [
+    [{ count: 0 }, /matched 0/], [{ count: 2 }, /matched 2/],
+    [{ designStable: false }, /design does not settle/], [{ unstable: true }, /app does not settle/],
+    [{ empty: true }, /empty structure/], [{ changedDuringCapture: true }, /changed during capture/],
+  ]) {
+    const { args, operations } = fixture(options);
+    await assert.rejects(measureCapturedRegion(args, operations), message);
+  }
+});
+
+test("paused startup may create a crop only after the state screen settles", async () => {
+  for (const [afterSettle, screenStable] of [[1, true], [0, true], [2, true], [1, false]]) {
+    const { args, operations } = fixture();
+    let count = 0;
+    const settled = [];
+    args.designReadySelector = "[data-frame]";
+    args.designPage.locator = () => ({ count: async () => count });
+    const originalSettle = operations.settle;
+    operations.settle = async (page, selector) => {
+      settled.push(selector);
+      if (selector === args.designReadySelector) {
+        count = afterSettle;
+        return { stable: screenStable };
+      }
+      return originalSettle(page, selector);
+    };
+    if (afterSettle === 1 && screenStable) {
+      const result = await measureCapturedRegion(args, operations);
+      assert.equal(result.designSelector, region.design.selector);
+      assert.equal(result.pixels.changedPixels, 1);
+      assert.deepEqual(settled, [args.designReadySelector, region.design.selector]);
+    } else {
+      await assert.rejects(measureCapturedRegion(args, operations), screenStable
+        ? /design selector .* matched [02] elements/ : /screen does not settle/);
+      assert.deepEqual(settled, [args.designReadySelector]);
+    }
+  }
+});
+
+test("unreachable pairs never capture; failures do not stop subsequent real comparisons", async () => {
+  const calls = [];
+  const pairs = [alternate, region, { ...region, id: "later" }].map(region => ({ region, viewport: sizes[0] }));
+  const { args, operations } = fixture();
+  const run = await measurePairs(pairs, [], async pair => {
+    calls.push(pair.region.id);
+    if (pair.region === region) throw new Error("capture unavailable");
+    return measureCapturedRegion({ ...args, region: pair.region }, operations);
+  });
+  assert.deepEqual(calls, [region.id, "later"]);
+  assert.deepEqual(run.results.map(r => r.status), ["state not reachable", "capture failed", "measured"]);
+  assert.equal(run.failed, true);
+  assert.equal(Object.hasOwn(run.results[0], "pixels"), false);
+  assert.equal(Object.hasOwn(run.results[1], "pixels"), false);
+  assert.equal(run.results[2].pixels.changedPixels, 1);
+  assert.equal((await measurePairs(pairs.slice(2), [], pair =>
+    measureCapturedRegion({ ...args, region: pair.region }, operations))).failed, false);
+  for (const capture of [async () => undefined, () => measureCapturedRegion(args, operations)]) {
+    const invalid = await measurePairs(pairs.slice(2), [], capture);
+    assert.equal(invalid.failed, true);
+    assert.equal(invalid.results[0].status, "capture failed");
+    assert.equal(Object.hasOwn(invalid.results[0], "pixels"), false);
+  }
+});
+
+test("state lifecycle verifies before and after capture and restores on failure", async () => {
+  for (const failure of ["setup", "verify", "capture", "verify-after", "restore", null]) {
+    const events = [];
+    let verifies = 0;
+    const step = name => { events.push(name); if (failure === name) throw new Error(name); };
+    const plan = { setup: () => step("setup"), verify: () => step(verifies++ ? "verify-after" : "verify"),
+      restore: () => step("restore") };
+    const promise = withMeasurementState(plan, {}, () => { step("capture"); return "result"; });
+    if (failure) await assert.rejects(promise, new RegExp(failure));
+    else assert.equal(await promise, "result");
+    assert.equal(events.at(-1), "restore");
+    if (failure === "setup" || failure === "verify") assert.ok(!events.includes("capture"));
+    if (!failure) assert.deepEqual(events, ["setup", "verify", "capture", "verify-after", "restore"]);
+  }
+});
+
+test("CLI validates arguments before seeding and prints only actual pair results", async () => {
+  const { main, parseArgs } = await import("./measure.mjs");
+  assert.deepEqual(parseArgs([]), {});
+  assert.deepEqual(parseArgs(["--region", "a,b", "--viewport", sizes.join(",")]),
+    { regions: ["a", "b"], viewports: sizes });
+  for (const argv of [["--bad"], ["--region"], ["--region", "a,"],
+    ["--region", "a", "--region", "b"], ["--viewport", "--region"]]) {
+    assert.throws(() => parseArgs(argv));
+  }
+  const lines = [], calls = [];
+  const { args, operations } = fixture();
+  const options = {
+    loadInputs: async () => ({ regions: { regions: [region, alternate] } }), discover: async () => [],
+    capture: async (_inputs, pairs, hooks) => measurePairs(pairs, hooks, pair => {
+      calls.push(pair.region.id);
+      return measureCapturedRegion({ ...args, region: pair.region, viewport: pair.viewport }, operations);
+    }), print: line => lines.push(line),
+  };
+  await assert.rejects(main(["--region", "missing"], options), /not a pending/);
+  await assert.rejects(main(["--viewport", "800x600"], options), /unknown viewport/);
+  assert.deepEqual(calls, []);
+  assert.equal(await main(["--viewport", sizes[0]], options), 0);
+  assert.deepEqual(calls, [region.id]);
+  assert.match(lines[0], /Differing pixels: 1/);
+  assert.match(lines[1], /state not reachable$/);
+  assert.doesNotMatch(lines[1], /pixels|Structure differences/);
+  lines.length = 0;
+  const failed = { ...options, capture: async (_inputs, pairs, hooks) => measurePairs(pairs, hooks, () => {
+    throw new Error("test capture failure");
+  }) };
+  assert.equal(await main(["--region", region.id, "--viewport", sizes[0]], failed), 1);
+  assert.match(lines[0], /capture failed: test capture failure/);
+  assert.doesNotMatch(lines[0], /pixels|Structure differences/);
+});
+
+test("viewer states resolve only for a real viewer session, through every owner", () => {
+  const owned = { matches: () => true, plan: () => ({ label: "owned", query: {} }) };
+  for (const id of ["s03.dfz-any.role-viewer", "s03.dfz-z10.header-row1.made-viewer"]) {
+    const viewer = { ...region, id, state: "s03.role-viewer" };
+    assert.ok(isViewerState(viewer));
+    assert.equal(resolveState(viewer, [owned]), null);
+    assert.equal(resolveState(viewer, [owned], { role: "producer" }), null);
+    assert.equal(resolveState(viewer, [owned], { role: "viewer" }).label, "owned");
+  }
+  assert.equal(isViewerState(region), false);
+  assert.equal(resolveState(region, [owned], { role: "producer" }).label, "owned");
+});
+
+test("measurePairs reports viewer pairs not reachable without opening a page", async () => {
+  const viewer = { ...region, id: "s03.dfz-future.role-viewer" };
+  const calls = [];
+  const run = await measurePairs([{ region: viewer, viewport: sizes[0] }], [], pair => { calls.push(pair); },
+    { role: "producer" });
+  assert.deepEqual(run.results.map(r => r.status), ["state not reachable"]);
+  assert.deepEqual(calls, []);
+});
+
+const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, reveal } = {}) => {
+  const calls = [];
+  const deps = {
+    openDesign: async (_b, _s, _r, _st, side, _v, wait) => { calls.push(["open", side.key, wait]);
+      return { page: "design" }; },
+    settle: async () => { calls.push(["settle"]); return { stable }; },
+    reveal: reveal ?? (async (_page, selector, side) => { calls.push(["reveal", side, selector]);
+      return async () => { calls.push(["still", side]); }; }),
+    measure: async () => { calls.push(["measure"]); return "result"; },
+  };
+  const result = await measureReference({ browser: { contexts: () => [] }, viewport: sizes[0], page: "app", deps,
+    inputs: { states: { states: [{ id: region.state, frame, design: "d" }] } },
+    region: { ...region, state, reference: { design: "d", entry: "e" }, design: { selector: "main", setup: [] } },
+  }).then(value => value, error => error.message);
+  return { calls, result };
+};
+
+test("every region is revealed whole on both sides around one shared capture", async () => {
+  assert.deepEqual(await referenceRun(), { result: "result", calls: [["open", region.state, "#frame"], ["settle"],
+    ["reveal", "design", "main"], ["reveal", "app", "#region"], ["measure"], ["still", "design"], ["still", "app"]] });
+  // A region with no named state opens its own design window and setup, never throws.
+  const stateless = await referenceRun({ state: null });
+  assert.equal(stateless.result, "result");
+  assert.deepEqual(stateless.calls[0], ["open", region.id, "main"]);
+  // With no state screen the crop itself settles first: a card on the window's bottom
+  // edge counts as visible, then moves out as the design's startup finishes (TL#1226).
+  assert.deepEqual(stateless.calls.slice(1, 3), [["settle"], ["reveal", "design", "main"]]);
+  // The state screen settles before any scroll, so its startup replay cannot move the crop.
+  const unstable = await referenceRun({ stable: false });
+  assert.match(unstable.result, /does not settle/);
+  assert.deepEqual(unstable.calls, [["open", region.state, "#frame"], ["settle"]]);
+  const moved = await referenceRun({ reveal: async () => async () => { throw Error("crop moved"); } });
+  assert.equal(moved.result, "crop moved");
+  const unreachable = await referenceRun({ reveal: async () => { throw Error("not inside"); } });
+  assert.equal(unreachable.result, "not inside");
+});
+
+// A minimal page whose element sits in a scroller, for the shared reveal check.
+function scrollPage({ count = 1, top = 900, height = 100, scrollerHeight = 400 } = {}) {
+  const scroller = { scrollTop: 0, clientTop: 0, clientLeft: 0, clientWidth: 800, clientHeight: scrollerHeight,
+    parentElement: null, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  const element = {
+    parentElement: scroller,
+    getBoundingClientRect: () => { const y = top - scroller.scrollTop;
+      return { left: 10, right: 210, top: y, bottom: y + height, width: 200, height }; },
+    scrollIntoView() { scroller.scrollTop = Math.max(0, top + height / 2 - scrollerHeight / 2); },
+  };
+  const view = { innerWidth: 1280, innerHeight: 800, getComputedStyle: el =>
+    el === scroller ? { overflowX: "hidden", overflowY: "auto" } : { overflowX: "visible", overflowY: "visible" } };
+  element.ownerDocument = { defaultView: view };
+  const scrolls = [];
+  const page = { locator: () => ({ count: async () => count,
+    evaluate: async fn => { const before = scroller.scrollTop; const value = fn(element);
+      if (scroller.scrollTop !== before) scrolls.push(scroller.scrollTop); return value; } }) };
+  return { page, scroller, scrolls };
+}
+
+test("revealWhole scrolls an off-screen element whole into view and leaves visible ones alone", async () => {
+  const below = scrollPage();
+  const still = await revealWhole(below.page, "#card", "app");
+  assert.deepEqual(below.scrolls, [750]);
+  await still();
+  below.scroller.scrollTop = 0;
+  await assert.rejects(still(), /whole region is not inside/);
+  const visible = scrollPage({ top: 50 });
+  await revealWhole(visible.page, "#card", "app");
+  assert.deepEqual(visible.scrolls, []);
+  await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
+  await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
+});

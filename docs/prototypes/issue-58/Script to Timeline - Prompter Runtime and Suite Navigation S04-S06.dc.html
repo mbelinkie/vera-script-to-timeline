@@ -1,0 +1,2675 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="issue32-shared-system-v1.0.0.css" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="crossorigin" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+body{margin:0;background:#dfe3e8;color:#e7e4dd}
+a{color:#c49b50}
+a:hover{color:#d8bd86}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+</style>
+</helmet>
+
+<div style="min-height:100vh;background:#dfe3e8;padding:16px 16px 36px;display:grid;gap:10px;justify-items:start;align-content:start;font-family:var(--font-ui)">
+
+<div style="display:flex;gap:var(--space-6);align-items:center;flex-wrap:wrap;padding:var(--space-6) var(--space-10);border:var(--border-w) dashed #b3bbc4;border-radius:var(--radius-pill)">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#5b626c;margin-right:var(--space-4);letter-spacing:.06em;text-transform:uppercase">Preview harness · not part of the design</span>
+<div role="tablist" aria-label="Prototype mode" style="display:flex;gap:var(--space-4)">
+<sc-for list="{{ modes }}" as="m" hint-placeholder-count="3">
+<button type="button" role="tab" aria-selected="{{ m.on }}" tabindex="{{ m.tabindex }}" data-mtab="{{ m.id }}" onKeyDown="{{ m.key }}" onClick="{{ m.pick }}" style="{{ m.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ m.label }}</button>
+</sc-for>
+</div>
+<div role="group" aria-label="Internal viewport" style="display:flex;gap:var(--space-4)">
+<sc-for list="{{ widths }}" as="w" hint-placeholder-count="2">
+<button type="button" onClick="{{ w.pick }}" aria-pressed="{{ w.on }}" aria-label="{{ w.aria }}" style="{{ w.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ w.label }}</button>
+</sc-for>
+</div>
+<button type="button" onClick="{{ doReset }}" aria-label="Reset this mode to its base scenario" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#c3c8d0;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">↺ Reset</button>
+</div>
+
+<div style="display:flex;gap:var(--space-6);align-items:center;flex-wrap:wrap;max-width:1280px;padding:var(--space-6) var(--space-10);border:var(--border-w) dashed #b3bbc4;border-radius:var(--radius-panel)">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#5b626c">{{ scenarioGroupLabel }}</span>
+<div role="radiogroup" aria-label="{{ scenarioGroupLabel }}" style="display:flex;gap:var(--space-4);flex-wrap:wrap">
+<sc-for list="{{ scenarios }}" as="s" hint-placeholder-count="3">
+<button type="button" role="radio" aria-checked="{{ s.on }}" tabindex="{{ s.tabindex }}" data-scen="{{ s.id }}" onKeyDown="{{ s.key }}" onClick="{{ s.pick }}" style="{{ s.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ s.label }}</button>
+</sc-for>
+</div>
+<sc-for list="{{ testActions }}" as="t" hint-placeholder-count="0">
+<button type="button" onClick="{{ t.run }}" aria-label="{{ t.aria }}" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#9fb6cc;background:#131519;border:var(--border-w) dashed #3f4753;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ t.label }}</button>
+</sc-for>
+</div>
+
+<div style="display:grid;gap:var(--space-4);justify-items:start">
+<div style="display:flex;gap:var(--space-8);flex-wrap:wrap;align-items:baseline;width:100%">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#4a515b;letter-spacing:.06em;text-transform:uppercase">App window · {{ vpLabel }}</span>
+<span style="font:var(--type-micro-weight) var(--type-micro-size)/var(--type-micro-leading) var(--type-micro-family);color:#6b727c">{{ crumb }} · {{ tabNote }}</span>
+<span style="flex:1 1 auto"></span>
+<sc-for list="{{ contextFacts }}" as="c" hint-placeholder-count="6">
+<span style="display:flex;align-items:baseline;gap:var(--space-4)">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#6b727c">{{ c.k }}</span>
+<span style="font:var(--type-mono-caption-weight, 400) var(--type-mono-caption-size, 11px)/1 var(--font-mono);color:#3f4650">{{ c.v }}</span>
+</span>
+</sc-for>
+</div>
+<div style="{{ frameStyle }}">
+
+<div style="flex:0 0 auto;display:flex;align-items:center;gap:var(--space-8);flex-wrap:wrap;padding:var(--space-10) var(--space-14);background:#131519;border-bottom:var(--border-w) solid #262b33">
+
+<div style="position:relative;display:flex;align-items:center">
+<button type="button" data-op="prod" onClick="{{ toggleProducts }}" aria-expanded="{{ productsOpen }}" aria-haspopup="menu" aria-label="{{ productBtnAria }}" style="display:flex;align-items:center;gap:var(--space-6);font:var(--type-chip-weight-strong) var(--type-chip-size)/1 var(--type-chip-family);color:#f4e1b9;background:#3a3016;border:var(--border-w) solid #d1ad67;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">
+<span aria-hidden="true" style="display:grid;grid-template-columns:3px 3px;gap:2px"><span style="width:3px;height:3px;background:#f4e1b9"></span><span style="width:3px;height:3px;background:#f4e1b9"></span><span style="width:3px;height:3px;background:#f4e1b9"></span><span style="width:3px;height:3px;background:#f4e1b9"></span></span>
+VERA suite
+</button>
+<sc-if value="{{ productsOpen }}" hint-placeholder-val="{{ true }}">
+<div role="menu" aria-label="VERA suite products" onKeyDown="{{ popKey }}" style="position:absolute;top:34px;left:0;z-index:80;width:320px;display:grid;gap:var(--space-4);padding:var(--space-8);border:var(--border-w) solid #d1ad67;border-radius:var(--radius-panel);background:#1b1e24;box-shadow:0 18px 44px rgb(0 0 0 / 55%)">
+<span style="padding:var(--space-4) var(--space-6);font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family);color:#e0c58e">Switch VERA product</span>
+<sc-for list="{{ products }}" as="p" hint-placeholder-count="2">
+<button type="button" role="menuitem" data-popitem="1" onClick="{{ p.pick }}" aria-label="{{ p.aria }}" style="{{ p.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">
+<span style="display:flex;align-items:center;gap:var(--space-6)"><span aria-hidden="true">{{ p.mark }}</span><span style="font:var(--type-control-weight, 500) var(--type-control-size)/1.2 var(--font-ui)">{{ p.name }}</span></span>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family);color:#8b929e">{{ p.note }}</span>
+</button>
+</sc-for>
+</div>
+</sc-if>
+</div>
+
+<div style="position:relative;display:flex;align-items:center">
+<button type="button" data-op="proj" onClick="{{ toggleProjects }}" aria-expanded="{{ projectsOpen }}" aria-haspopup="menu" aria-label="{{ projectBtnAria }}" style="display:flex;align-items:center;gap:var(--space-6);font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#d9dce2;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-hairline);padding:var(--space-6) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#7b828c">Project</span>
+<span style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ project }}</span>
+<span aria-hidden="true" style="color:#7b828c">▾</span>
+</button>
+<sc-if value="{{ projectsOpen }}" hint-placeholder-val="{{ true }}">
+<div role="menu" aria-label="Projects in Script to Timeline" onKeyDown="{{ popKey }}" style="position:absolute;top:34px;left:0;z-index:80;width:300px;display:grid;gap:1px;padding:var(--space-6);border:var(--border-w) solid #2a2f38;border-radius:var(--radius-hairline);background:#171a20;box-shadow:0 18px 44px rgb(0 0 0 / 55%)">
+<span style="padding:var(--space-4) var(--space-8);font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family);color:#7b828c">Same product · switches this context</span>
+<sc-for list="{{ projectList }}" as="p" hint-placeholder-count="3">
+<button type="button" role="menuitemradio" aria-checked="{{ p.on }}" data-popitem="1" onClick="{{ p.pick }}" style="{{ p.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true" style="min-width:12px">{{ p.mark }}</span><span style="text-align:left">{{ p.name }}</span></button>
+</sc-for>
+</div>
+</sc-if>
+</div>
+
+<span style="flex:1 1 auto"></span>
+<span role="status" style="{{ headStatusStyle }}">{{ headStatusText }}</span>
+</div>
+
+<div style="{{ scrollerStyle }}">
+
+<sc-if value="{{ isS04 }}" hint-placeholder-val="{{ true }}">
+<div style="{{ s04ColStyle }}">
+
+<div style="display:grid;gap:var(--space-4)">
+<h1 style="margin:0;font:600 var(--type-h2-size)/1.25 var(--font-ui);color:#f2efe8">Prompter script</h1>
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#8b929e;text-wrap:pretty">Spoken wording in document order; anything not meant to be spoken appears in square brackets on export.</p>
+</div>
+
+<div role="group" aria-label="Prompter options" style="display:flex;gap:var(--space-8);flex-wrap:wrap;align-items:center">
+<sc-for list="{{ optionRows }}" as="o" hint-placeholder-count="3">
+<div style="position:relative;display:flex;align-items:center;gap:var(--space-4)">
+<button type="button" role="checkbox" aria-checked="{{ o.on }}" aria-describedby="{{ o.descId }}" onClick="{{ o.toggle }}" style="{{ o.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true">{{ o.mark }}</span> {{ o.label }}</button>
+<button type="button" data-op="{{ o.infoOp }}" aria-expanded="{{ o.infoOpen }}" aria-label="{{ o.infoAria }}" onClick="{{ o.toggleInfo }}" style="{{ o.infoStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true">i</span></button>
+<span id="{{ o.descId }}" style="{{ srOnly }}">{{ o.desc }}</span>
+<sc-if value="{{ o.infoOpen }}" hint-placeholder-val="{{ true }}">
+<div role="note" style="{{ o.popStyle }}">{{ o.desc }}</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+
+<sc-if value="{{ blocked }}" hint-placeholder-val="{{ true }}">
+<div role="alert" style="display:grid;gap:var(--space-6);padding:var(--space-10) var(--space-12);background:#131519;border:var(--border-w) solid #724342;border-left:3px solid #a8574f;border-radius:var(--radius-panel)">
+<span style="display:flex;gap:var(--space-6);align-items:baseline;flex-wrap:wrap">
+<span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:#efb0ad">Preflight · 1 issue to fix</span>
+<span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#8b929e">no camera state on one spoken phrase</span>
+</span>
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#d9dce2;text-wrap:pretty">VERA will not guess who is on screen. Choose OC or VO for “{{ blockedPhrase }}” in the script, and the export becomes available. Everything else here is ready.</p>
+<div style="display:flex;gap:var(--space-8);align-items:center;flex-wrap:wrap">
+<button type="button" onClick="{{ goToPhrase }}" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#17120a;background:#c49b50;border:var(--border-w) solid #d1ad67;border-radius:var(--radius-pill);padding:var(--space-8) var(--space-12);cursor:pointer" style-focus="outline:2px solid #f4e1b9;outline-offset:2px">Go to this phrase in the script</button>
+<span role="status" style="font:400 var(--type-micro-tight-size)/1.4 var(--font-mono);color:#c3c8d0;flex:1 1 20ch;min-width:0">{{ returnNote }}</span>
+</div>
+</div>
+</sc-if>
+
+<div style="{{ paperStyle }}">
+<div style="display:grid;gap:3px;padding-bottom:var(--space-6);border-bottom:var(--border-w) solid #e0e4e7">
+<span style="font:600 17px/1.25 var(--font-ui);color:#15181c;text-wrap:pretty">{{ project }}</span>
+<span style="font:400 11.5px/1.3 var(--font-ui);color:#5b626c;letter-spacing:.02em">{{ producedDate }}</span>
+</div>
+<sc-for list="{{ outLines }}" as="l" hint-placeholder-count="4">
+<div style="{{ l.wrapStyle }}">
+<sc-for list="{{ l.parts }}" as="p" hint-placeholder-count="1">
+<span aria-label="{{ p.aria }}" tabindex="{{ p.tabindex }}" data-focusrow="{{ p.focusKey }}" style="{{ p.style }}" style-focus="outline:2px solid #a8574f;outline-offset:3px">{{ p.text }}</span>
+</sc-for>
+</div>
+</sc-for>
+</div>
+
+
+
+
+</div>
+</sc-if>
+
+<sc-if value="{{ isS05 }}" hint-placeholder-val="{{ true }}">
+<div style="{{ s05ColStyle }}">
+
+<div style="display:grid;gap:var(--space-4)">
+<h1 style="margin:0;font:600 var(--type-h2-size)/1.25 var(--font-ui);color:#f2efe8">Resolve timeline</h1>
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#8b929e;text-wrap:pretty">{{ tlStatusLine }}</p>
+</div>
+
+<sc-if value="{{ tlSetup }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-6);padding:var(--space-10) var(--space-12);background:#131519;border:var(--border-w) solid {{ tlSetupEdge }};border-left:3px solid {{ tlSetupEdge }};border-radius:var(--radius-panel)" role="status">
+<span style="display:flex;gap:var(--space-6);align-items:baseline;flex-wrap:wrap">
+<span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:{{ tlSetupInk }}">{{ tlSetupTitle }}</span>
+<span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#8b929e">{{ tlSetupWhat }}</span>
+</span>
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#d9dce2;text-wrap:pretty">{{ tlSetupBody }}</p>
+<sc-if value="{{ tlRecoverOpen }}" hint-placeholder-val="{{ true }}">
+<div style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<sc-for list="{{ tlRecovers }}" as="a" hint-placeholder-count="2">
+<button type="button" onClick="{{ a.run }}" aria-label="{{ a.aria }}" style="{{ a.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ a.label }}</button>
+</sc-for>
+<span role="status" style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#a9c9b7;flex:1 1 20ch;min-width:0">{{ tlRecoverNote }}</span>
+</div>
+</sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{ tlEmpty }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-8);padding:var(--space-14);background:#131519;border:var(--border-w) solid #262b33;border-radius:var(--radius-panel)">
+<span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:#e7e4dd">No timeline yet for this script</span>
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#8b929e;text-wrap:pretty;max-width:64ch">VERA will build a first timeline from the current script A: {{ tlFirstRunWhat }}. Your Resolve project is not modified anywhere else, and nothing existing is overwritten.</p>
+</div>
+</sc-if>
+
+<sc-if value="{{ tlHasReview }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-8)">
+
+<div style="display:grid;gap:var(--space-6);padding:var(--space-10) var(--space-12);background:#131519;border:var(--border-w) solid #262b33;border-radius:var(--radius-panel)">
+<span style="display:flex;gap:var(--space-8);align-items:baseline;flex-wrap:wrap">
+<span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:#e7e4dd">Changes to send to Resolve</span>
+<span style="{{ tlCountStyle }}">{{ tlCountPhrase }}</span>
+<sc-if value="{{ tlAudioLine }}" hint-placeholder-val="{{ true }}">
+<span style="{{ tlAudioStyle }}">{{ tlAudioLine }}</span>
+</sc-if>
+</span>
+<sc-if value="{{ tlBaseline }}" hint-placeholder-val="{{ true }}">
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#8b929e;text-wrap:pretty;max-width:72ch">{{ tlBaseline }}</p>
+</sc-if>
+<sc-if value="{{ tlReviewLede }}" hint-placeholder-val="{{ true }}">
+<p style="margin:0;font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#8b929e;text-wrap:pretty;max-width:72ch">{{ tlReviewLede }}</p>
+</sc-if>
+<sc-if value="{{ tlHalfWarn }}" hint-placeholder-val="{{ true }}">
+<p role="alert" style="{{ tlHalfWarnStyle }}">{{ tlHalfWarn }}</p>
+</sc-if>
+<div style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<button type="button" onClick="{{ tlSelectAll }}" aria-label="{{ tlSelectAllAria }}" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#e2dfd7;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer;white-space:nowrap" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Select all</button>
+<button type="button" onClick="{{ tlClearAll }}" aria-label="{{ tlClearAllAria }}" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#e2dfd7;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer;white-space:nowrap" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Clear all</button>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#7b828c;text-wrap:pretty;min-width:0">{{ tlViewNote }}</span>
+</div>
+</div>
+
+<sc-for list="{{ tlSections }}" as="sec" hint-placeholder-count="2">
+<div style="display:grid;gap:var(--space-8)">
+<span style="display:flex;gap:var(--space-8);align-items:baseline;flex-wrap:wrap;padding-bottom:var(--space-5);border-bottom:var(--border-w) solid #262b33">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#c3c8d0;letter-spacing:.08em;text-transform:uppercase">{{ sec.name }}</span>
+<span style="font:400 var(--type-micro-tight-size)/1.3 var(--font-mono);color:#7b828c">{{ sec.note }}</span>
+</span>
+
+<sc-for list="{{ sec.cards }}" as="card" hint-placeholder-count="2">
+<div style="{{ card.paperStyle }}">
+
+<sc-if value="{{ card.topIdx }}" hint-placeholder-val="{{ true }}">
+<div style="{{ card.gapStyle }}" style-hover="opacity:1" style-focus-within="opacity:1">
+<button type="button" onClick="{{ card.revealTop }}" aria-label="Show the unchanged script row above" style="{{ card.gapBtnStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Show context</button>
+</div>
+</sc-if>
+
+<sc-for list="{{ card.rows }}" as="row" hint-placeholder-count="3">
+
+<div style="display:contents">
+
+<div style="{{ row.gutterStyle }}">
+<sc-if value="{{ row.selectable }}" hint-placeholder-val="{{ true }}">
+<span style="{{ row.tagStyle }}">{{ row.tagLabel }}</span>
+<button type="button" role="checkbox" aria-checked="{{ row.on }}" aria-label="{{ row.aria }}" onClick="{{ row.toggle }}" style="{{ row.boxStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true">{{ row.mark }}</span></button>
+</sc-if>
+<sc-if value="{{ row.tieLabel }}" hint-placeholder-val="{{ true }}">
+<span style="{{ row.tieStyle }}">{{ row.tieLabel }}</span>
+</sc-if>
+<sc-if value="{{ row.carriedLabel }}" hint-placeholder-val="{{ true }}">
+<span style="{{ row.carriedStyle }}">{{ row.carriedLabel }}</span>
+</sc-if>
+<sc-if value="{{ row.newerLabel }}" hint-placeholder-val="{{ true }}">
+<span style="{{ row.newerStyle }}">{{ row.newerLabel }}</span>
+<button type="button" onClick="{{ row.updateRow }}" aria-label="{{ row.updateAria }}" style="{{ row.updateStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Update row</button>
+</sc-if>
+<sc-if value="{{ row.gutWarn }}" hint-placeholder-val="{{ true }}">
+<span role="alert" style="{{ row.gutWarnStyle }}"><span aria-hidden="true">⚠</span> {{ row.gutWarn }}</span>
+</sc-if>
+<sc-if value="{{ row.isCtx }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ row.hideCtx }}" aria-label="Hide this unchanged context row" style="{{ row.hideStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Hide</button>
+</sc-if>
+</div>
+
+<div style="{{ row.bandStyle }}">
+
+<sc-for list="{{ row.bedHeads }}" as="bh" hint-placeholder-count="0">
+<div style="{{ bh.wrapStyle }}">
+<button type="button" role="checkbox" aria-checked="{{ bh.on }}" aria-label="{{ bh.aria }}" onClick="{{ bh.toggle }}" style="{{ bh.boxStyle }}" style-focus="outline:2px solid #a8863a;outline-offset:2px"><span aria-hidden="true">{{ bh.mark }}</span></button>
+<span style="{{ bh.labelStyle }}">{{ bh.label }}</span>
+<span style="{{ bh.kindStyle }}">{{ bh.kindWord }}</span>
+<span style="{{ bh.cueStyle }}">{{ bh.cue }}</span>
+<div style="{{ bh.bodyStyle }}">
+<span style="{{ bh.rangeStyle }}">{{ bh.range }}</span>
+<span style="{{ bh.consStyle }}">{{ bh.cons }}</span>
+<span style="{{ bh.noteStyle }}">{{ bh.note }}</span>
+<sc-if value="{{ bh.warn }}" hint-placeholder-val="{{ true }}">
+<span role="alert" style="{{ bh.warnStyle }}"><span aria-hidden="true">⚠</span> {{ bh.warn }}</span>
+</sc-if>
+</div>
+</div>
+</sc-for>
+
+<sc-if value="{{ row.hasRails }}" hint-placeholder-val="{{ true }}">
+<div style="{{ row.railWrapStyle }}">
+<sc-for list="{{ row.rails }}" as="rl" hint-placeholder-count="1">
+<div style="{{ rl.laneStyle }}">
+<span aria-hidden="true" style="{{ rl.lineStyle }}"></span>
+<span style="{{ rl.textStyle }}"><span style="{{ rl.labelStyle }}">{{ rl.label }}</span><span style="{{ rl.edgeStyle }}">{{ rl.edgeLabel }}</span></span>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
+<div style="{{ row.leftStyle }}">
+<sc-if value="{{ row.hasBadges }}" hint-placeholder-val="{{ true }}">
+<span style="display:flex;gap:var(--space-5);align-items:center;flex-wrap:wrap">
+<sc-for list="{{ row.badges }}" as="b" hint-placeholder-count="1">
+<span style="{{ b.style }}">{{ b.t }}</span>
+</sc-for>
+</span>
+</sc-if>
+<p style="{{ row.narrStyle }}">
+<sc-if value="{{ row.hostLabel }}" hint-placeholder-val="{{ true }}">
+<span style="{{ row.hostStyle }}">{{ row.hostLabel }}</span>
+</sc-if>
+<sc-for list="{{ row.narr }}" as="w" hint-placeholder-count="1">
+<span style="{{ w.style }}">{{ w.t }}</span>
+</sc-for>
+</p>
+<sc-if value="{{ row.cons }}" hint-placeholder-val="{{ true }}">
+<span style="{{ row.consStyle }}">{{ row.cons }}</span>
+</sc-if>
+<sc-if value="{{ row.warn }}" hint-placeholder-val="{{ true }}">
+<span role="alert" style="{{ row.warnStyle }}"><span aria-hidden="true">⚠</span> {{ row.warn }}</span>
+</sc-if>
+</div>
+
+<div style="{{ row.rightStyle }}">
+<sc-for list="{{ row.visuals }}" as="v" hint-placeholder-count="1">
+<div tabIndex="{{ v.tab }}" aria-label="{{ v.aria }}" onMouseEnter="{{ v.hoverOn }}" onMouseLeave="{{ v.hoverOff }}" onFocus="{{ v.hoverOn }}" onBlur="{{ v.hoverOff }}" style="{{ v.cardStyle }}" style-focus="outline:2px solid #a8863a;outline-offset:2px">
+<div style="display:flex;gap:var(--space-5);align-items:center;flex-wrap:wrap;min-width:0">
+<span style="{{ v.typeStyle }}">{{ v.type }}</span>
+<sc-if value="{{ v.frame }}" hint-placeholder-val="{{ true }}">
+<span style="{{ v.frameStyle }}">{{ v.frame }}</span>
+</sc-if>
+<span style="flex:1 1 auto"></span>
+<sc-if value="{{ v.markLabel }}" hint-placeholder-val="{{ true }}">
+<span style="{{ v.markStyle }}">{{ v.markLabel }}</span>
+</sc-if>
+</div>
+<sc-if value="{{ v.rangeMsg }}" hint-placeholder-val="{{ true }}">
+<span style="{{ v.rangeMsgStyle }}">{{ v.rangeMsg }}</span>
+</sc-if>
+<div style="{{ v.bodyStyle }}">
+<sc-if value="{{ v.showThumb }}" hint-placeholder-val="{{ true }}">
+<div role="img" aria-label="{{ v.thumbAlt }}" style="{{ v.thumbStyle }}">
+<sc-if value="{{ v.big }}" hint-placeholder-val="{{ true }}">
+<span aria-hidden="true" style="position:absolute;left:2px;right:2px;top:50%;transform:translateY(-50%);text-align:center;font:700 8.5px/1.2 var(--font-ui);letter-spacing:.03em;color:#e9ecef;overflow-wrap:anywhere">{{ v.big }}</span>
+</sc-if>
+<sc-if value="{{ v.slash }}" hint-placeholder-val="{{ true }}">
+<span aria-hidden="true" style="{{ v.slashStyle }}"></span>
+</sc-if>
+<sc-if value="{{ v.strap }}" hint-placeholder-val="{{ true }}">
+<span aria-hidden="true" style="{{ v.strapStyle }}">NEW</span>
+</sc-if>
+</div>
+</sc-if>
+<div style="display:grid;gap:2px;min-width:0;align-content:start">
+<sc-for list="{{ v.lines }}" as="l" hint-placeholder-count="2">
+<span style="{{ l.style }}">{{ l.t }}</span>
+</sc-for>
+</div>
+</div>
+</div>
+</sc-for>
+</div>
+</div>
+
+<span style="{{ row.countStyle }}">{{ row.countLabel }}</span>
+
+</div>
+
+</sc-for>
+
+<sc-if value="{{ card.botIdx }}" hint-placeholder-val="{{ true }}">
+<div style="{{ card.gapStyle }}" style-hover="opacity:1" style-focus-within="opacity:1">
+<button type="button" onClick="{{ card.revealBot }}" aria-label="Show the unchanged script row below" style="{{ card.gapBtnStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Show context</button>
+</div>
+</sc-if>
+
+</div>
+</sc-for>
+
+</div>
+</sc-for>
+
+<div style="display:grid;gap:var(--space-6);padding:var(--space-10) var(--space-12);background:#131519;border:var(--border-w) solid #262b33;border-radius:var(--radius-panel)">
+<span style="font:600 var(--type-label-size)/1.3 var(--font-ui);color:#e7e4dd">{{ tlPlanTitle }}</span>
+<div style="display:grid;gap:var(--space-4)">
+<sc-for list="{{ tlPlan }}" as="l" hint-placeholder-count="4">
+<span style="display:flex;gap:var(--space-6);align-items:baseline"><span aria-hidden="true" style="min-width:12px;color:{{ l.ink }}">{{ l.mark }}</span><span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:{{ l.ink }};text-wrap:pretty;min-width:0">{{ l.t }}</span></span>
+</sc-for>
+</div>
+<button type="button" data-op="tlkeep" onClick="{{ tlToggleKeep }}" aria-expanded="{{ tlKeepOpen }}" style="justify-self:start;display:flex;align-items:center;gap:var(--space-6);font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#9fb6cc;background:transparent;border:var(--border-w) solid #3f4753;border-radius:var(--radius-pill);padding:var(--space-5) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true">{{ tlKeepCaret }}</span> {{ tlKeepLabel }}</button>
+<sc-if value="{{ tlKeepOpen }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-4);padding:var(--space-8) var(--space-10);background:#0c0e12;border:var(--border-w) solid #2f3540;border-radius:var(--radius-hairline)">
+<sc-for list="{{ tlKeeps }}" as="k" hint-placeholder-count="7">
+<span style="display:flex;gap:var(--space-6);align-items:baseline"><span aria-hidden="true" style="color:#a9c9b7">✓</span><span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#d9dce2">{{ k }}</span></span>
+</sc-for>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#7b828c;text-wrap:pretty">{{ tlKeepNote }}</span>
+</div>
+</sc-if>
+</div>
+
+</div>
+</sc-if>
+
+<sc-if value="{{ tlRunOpen }}" hint-placeholder-val="{{ true }}">
+<div role="status" aria-live="polite" style="display:grid;gap:var(--space-8);padding:var(--space-12) var(--space-14);background:#131519;border:var(--border-w) solid #3f4753;border-radius:var(--radius-panel)">
+<span style="display:flex;gap:var(--space-8);align-items:baseline;flex-wrap:wrap">
+<span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:#f2efe8">{{ tlRunTitle }}</span>
+<span style="font:400 var(--type-micro-tight-size)/1.3 var(--font-mono);color:#8b929e">{{ tlRunNature }}</span>
+</span>
+<div style="display:grid;gap:var(--space-4)">
+<sc-for list="{{ tlStageRows }}" as="st" hint-placeholder-count="5">
+<span style="display:flex;gap:var(--space-6);align-items:baseline"><span aria-hidden="true" style="min-width:14px;color:{{ st.ink }}">{{ st.mark }}</span><span style="{{ st.style }}">{{ st.t }}</span></span>
+</sc-for>
+</div>
+<sc-if value="{{ tlPausedNote }}" hint-placeholder-val="{{ true }}">
+<p role="alert" style="{{ tlHalfWarnStyle }}">{{ tlPausedNote }}</p>
+</sc-if>
+<sc-if value="{{ tlFailOpen }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-6);padding:var(--space-8) var(--space-10);background:#2b1d1d;border:var(--border-w) solid #724342;border-radius:var(--radius-hairline)">
+<span style="font:600 var(--type-label-size)/1.3 var(--font-ui);color:#efb0ad">{{ tlFailTitle }}</span>
+<sc-for list="{{ tlFailLines }}" as="l" hint-placeholder-count="2">
+<span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#d9dce2;text-wrap:pretty">{{ l }}</span>
+</sc-for>
+<div style="display:flex;gap:var(--space-6);flex-wrap:wrap">
+<sc-for list="{{ tlFailActions }}" as="a" hint-placeholder-count="2">
+<button type="button" onClick="{{ a.run }}" aria-label="{{ a.aria }}" style="{{ a.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ a.label }}</button>
+</sc-for>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ tlCancelShown }}" hint-placeholder-val="{{ true }}">
+<div style="display:flex;gap:var(--space-8);flex-wrap:wrap;align-items:center;padding-top:var(--space-4);border-top:var(--border-w) solid #262b33">
+<button type="button" onClick="{{ tlCancelRun }}" aria-label="Cancel this operation — anything already completed is kept" style="{{ tlCancelStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Cancel</button>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#7b828c;text-wrap:pretty;flex:1 1 24ch;min-width:0">{{ tlFrozenNote }}</span>
+</div>
+</sc-if>
+</div>
+</sc-if>
+
+
+<sc-if value="{{ tlResultOpen }}" hint-placeholder-val="{{ true }}">
+<div role="status" style="display:grid;gap:var(--space-6);padding:var(--space-10) var(--space-12);background:#1a2a21;border:var(--border-w) solid #2f4a38;border-radius:var(--radius-panel)">
+<span style="display:flex;gap:var(--space-8);align-items:baseline;flex-wrap:wrap"><span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:#a9c9b7">{{ tlResultTitle }}</span><span style="font:400 var(--type-micro-tight-size)/1.3 var(--font-mono);color:#8b929e">{{ tlResultNature }}</span></span>
+<div style="display:grid;gap:var(--space-4)">
+<sc-for list="{{ tlResultLines }}" as="l" hint-placeholder-count="3">
+<span style="display:flex;gap:var(--space-6);align-items:baseline"><span aria-hidden="true" style="min-width:12px;color:#a9c9b7">{{ l.mark }}</span><span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#d9dce2;text-wrap:pretty;min-width:0">{{ l.t }}</span></span>
+</sc-for>
+</div>
+<sc-if value="{{ tlHasHandwork }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-4);padding:var(--space-8) var(--space-10);background:#0c0e12;border:var(--border-w) solid #2f3540;border-radius:var(--radius-hairline)">
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1 var(--type-micro-flat-family);color:#f0d39b;letter-spacing:.06em;text-transform:uppercase">{{ tlHandworkTitle }}</span>
+<sc-for list="{{ tlHandwork }}" as="h" hint-placeholder-count="2">
+<span style="display:flex;gap:var(--space-6);align-items:baseline"><span aria-hidden="true" style="color:#f0d39b">▲</span><span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#d9dce2;text-wrap:pretty">{{ h }}</span></span>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</sc-if>
+
+<button type="button" data-op="tltrouble" onClick="{{ tlToggleTrouble }}" aria-expanded="{{ tlTroubleOpen }}" style="justify-self:start;display:flex;align-items:center;gap:var(--space-6);font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#8b929e;background:transparent;border:var(--border-w) solid #2f3540;border-radius:var(--radius-pill);padding:var(--space-5) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true">{{ tlTroubleCaret }}</span> Connection details</button>
+<sc-if value="{{ tlTroubleOpen }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-4);padding:var(--space-8) var(--space-10);background:#131519;border:var(--border-w) solid #262b33;border-radius:var(--radius-panel)">
+<sc-for list="{{ tlTroubleFacts }}" as="f" hint-placeholder-count="4">
+<span style="display:flex;gap:var(--space-8);flex-wrap:wrap"><span style="min-width:150px;font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family);color:#8b929e">{{ f.k }}</span><span style="font:400 var(--type-micro-tight-size)/1.3 var(--font-mono);color:#e2dfd7;min-width:0">{{ f.v }}</span></span>
+</sc-for>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#7b828c;text-wrap:pretty">Writing in the browser never depends on this connection. Simulated throughout.</span>
+</div>
+</sc-if>
+
+</div>
+</sc-if>
+
+
+</div>
+
+<sc-if value="{{ tlActionsShown }}" hint-placeholder-val="{{ true }}">
+<div style="flex:0 0 auto;display:flex;gap:var(--space-8);align-items:center;flex-wrap:wrap;padding:var(--space-8) var(--space-14);background:#131519;border-top:var(--border-w) solid #262b33">
+<button type="button" onClick="{{ tlPrimary }}" aria-disabled="{{ tlPrimaryBlocked }}" aria-describedby="s05-primary-note" aria-label="{{ tlPrimaryAria }}" style="{{ tlPrimaryStyle }}" style-focus="outline:2px solid #f4e1b9;outline-offset:2px">{{ tlPrimaryLabel }}</button>
+<sc-if value="{{ tlRenderShown }}" hint-placeholder-val="{{ true }}">
+<button type="button" data-op="tlrender" onClick="{{ tlRenderStart }}" aria-disabled="{{ tlPrimaryBlocked }}" aria-label="{{ tlRenderAria }}" style="{{ tlRenderStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ tlRenderLabel }}</button>
+</sc-if>
+<span id="s05-primary-note" style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:{{ tlPrimaryNoteInk }};text-wrap:pretty;flex:0 1 auto;min-width:0">{{ tlPrimaryNote }}</span>
+<span style="flex:1 1 auto"></span>
+<span role="status" style="font:400 var(--type-micro-tight-size)/1.4 var(--font-mono);color:#8b929e">{{ tlBarNote }}</span>
+</div>
+</sc-if>
+
+<sc-if value="{{ isS04 }}" hint-placeholder-val="{{ true }}">
+<div style="flex:0 0 auto;display:grid;gap:var(--space-8);padding:var(--space-8) var(--space-14);background:#131519;border-top:var(--border-w) solid #262b33">
+
+<sc-if value="{{ createdShown }}" hint-placeholder-val="{{ true }}">
+<sc-if value="{{ techOpen }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:var(--space-4);padding:var(--space-8) var(--space-10);background:#101217;border:var(--border-w) solid #262b33;border-radius:var(--radius-hairline)">
+<sc-for list="{{ techFacts }}" as="f" hint-placeholder-count="4">
+<span style="display:flex;gap:var(--space-8);flex-wrap:wrap"><span style="min-width:132px;font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family);color:#8b929e">{{ f.k }}</span><span style="font:400 var(--type-micro-tight-size)/1.3 var(--font-mono);color:#e2dfd7">{{ f.v }}</span></span>
+</sc-for>
+</div>
+</sc-if>
+</sc-if>
+
+<div style="display:flex;gap:var(--space-8);align-items:center;flex-wrap:wrap">
+<button type="button" onClick="{{ doCreate }}" aria-disabled="{{ createBlocked }}" aria-describedby="s04-create-note" aria-label="{{ createAria }}" style="{{ createStyle }}" style-focus="outline:2px solid #f4e1b9;outline-offset:2px">Create prompter script</button>
+<span id="s04-create-note" style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:{{ createNoteInk }};text-wrap:pretty;flex:0 1 auto;min-width:0">{{ createNote }}</span>
+<sc-if value="{{ createdShown }}" hint-placeholder-val="{{ true }}">
+<span role="status" style="display:flex;gap:var(--space-6);align-items:baseline;flex-wrap:wrap"><span style="font:600 var(--type-label-size)/1.3 var(--font-ui);color:#a9c9b7"><span aria-hidden="true">✓</span> Simulated — no file written</span><span style="font:400 var(--type-micro-tight-size)/1.3 var(--font-mono);color:#8b929e">{{ createdScope }}</span></span>
+<span style="flex:1 1 auto"></span>
+<button type="button" onClick="{{ doDownload }}" aria-label="Download prompter text — simulated, no file written" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#e2dfd7;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Download prompter text</button>
+<button type="button" onClick="{{ doCopy }}" aria-label="Copy prompter text — simulated, nothing copied" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#e2dfd7;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-pill);padding:var(--space-6) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Copy prompter text</button>
+<button type="button" data-op="tech" onClick="{{ toggleTech }}" aria-expanded="{{ techOpen }}" style="display:flex;align-items:center;gap:var(--space-6);font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#9fb6cc;background:transparent;border:var(--border-w) solid #3f4753;border-radius:var(--radius-pill);padding:var(--space-5) var(--space-10);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px"><span aria-hidden="true">{{ techCaret }}</span> Technical details</button>
+<span role="status" style="font:400 var(--type-micro-tight-size)/1.4 var(--font-mono);color:#8b929e;flex:1 1 100%">{{ actionNote }}</span>
+</sc-if>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ rsOpen }}" hint-placeholder-val="{{ true }}">
+<div style="{{ rsBackdropStyle }}">
+<div role="dialog" aria-modal="true" aria-label="Render settings" data-rsdialog="1" data-op="rsdialog" tabindex="-1" onKeyDown="{{ rsKeys }}" style="{{ rsDialogStyle }}">
+
+<span style="flex:0 0 auto;display:flex;gap:var(--space-8);align-items:baseline;flex-wrap:wrap"><span style="font:600 var(--type-body-size)/1.3 var(--font-ui);color:#f2efe8">Render settings</span><span style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#8b929e">How much to render, and with which settings</span></span>
+
+<div style="{{ rsScrollStyle }}">
+<div style="display:grid;gap:var(--space-4)">
+<div role="radiogroup" aria-label="Saved render settings" style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<span style="{{ rsLabStyle }}">Settings</span>
+<sc-for list="{{ rsPresets }}" as="p" hint-placeholder-count="2">
+<button type="button" role="radio" aria-checked="{{ p.on }}" aria-label="{{ p.aria }}" onClick="{{ p.pick }}" style="{{ p.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ p.label }}</button>
+</sc-for>
+</div>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.45 var(--type-micro-flat-family);color:#7b828c;text-wrap:pretty;padding-left:112px">{{ rsPresetNote }}</span>
+</div>
+
+<div style="display:grid;gap:var(--space-5)">
+<sc-for list="{{ rsFields }}" as="f" hint-placeholder-count="5">
+<div role="group" aria-label="{{ f.k }}" style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<span style="{{ rsLabStyle }}">{{ f.k }}</span>
+<sc-if value="{{ f.isText }}" hint-placeholder-val="{{ true }}">
+<input type="text" value="{{ f.v }}" onChange="{{ f.set }}" aria-label="{{ f.aria }}" style="{{ f.inputStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px" />
+</sc-if>
+<sc-for list="{{ f.opts }}" as="o" hint-placeholder-count="0">
+<button type="button" role="radio" aria-checked="{{ o.on }}" aria-label="{{ o.aria }}" onClick="{{ o.pick }}" style="{{ o.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ o.label }}</button>
+</sc-for>
+</div>
+</sc-for>
+</div>
+
+<div style="display:grid;gap:var(--space-6);padding:var(--space-8) var(--space-10);background:#0c0e12;border:var(--border-w) solid #2f3540;border-radius:var(--radius-hairline)">
+<div role="radiogroup" aria-label="How much to render" style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<span style="{{ rsLabStyle }}">Render</span>
+<sc-for list="{{ rsScopes }}" as="o" hint-placeholder-count="2">
+<button type="button" role="radio" aria-checked="{{ o.on }}" aria-label="{{ o.aria }}" onClick="{{ o.pick }}" style="{{ o.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ o.label }}</button>
+</sc-for>
+</div>
+<sc-if value="{{ rsRangeShown }}" hint-placeholder-val="{{ true }}">
+<div role="radiogroup" aria-label="From section" style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<span style="{{ rsLabStyle }}">From section</span>
+<sc-for list="{{ rsFromOpts }}" as="o" hint-placeholder-count="4">
+<button type="button" role="radio" aria-checked="{{ o.on }}" aria-label="{{ o.aria }}" onClick="{{ o.pick }}" style="{{ o.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ o.label }}</button>
+</sc-for>
+</div>
+<div role="radiogroup" aria-label="Through section" style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<span style="{{ rsLabStyle }}">Through section</span>
+<sc-for list="{{ rsThroughOpts }}" as="o" hint-placeholder-count="4">
+<button type="button" role="radio" aria-checked="{{ o.on }}" aria-label="{{ o.aria }}" onClick="{{ o.pick }}" style="{{ o.style }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">{{ o.label }}</button>
+</sc-for>
+</div>
+</sc-if>
+<span style="font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.45 var(--type-micro-flat-family);color:#7b828c;text-wrap:pretty">{{ rsRangeNote }}</span>
+</div>
+
+<sc-for list="{{ rsWarns }}" as="w" hint-placeholder-count="0">
+<p role="alert" style="{{ tlHalfWarnStyle }}">{{ w }}</p>
+</sc-for>
+
+<div style="display:flex;gap:var(--space-6);flex-wrap:wrap;align-items:center">
+<sc-if value="{{ rsNamingOff }}" hint-placeholder-val="{{ true }}">
+<button type="button" data-op="rspreset" onClick="{{ rsStartSave }}" aria-label="Save these settings as a named preset" style="{{ tlCancelStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Save as preset…</button>
+</sc-if>
+<sc-if value="{{ rsNaming }}" hint-placeholder-val="{{ true }}">
+<label for="rs-preset-name" style="{{ rsNameLabStyle }}">Preset name</label>
+</sc-if>
+<sc-if value="{{ rsNaming }}" hint-placeholder-val="{{ true }}">
+<input id="rs-preset-name" data-op="rsname" type="text" value="{{ rsNewName }}" onChange="{{ rsSetName }}" onKeyDown="{{ rsNameKeys }}" style="{{ rsInputStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px" />
+</sc-if>
+<sc-if value="{{ rsNaming }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ rsSave }}" aria-disabled="{{ rsSaveOff }}" aria-label="{{ rsSaveAria }}" style="{{ rsSaveStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Save preset</button>
+</sc-if>
+<sc-if value="{{ rsNaming }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ rsCancelSave }}" aria-label="Stop naming this preset and keep the render settings open" style="{{ tlCancelStyle }}" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Cancel</button>
+</sc-if>
+<span role="status" style="font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.4 var(--type-body-sm-family);color:#a9c9b7;flex:1 1 20ch;min-width:0;text-wrap:pretty">{{ rsSaveNote }}</span>
+</div>
+</div>
+
+<div style="flex:0 0 auto;display:flex;gap:var(--space-6);flex-wrap:wrap;padding-top:var(--space-8);border-top:var(--border-w) solid #262b33">
+<button type="button" onClick="{{ rsGo }}" aria-label="{{ rsGoAria }}" style="font:600 var(--type-control-size)/1 var(--font-ui);color:#17120a;background:#c49b50;border:var(--border-w) solid #d1ad67;border-radius:var(--radius-pill);padding:var(--space-8) var(--space-14);cursor:pointer" style-focus="outline:2px solid #f4e1b9;outline-offset:2px">{{ rsGoLabel }}</button>
+<button type="button" data-op="tlcancel" onClick="{{ rsCancel }}" aria-label="Close render settings without starting anything" style="font:var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family);color:#c3c8d0;background:#1c2028;border:var(--border-w) solid #3a4048;border-radius:var(--radius-pill);padding:var(--space-8) var(--space-12);cursor:pointer" style-focus="outline:2px solid #d1ad67;outline-offset:2px">Cancel</button>
+</div>
+
+</div>
+</div>
+</sc-if>
+
+</div>
+<p style="margin:0;max-width:1280px;font:400 var(--type-micro-tight-size)/1.5 var(--font-ui);color:#5b626c;text-wrap:pretty">Design simulation for S04–S05. No export, sync, authentication, media, background job, or Resolve action is performed.</p>
+</div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:1340,&quot;height&quot;:1000}}">
+const PRODUCTS = [
+  { id: "research", name: "Research Video Clips", note: "Logging, transcripts, clip research" },
+  { id: "script", name: "Script to Timeline", note: "Script writing and visual assignment" }
+];
+
+const PROJECTS = ["Harbor Lights Explainer", "Tidewater Field Notes", "Signal Drift Shorts"];
+
+const F04 = [
+  { t: "Watch the marker behind me", host: "oc" },
+  { t: "as the tide turns and", host: "vo" },
+  { t: "the reading begins to drift.", host: "oc" }
+];
+
+const DOC = [
+  { t: "section", text: "Why the Signal Changes" },
+  { t: "host", h: "oc" },
+  { t: "p", parts: [{ s: "A quiet harbor can still hide a moving pattern." }] },
+  { t: "f04" },
+  { t: "host", h: "vo" },
+  { t: "p", parts: [{ s: "The instrument calls this the" }, { c: "SAY: Lunara = loo-NAH-rah", a: "pronunciation, Lunara is said loo-NAH-rah" }, { s: "Lunara effect." }] },
+  { t: "p", parts: [{ s: "The public dashboard shows the same change from another angle." }] },
+  { t: "p", parts: [{ s: "The warning appears directly beneath the second reading." }] },
+  { t: "p", parts: [{ s: "The archive preserves one view each morning." }] },
+  { t: "host", h: "oc" },
+  { t: "p", parts: [{ s: "Here is the sensor before the trial began." }] },
+  { t: "host", h: "vo" },
+  { t: "p", parts: [{ s: "A second still shows the repaired housing." }] },
+  { t: "p", parts: [{ s: "This frozen screenshot came from an earlier review." }] },
+  { t: "p", parts: [{ s: "In one trial, the first bar reaches eighteen, then the" }, { c: "EMPHASIZE: second", a: "emphasize the next word, second" }, { s: "second reaches twenty-seven." }] },
+  { t: "p", parts: [{ s: "In the summary table, the west station needs attention." }] },
+  { t: "p", parts: [{ s: "The operator described the change as “slow, then sudden.”" }] },
+  { t: "p", parts: [{ s: "Viewers saw the demonstration in its original online context." }] },
+  { t: "p", parts: [{ s: "A short chime marks the second reading." }] },
+  { t: "host", h: "oc" },
+  { t: "p", parts: [{ s: "That distinction matters because the next step depends on timing." }] },
+  { t: "p", parts: [{ s: "We adjust only after the second reading." }] },
+  { t: "host", h: "vo" },
+  { t: "p", parts: [{ s: "A final comparison confirms the pattern." }] },
+  { t: "host", h: "oc" },
+  { t: "p", parts: [{ s: "The result is simple: observe, compare, then act." }] }
+];
+
+const RUNTIMES = [
+  { id: "ready", label: "Connected · ready" },
+  { id: "second", label: "Second update after skipping" },
+  { id: "composite", label: "Moved row that also changed" },
+  { id: "range", label: "Visual coverage changed" },
+  { id: "state", label: "Camera-state changes" },
+  { id: "structure", label: "Rows split and merged" },
+  { id: "visuals", label: "Visuals added, removed, replaced" },
+  { id: "audio", label: "Audio spanning rows" },
+  { id: "markers", label: "Section structure" },
+  { id: "newer", label: "Reviewed row changed again" },
+  { id: "match", label: "Timeline already up to date" },
+  { id: "first", label: "No timeline yet" },
+  { id: "closed", label: "Resolve closed" },
+  { id: "helper", label: "Can’t connect to Resolve" },
+  { id: "free", label: "Resolve Free" },
+  { id: "version", label: "Unsupported version" },
+  { id: "lost", label: "Timeline link broken" }
+];
+
+const TL_SETUP = {
+  ready: null,
+  second: null,
+  composite: null,
+  first: null,
+  match: { title: "Timeline version 3 already matches the current script.", what: "nothing to send", ink: "#a9c9b7", edge: "#2f4a38",
+    body: "Version 3 was built from the script as it reads now. The next set of changes appears here as soon as you write them." },
+  closed: { title: "Open Resolve to continue", what: "Resolve is closed on the computer running Resolve", ink: "#f0d39b", edge: "#4b4330",
+    body: "Your selections stay here. Open Resolve with the Harbor Lights project on that computer, and this page picks up where you left off." },
+  helper: { title: "VERA can’t connect to Resolve", what: "the computer running Resolve is not reachable", ink: "#f0d39b", edge: "#4b4330",
+    body: "Check that the computer running Resolve is on and that VERA is running on it — VERA reaches Resolve through a small companion app there. This page reconnects on its own once it can." },
+  free: { title: "Resolve Free — you import the timeline yourself", what: "Resolve Free cannot be driven from outside", ink: "#9fb6cc", edge: "#3f4753",
+    body: "VERA cannot read or change your Resolve Free timeline. It prepares a timeline file built from the script, and you import it yourself — it arrives as a new timeline and does not carry over work from the one you are editing." },
+  version: { title: "Update Resolve to continue", what: "this Resolve version is not supported", ink: "#f0d39b", edge: "#4b4330",
+    body: "The Resolve on that computer is outside the versions VERA supports. Install a supported version, and this page reconnects." },
+  lost: { title: "VERA cannot find the timeline it created", what: "renamed, moved, or deleted in Resolve", ink: "#f0d39b", edge: "#4b4330",
+    body: "Nothing is lost in the script. You can point VERA at the timeline again, or build a fresh one from the current script — your existing Resolve work is never overwritten." }
+};
+
+const svgUri = (inner) => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90">' + inner + '</svg>');
+const SIL_WIDE = svgUri(
+  '<rect width="160" height="90" fill="#2b3038"/>' +
+  '<path d="M0 71h160" stroke="#3f4650" stroke-width="2"/>' +
+  '<path d="M9 9h13M9 9v11M151 9h-13M151 9v11M9 81h13M151 81h-13" stroke="#4b525c" stroke-width="2" fill="none"/>' +
+  '<circle cx="80" cy="33" r="9" fill="#626b78"/>' +
+  '<path d="M63 90c0-12 7.6-19 17-19s17 7 17 19z" fill="#626b78"/>');
+const SIL_TIGHT = svgUri(
+  '<rect width="160" height="90" fill="#2b3038"/>' +
+  '<circle cx="80" cy="29" r="24" fill="#626b78"/>' +
+  '<path d="M26 90c0-23 24-35 54-35s54 12 54 35z" fill="#626b78"/>');
+
+const IMG = {
+  harbor: "assets/harbor-mouth-wide.png",
+  sensor: "assets/sensor-housing-waterline.png",
+  ferry: "assets/channel-light-ferry.png",
+  blink: "assets/channel-light-second-blink.png",
+  fog: "assets/fogged-lens-clearing.png",
+  horizon: "assets/horizon-returns.png",
+  gulls: "assets/gulls-lift-off.png"
+};
+
+// One white card per run of affected rows, with one unchanged row of context at each
+// edge of the run. Selection is per row. A move occupies two row positions.
+const TL_MAIN = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "On Camera", oc: true, frame: "Wide" }] },
+
+    { id: "r-operator", kind: "changed", host: "vo",
+      narr: [{ t: "The operator described the change as " }, { t: "“slow.”", k: "del" }, { t: "“slow, then sudden.”", k: "add" }],
+      visuals: [{ type: "Logged Clip", img: "fog",
+        lines: [{ t: "Selected range 00:24–00:32" }, { t: "Source audio on" }] }],
+      cons: "Replace the narration text; keep the existing source-clip instruction." },
+
+    { id: "r-housing", kind: "changed", host: "vo",
+      narr: [{ t: "A second still shows the repaired housing." }],
+      visuals: [{ type: "Still Image", img: "sensor",
+        lines: [{ t: "Linked Image images.example.invalid/housing.png" }, { t: "motion Slow zoom v1", k: "add" }, { t: "focus Center" }] }],
+      cons: "Update this row’s visual treatment to add Slow zoom v1." },
+
+    { id: "r-screenshot", kind: "removed", host: "vo",
+      narr: [{ t: "This frozen screenshot came from an earlier review.", k: "del" }],
+      visuals: [{ type: "Still Image", img: "horizon", mark: "del",
+        lines: [{ t: "User-uploaded screenshot asset-demo-screenshot-01", k: "del" }] }],
+      cons: "Remove narration and image items." }
+  ] },
+
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "Viewers saw the demonstration in its original online context." }],
+      visuals: [{ type: "Onscreen Placeholder", big: "PLACEHOLDER" }] },
+
+    { id: "r-chime-from", kind: "removed", host: "vo", pair: "chime", linked: true, pairEdge: "from",
+      narr: [{ t: "A short chime marks the second reading.", k: "del" }],
+      visuals: [{ type: "Music / SFX", mark: "del",
+        lines: [{ t: "Cue demo-chime-v1", k: "del" }, { t: "Start at the anchored phrase", k: "del" }] }],
+      cons: "Take the narration and chime cue out of this position." },
+
+    { kind: "context", host: "vo",
+      narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] },
+
+    { id: "r-chime-to", kind: "added", host: "vo", pair: "chime", linked: true, pairEdge: "to",
+      narr: [{ t: "A short chime marks the second reading.", k: "add" }],
+      visuals: [{ type: "Music / SFX", mark: "add",
+        lines: [{ t: "Cue demo-chime-v1", k: "add" }, { t: "Start at the anchored phrase", k: "add" }] }],
+      cons: "Put the same narration and chime cue in at this position." },
+
+    { id: "r-archive", kind: "added", host: "vo",
+      narr: [{ t: "The archive preserves one view each morning.", k: "add" }],
+      visuals: [{ type: "Webpage Capture", big: "PERIODIC CAPTURE", mark: "add",
+        lines: [{ t: "page.example.invalid/archive", k: "add" }, { t: "motion Slow drift — top center v1", k: "add" }] }],
+      cons: "Add narration and capture items." },
+
+    { id: "r-sensor", kind: "added", host: "vo",
+      narr: [{ t: "Here is the sensor before the trial began.", k: "add" }],
+      visuals: [{ type: "Uploaded Image", img: "gulls", mark: "add",
+        lines: [{ t: "asset-demo-still-01", k: "add" }, { t: "slow zoom; focus subject face", k: "add" }] }],
+      cons: "Add narration and image items." }
+  ] },
+
+  { sec: "Closing", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The reset finishes before the closing section begins." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] },
+
+    { id: "r-marker", kind: "changed", marker: true,
+      narr: [{ t: "Section: " }, { t: "Conclusion", k: "del" }, { t: "Closing", k: "add" }],
+      visuals: [{ type: "Resolve Marker", big: "SECTION MARKER",
+        pt: "Resolve marker renamed from Conclusion to Closing at this section boundary; zero duration.",
+        lines: [{ t: "Marker Conclusion", k: "del" }, { t: "Marker Closing", k: "add" }, { t: "Duration zero" }] }],
+      cons: "Rename the Resolve marker from Conclusion to Closing." },
+
+    { id: "r-closing", kind: "changed", host: "vo", hostTo: "oc",
+      narr: [{ t: "We adjust only after the second reading.", k: "del" }, { t: "The second reading tells us when to adjust.", k: "add" }],
+      visuals: [
+        { type: "Still Image", big: "SECOND READING · DASHBOARD", mark: "del", now: [], gone: [0],
+          lines: [{ t: "asset-second-reading-dashboard", k: "del" }] },
+        { type: "On Camera", oc: true, frame: "Tight", now: [1] }
+      ],
+      cons: "Replace the closing narration text and read it on camera." }
+  ] }
+];
+
+// After a timeline version is created it becomes the outbound baseline: a later update
+// carries only what the writer skipped plus script changes written since.
+const TL_SECOND = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A second still shows the repaired housing." }],
+      visuals: [{ type: "Still Image", img: "sensor" }] },
+
+    { id: "r-screenshot", kind: "removed", host: "vo", carried: true,
+      narr: [{ t: "This frozen screenshot came from an earlier review.", k: "del" }],
+      visuals: [{ type: "Still Image", img: "horizon", mark: "del",
+        lines: [{ t: "User-uploaded screenshot asset-demo-screenshot-01", k: "del" }] }],
+      cons: "Remove narration and image items." }
+  ] },
+
+  { sec: "Closing", rows: [
+    { id: "r-final", kind: "changed", host: "vo",
+      narr: [{ t: "A final comparison confirms the " }, { t: "pattern.", k: "del" }, { t: "repaired pattern.", k: "add" }],
+      visuals: [{ type: "Logged Clip", img: "harbor",
+        lines: [{ t: "Selected range 00:41–00:48" }, { t: "Source audio off" }] }],
+      cons: "Replace the narration text; the production content is unchanged." }
+  ] }
+];
+
+// A move that also rewrites the row: each position is approved on its own.
+const TL_COMPOSITE = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "Viewers saw the demonstration in its original online context." }],
+      visuals: [{ type: "Onscreen Placeholder", big: "PLACEHOLDER" }] },
+
+    { id: "r-bell-from", kind: "removed", host: "vo", pair: "bell", pairEdge: "from",
+      narr: [{ t: "A short chime marks the second reading.", k: "del" }],
+      visuals: [{ type: "Music / SFX", mark: "del",
+        lines: [{ t: "Cue demo-chime-v1", k: "del" }, { t: "Start at the anchored phrase", k: "del" }] }],
+      cons: "Take the chime narration and cue out of this position." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] },
+
+    { id: "r-bell-to", kind: "added", host: "vo", pair: "bell", pairEdge: "to",
+      narr: [{ t: "A short " }, { t: "bell", k: "add" }, { t: " marks the second reading.", k: "add" }],
+      visuals: [{ type: "Music / SFX", mark: "add",
+        lines: [{ t: "Cue demo-bell-v2", k: "add" }, { t: "Start at the anchored phrase", k: "add" }] }],
+      cons: "Add the reworded narration and the new bell cue at this position." }
+  ] }
+];
+
+// Coverage — the run of narration a visual is on screen for. Narration is unmarked at
+// rest; hovering or focusing one visual card underlines only that visual's range.
+// now/gone hold indices into the row's narr array; a visual without now covers the row.
+const TL_RANGE = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "On Camera", oc: true, frame: "Wide" }] },
+
+    { id: "r-cov-extended", kind: "changed", host: "vo",
+      check: "Confirm the first chart remains through “the graph pauses.”",
+      narr: [{ t: "The first bar reaches eighteen, " }, { t: "the graph pauses, " }, { t: "and the second reaches twenty-seven." }],
+      visuals: [
+        { type: "Logged Clip", big: "CHART · FIRST READING", now: [0, 1], rchg: "extended",
+          lines: [{ t: "asset-chart-first-reading" }, { t: "Selected range 00:12–00:19" }] },
+        { type: "Logged Clip", big: "CHART · SECOND READING", now: [2],
+          lines: [{ t: "asset-chart-second-reading" }, { t: "Selected range 00:19–00:24" }] }
+      ] },
+
+    { id: "r-cov-shortened", kind: "changed", host: "vo",
+      check: "Confirm the lens image now begins at “then cleared.”",
+      narr: [{ t: "The lens fogged, " }, { t: "then cleared before the second reading, " }, { t: "while the dashboard stayed visible." }],
+      visuals: [
+        { type: "Still Image", img: "fog", now: [1], gone: [0], rchg: "shortened",
+          lines: [{ t: "asset-lens-closeup" }, { t: "focus Center" }] },
+        { type: "Still Image", big: "DASHBOARD · WIDE", now: [2],
+          lines: [{ t: "asset-dashboard-wide" }, { t: "focus Center" }] }
+      ] },
+
+    { id: "r-cov-moved", kind: "changed", host: "vo",
+      check: "Confirm the warning callout moves from the first-reading phrase to the second-reading phrase.",
+      narr: [{ t: "The warning appears beneath the first reading; " }, { t: "after the reset, " }, { t: "it appears beside the second." }],
+      visuals: [
+        { type: "Graphic Overlay", big: "WARNING CALLOUT", now: [2], gone: [0], rchg: "moved",
+          lines: [{ t: "asset-warning-callout" }, { t: "role Graphic overlay · lower third" }] },
+        { type: "Graphic Overlay", big: "RESET CONTROL", now: [1],
+          lines: [{ t: "asset-reset-control" }, { t: "role Graphic overlay · lower third" }] }
+      ] },
+
+    { kind: "context", host: "vo", narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] }
+  ] },
+
+  { sec: "Closing", rows: [
+    { id: "r-cov-wording", kind: "changed", host: "vo",
+      check: "Confirm the operator clip includes “then sudden.”",
+      narr: [{ t: "The operator described the change as slow," }, { t: " then sudden,", k: "add" }, { t: " and the archive opened afterward." }],
+      visuals: [
+        { type: "Logged Clip", big: "OPERATOR CLIP", now: [0, 1], rchg: "extended",
+          lines: [{ t: "asset-operator-clip" }, { t: "Source audio on" }] },
+        { type: "Webpage Capture", big: "ARCHIVE CAPTURE", now: [2],
+          lines: [{ t: "asset-archive-capture" }, { t: "page.example.invalid/archive" }] }
+      ] }
+  ] }
+];
+
+// Camera state: VO → OC and OC → VO with the words untouched, plus the Closing row
+// where state, wording, typography and visual all move together as one decision.
+const TL_STATE = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] },
+
+    { id: "r-state-to-oc", kind: "changed", host: "vo", hostTo: "oc",
+      narr: [{ t: "The indicator remains steady through the first reading." }],
+      visuals: [
+        { type: "Still Image", big: "INDICATOR · CLOSE-UP", mark: "del", now: [], gone: [0],
+          lines: [{ t: "asset-indicator-closeup", k: "del" }, { t: "focus Center", k: "del" }] },
+        { type: "On Camera", oc: true, frame: "Tight", now: [0] }
+      ],
+      cons: "The wording is unchanged. The line moves from voiceover over the still to an on-camera read." },
+
+    { id: "r-state-to-vo", kind: "changed", host: "oc", hostTo: "vo",
+      narr: [{ t: "The warning sits directly beneath the gauge." }],
+      visuals: [
+        { type: "On Camera", oc: true, frame: "Medium", mark: "del", now: [], gone: [0] },
+        { type: "Still Image", big: "WARNING · GAUGE", mark: "add", now: [0],
+          lines: [{ t: "asset-warning-gauge", k: "add" }, { t: "focus Center", k: "add" }] }
+      ],
+      cons: "The wording is unchanged. The on-camera shot is replaced by a new still read as voiceover." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] }
+  ] },
+
+  { sec: "Closing", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The reset finishes before the closing section begins." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] },
+
+    { id: "r-closing", kind: "changed", host: "vo", hostTo: "oc",
+      narr: [{ t: "We adjust only after the second reading.", k: "del" }, { t: "The second reading tells us when to adjust.", k: "add" }],
+      visuals: [
+        { type: "Still Image", big: "SECOND READING · DASHBOARD", mark: "del", now: [], gone: [0],
+          lines: [{ t: "asset-second-reading-dashboard", k: "del" }] },
+        { type: "On Camera", oc: true, frame: "Tight", now: [1] }
+      ],
+      cons: "One decision: the new wording, the on-camera read, and the dropped dashboard still." }
+  ] }
+];
+
+// Structural changes. The words and punctuation are identical on both sides; only the
+// row boundary moved, so no word is marked changed. Every visible row is its own decision.
+const TL_STRUCTURE = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] },
+
+    { id: "r-split-old", kind: "removed", host: "vo", whole: "del", rel: "Row split · same words",
+      narr: [{ t: "The first reading rises to eighteen, then pauses. " }, { t: "The second reading reaches twenty-seven." }],
+      visuals: [
+        { type: "Logged Clip", big: "CHART · FIRST READING", mark: "del", now: [], gone: [0],
+          lines: [{ t: "asset-chart-first-reading", k: "del" }] },
+        { type: "Logged Clip", big: "CHART · SECOND READING", mark: "del", now: [], gone: [1],
+          lines: [{ t: "asset-chart-second-reading", k: "del" }] }
+      ],
+      cons: "The combined row leaves this position. Its wording continues, unchanged, in the two rows below." },
+
+    { id: "r-split-a", kind: "added", host: "vo", whole: "add", rel: "Row split · same words",
+      narr: [{ t: "The first reading rises to eighteen, then pauses." }],
+      visuals: [{ type: "Logged Clip", big: "CHART · FIRST READING", mark: "add", now: [0],
+        lines: [{ t: "asset-chart-first-reading", k: "add" }] }],
+      miss: "“The first reading rises to eighteen, then pauses.” with asset-chart-first-reading will not be added.",
+      cons: "First of the two rows the split produced." },
+
+    { id: "r-split-b", kind: "added", host: "vo", whole: "add", rel: "Row split · same words",
+      narr: [{ t: "The second reading reaches twenty-seven." }],
+      visuals: [{ type: "Logged Clip", big: "CHART · SECOND READING", mark: "add", now: [0],
+        lines: [{ t: "asset-chart-second-reading", k: "add" }] }],
+      miss: "“The second reading reaches twenty-seven.” with asset-chart-second-reading will not be added.",
+      cons: "Second of the two rows the split produced." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] }
+  ] },
+
+  { sec: "Closing", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The reset finishes before the closing section begins." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] },
+
+    { id: "r-merge-a", kind: "removed", host: "vo", whole: "del", rel: "Rows merged · same words",
+      narr: [{ t: "The lens clears before the reset." }],
+      visuals: [{ type: "Still Image", big: "LENS · CLOSE-UP", mark: "del", now: [], gone: [0],
+        lines: [{ t: "asset-lens-closeup", k: "del" }] }],
+      cons: "This row boundary disappears; the wording continues in the merged row." },
+
+    { id: "r-merge-b", kind: "removed", host: "vo", whole: "del", rel: "Rows merged · same words",
+      narr: [{ t: "The dashboard returns to normal." }],
+      visuals: [{ type: "Still Image", big: "DASHBOARD · WIDE", mark: "del", now: [], gone: [0],
+        lines: [{ t: "asset-dashboard-wide", k: "del" }] }],
+      cons: "This row boundary disappears; the wording continues in the merged row." },
+
+    { id: "r-merge-new", kind: "added", host: "vo", whole: "add", rel: "Rows merged · same words",
+      narr: [{ t: "The lens clears before the reset. " }, { t: "The dashboard returns to normal." }],
+      visuals: [
+        { type: "Still Image", big: "LENS · CLOSE-UP", mark: "add", now: [0],
+          lines: [{ t: "asset-lens-closeup", k: "add" }] },
+        { type: "Still Image", big: "DASHBOARD · WIDE", mark: "add", now: [1],
+          lines: [{ t: "asset-dashboard-wide", k: "add" }] }
+      ],
+      cons: "One row carrying both sentences, each visual over its own sentence." }
+  ] }
+];
+
+// Narration is unchanged in all three rows; only the production column changes.
+const TL_VISUALS = [
+  { sec: "Verification", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The trial runs twice before anything is recorded." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] },
+
+    { id: "r-vis-add", kind: "changed", host: "vo",
+      narr: [{ t: "The warning appears" }, { t: " beneath the second reading." }],
+      visuals: [
+        { type: "Still Image", big: "DASHBOARD · WIDE", now: [0, 1],
+          lines: [{ t: "asset-dashboard-wide" }, { t: "role Background image — the whole sentence" }, { t: "focus Center" }] },
+        { type: "Graphic Overlay", big: "WARNING CALLOUT", mark: "add", now: [0],
+          lines: [{ t: "asset-warning-callout", k: "add" }, { t: "role Graphic overlay · lower third", k: "add" },
+            { t: "Added on top of the unchanged background image", k: "add" }] }
+      ],
+      cons: "VERA adds the new graphic overlay on a higher video track over “The warning appears” and leaves the existing background image untouched. Skipping this row skips only the overlay; the background image stays as it is." },
+
+    { id: "r-vis-remove", kind: "changed", host: "vo",
+      narr: [{ t: "The reset control" }, { t: " remains visible while the graph settles." }],
+      visuals: [
+        { type: "Still Image", big: "DASHBOARD · WIDE", lines: [{ t: "asset-dashboard-wide" }, { t: "focus Center" }] },
+        { type: "Graphic Overlay", big: "RESET CONTROL", mark: "del", now: [], gone: [0],
+          lines: [{ t: "asset-reset-control", k: "del" }, { t: "role Graphic overlay · lower third", k: "del" }] }
+      ],
+      cons: "One visual is removed. The narration and the dashboard stay as they are." },
+
+    { id: "r-vis-replace", kind: "changed", host: "vo",
+      narr: [{ t: "The repaired housing holds through the final test." }],
+      visuals: [
+        { type: "Still Image", img: "sensor", mark: "del", now: [], gone: [0],
+          lines: [{ t: "asset-housing-before", k: "del" }] },
+        { type: "Still Image", img: "sensor", mark: "add", now: [0],
+          lines: [{ t: "asset-housing-after", k: "add" }] }
+      ],
+      cons: "One image replaces the other over the same sentence." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The archive preserves one view each morning." }],
+      visuals: [{ type: "Webpage Capture", big: "PERIODIC CAPTURE" }] }
+  ] }
+];
+
+// Section markers: one removed, one added, one moved. The move is a single decision
+// mirrored at both positions, with context available on either side of each.
+const TL_MARKERS = [
+  { sec: "Opening", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "Here is the sensor before the trial began." }],
+      visuals: [{ type: "Still Image", img: "gulls" }] },
+
+    { id: "r-mk-removed", kind: "removed", marker: true, whole: "del",
+      narr: [{ t: "Section: Setup" }],
+      visuals: [{ type: "Resolve Marker", big: "SECTION MARKER", mark: "del",
+        pt: "Removed Resolve marker “Setup” from its previous section boundary; zero duration.",
+        lines: [{ t: "Marker Setup", k: "del" }, { t: "Duration zero", k: "del" }] }],
+      cons: "Remove the Setup marker. Skipping this leaves it in the new timeline version." },
+
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] }
+  ] },
+
+  { sec: "Verification", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The trial runs twice before anything is recorded." }],
+      visuals: [{ type: "Still Image", img: "blink" }] },
+
+    { id: "r-mk-added", kind: "added", marker: true, whole: "add",
+      narr: [{ t: "Section: Verification" }],
+      visuals: [{ type: "Resolve Marker", big: "SECTION MARKER", mark: "add",
+        pt: "New Resolve marker “Verification” at the Verification section boundary; zero duration.",
+        lines: [{ t: "Marker Verification", k: "add" }, { t: "Duration zero", k: "add" }] }],
+      cons: "Add the Verification marker. Skipping this means it is not added." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] }
+  ] },
+
+  { sec: "Closing", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The lens clears before the reset." }],
+      visuals: [{ type: "Still Image", img: "fog" }] },
+
+    { id: "r-mk-move-from", kind: "removed", marker: true, whole: "del", pair: "mkmove", linked: true, pairEdge: "from",
+      narr: [{ t: "Section: Closing" }],
+      visuals: [{ type: "Resolve Marker", big: "SECTION MARKER", mark: "del",
+        pt: "Resolve marker “Closing” at its previous section boundary; zero duration; removed from this position.",
+        lines: [{ t: "Marker Closing", k: "del" }, { t: "Previous position", k: "del" }] }],
+      cons: "The marker leaves this position. Only its position changed." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The dashboard returns to normal." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] },
+
+    { id: "r-mk-move-to", kind: "added", marker: true, whole: "add", pair: "mkmove", linked: true, pairEdge: "to",
+      narr: [{ t: "Section: Closing" }],
+      visuals: [{ type: "Resolve Marker", big: "SECTION MARKER", mark: "add",
+        pt: "Resolve marker “Closing” at its current section boundary; zero duration; added at this position.",
+        lines: [{ t: "Marker Closing", k: "add" }, { t: "Current position", k: "add" }] }],
+      cons: "The same marker at its current position. One decision covers both positions." },
+
+    { kind: "context", host: "vo", narr: [{ t: "We adjust only after the second reading." }],
+      visuals: [{ type: "On Camera", oc: true, frame: "Tight" }] }
+  ] }
+];
+
+// A row already in this review has changed again in the synchronized script.
+const TL_NEWER = [
+  { sec: "Why the Signal Changes", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] },
+
+    { id: "r-operator", kind: "changed", host: "vo",
+      newer: [{ t: "The operator described the change as " }, { t: "“slow.”", k: "del" }, { t: "“slow, then sudden, then steady.”", k: "add" }],
+      narr: [{ t: "The operator described the change as " }, { t: "“slow.”", k: "del" }, { t: "“slow, then sudden.”", k: "add" }],
+      visuals: [{ type: "Logged Clip", img: "fog",
+        lines: [{ t: "Selected range 00:24–00:32" }, { t: "Source audio on" }] }],
+      cons: "Replace the narration text; keep the existing source-clip instruction." },
+
+    { kind: "context", host: "vo", narr: [{ t: "The warning appears directly beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] }
+  ] }
+];
+
+const RENDER_SECTIONS = ["Opening", "Why the Signal Changes", "Verification", "Closing"];
+const RS_FORMATS = ["H.264 · MP4", "H.265 · MP4", "ProRes 422 · MOV", "DNxHR SQ · MXF"];
+const RS_RES = ["1920 × 1080", "3840 × 2160", "1280 × 720"];
+const RS_QUAL = ["Draft", "Standard", "High"];
+const RS_DEFAULT = {
+  format: "H.264 · MP4", res: "1920 × 1080", qual: "Standard",
+  dest: "~/Movies/VERA renders", file: "{project} — {timeline} v{version}"
+};
+const RS_LAST = {
+  format: "ProRes 422 · MOV", res: "1920 × 1080", qual: "High",
+  dest: "~/Movies/Harbor Lights/review", file: "{project} — {timeline} v{version}"
+};
+
+// A music bed is a change in its own right: it runs across whole rows, so it carries its own
+// checkbox in a band header and is never folded into any row's checkbox. Single-row sound
+// effects stay row-level changes and are untouched by this.
+const BEDS = {
+  "bed-new": {
+    cue: "asset-low-pulse-bed-01", kind: "add", label: "Music bed · spans 3 rows",
+    range: "Runs whole rows, from “The warning appears beneath the second reading.” through “Only then does the dashboard return to normal.”",
+    cons: "VERA adds one continuous audio item on its own track, starting at the top of the first row and ending at the end of the third.",
+    note: "This checkbox covers the music bed only. The row checkboxes cover each row’s own changes."
+  },
+  "bed-del": {
+    cue: "asset-low-pulse-bed-01", kind: "del", label: "Music bed · spans 3 rows",
+    range: "Ran whole rows, from “The warning appears beneath the second reading.” through “Only then does the dashboard return to normal.”",
+    cons: "VERA deletes the whole audio item in one piece. Nothing else on the audio track moves.",
+    note: "This checkbox covers the music bed only. The row checkboxes cover each row’s own changes."
+  },
+  "bed-shift": {
+    cue: "asset-low-pulse-bed-01", kind: "move", label: "Music bed · spans 3 rows",
+    range: "Previously ran from “The warning appears beneath the second reading.” through “Only then does the dashboard return to normal.” It now runs from “The graph settles while the operator checks the result.” through “The reset finishes before the closing section begins.”",
+    cons: "VERA moves the same audio item one row later. Its length does not change, and it is never split.",
+    note: "One decision covers both spans. This checkbox covers the music bed only."
+  },
+  "bed-jump": {
+    cue: "asset-low-pulse-bed-02", kind: "move", label: "Music bed · spans 3 rows",
+    range: "Previously ran in Verification, from “The warning appears beneath the second reading.” through “Only then does the dashboard return to normal.” It now runs in Closing, from “The lens clears before the reset.” through “A final comparison confirms the pattern.”",
+    cons: "VERA moves the same audio item into the Closing section, keeping its length. It is never split.",
+    note: "One decision covers both positions, shown in each section. This checkbox covers the music bed only."
+  }
+};
+
+// Four spanning-bed scenarios: added, removed, moved by one row, moved to another section.
+const TL_AUDIO = [
+  { sec: "New music bed", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "The trial runs twice before anything is recorded." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] },
+
+    { id: "r-bed-n1", kind: "changed", host: "vo", bedHead: "bed-new",
+      beds: [{ id: "bed-new", edge: "start", lane: "new" }],
+      narr: [{ t: "The warning appears" }, { t: " beneath the second reading." }],
+      visuals: [
+        { type: "Still Image", big: "DASHBOARD · WIDE", now: [0, 1],
+          lines: [{ t: "asset-dashboard-wide" }, { t: "role Background image — the whole sentence" }] },
+        { type: "Graphic Overlay", big: "WARNING CALLOUT", mark: "add", now: [0],
+          lines: [{ t: "asset-warning-callout", k: "add" }, { t: "role Graphic overlay · lower third", k: "add" }] }
+      ],
+      cons: "This row’s own change: the graphic overlay. Skipping this row does not affect the music bed." },
+
+    { id: "r-bed-n2", kind: "changed", host: "vo",
+      beds: [{ id: "bed-new", edge: "mid", lane: "new" }],
+      narr: [{ t: "The graph settles while the operator " }, { t: "waits.", k: "del" }, { t: "checks the result.", k: "add" }],
+      visuals: [{ type: "Still Image", big: "CHART · SECOND READING", now: [0, 2],
+        lines: [{ t: "asset-chart-second-reading" }] }],
+      cons: "This row’s own change: the rewording. Skipping this row does not affect the music bed." },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-new", edge: "end", lane: "new" }],
+      narr: [{ t: "Only then does the dashboard return to normal." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] },
+
+    { kind: "context", host: "vo", narr: [{ t: "The archive preserves one view each morning." }],
+      visuals: [{ type: "Webpage Capture", big: "PERIODIC CAPTURE" }] }
+  ] },
+
+  { sec: "Removed music bed", rows: [
+    { kind: "context", host: "vo", narr: [{ t: "A quiet harbor can still hide a moving pattern." }],
+      visuals: [{ type: "Still Image", img: "harbor" }] },
+
+    { kind: "context", host: "vo", bedHead: "bed-del",
+      beds: [{ id: "bed-del", edge: "start", lane: "old" }],
+      narr: [{ t: "The warning appears beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] },
+
+    { id: "r-bed-d2", kind: "changed", host: "vo",
+      beds: [{ id: "bed-del", edge: "mid", lane: "old" }],
+      narr: [{ t: "The graph settles while the operator checks the result." }],
+      visuals: [{ type: "Graphic Overlay", big: "RESET CONTROL", mark: "del", now: [], gone: [0],
+        lines: [{ t: "asset-reset-control", k: "del" }, { t: "role Graphic overlay · lower third", k: "del" }] }],
+      cons: "This row’s own change: the overlay is removed. Skipping this row leaves the overlay in place and does not affect the music bed." },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-del", edge: "end", lane: "old" }],
+      narr: [{ t: "Only then does the dashboard return to normal." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] }
+  ] },
+
+  { sec: "Moved music bed · one row later", rows: [
+    { kind: "context", host: "vo", bedHead: "bed-shift",
+      beds: [{ id: "bed-shift", edge: "start", lane: "old" }],
+      narr: [{ t: "The warning appears beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-shift", edge: "mid", lane: "old" }, { id: "bed-shift", edge: "start", lane: "new" }],
+      narr: [{ t: "The graph settles while the operator checks the result." }],
+      visuals: [{ type: "Still Image", big: "CHART · SECOND READING", lines: [{ t: "asset-chart-second-reading" }] }] },
+
+    { id: "r-bed-m3", kind: "changed", host: "vo",
+      beds: [{ id: "bed-shift", edge: "end", lane: "old" }, { id: "bed-shift", edge: "mid", lane: "new" }],
+      narr: [{ t: "Only then does the dashboard return to " }, { t: "normal.", k: "del" }, { t: "its resting state.", k: "add" }],
+      visuals: [{ type: "Still Image", big: "DASHBOARD · WIDE", now: [0, 2], lines: [{ t: "asset-dashboard-wide" }] }],
+      cons: "This row’s own change: the rewording. The bed’s old span ends here and its new span passes through." },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-shift", edge: "end", lane: "new" }],
+      narr: [{ t: "The reset finishes before the closing section begins." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] }
+  ] },
+
+  { sec: "Moved music bed · leaves Verification", rows: [
+    { kind: "context", host: "vo", bedHead: "bed-jump",
+      beds: [{ id: "bed-jump", edge: "start", lane: "old" }],
+      narr: [{ t: "The warning appears beneath the second reading." }],
+      visuals: [{ type: "Still Image", img: "blink" }] },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-jump", edge: "mid", lane: "old" }],
+      narr: [{ t: "The graph settles while the operator checks the result." }],
+      visuals: [{ type: "Still Image", big: "CHART · SECOND READING", lines: [{ t: "asset-chart-second-reading" }] }] },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-jump", edge: "end", lane: "old" }],
+      narr: [{ t: "Only then does the dashboard return to normal." }],
+      visuals: [{ type: "Still Image", img: "horizon" }] }
+  ] },
+
+  { sec: "Moved music bed · arrives in Closing", rows: [
+    { kind: "context", host: "vo", bedHead: "bed-jump",
+      beds: [{ id: "bed-jump", edge: "start", lane: "new" }],
+      narr: [{ t: "The lens clears before the reset." }],
+      visuals: [{ type: "Still Image", big: "LENS · CLOSE-UP", lines: [{ t: "asset-lens-closeup" }] }] },
+
+    { id: "r-bed-j2", kind: "changed", host: "vo",
+      beds: [{ id: "bed-jump", edge: "mid", lane: "new" }],
+      narr: [{ t: "The dashboard returns to normal." }],
+      visuals: [{ type: "Still Image", img: "sensor", mark: "add", now: [0],
+        lines: [{ t: "asset-housing-after", k: "add" }] }],
+      cons: "This row’s own change: the added image. Skipping this row does not affect the music bed." },
+
+    { kind: "context", host: "vo",
+      beds: [{ id: "bed-jump", edge: "end", lane: "new" }],
+      narr: [{ t: "A final comparison confirms the pattern." }],
+      visuals: [{ type: "Still Image", img: "fog" }] }
+  ] }
+];
+
+const TL_KIND = {
+  added: { tag: "Added row", tone: "add" },
+  removed: { tag: "Removed row", tone: "del" },
+  changed: { tag: "Changed row", tone: "chg" }
+};
+
+const OPTS = [
+  { key: "ann", label: "Non-spoken annotations", desc: "Controls bracketed non-spoken items such as [PAUSE] and [SAY: …]. Spoken wording is identical either way." },
+  { key: "sec", label: "Section labels", desc: "Controls optional bracketed section labels such as [SECTION: Why the Signal Changes]. Spoken wording is identical either way." },
+  { key: "simp", label: "Simplify brief camera changes", desc: "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified." }
+];
+
+const S04_CASES = [
+  { id: "base", label: "Base output" },
+  { id: "missing", label: "Missing camera state" }
+];
+
+class Component extends DCLogic {
+  state = {
+    mode: "s04", vp: 1280,
+    // carried over from the writer's script view, not set here
+    thumb: 58, split: 60, ctx: {},
+    s04: "base", ann: true, sec: false, simp: true, info: null, created: false, tech: false, actionNote: "", returnNote: "", marker: "unplaced", focusFlash: false,
+    runtime: "ready", hov: null,
+    tlRender: false, tlStage: 0, tlFail: null, tlPaused: false, tlNewerTaken: false,
+    tlSel: {}, tlStep: "review", tlKeep: false, tlTrouble: false, tlRecoverNote: "", tlBarNote: "",
+    rsPreset: "auto", rsFormat: RS_DEFAULT.format, rsRes: RS_DEFAULT.res, rsQual: RS_DEFAULT.qual,
+    rsDest: RS_DEFAULT.dest, rsFile: RS_DEFAULT.file,
+    rsScope: "range", rsFrom: "Why the Signal Changes", rsThrough: "Verification",
+    rsSaved: [], rsNaming: false, rsNewName: "", rsSaveNote: "", rsLastSeen: true,
+    products: false, projects: false, project: PROJECTS[0],
+    markerNote: "Marker retained. Not in prompter output. Duration stays zero."
+  };
+
+  componentDidMount() {
+    this._key = (e) => {
+      if (e.key !== "Escape") return;
+      const s = this.state;
+      if (s.products) { this.closePop("products", "prod"); return; }
+      if (s.projects) { this.closePop("projects", "proj"); return; }
+      if (s.info) { const k = s.info; this.setState({ info: null }); setTimeout(() => this.focusOp("info-" + k), 0); return; }
+      if (s.tlStep === "render") {
+        if (s.rsNaming) { this.setState({ rsNaming: false, rsNewName: "" }); setTimeout(() => this.focusOp("rspreset"), 0); return; }
+        this.closeRender(); return;
+      }
+      if (s.tech) { this.setState({ tech: false }); setTimeout(() => this.focusOp("tech"), 0); }
+    };
+    document.addEventListener("keydown", this._key);
+  }
+  componentWillUnmount() { document.removeEventListener("keydown", this._key); clearTimeout(this._tlT); }
+
+  rsSavePreset() {
+    const s = this.state;
+    const name = (s.rsNewName || "").trim();
+    if (!name) { this.setState({ rsSaveNote: "Give the preset a name to save it." }); return; }
+    const id = "saved-" + name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const vals = { format: s.rsFormat, res: s.rsRes, qual: s.rsQual, dest: s.rsDest, file: s.rsFile };
+    this.setState({
+      rsSaved: s.rsSaved.filter(p => p.id !== id).concat([{ id: id, name: name, vals: vals }]),
+      rsPreset: id, rsNaming: false, rsNewName: "",
+      rsSaveNote: "Saved “" + name + "” — it stays available for later renders."
+    });
+    setTimeout(() => this.focusOp("rspreset"), 0);
+  }
+  closeRender() {
+    this.setState({ tlStep: "review", tlRender: false, rsNaming: false, rsNewName: "" });
+    setTimeout(() => this.focusOp("tlrender"), 0);
+  }
+  focusOp(name) {
+    const el = document.querySelector('[data-op="' + name + '"]');
+    if (el) el.focus();
+  }
+  closePop(key, opener) {
+    const patch = {}; patch[key] = false;
+    this.setState(patch);
+    setTimeout(() => this.focusOp(opener), 0);
+  }
+  hash(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+    return h.toString(16).padStart(8, "0").slice(0, 6);
+  }
+  arrowMove(list, currentId, e, apply) {
+    const k = e.key;
+    if (k !== "ArrowRight" && k !== "ArrowLeft" && k !== "ArrowDown" && k !== "ArrowUp") return;
+    e.preventDefault();
+    const i = list.findIndex(x => x.id === currentId);
+    const d = (k === "ArrowRight" || k === "ArrowDown") ? 1 : -1;
+    const next = list[(i + d + list.length) % list.length];
+    apply(next.id);
+    setTimeout(() => {
+      const el = document.querySelector('[data-' + (apply === this._modeApply ? "mtab" : "scen") + '="' + next.id + '"]');
+      if (el) el.focus();
+    }, 0);
+  }
+
+  reset() {
+    const m = this.state.mode;
+    if (m === "s04") this.setState({ s04: "base", ann: true, sec: false, simp: true, info: null, created: false, tech: false, actionNote: "", returnNote: "", marker: "unplaced", focusFlash: false, markerNote: "Marker retained. Not in prompter text. Duration stays zero." });
+    else if (m === "s05") { clearTimeout(this._tlT); this.setState({ runtime: "ready", hov: null, ctx: {}, tlSel: {}, tlStep: "review", tlRender: false, tlStage: 0, tlFail: null, tlPaused: false, tlNewerTaken: false, tlKeep: false, tlTrouble: false, tlRecoverNote: "", tlBarNote: "", rsPreset: "auto", rsFormat: RS_DEFAULT.format, rsRes: RS_DEFAULT.res, rsQual: RS_DEFAULT.qual, rsDest: RS_DEFAULT.dest, rsFile: RS_DEFAULT.file, rsScope: "range", rsFrom: "Why the Signal Changes", rsThrough: "Verification", rsSaved: [], rsNaming: false, rsNewName: "", rsSaveNote: "" }); }
+    else this.setState({ project: PROJECTS[0] });
+  }
+
+  // ---------- S04 ----------
+  f04Spans() {
+    const missing = this.state.s04 === "missing";
+    return F04.map((p, i) => Object.assign({}, p, { host: missing && i === 1 ? null : p.host }));
+  }
+  // A brief change is an island of five spoken words or fewer that begins and ends
+  // inside one sentence and is surrounded by the same assigned camera state.
+  simplifiesF04() {
+    const s = this.state;
+    if (!s.simp) return false;
+    const spans = this.f04Spans();
+    const island = spans[1];
+    if (!island || !island.host) return false;
+    if (!spans[0].host || !spans[2].host) return false;
+    if (spans[0].host !== spans[2].host) return false;
+    if (island.host === spans[0].host) return false;
+    return island.t.trim().split(/\s+/).length <= 5;
+  }
+  outputModel() {
+    const s = this.state;
+    const spans = this.f04Spans();
+    const simplify = this.simplifiesF04();
+    const lines = [];
+    const cue = (text, aria) => ({ text: text, aria: "Non-spoken, exported as [" + text + "]: " + aria, kind: "cue" });
+    const host = (h) => ({ text: h === "vo" ? "VO" : "OC", aria: "Camera state " + (h === "vo" ? "voiceover, exported as [VO]" : "on camera, exported as [OC]"), kind: "host" });
+    let cur = null;
+
+    DOC.forEach(b => {
+      if (b.t === "section") {
+        if (s.sec) lines.push({ kind: "section", parts: [{ text: b.text, kind: "section", aria: "Section label, exported as [SECTION: " + b.text + "]" }] });
+        return;
+      }
+      if (b.t === "host") { cur = b.h; lines.push({ kind: "host", parts: [host(b.h)] }); return; }
+      if (b.t === "f04") {
+        const para = [];
+        spans.forEach((sp, i) => {
+          if (i === 1 && s.ann) para.push(cue("PAUSE", "pause"));
+          const h = simplify && i === 1 ? cur : sp.host;
+          if (h && h !== cur) { para.push(host(h)); cur = h; }
+          if (!sp.host) {
+            para.push({ text: sp.t, kind: "needs", aria: "Spoken phrase with no camera state, needs OC or VO: " + sp.t, focus: true });
+            para.push({ text: "needs OC or VO", kind: "needschip", aria: "This phrase needs a camera state. VERA will not choose one." });
+            return;
+          }
+          para.push({ text: sp.t, kind: "spoken" });
+        });
+        lines.push({ kind: "p", parts: para });
+        return;
+      }
+      const parts = [];
+      b.parts.forEach(p => {
+        if (p.c) { if (s.ann) parts.push(cue(p.c, p.a)); return; }
+        parts.push({ text: p.s, kind: "spoken" });
+      });
+      lines.push({ kind: "p", parts: parts });
+    });
+    return lines;
+  }
+  identity() {
+    const s = this.state;
+    const canon = "cur|ann:" + (s.ann ? 1 : 0) + "|sec:" + (s.sec ? 1 : 0) + "|simp:" + (s.simp ? 1 : 0);
+    return { text: "sim-text-" + this.hash(canon), sidecar: "sim-cues-" + this.hash(canon + "|sidecar") };
+  }
+
+  // ---------- S05 ----------
+  tlCards() {
+    const r = this.state.runtime;
+    return r === "second" ? TL_SECOND
+      : r === "composite" ? TL_COMPOSITE
+      : r === "range" ? TL_RANGE
+      : r === "state" ? TL_STATE
+      : r === "structure" ? TL_STRUCTURE
+      : r === "visuals" ? TL_VISUALS
+      : r === "audio" ? TL_AUDIO
+      : r === "markers" ? TL_MARKERS
+      : r === "newer" ? TL_NEWER
+      : r === "match" ? []
+      : TL_MAIN;
+  }
+  // per-row consequence of a partial structural selection; shown in that row's gutter
+  tlWarnFor(r) {
+    if (!r || !r.id) return "";
+    const on = (id) => this.tlOn(id);
+    const rt = this.state.runtime;
+    if (rt === "composite" && r.pair === "bell" && on("r-bell-from") !== on("r-bell-to"))
+      return on("r-bell-to")
+        ? "Both the old chime and the new bell will exist in the new timeline version — the chime is not taken out here."
+        : "The old chime will be removed and no replacement will be added at the new position.";
+    if (rt === "structure") {
+      const so = on("r-split-old"), sa = on("r-split-a"), sb = on("r-split-b");
+      if (r.id === "r-split-old" && !so && (sa || sb))
+        return "The original combined row will remain alongside the selected new row or rows.";
+      if ((r.id === "r-split-a" || r.id === "r-split-b") && !on(r.id))
+        return "Not added: " + r.miss;
+      const mn = on("r-merge-new"), ma = on("r-merge-a"), mb = on("r-merge-b");
+      if ((r.id === "r-merge-a" || r.id === "r-merge-b") && !on(r.id) && mn)
+        return "This row stays in the new timeline version alongside the merged narration, so its sentence is heard twice.";
+      if (r.id === "r-merge-new" && !mn && (ma || mb))
+        return "The old rows you selected are removed and this merged narration is not added — that material disappears from the new timeline version.";
+    }
+    return "";
+  }
+  tlWarnList() {
+    const out = [];
+    this.tlCards().forEach(c => c.rows.forEach(r => {
+      const w = this.tlWarnFor(r);
+      if (w && out.indexOf(w) < 0) out.push(w);
+    }));
+    return out;
+  }
+  // ---------- timeline / render lifecycle ----------
+  tlStageList() {
+    const s = this.state;
+    const first = s.runtime === "first";
+    const ver = (s.runtime === "second" ? 3 : 2) + 1;
+    const selN = this.tlLogical().filter(x => this.tlOn(x.id)).length;
+    const out = first
+      ? ["Preparing timeline version 1", "Building items from the current script", "Verifying the new timeline"]
+      : ["Preparing timeline version " + ver, "Duplicating version " + (ver - 1),
+         "Applying " + selN + " selected row change" + (selN === 1 ? "" : "s"), "Verifying the new timeline"];
+    if (s.tlRender) out.push("Rendering", "Verifying the render");
+    out.push("Complete");
+    return out;
+  }
+  tlRenderIdx() { const l = this.tlStageList(); return l.indexOf("Rendering"); }
+  tlTimelineMade() {
+    const l = this.tlStageList();
+    return this.state.tlStage > l.indexOf("Verifying the new timeline");
+  }
+  tlSchedule() {
+    clearTimeout(this._tlT);
+    this._tlT = setTimeout(() => {
+      const s = this.state;
+      if (s.tlStep !== "run" || s.tlFail || s.tlPaused) return;
+      const last = this.tlStageList().length - 1;
+      if (s.tlStage >= last) { this.setState({ tlStep: "done" }); return; }
+      this.setState({ tlStage: s.tlStage + 1 });
+      this.tlSchedule();
+    }, 900);
+  }
+  tlBegin(withRender) {
+    clearTimeout(this._tlT);
+    this.setState({ tlStep: "run", tlRender: withRender, tlStage: 0, tlFail: null, tlPaused: false, tlBarNote: "", rsNaming: false });
+    this.tlSchedule();
+  }
+  rsApply(id) {
+    const src = id === "last" ? RS_LAST
+      : id === "vera" ? RS_DEFAULT
+      : (this.state.rsSaved.find(p => p.id === id) || {}).vals || RS_DEFAULT;
+    this.setState({ rsPreset: id, rsFormat: src.format, rsRes: src.res, rsQual: src.qual, rsDest: src.dest, rsFile: src.file, rsSaveNote: "" });
+  }
+  tlChangeIds() {
+    const out = [];
+    this.tlCards().forEach(c => c.rows.forEach(r => { if (r.id) out.push(r.id); }));
+    this.tlBedIds().forEach(id => out.push(id));
+    return out;
+  }
+  // a spanning music bed is one change of its own, listed once however many rows it crosses
+  tlBedIds() {
+    const seen = {}, out = [];
+    this.tlCards().forEach(c => c.rows.forEach(r => (r.beds || []).forEach(b => {
+      if (!seen[b.id]) { seen[b.id] = true; out.push(b.id); }
+    })));
+    return out;
+  }
+  tlBedRowsOff(id) {
+    let off = 0;
+    this.tlCards().forEach(c => c.rows.forEach(r => {
+      if (r.id && (r.beds || []).some(b => b.id === id) && !this.tlOn(r.id)) off++;
+    }));
+    return off;
+  }
+  tlRowById(id) {
+    let hit = null;
+    this.tlCards().forEach(c => c.rows.forEach(r => { if (r.id === id) hit = r; }));
+    return hit;
+  }
+  // a pure move is one decision shown twice; a move that also changed is two decisions
+  tlLinked(row) { return !!row && !!row.linked; }
+  tlOn(id) {
+    const v = this.state.tlSel[id];
+    return v === undefined ? true : v;
+  }
+  // logical changes: a linked pair counts once
+  tlLogical() {
+    const seen = {}, out = [];
+    this.tlCards().forEach(c => c.rows.forEach(r => {
+      if (!r.id) return;
+      if (this.tlLinked(r)) { if (seen[r.pair]) return; seen[r.pair] = true; out.push({ key: r.pair, id: r.id }); return; }
+      out.push({ key: r.id, id: r.id });
+    }));
+    return out;
+  }
+  tlToggle(id) {
+    if (this.state.tlStep === "run") return;
+    const row = this.tlRowById(id);
+    const next = !this.tlOn(id);
+    const sel = Object.assign({}, this.state.tlSel);
+    if (this.tlLinked(row)) {
+      this.tlCards().forEach(c => c.rows.forEach(r => { if (r.pair === row.pair) sel[r.id] = next; }));
+    } else sel[id] = next;
+    this.setState({ tlSel: sel });
+  }
+
+  pill(on, tone) {
+    const gold = { color: "#17120a", background: "#c49b50", border: "var(--border-w) solid #d1ad67" };
+    const quiet = { color: "#c3c8d0", background: "#1c2028", border: "var(--border-w) solid #3a4048" };
+    const base = on ? gold : quiet;
+    return Object.assign({
+      font: "var(--type-control-sm-weight) var(--type-control-sm-size)/1 var(--type-control-sm-family)",
+      borderRadius: "var(--radius-pill)", padding: "var(--space-6) var(--space-10)", cursor: "pointer", whiteSpace: "nowrap"
+    }, base);
+  }
+  // One rule per word, never two, and only while a visual card is hovered or focused:
+  // gold means that visual's range is unchanged, solid green is its current range,
+  // dotted red marks words it used to cover and no longer does.
+  covPaint(k, dark) {
+    const GOLD = dark ? "#d1ad67" : "#a8863a", OLD = dark ? "#d79b90" : "#a5291c", NEW = dark ? "#9dc4ad" : "#17563c";
+    const L = { in: [GOLD, 0], both: [GOLD, 0], old: [OLD, 1], new: [NEW, 0] }[k];
+    if (!L) return null;
+    const col = L[0];
+    return {
+      backgroundImage: L[1]
+        ? "repeating-linear-gradient(to right," + col + " 0 4px,transparent 4px 7px)"
+        : "linear-gradient(" + col + "," + col + ")",
+      backgroundRepeat: "no-repeat",
+      backgroundSize: "100% 2px",
+      backgroundPosition: "left bottom"
+    };
+  }
+  lightBadge(kind) {
+    const T = {
+      add: { color: "#17563c", background: "#e8f3ec", border: "#9dc4ad" },
+      del: { color: "#8c2f26", background: "#fbeeec", border: "#d79b90" },
+      chg: { color: "#3b4654", background: "#eef1f4", border: "#c9ced4" },
+      warn: { color: "#6d5316", background: "#faf4e6", border: "#a8863a" },
+      mute: { color: "#5b626c", background: "#f3f5f6", border: "#d8dbdf" }
+    }[kind] || {};
+    return {
+      font: "600 10px/1.5 var(--font-ui)", letterSpacing: ".06em", textTransform: "uppercase",
+      color: T.color, background: T.background, border: "var(--border-w) solid " + T.border,
+      borderRadius: "var(--radius-pill)", padding: "1px var(--space-6)", whiteSpace: "nowrap"
+    };
+  }
+  badge(kind) {
+    const T = {
+      ok: { color: "#a9c9b7", background: "#20342a", border: "#2f5c44" },
+      info: { color: "#9fb6cc", background: "#1a2430", border: "#3f4753" },
+      warn: { color: "#f0d39b", background: "#332c1c", border: "#4b4330" },
+      err: { color: "#efb0ad", background: "#2b1d1d", border: "#724342" },
+      quiet: { color: "#c3c8d0", background: "#1c2028", border: "#3a4048" }
+    }[kind] || {};
+    return {
+      font: "var(--type-chip-weight) var(--type-badge-size)/1 var(--font-ui)", letterSpacing: ".07em", textTransform: "uppercase",
+      color: T.color, background: T.background, border: "var(--border-w) solid " + T.border,
+      borderRadius: "var(--radius-pill)", padding: "3px var(--space-8)", whiteSpace: "nowrap"
+    };
+  }
+
+  renderVals() {
+    const s = this.state;
+    const cmp = s.vp === 1024;
+    const tlSetup = TL_SETUP[s.runtime] || null;
+    const firstRun = s.runtime === "first";
+    const free = s.runtime === "free";
+    const liveRead = s.runtime === "ready" || s.runtime === "second";
+    const secondRun = s.runtime === "second";
+    const matchRun = s.runtime === "match";
+    const fromVer = (secondRun || matchRun) ? 3 : 2;
+    const newVer = fromVer + 1;
+    const offline = s.runtime === "closed" || s.runtime === "helper" || s.runtime === "version" || s.runtime === "lost";
+    const logical = this.tlLogical();
+    const total = logical.length;
+    const selN = logical.filter(x => this.tlOn(x.id)).length;
+    const skipN = total - selN;
+    const noun = (n) => n === 1 ? " row change" : " row changes";
+    // spanning audio is counted on its own line: it is not a row change
+    const bedIds = this.tlBedIds();
+    const bedSel = bedIds.filter(id => this.tlOn(id)).length;
+    const bedLine = bedIds.length
+      ? (bedSel + (bedSel === 1 ? " audio change" : " audio changes") + " selected"
+         + ((bedIds.length - bedSel) ? "; " + (bedIds.length - bedSel) + " skipped" : ""))
+      : "";
+    const bedSkip = bedIds.length - bedSel;
+    const bedWord = (n) => n === 1 ? " audio change" : " audio changes";
+    const bedPlanLine = bedIds.length
+      ? { mark: "+", ink: "#a9c9b7", t: bedSel + bedWord(bedSel) + " spanning whole rows selected" + (bedSkip ? "; " + bedSkip + " skipped" : "") }
+      : null;
+    const bedDoneLine = bedIds.length
+      ? { mark: "✓", t: bedSel + bedWord(bedSel) + " spanning whole rows sent" + (bedSkip ? "; " + bedSkip + " skipped" : "") }
+      : null;
+    const countLine = firstRun
+      ? "Every narration line in the current script, in script order."
+      : selN + noun(selN) + " selected" + (skipN ? "; " + skipN + " skipped" : "");
+    const countBoth = countLine + (bedIds.length ? " and " + bedSel + (bedSel === 1 ? " audio change" : " audio changes") + " selected" + ((bedIds.length - bedSel) ? "; " + (bedIds.length - bedSel) + " audio skipped" : "") : "");
+    const countDone = selN + noun(selN) + " sent" + (skipN ? "; " + skipN + " skipped" : "");
+    const compositeRun = s.runtime === "composite";
+    // hand-checks for the coverage scenario come from the rows actually selected
+    const rangeRun = s.runtime === "range";
+    const rangeChecks = [];
+    if (rangeRun) this.tlCards().forEach(c => c.rows.forEach(r => { if (r.id && r.check && this.tlOn(r.id)) rangeChecks.push(r.check); }));
+    const warnAll = this.tlWarnList();
+    const halfMove = compositeRun ? (warnAll[0] || "") : "";
+    const running = s.tlStep === "run";
+    const stages = this.tlStageList();
+    const atEnd = s.tlStage >= stages.length - 1;
+    const madeTimeline = this.tlTimelineMade();
+    const verLabel = firstRun ? 1 : newVer;
+    const artifactLabel = "Harbor Lights — Main v" + verLabel + " render";
+    // one row carries a newer cloud version; ignoring it freezes the reviewed wording
+    const newerPending = !s.tlNewerTaken
+      && this.tlCards().some(c => c.rows.some(r => r.newer && r.id && this.tlOn(r.id)));
+    const ignoredN = newerPending ? 1 : 0;
+    const renderable = !free && !offline;
+    const barBedIds = this.tlBedIds();
+    const barBedSel = barBedIds.filter(id => this.tlOn(id)).length;
+    const nothingPicked = selN === 0 && barBedSel === 0;
+    const barBlocked = offline || running || (!firstRun && nothingPicked);
+    const stopped = running && !!s.tlFail;
+    const blockedWhy = stopped
+      ? (s.tlFail === "render" ? "Stopped after the render failed. Retry the render, or keep the timeline and go back to the review."
+        : s.tlFail === "timeline" ? "Stopped before a timeline was created. Go back to the review to try again."
+        : "Cancelled. Go back to the review to start again.")
+      : running ? "An operation is already running."
+      : s.runtime === "closed" ? "Resolve is closed on the computer running Resolve."
+      : s.runtime === "helper" ? "VERA can’t connect to Resolve on that computer."
+      : s.runtime === "version" ? "This Resolve version is not supported."
+      : s.runtime === "lost" ? "VERA cannot find the timeline it created."
+      : nothingPicked ? (barBedIds.length ? "Select at least one change to send." : "Select at least one affected row to send.")
+      : "";
+    const tlStatus = matchRun
+      ? "Timeline created 3 September, last updated 11 September to version 3. Resolve Studio connected on the computer running Resolve."
+      : firstRun
+      ? "No timeline yet. VERA will create the first one from the current script."
+      : s.runtime === "lost"
+      ? "VERA created a timeline on 3 September and can no longer find it. Your script is unaffected."
+      : free
+      ? "Timeline created 3 September, version 2. Resolve Free — VERA prepares a file you import yourself."
+      : secondRun
+      ? "Timeline created 3 September, last updated 9 September to version 3. One change was skipped in that update. Resolve Studio connected on the computer running Resolve."
+      : "Timeline created 3 September, version 2. " + (tlSetup ? tlSetup.what.charAt(0).toUpperCase() + tlSetup.what.slice(1) + "." : "Resolve Studio connected on the computer running Resolve.");
+    const baselineLine = firstRun ? "" : "Changes since Timeline version " + fromVer + " was created.";
+    const dupLine = { mark: "✓", ink: "#a9c9b7", t: "Starts from a duplicate of your current timeline, so your existing Resolve work stays in place" };
+    const plan = firstRun
+      ? [{ mark: "+", ink: "#a9c9b7", t: "Builds one video and one audio item per narration line, in script order" },
+         { mark: "+", ink: "#a9c9b7", t: "Places a marker at each section" },
+         { mark: "—", ink: "#8b929e", t: "Adds nothing else and changes nothing else in your Resolve project" }]
+      : free
+      ? [{ mark: "+", ink: "#a9c9b7", t: countLine },
+         bedPlanLine,
+         { mark: "▲", ink: "#f0d39b", t: "Builds a separate timeline file from the script — it does not carry over anything from the timeline you are editing" },
+         { mark: "—", ink: "#8b929e", t: "Nothing in your Resolve project is read or changed; you import the file yourself" }].filter(Boolean)
+      : [{ mark: "+", ink: "#a9c9b7", t: countLine },
+         bedPlanLine,
+         dupLine,
+         { mark: "—", ink: "#8b929e", t: "Version " + fromVer + " is left exactly as it is, and nothing in Resolve is overwritten" }].filter(Boolean);
+    const rsRangeLabel = s.rsScope === "all" ? "the complete timeline"
+      : s.rsFrom === s.rsThrough ? "the " + s.rsFrom + " section only"
+      : s.rsFrom + " through " + s.rsThrough;
+    const rsSettingsLabel = s.rsFormat + " · " + s.rsRes + " · " + s.rsQual;
+    const nameBlank = !(s.rsNewName || "").trim();
+    const countLineDone = countDone;
+    const resultLines = firstRun
+      ? [{ mark: "✓", t: "Harbor Lights — Main, version 1, built from the current script" },
+         { mark: "✓", t: "One video and one audio item per narration line, markers at each section" }]
+      : free
+      ? [{ mark: "✓", t: countLineDone },
+         bedDoneLine,
+         { mark: "✓", t: "Prepared as a separate timeline file — your current Resolve timeline was neither read nor changed" }].filter(Boolean)
+      : [{ mark: "✓", t: countLineDone },
+         bedDoneLine,
+         { mark: "✓", t: "Version " + newVer + " duplicated from version " + fromVer + ", so your existing Resolve work stays in place" },
+         { mark: "✓", t: "Version " + fromVer + " unchanged and still open in Resolve" }].filter(Boolean);
+    if (s.tlRender && renderable) {
+      resultLines.push({ mark: "✓", t: s.rsScope === "all"
+        ? "Render range: the complete timeline"
+        : "Render range: " + rsRangeLabel + " — one continuous run, from the first frame of " + s.rsFrom + " to the last frame of " + s.rsThrough });
+      resultLines.push({ mark: "✓", t: "Rendered " + artifactLabel + " · " + rsSettingsLabel });
+      resultLines.push(ignoredN
+        ? { mark: "▲", t: "Rendered from the version you reviewed. " + ignoredN + " newer script change was not included." }
+        : { mark: "✓", t: "Rendered from the version you reviewed." });
+    } else if (ignoredN) {
+      resultLines.push({ mark: "▲", t: "Built from the version you reviewed. " + ignoredN + " newer script change" + (ignoredN === 1 ? " was" : "s were") + " not included." });
+    }
+    warnAll.forEach(w => resultLines.push({ mark: "▲", t: w }));
+    const handwork = firstRun
+      ? ["Relink media if any items show as offline."]
+      : free
+      ? ["In Resolve choose File > Import > Timeline and pick the prepared file.", "Confirm placement when Resolve asks; it arrives as a new timeline beside yours.", "Move over any effects, colour, mixing or hand-added items you still need — the import cannot bring them across.", "Listen to the reworded quote against picture."]
+      : secondRun
+      ? ["Confirm the earlier-review screenshot and its narration are gone.", "Listen to the rewritten final-comparison line against picture."]
+      : rangeRun
+      ? rangeChecks
+      : s.runtime === "state"
+      ? ["Listen to the two on-camera reads against picture.", "Check the warning-gauge still sits where the on-camera shot used to be."]
+      : s.runtime === "structure"
+      ? ["Confirm the split reads as two separate rows with the same words.", "Confirm the merged row reads as one continuous line."]
+      : s.runtime === "visuals"
+      ? ["Check the warning callout appears over “The warning appears”.", "Confirm the reset control is gone and the dashboard is untouched.", "Check the replaced housing image against picture."]
+      : s.runtime === "markers"
+      ? ["Confirm Setup is gone, Verification is present, and Closing sits at its new position."]
+      : s.runtime === "newer"
+      ? ["Listen to the reworded quote against picture."]
+      : ["Listen to the reworded quote against picture.", "Check the chime lands on the second reading.", "Check the Slow zoom v1 framing on the repaired-housing still."];
+
+    const blocked = s.s04 === "missing";
+    const id = this.identity();
+    const out = this.outputModel();
+
+    const modeList = [
+      { id: "s04", label: "S04 · Prompter" },
+      { id: "s05", label: "S05 · Resolve timeline" }
+    ];
+    const scenarioSets = {
+      s04: { label: "S04 scenario", list: S04_CASES, cur: s.s04, set: (v) => this.setState({ s04: v, created: false, tech: false, actionNote: "", returnNote: "" }) },
+      s05: { label: "S05 scenario", list: RUNTIMES, cur: s.runtime, set: (v) => { clearTimeout(this._tlT); this.setState({ runtime: v, hov: null, ctx: {}, tlStep: "review", tlRender: false, tlStage: 0, tlFail: null, tlPaused: false, tlNewerTaken: false, tlRecoverNote: "", tlBarNote: "", rsPreset: "auto", rsNaming: false, rsSaveNote: "" }); } }
+    };
+    const ss = scenarioSets[s.mode] || scenarioSets.s04;
+    const tlAll = this.tlCards();
+    const secNames = [];
+    tlAll.forEach(c => { if (secNames.indexOf(c.sec) < 0) secNames.push(c.sec); });
+    const bySec = {};
+    secNames.forEach(n => { const rows = []; tlAll.forEach(c => { if (c.sec === n) c.rows.forEach(r => rows.push(r)); }); bySec[n] = rows; });
+    // prototype-only interruptions; these live in the harness, never in the app window
+    const test = [];
+    if (s.mode === "s05" && running) {
+      const add = (b) => { if (b) test.push(b); };
+      add(!madeTimeline && !s.tlFail ? { label: "Timeline fails", aria: "Prototype: fail while the timeline is being created",
+        run: () => { clearTimeout(this._tlT); this.setState({ tlFail: "timeline", tlPaused: false }); } } : null);
+      add((s.tlRender && renderable && !s.tlFail) ? { label: "Render fails", aria: "Prototype: fail the render after the timeline is verified",
+        run: () => { clearTimeout(this._tlT); const i = this.tlRenderIdx(); this.setState({ tlStage: i < 0 ? s.tlStage : i, tlFail: "render", tlPaused: false }); } } : null);
+      add(!s.tlFail ? { label: s.tlPaused ? "Resolve returns" : "Resolve closes",
+        aria: s.tlPaused ? "Prototype: Resolve becomes available again and the same operation resumes" : "Prototype: Resolve closes mid-operation",
+        run: () => { if (s.tlPaused) { this.setState({ tlPaused: false }); this.tlSchedule(); } else { clearTimeout(this._tlT); this.setState({ tlPaused: true }); } } } : null);
+    }
+
+    const POP = {
+      position: "absolute", top: "30px", left: 0, zIndex: 70, width: cmp ? "300px" : "330px", maxWidth: "min(330px, 70vw)",
+      font: "var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family)", color: "#c3c8d0",
+      background: "#1b1e24", border: "var(--border-w) solid #3a4048", borderRadius: "var(--radius-panel)",
+      padding: "var(--space-8) var(--space-10)", boxShadow: "0 18px 44px rgb(0 0 0 / 55%)", textWrap: "pretty"
+    };
+
+    return {
+      isS04: s.mode === "s04", isS05: s.mode === "s05",
+
+      modes: modeList.map(m => ({
+        id: m.id, label: m.label, on: s.mode === m.id, tabindex: s.mode === m.id ? 0 : -1,
+        pick: () => this.setState({ mode: m.id }),
+        key: (e) => this.arrowMove(modeList, s.mode, e, this._modeApply),
+        style: this.pill(s.mode === m.id)
+      })),
+      widths: [1280, 1024].map(w => ({
+        label: w === 1280 ? "1280 × 800" : "1024 × 768", on: s.vp === w,
+        aria: "Internal viewport " + (w === 1280 ? "1280 by 800" : "1024 by 768"),
+        pick: () => this.setState({ vp: w }), style: this.pill(s.vp === w)
+      })),
+      doReset: () => this.reset(),
+      vpLabel: s.vp === 1280 ? "1280 × 800" : "1024 × 768",
+      scenarioGroupLabel: ss.label,
+      scenarios: ss.list.map(x => ({
+        id: x.id, label: x.label, on: ss.cur === x.id, tabindex: ss.cur === x.id ? 0 : -1,
+        pick: () => ss.set(x.id),
+        key: (e) => this.arrowMove(ss.list, ss.cur, e, ss.set),
+        style: this.pill(ss.cur === x.id)
+      })),
+      testActions: test,
+
+      frameStyle: {
+        position: "relative",
+        width: s.vp + "px", height: (s.vp === 1280 ? 800 : 768) + "px", flex: "0 0 auto",
+        display: "flex", flexDirection: "column", overflow: "hidden",
+        background: "#0f1116", border: "var(--border-w) solid #262b33", borderRadius: "var(--radius-panel)",
+        boxShadow: "0 18px 44px rgb(0 0 0 / 55%)"
+      },
+      scrollerStyle: { flex: "1 1 auto", minHeight: 0, overflowY: "auto", overflowX: "hidden", padding: cmp ? "var(--space-12)" : "var(--space-16)", display: "flex", flexDirection: "column" },
+      twoColStyle: { display: "grid", gap: cmp ? "var(--space-12)" : "var(--space-16)", gridTemplateColumns: cmp ? "minmax(0, 1fr)" : "minmax(0, 380px) minmax(0, 1fr)", alignItems: "start" },
+      s04ColStyle: { display: "grid", gap: cmp ? "var(--space-10)" : "var(--space-12)", alignContent: "start", width: "100%", maxWidth: "760px", alignSelf: "start", minWidth: 0 },
+      paperStyle: {
+        display: "grid", gap: cmp ? "var(--space-6)" : "var(--space-8)", background: "#ffffff",
+        borderRadius: "var(--radius-panel)", padding: cmp ? "var(--space-12)" : "var(--space-14)"
+      },
+
+      crumb: "vera.suite / script-to-timeline / " + s.project.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28),
+      tabNote: "This tab",
+      productBtnAria: "VERA suite products. Current product Script to Timeline",
+      productsOpen: s.products,
+      toggleProducts: () => (s.products ? this.closePop("products", "prod") : this.setState({ products: true, projects: false })),
+      products: PRODUCTS.map(p => {
+        const cur = p.id === "script";
+        return {
+          name: p.name, note: cur ? "Current product · " + p.note : p.note + " · Opens in a new tab",
+          mark: cur ? "●" : "○",
+          aria: cur ? p.name + ", current product" : "Open " + p.name + " — opens in a new tab, simulated",
+          pick: () => this.closePop("products", "prod"),
+          style: {
+            display: "grid", gap: "2px", textAlign: "left", color: cur ? "#f4e1b9" : "#e7e4dd",
+            background: cur ? "#262117" : "#131519", border: "var(--border-w) solid " + (cur ? "#5d5036" : "#2a2f38"),
+            borderRadius: "var(--radius-hairline)", padding: "var(--space-8) var(--space-10)", cursor: "pointer"
+          }
+        };
+      }),
+      projectBtnAria: "Project switcher, same product. Current project " + s.project,
+      projectsOpen: s.projects,
+      project: s.project,
+      toggleProjects: () => (s.projects ? this.closePop("projects", "proj") : this.setState({ projects: true, products: false })),
+      projectList: PROJECTS.map(p => ({
+        name: p, on: s.project === p, mark: s.project === p ? "✓" : "",
+        pick: () => this.setState({ projects: false, project: p }),
+        style: {
+          display: "flex", gap: "var(--space-6)", alignItems: "center", textAlign: "left",
+          font: "var(--type-body-sm-weight) var(--type-control-size)/1.3 var(--font-ui)",
+          color: s.project === p ? "#f2efe8" : "#d9dce2", background: s.project === p ? "#1b1e17" : "transparent",
+          border: "var(--border-w) solid " + (s.project === p ? "#5d5036" : "transparent"),
+          borderRadius: "var(--radius-hairline)", padding: "var(--space-6) var(--space-8)", cursor: "pointer"
+        }
+      })),
+      popKey: (e) => { if (e.key === "Escape") { e.stopPropagation(); if (s.products) this.closePop("products", "prod"); else this.closePop("projects", "proj"); } },
+
+      headStatusText: "✓ Synced",
+      headStatusStyle: Object.assign({ display: "flex", alignItems: "center", gap: "var(--space-4)" }, this.badge("ok")),
+
+      contextFacts: [
+        { k: "mode", v: s.mode.toUpperCase() },
+        { k: "scenario", v: (ss.list.find(x => x.id === ss.cur) || {}).label },
+        { k: "viewport", v: s.vp === 1280 ? "1280×800" : "1024×768" },
+        { k: "product", v: "Script to Timeline" },
+        { k: "project", v: s.project },
+        { k: "role", v: "Writer · authoring" },
+        { k: "script", v: "current" }
+      ],
+
+      // S04
+      optionRows: OPTS.map(o => ({
+        label: o.label, desc: o.desc, on: !!s[o.key],
+        mark: s[o.key] ? "✓" : "",
+        descId: "s04-desc-" + o.key,
+        infoOp: "info-" + o.key,
+        infoOpen: s.info === o.key,
+        infoAria: (s.info === o.key ? "Hide" : "Show") + " what “" + o.label + "” does",
+        toggle: () => { const p = { created: false, tech: false, actionNote: "" }; p[o.key] = !s[o.key]; this.setState(p); },
+        toggleInfo: () => this.setState({ info: s.info === o.key ? null : o.key }),
+        style: Object.assign({ display: "flex", gap: "var(--space-6)", alignItems: "center", textAlign: "left" }, this.pill(!!s[o.key])),
+        popStyle: Object.assign({}, POP, o.key === "simp" ? { left: "auto", right: 0 } : null),
+        infoStyle: {
+          width: "20px", height: "20px", display: "grid", placeItems: "center", flex: "0 0 auto",
+          font: "600 11px/1 var(--font-mono)", color: s.info === o.key ? "#f4e1b9" : "#8b929e",
+          background: s.info === o.key ? "#3a3016" : "transparent",
+          border: "var(--border-w) solid " + (s.info === o.key ? "#d1ad67" : "#3a4048"),
+          borderRadius: "var(--radius-pill)", cursor: "pointer"
+        }
+      })),
+      srOnly: { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" },
+      producedDate: "Based on the current script",
+      blocked: blocked, notBlocked: !blocked,
+      blockedPhrase: "as the tide turns and",
+      returnNote: s.returnNote,
+      goToPhrase: () => {
+        this.setState({ returnNote: "Simulated — the phrase is highlighted below. Assigning OC or VO happens in the script." });
+        setTimeout(() => { const el = document.querySelector('[data-focusrow="affected"]'); if (el) el.focus(); }, 0);
+      },
+      createBlocked: blocked,
+      createAria: blocked
+        ? "Create prompter script — unavailable until “as the tide turns and” has a camera state"
+        : "Create prompter script from the current script — simulated",
+      createNote: blocked
+        ? "Unavailable until one spoken phrase has a camera state."
+        : "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.",
+      createNoteInk: blocked ? "#efb0ad" : "#7b828c",
+      createStyle: {
+        font: "600 var(--type-control-size)/1 var(--font-ui)",
+        color: blocked ? "#8b929e" : "#17120a",
+        background: blocked ? "#1c2028" : "#c49b50",
+        border: "var(--border-w) solid " + (blocked ? "#3a4048" : "#d1ad67"),
+        borderRadius: "var(--radius-pill)", padding: "var(--space-8) var(--space-14)",
+        cursor: blocked ? "not-allowed" : "pointer"
+      },
+      doCreate: () => {
+        if (blocked) { this.setState({ returnNote: "Not created. “as the tide turns and” still needs OC or VO." }); setTimeout(() => { const el = document.querySelector('[data-focusrow="affected"]'); if (el) el.focus(); }, 0); return; }
+        this.setState({ created: true, actionNote: "" });
+      },
+      createdShown: !blocked && s.created,
+      createdScope: "Current script",
+      doDownload: () => this.setState({ actionNote: "Simulated — no file written." }),
+      doCopy: () => this.setState({ actionNote: "Simulated — nothing copied to the clipboard." }),
+      actionNote: s.actionNote,
+      techOpen: s.tech, techCaret: s.tech ? "▾" : "▸",
+      toggleTech: () => this.setState({ tech: !s.tech }),
+      techFacts: [
+        { k: "Source", v: "Current script · acknowledged" },
+        { k: "Options", v: "annotations " + (s.ann ? "on" : "off") + " · sections " + (s.sec ? "on" : "off") + " · simplify " + (s.simp ? "on" : "off") },
+        { k: "Text identity", v: id.text },
+        { k: "Sidecar identity", v: id.sidecar },
+        { k: "Result", v: "Simulated — no file written" }
+      ],
+      outputScope: blocked ? "unavailable while a spoken phrase is unassigned" : "Current script · spoken wording only",
+      outLines: out.map(l => ({
+        wrapStyle: {
+          display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "baseline",
+          paddingTop: l.kind === "section" ? "var(--space-8)" : l.kind === "host" ? "var(--space-6)" : "0"
+        },
+        parts: l.parts.map(p => ({
+          text: p.text, aria: p.kind === "spoken" ? null : p.aria,
+          tabindex: p.focus ? -1 : null,
+          focusKey: p.focus ? "affected" : null,
+          style: p.kind === "needs"
+            ? { font: "400 " + (cmp ? "15px" : "16px") + "/1.55 var(--font-ui)", color: "#15181c", textWrap: "pretty", background: "#fbeeec", boxShadow: "inset 0 -2px 0 #a8422f", padding: "0 2px" }
+            : p.kind === "needschip"
+            ? { font: "600 " + (cmp ? "10.5px" : "11px") + "/1.4 var(--font-ui)", color: "#7c2b1f", background: "#fbeeec", border: "var(--border-w) solid #d79b90", borderRadius: "var(--radius-pill)", padding: "1px 8px", letterSpacing: ".04em", textTransform: "uppercase" }
+            : p.kind === "spoken"
+            ? { font: "400 " + (cmp ? "15px" : "16px") + "/1.55 var(--font-ui)", color: "#15181c", textWrap: "pretty" }
+            : p.kind === "section"
+            ? { font: "700 " + (cmp ? "11px" : "11.5px") + "/1.3 var(--font-ui)", color: "#15181c", letterSpacing: ".12em", textTransform: "uppercase", borderBottom: "var(--border-w) solid #d5dade", paddingBottom: "3px", width: "100%" }
+            : p.kind === "host"
+            ? { font: "600 " + (cmp ? "11.5px" : "12px") + "/1.4 var(--font-mono)", color: "#2c3138", background: "#eef0f2", border: "var(--border-w) solid #c9ced4", borderRadius: "var(--radius-hairline)", padding: "1px 6px", letterSpacing: ".03em" }
+            : { font: "500 " + (cmp ? "11px" : "11.5px") + "/1.4 var(--font-ui)", color: "#4a515b", background: "#ffffff", border: "1px dashed #9aa2ad", borderRadius: "var(--radius-pill)", padding: "1px 7px" }
+        }))
+      })),
+
+      // S05
+      s05ColStyle: { display: "grid", gap: cmp ? "var(--space-10)" : "var(--space-12)", alignContent: "start", width: "100%", maxWidth: "980px", alignSelf: "start", minWidth: 0 },
+      tlStatusLine: tlStatus,
+      tlSetup: !!tlSetup,
+      tlSetupTitle: tlSetup ? tlSetup.title : "",
+      tlSetupWhat: tlSetup ? tlSetup.what : "",
+      tlSetupBody: tlSetup ? tlSetup.body : "",
+      tlSetupInk: tlSetup ? tlSetup.ink : "#c3c8d0",
+      tlSetupEdge: tlSetup ? tlSetup.edge : "#262b33",
+      tlEmpty: firstRun,
+      tlFirstRunWhat: "one video item and one audio item per narration line, in script order, plus a marker at each section",
+      tlHasReview: !firstRun && !matchRun,
+      tlTotal: total,
+      tlCountPhrase: countLine,
+      tlCountStyle: this.badge(selN === total ? "ok" : selN === 0 ? "warn" : "info"),
+      tlBaseline: baselineLine,
+      tlHalfWarn: halfMove ? "⚠ " + halfMove : "",
+      tlHalfWarnStyle: {
+        display: "flex", gap: "var(--space-6)", padding: "var(--space-8) var(--space-10)",
+        font: "500 var(--type-body-sm-size)/1.45 var(--font-ui)", color: "#f0d39b",
+        background: "#241f14", border: "var(--border-w) solid #4b4330", borderRadius: "var(--radius-hairline)",
+        textWrap: "pretty"
+      },
+      tlReviewLede: offline
+        ? "You can select rows now; the update runs once the connection is fixed."
+        : "",
+      tlReviewFoot: "",
+      tlSelectAll: () => { if (s.tlStep === "run") return; const m = {}; this.tlChangeIds().forEach(id => { m[id] = true; }); this.setState({ tlSel: m, tlStep: "review" }); },
+      tlClearAll: () => { if (s.tlStep === "run") return; const m = {}; this.tlChangeIds().forEach(id => { m[id] = false; }); this.setState({ tlSel: m, tlStep: "review" }); },
+      tlSelectAllAria: "Select every change in this review: all " + total + (total === 1 ? " affected row" : " affected rows") + (bedIds.length ? " and all " + bedIds.length + (bedIds.length === 1 ? " audio change" : " audio changes") : ""),
+      tlClearAllAria: "Clear every change in this review: all " + total + (total === 1 ? " affected row" : " affected rows") + (bedIds.length ? " and all " + bedIds.length + (bedIds.length === 1 ? " audio change" : " audio changes") : "") + ", skipping every one",
+      tlAudioLine: bedLine,
+      tlAudioStyle: this.badge(bedSel === bedIds.length ? "ok" : bedSel === 0 ? "warn" : "info"),
+      tlViewNote: "",
+      tlSections: secNames.map((secName, si) => {
+        // rows in script order. Changed rows always show; unchanged ones only on request.
+        // A section's edge rows may also reveal the neighbouring section's edge row.
+        const own = bySec[secName];
+        const prevRows = si > 0 ? bySec[secNames[si - 1]] : null;
+        const nextRows = si < secNames.length - 1 ? bySec[secNames[si + 1]] : null;
+        const pEdge = prevRows ? prevRows[prevRows.length - 1] : null;
+        const nEdge = nextRows ? nextRows[0] : null;
+        const seq = [];
+        const guest = (r, label) => Object.assign({}, r, { guest: label, beds: null, bedHead: null });
+        if (pEdge && pEdge.kind === "context") seq.push(guest(pEdge, "Last row of " + secNames[si - 1]));
+        own.forEach(r => seq.push((s.tlNewerTaken && r.newer) ? Object.assign({}, r, { narr: r.newer }) : r));
+        if (nEdge && nEdge.kind === "context") seq.push(guest(nEdge, "First row of " + secNames[si + 1]));
+        // a row carrying a spanning bed header or rail is never collapsed behind "Show context"
+        const shown = seq.map((r, i) => r.kind !== "context" || !!r.bedHead || !!(r.beds && r.beds.length) || !!s.ctx[secName + "|" + i]);
+        const runs = [];
+        let cur = null;
+        seq.forEach((r, i) => {
+          if (!shown[i]) { cur = null; return; }
+          if (!cur) { cur = { rows: [], idx: [] }; runs.push(cur); }
+          cur.rows.push(r); cur.idx.push(i);
+        });
+        const reveal = (i) => () => { const m = Object.assign({}, s.ctx); m[secName + "|" + i] = true; this.setState({ ctx: m }); };
+        const hide = (i) => () => { const m = Object.assign({}, s.ctx); delete m[secName + "|" + i]; this.setState({ ctx: m }); };
+        const gapBtnStyle = {
+          font: "600 10.5px/1 var(--font-ui)", letterSpacing: ".04em", color: "#c3c8d0",
+          background: "#1c2028", border: "var(--border-w) solid #3a4048", borderRadius: "var(--radius-pill)",
+          padding: "3px var(--space-8)", cursor: "pointer", whiteSpace: "nowrap"
+        };
+        // one decision per logical change: a linked move counts once in this section
+        const allIds = [], seenPair = {}, seenBed = {};
+        seq.forEach(r => {
+          (r.beds || []).forEach(b => { if (!seenBed[b.id]) { seenBed[b.id] = true; allIds.push(b.id); } });
+          if (!r.id) return;
+          if (this.tlLinked(r)) { if (seenPair[r.pair]) return; seenPair[r.pair] = true; }
+          allIds.push(r.id);
+        });
+        const thumbPx = Math.round((cmp ? 88 : 104) * (s.thumb / 100));
+        return {
+          name: secName,
+          note: allIds.filter(id => this.tlOn(id)).length + " of " + allIds.length + (allIds.length === 1 ? " change selected" : " changes selected"),
+          cards: runs.map(card => ({
+            paperStyle: {
+              display: "grid", gridTemplateColumns: (cmp ? "88px" : "104px") + " minmax(0, 1fr) 46px",
+              columnGap: "var(--space-8)", rowGap: 0, alignItems: "stretch", minWidth: 0
+            },
+            topIdx: card.idx[0] - 1 >= 0 && seq[card.idx[0] - 1] && seq[card.idx[0] - 1].kind === "context" && !shown[card.idx[0] - 1],
+            botIdx: seq[card.idx[card.idx.length - 1] + 1] && seq[card.idx[card.idx.length - 1] + 1].kind === "context" && !shown[card.idx[card.idx.length - 1] + 1],
+            revealTop: reveal(card.idx[0] - 1),
+            revealBot: reveal(card.idx[card.idx.length - 1] + 1),
+            gapStyle: { gridColumn: "1 / -1", display: "flex", justifyContent: "center", alignItems: "center", minHeight: "14px", paddingLeft: cmp ? "88px" : "104px", paddingRight: "46px" },
+            gapBtnStyle: gapBtnStyle,
+            rows: card.rows.map((r, i) => {
+              const ctx = r.kind === "context";
+              const seqI = card.idx[i];
+              // only the hovered or focused visual paints, and only under its own range
+              const rowKey = secName + "|" + seqI;
+              const hovV = (s.hov && s.hov.indexOf(rowKey + "|") === 0)
+                ? (r.visuals || [])[Number(s.hov.slice((rowKey + "|").length))] : null;
+              const covMap = {};
+              // markers are zero-duration points: they never own a run of narration
+              if (hovV && !hovV.pt) {
+                const nk = (n) => (((r.narr || [])[n] || {}).k || null);
+                const allIdx = (r.narr || []).map((_, n) => n);
+                const oldCard = hovV.mark === "del";
+                const newCard = hovV.mark === "add" || !!hovV.rchg || !!(r.hostTo && r.hostTo !== r.host);
+                if (oldCard) {
+                  const span = (hovV.gone && hovV.gone.length) ? hovV.gone
+                    : (hovV.now && hovV.now.length) ? hovV.now : allIdx;
+                  span.filter(n => nk(n) !== "add").forEach(n => { covMap[n] = "old"; });
+                } else {
+                  (hovV.now || allIdx).filter(n => nk(n) !== "del").forEach(n => { covMap[n] = newCard ? "new" : "in"; });
+                  (hovV.gone || []).filter(n => nk(n) !== "add").forEach(n => { if (covMap[n] === undefined) covMap[n] = "old"; });
+                }
+              }
+              const last = i === card.rows.length - 1;
+              const adds = (r.narr || []).filter(n => n.k === "add").length
+                + (r.visuals || []).reduce((a, v) => a + (v.lines || []).filter(l => l.k === "add").length + (v.mark === "add" ? 1 : 0), 0);
+              const dels = (r.narr || []).filter(n => n.k === "del").length
+                + (r.visuals || []).reduce((a, v) => a + (v.lines || []).filter(l => l.k === "del").length + (v.mark === "del" ? 1 : 0), 0);
+              const on = r.id ? this.tlOn(r.id) : true;
+              const kind = ctx ? null : TL_KIND[r.kind];
+              const tone = kind ? kind.tone : "chg";
+              const dim = ctx ? 1 : (on ? 1 : 0.62);
+              const inMove = !!r.move;
+              const memory = (r.memory && s.runtime === "second") || r.carried;
+              const linked = this.tlLinked(r);
+              // spanning music beds: a rail lane per span crossing this row, and a band header
+              // with the bed's own checkbox on the first row it covers
+              const BED_INK = {
+                add: { line: "#2f6b4a", text: "#215239", chip: "#eef6f1", edge: "#9dc4ad" },
+                del: { line: "#8c2f26", text: "#7a2a22", chip: "#fbf1ef", edge: "#d79b90" },
+                old: { line: "#9aa1aa", text: "#6b727b", chip: "#f2f3f4", edge: "#c9ced4" }
+              };
+              const bedLaneInk = (b) => {
+                const bd = BEDS[b.id] || {};
+                if (b.lane === "old") return BED_INK[bd.kind === "del" ? "del" : "old"];
+                return BED_INK[bd.kind === "del" ? "del" : "add"];
+              };
+              const EDGE_WORD = { start: "Bed starts here", mid: "Bed continues", end: "Bed ends here" };
+              const bedRails = (r.beds || []).map(b => {
+                const bd = BEDS[b.id] || {};
+                const ink = bedLaneInk(b);
+                const bOn = this.tlOn(b.id);
+                const spanWord = bd.kind === "move" ? (b.lane === "old" ? "Previous span" : "New span") : bd.kind === "del" ? "Removed bed" : "New bed";
+                return {
+                  label: bOn ? spanWord : spanWord + " · skipped",
+                  edgeLabel: EDGE_WORD[b.edge] || "",
+                  laneStyle: {
+                    display: "grid", gridTemplateColumns: "3px minmax(0, 1fr)", columnGap: cmp ? "var(--space-5)" : "var(--space-6)",
+                    alignItems: "stretch", width: cmp ? "66px" : "84px", opacity: bOn ? 1 : 0.55
+                  },
+                  lineStyle: {
+                    width: "3px", borderRadius: "2px", alignSelf: "stretch",
+                    marginTop: b.edge === "start" ? "12px" : 0,
+                    marginBottom: b.edge === "end" ? "12px" : 0,
+                    background: !bOn
+                      ? "repeating-linear-gradient(to bottom, #9aa1aa 0 2px, transparent 2px 6px)"
+                      : b.lane === "old" && bd.kind === "move"
+                      ? "repeating-linear-gradient(to bottom, " + ink.line + " 0 4px, transparent 4px 8px)"
+                      : ink.line
+                  },
+                  textStyle: { display: "grid", gap: "1px", alignContent: "start", minWidth: 0, paddingTop: "8px" },
+                  labelStyle: { font: "600 " + (cmp ? "8.5px" : "9px") + "/1.25 var(--font-ui)", color: bOn ? ink.text : "#5f666f", letterSpacing: ".05em", textTransform: "uppercase" },
+                  edgeStyle: { font: "500 " + (cmp ? "9px" : "9.5px") + "/1.3 var(--font-ui)", color: bOn ? ink.text : "#5f666f", textWrap: "pretty", minWidth: 0, textDecoration: bOn ? "none" : "line-through" }
+                };
+              });
+              const bedHeads = r.bedHead ? [(() => {
+                const id = r.bedHead, bd = BEDS[id] || {}, bon = this.tlOn(id);
+                const ink = BED_INK[bd.kind === "del" ? "del" : bd.kind === "move" ? "old" : "add"];
+                const rowsOff = this.tlBedRowsOff(id);
+                const kindWord = bd.kind === "del" ? "Removed" : bd.kind === "move" ? "Moved · one decision, both spans" : "New";
+                const bwarn = bon && rowsOff
+                  ? "A row this bed runs under is skipped. The bed is still added in full, so part of it will have no new narration beneath it."
+                  : "";
+                return {
+                  label: bd.label || "", cue: bd.cue || "", range: bd.range || "",
+                  cons: bd.cons || "", note: bd.note || "", kindWord: bon ? kindWord : kindWord + " · skipped",
+                  warn: bwarn, on: bon, mark: bon ? "✓" : "",
+                  aria: "Audio change, music bed " + (bd.cue || "") + ", " + kindWord.toLowerCase()
+                    + ". " + (bd.range || "") + " " + (bd.cons || "")
+                    + " This is a change of its own: the row checkboxes do not cover it."
+                    + (bwarn ? " Warning: " + bwarn : "")
+                    + " Currently " + (bon ? "included" : "skipped")
+                    + ". Activate to " + (bon ? "skip" : "include") + " the whole music bed.",
+                  toggle: () => { if (this.state.tlStep === "run") return; this.tlToggle(id); this.setState({ tlStep: "review" }); },
+                  wrapStyle: {
+                    flex: "1 1 100%", display: "flex", flexWrap: "wrap", alignItems: "center",
+                    gap: cmp ? "var(--space-5)" : "var(--space-6)", minWidth: 0,
+                    marginBottom: cmp ? "var(--space-8)" : "var(--space-10)",
+                    padding: cmp ? "var(--space-6) var(--space-8)" : "var(--space-7) var(--space-10)",
+                    background: bon ? ink.chip : "#f4f5f6",
+                    border: "var(--border-w) solid " + (bon ? ink.edge : "#ccd1d6"),
+                    borderRadius: "var(--radius-chip)"
+                  },
+                  boxStyle: {
+                    flex: "0 0 auto", width: "18px", height: "18px", display: "grid", placeItems: "center",
+                    font: "700 11px/1 var(--font-ui)", color: bon ? "#15181c" : "transparent",
+                    background: bon ? "#ffffff" : "transparent",
+                    border: "1.5px solid " + (bon ? "#15181c" : "#8b929e"),
+                    borderRadius: "var(--radius-hairline)", cursor: "pointer", padding: 0
+                  },
+                  labelStyle: { font: "600 " + (cmp ? "11px" : "11.5px") + "/1.3 var(--font-ui)", color: "#15181c", whiteSpace: "nowrap" },
+                  kindStyle: { font: "600 " + (cmp ? "9px" : "9.5px") + "/1.3 var(--font-ui)", color: ink.text, letterSpacing: ".05em", textTransform: "uppercase", border: "var(--border-w) solid " + ink.edge, borderRadius: "var(--radius-pill)", padding: "1px 6px", background: "#ffffff" },
+                  cueStyle: { font: "400 " + (cmp ? "10.5px" : "11px") + "/1.3 var(--font-mono)", color: "#3f4650", minWidth: 0, overflowWrap: "anywhere" },
+                  bodyStyle: { flex: "1 1 100%", display: "grid", gap: "2px", minWidth: 0 },
+                  rangeStyle: { font: "400 " + (cmp ? "11px" : "11.5px") + "/1.45 var(--font-ui)", color: "#3f4650", textWrap: "pretty", minWidth: 0 },
+                  consStyle: { font: "400 " + (cmp ? "11px" : "11.5px") + "/1.45 var(--font-ui)", color: "#5f666f", textWrap: "pretty", minWidth: 0 },
+                  noteStyle: { font: "500 " + (cmp ? "10.5px" : "11px") + "/1.4 var(--font-ui)", color: "#6b727b", textWrap: "pretty", minWidth: 0 },
+                  warnStyle: { display: "flex", gap: "var(--space-5)", alignItems: "baseline", font: "500 " + (cmp ? "11px" : "11.5px") + "/1.4 var(--font-ui)", color: "#7a2a22", textWrap: "pretty", minWidth: 0 }
+                };
+              })()] : [];
+              const warn = ctx ? "" : this.tlWarnFor(r);
+              const tieLabel = r.guest ? r.guest : linked ? "Moved · one decision, both positions" : "";
+              // camera state follows S03: voiceover regular, on camera bold. A badge appears
+              // only when the state itself changes, with the consequence spelled out in words.
+              const hostNow = r.hostTo || r.host || null;
+              const ocRow = hostNow === "oc";
+              const stateChg = !!(r.hostTo && r.hostTo !== r.host);
+              const stateBadge = stateChg ? (r.host === "vo" ? "VO → OC" : "OC → VO") : "";
+              const reworded = (r.narr || []).some(n => n.k === "add" || n.k === "del");
+              const prevWords = (r.narr || []).filter(n => n.k !== "add").map(n => n.t).join("").trim();
+              const curWords = (r.narr || []).filter(n => n.k !== "del").map(n => n.t).join("").trim();
+              const stateCons = "";
+              const badges = [];
+              if (r.rel) badges.push({ t: r.rel, style: this.lightBadge("chg") });
+              if (r.badge) badges.push({ t: r.badge, style: this.lightBadge("warn") });
+              const ctxInk = { filter: "none", opacity: 1 };
+
+
+              return {
+                selectable: !!r.id,
+                on: on ? "true" : "false",
+                mark: on ? "✓" : "",
+                aria: (kind ? kind.tag : "Unchanged row")
+                  + (r.guest ? ", shown as context, " + r.guest.toLowerCase() : "")
+                  + (hostNow ? ", " + (stateChg ? (r.host === "vo" ? "changing from voiceover to on camera" : "changing from on camera to voiceover") : (ocRow ? "on camera" : "voiceover")) : "")
+                  + (r.rel ? ", " + r.rel.replace(" · ", ", ") : "")
+                  + ", " + ((r.narr || []).map(n => n.t).join(" ").slice(0, 70))
+                  + (reworded ? ". Previous wording: “" + prevWords + "”. Current wording: “" + curWords + "”" : "")
+                  + ", currently " + (on ? "included" : "skipped") + ". " + (r.cons || "")
+                  + (linked ? " This moved: the same decision covers both its old and new position." : "")
+                  + (warn ? " Warning: " + warn : "")
+                  + " Activate to " + (on ? "skip" : "include") + " this row.",
+                toggle: r.id ? () => { if (this.state.tlStep === "run") return; this.tlToggle(r.id); this.setState({ tlStep: "review" }); } : null,
+                tieLabel: tieLabel,
+                carriedLabel: memory ? "Skipped last time" : "",
+                carriedStyle: { font: "500 9.5px/1.35 var(--font-ui)", color: "#f0d39b", textWrap: "pretty", minWidth: 0 },
+                newerLabel: (r.newer && !s.tlNewerTaken) ? "Newer script version available" : "",
+                newerStyle: { font: "500 9.5px/1.35 var(--font-ui)", color: "#9fb6cc", textWrap: "pretty", minWidth: 0 },
+                updateAria: "Update this row to the newer script version — replaces the wording shown in this review",
+                updateStyle: {
+                  justifySelf: "start", font: "600 9.5px/1 var(--font-ui)", color: "#c3c8d0",
+                  background: "#1c2028", border: "var(--border-w) solid #3a4048",
+                  borderRadius: "var(--radius-pill)", padding: "3px var(--space-6)", cursor: "pointer", whiteSpace: "nowrap"
+                },
+                updateRow: () => { if (this.state.tlStep === "run") return; this.setState({ tlNewerTaken: true, tlStep: "review", tlBarNote: "Row updated to the newer script version." }); },
+                tieStyle: {
+                  font: "500 9.5px/1.35 var(--font-ui)", color: "#9fb6cc", textWrap: "pretty", minWidth: 0
+                },
+                boxStyle: {
+                  flex: "0 0 auto", width: "20px", height: "20px", display: "grid", placeItems: "center",
+                  font: "600 12px/1 var(--font-ui)", color: on ? "#17120a" : "#8b929e",
+                  background: on ? "#c49b50" : "#171a1f",
+                  border: "var(--border-w) solid " + (on ? "#d1ad67" : "#3a4048"),
+                  borderRadius: "3px", cursor: "pointer"
+                },
+                // checkbox, change chip and any warning live in the dark gutter, outside the white sheet
+                gutterStyle: {
+                  gridColumn: "1 / 2",
+                  display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "var(--space-4)",
+                  paddingTop: cmp ? "var(--space-8)" : "var(--space-10)", minWidth: 0
+                },
+                tagLabel: ctx ? "" : (tone === "add" ? "ADDED" : tone === "del" ? "REMOVED" : "CHANGED"),
+                tagStyle: {
+                  font: "600 9px/1.5 var(--font-ui)", letterSpacing: ".09em",
+                  color: tone === "add" ? "#9dc4ad" : tone === "del" ? "#d79b90" : "#a9b0ba",
+                  background: tone === "add" ? "#1b2b23" : tone === "del" ? "#2b1d1d" : "#1c2028",
+                  border: "var(--border-w) solid " + (tone === "add" ? "#2f5c44" : tone === "del" ? "#724342" : "#3a4048"),
+                  borderRadius: "var(--radius-pill)", padding: "1px var(--space-6)",
+                  opacity: on ? 1 : 0.5, whiteSpace: "nowrap"
+                },
+                gutWarn: ctx ? "" : warn,
+                gutWarnStyle: {
+                  font: "500 10px/1.35 var(--font-ui)", color: "#efb0ad", textWrap: "pretty", minWidth: 0
+                },
+                isCtx: ctx && !r.bedHead && !(r.beds && r.beds.length),
+                hideCtx: ctx && !r.bedHead && !(r.beds && r.beds.length) ? hide(seqI) : null,
+                hideStyle: {
+                  font: "600 9.5px/1 var(--font-ui)", color: "#8b929e", background: "transparent",
+                  border: "var(--border-w) solid #3a4048", borderRadius: "var(--radius-pill)",
+                  padding: "2px var(--space-6)", cursor: "pointer", whiteSpace: "nowrap"
+                },
+                countLabel: "",
+                countStyle: {
+                  gridColumn: "3 / 4", display: "block", paddingTop: cmp ? "var(--space-8)" : "var(--space-10)",
+                  font: "400 " + (cmp ? "10.5px" : "11px") + "/1.3 var(--font-mono)",
+                  color: "#8b929e", opacity: on ? 1 : 0.5, whiteSpace: "nowrap"
+                },
+                bandStyle: {
+                  gridColumn: "2 / 3",
+                  display: "flex", alignItems: "flex-start", minWidth: 0,
+                  background: ctx ? "#eceef0" : "#ffffff",
+                  padding: cmp ? "var(--space-8) var(--space-10)" : "var(--space-10) var(--space-12)",
+                  borderTop: i ? "var(--border-w) solid #eceef0" : "none",
+                  borderRadius: (i === 0 ? "var(--radius-panel) var(--radius-panel) " : "0 0 ") + (last ? "var(--radius-panel) var(--radius-panel)" : "0 0"),
+                  flexWrap: "wrap",
+                  opacity: bedRails.length ? 1 : dim
+                },
+                bedHeads: bedHeads,
+                hasRails: bedRails.length > 0,
+                railWrapStyle: {
+                  flex: "0 0 auto", alignSelf: "stretch", display: "flex", gap: cmp ? "var(--space-6)" : "var(--space-8)",
+                  paddingRight: cmp ? "var(--space-6)" : "var(--space-8)", marginRight: cmp ? "var(--space-6)" : "var(--space-8)",
+                  borderRight: "var(--border-w) solid #e6e8ea", minHeight: "46px"
+                },
+                rails: bedRails,
+                leftStyle: { flex: bedRails.length ? "1 1 160px" : "0 0 " + s.split + "%", minWidth: 0, display: "grid", gap: "var(--space-4)", paddingRight: cmp ? "var(--space-8)" : "var(--space-12)", alignContent: "start", opacity: bedRails.length ? dim : 1 },
+                rightStyle: { flex: "1 1 0", minWidth: 0, display: "grid", gap: "var(--space-5)", alignContent: "start", borderLeft: "var(--border-w) solid #e6e8ea", paddingLeft: cmp ? "var(--space-6)" : "var(--space-10)", opacity: bedRails.length ? dim : 1 },
+                hasBadges: badges.length > 0,
+                badges: badges,
+                hostLabel: stateBadge,
+                hostStyle: { display: "inline-block", marginRight: "6px", font: "600 " + (cmp ? "11px" : "11.5px") + "/1.4 var(--font-mono)", color: "#6d5316", background: "#faf4e6", border: "var(--border-w) solid #a8863a", borderRadius: "var(--radius-hairline)", padding: "1px 6px", letterSpacing: ".03em", whiteSpace: "nowrap" },
+                narrStyle: r.heading
+                  ? { margin: 0, font: "700 " + (cmp ? "11px" : "11.5px") + "/1.4 var(--font-ui)", color: "#15181c", letterSpacing: ".12em", textTransform: "uppercase", textWrap: "pretty" }
+                  : { margin: 0, font: (ocRow ? "700 " : "400 ") + (cmp ? "14px" : "15px") + "/1.55 var(--font-ui)", color: ctx ? "#5f666f" : ocRow ? "#0f1116" : "#15181c", textWrap: "pretty" },
+                narr: r.narr.map((w, wi) => {
+                  const k = w.k || r.whole || null;
+                  const structural = !w.k && !!r.whole;
+                  let base;
+                  if (k === "del") {
+                    base = { color: "#8c2f26", backgroundColor: "#fbeeec", padding: structural ? "0" : "0 2px", textWrap: "pretty" };
+                    if (!structural) base.textDecoration = "line-through";
+                  } else if (k === "add") {
+                    base = { color: "#17563c", backgroundColor: "#e8f3ec", padding: structural ? "0" : "0 2px", textWrap: "pretty" };
+                  } else {
+                    base = { color: ctx ? "#5f666f" : ocRow ? "#0f1116" : "#15181c", textWrap: "pretty" };
+                  }
+                  const paint = this.covPaint(covMap[wi]);
+                  return { t: w.t, style: paint ? Object.assign({}, base, paint) : base };
+                }),
+                cons: stateCons,
+                consStyle: { font: "400 " + (cmp ? "11.5px" : "12px") + "/1.45 var(--font-ui)", color: "#5b626c", textWrap: "pretty" },
+                consLabStyle: { font: "var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family)", color: "#8b929e", letterSpacing: ".05em", textTransform: "uppercase", marginRight: "6px" },
+                warn: "",
+                warnStyle: { font: "500 " + (cmp ? "11.5px" : "12px") + "/1.45 var(--font-ui)", color: "#7c2b1f", background: "#fbeeec", border: "var(--border-w) solid #d79b90", borderRadius: "var(--radius-hairline)", padding: "var(--space-4) var(--space-6)", textWrap: "pretty" },
+                visuals: (r.visuals || []).map((v, vi) => {
+                  const oc = !!v.oc;
+                  const vkey = rowKey + "|" + vi;
+                  const point = !!v.pt;
+                  const nk = (n) => (((r.narr || [])[n] || {}).k || null);
+                  const allIdx = (r.narr || []).map((_, n) => n);
+                  const oldCard = v.mark === "del";
+                  // a current range never contains deleted words; a previous range never contains inserted ones
+                  const curIdx = point || oldCard ? [] : (v.now || allIdx).filter(n => nk(n) !== "del");
+                  const prevIdx = point ? []
+                    : (v.gone && v.gone.length ? v.gone
+                      : oldCard ? (v.now && v.now.length ? v.now : allIdx) : []).filter(n => nk(n) !== "add");
+                  const rangeNow = curIdx.map(n => ((r.narr || [])[n] || {}).t || "").join("").trim();
+                  const rangeGone = prevIdx.map(n => ((r.narr || [])[n] || {}).t || "").join("").trim();
+                  const rangeMsg = v.rchg
+                    ? ({ extended: "Range extended", shortened: "Range shortened", moved: "Range moved" }[v.rchg] || "Range changed") + " — hover to compare"
+                    : "";
+                  const pic = oc ? { backgroundImage: "url('" + (v.frame === "Tight" ? SIL_TIGHT : SIL_WIDE) + "')", backgroundSize: "cover", backgroundPosition: "center" }
+                    : v.img ? { backgroundImage: "url('" + IMG[v.img] + "')", backgroundSize: "cover", backgroundPosition: "center" }
+                    : { backgroundImage: "repeating-linear-gradient(135deg, #2b3038 0 6px, #343a44 6px 12px)" };
+                  const edge = v.mark === "del" ? "#d79b90" : v.mark === "add" ? "#9dc4ad" : "#e2e5e8";
+                  return {
+                    type: v.type,
+                    typeStyle: { display: "inline-block", height: "18px", lineHeight: "17px", padding: "0 var(--space-6)", border: "var(--border-w) solid " + (oc ? "#a8863a" : "#dfe2e6"), borderRadius: "var(--radius-pill)", font: "600 10.5px/1 var(--font-ui)", letterSpacing: ".06em", textTransform: "uppercase", color: oc ? "#6d5316" : "#4a515b", background: "#ffffff", whiteSpace: "nowrap" },
+                    frame: v.frame ? "✓ " + v.frame : "",
+                    frameStyle: { display: "inline-block", height: "18px", lineHeight: "17px", padding: "0 var(--space-6)", border: "var(--border-w) solid #c9cdd3", borderRadius: "var(--radius-pill)", font: "600 10.5px/1 var(--font-ui)", color: "#2c3138", background: "#ffffff", whiteSpace: "nowrap" },
+                    tab: 0,
+                    aria: point
+                      ? (v.type + (v.mark === "del" ? ", removed" : v.mark === "add" ? ", new" : "") + ". " + v.pt)
+                      : v.type
+                      + (v.mark === "del" ? ", removed" : v.mark === "add" ? ", new" : "")
+                      + (v.rchg ? ". " + rangeMsg.replace(" — hover to compare", "") : "")
+                      + (rangeNow ? ". Currently on screen for “" + rangeNow + "”" : "")
+                      + (rangeGone ? ". Previously on screen for “" + rangeGone + "”" : "")
+                      + ". Hover or focus this card to underline that range in the narration.",
+                    hoverOn: point ? () => {} : () => { if (this.state.hov !== vkey) this.setState({ hov: vkey }); },
+                    hoverOff: point ? () => {} : () => { if (this.state.hov === vkey) this.setState({ hov: null }); },
+                    rangeMsg: rangeMsg,
+                    rangeMsgStyle: {
+                      justifySelf: "start",
+                      font: "500 " + (cmp ? "10.5px" : "11px") + "/1.4 var(--font-ui)",
+                      color: "#17563c", background: "#e8f3ec",
+                      border: "var(--border-w) solid #9dc4ad", borderRadius: "var(--radius-hairline)",
+                      padding: "1px var(--space-6)", textWrap: "pretty", minWidth: 0
+                    },
+                    markLabel: v.mark === "del" ? "Removed" : v.mark === "add" ? "New" : "",
+                    markStyle: this.lightBadge(v.mark === "del" ? "del" : "add"),
+                    cardStyle: {
+                      display: "grid", gap: "var(--space-5)", padding: "var(--space-6) var(--space-8)",
+                      background: "#ffffff", border: "var(--border-w) solid " + edge,
+                      borderLeftWidth: v.rchg ? "2px" : "var(--border-w)",
+                      borderLeftColor: v.rchg ? "#2f6b4a" : edge,
+                      borderRadius: "var(--radius-panel)", minWidth: 0, cursor: "default",
+                      boxShadow: s.hov === vkey ? "0 0 0 1px #a8863a" : "none"
+                    },
+                    bodyStyle: { display: "flex", gap: "var(--space-6)", alignItems: "flex-start", minWidth: 0 },
+                    showThumb: !!(oc || v.img || v.big),
+                    big: v.big || "",
+                    thumbAlt: v.type + (v.frame ? ", " + v.frame + " framing" : "") + (v.mark === "del" ? ", removed" : v.mark === "add" ? ", new" : ""),
+                    thumbStyle: Object.assign({
+                      position: "relative", flex: "0 0 auto", width: thumbPx + "px", aspectRatio: "16 / 9",
+                      display: s.thumb ? "block" : "none",
+                      filter: ctxInk.filter, opacity: ctxInk.opacity,
+                      border: "var(--border-w) solid #d8dbdf", borderRadius: "var(--radius-chip)", overflow: "hidden",
+                      background: "#0f1116",
+                      boxShadow: v.mark === "del" ? "0 0 0 2px #8c2f26" : v.mark === "add" ? "0 0 0 2px #2f6b4a" : "none"
+                    }, pic),
+                    slash: v.mark === "del",
+                    strap: v.mark === "add",
+                    strapStyle: { position: "absolute", left: 0, right: 0, bottom: 0, textAlign: "center", font: "700 8px/1.6 var(--font-ui)", letterSpacing: ".1em", color: "#0f1a14", background: "#9dc4ad" },
+                    slashStyle: { position: "absolute", inset: 0, background: "linear-gradient(to top right, transparent 46%, rgb(210 74 61 / 85%) 46%, rgb(210 74 61 / 85%) 54%, transparent 54%)" },
+                    lines: (v.lines || []).map(l => ({
+                      t: l.t,
+                      style: l.k === "del"
+                        ? { font: "400 " + (cmp ? "11px" : "11.5px") + "/1.45 var(--font-ui)", color: "#8c2f26", background: "#fbeeec", textDecoration: "line-through", textWrap: "pretty", overflowWrap: "anywhere" }
+                        : l.k === "add"
+                        ? { font: "400 " + (cmp ? "11px" : "11.5px") + "/1.45 var(--font-ui)", color: "#17563c", background: "#e8f3ec", textWrap: "pretty", overflowWrap: "anywhere" }
+                        : { font: "400 " + (cmp ? "11px" : "11.5px") + "/1.45 var(--font-ui)", color: "#4a515b", textWrap: "pretty", overflowWrap: "anywhere" }
+                    }))
+                  };
+                })
+              };
+            })
+          }))
+        };
+      }).filter(sec => sec.cards.length > 0),
+      tlRecoverOpen: s.runtime === "lost",
+      tlRecoverNote: s.tlRecoverNote,
+      tlRecovers: [
+        { label: "Find the existing timeline", aria: "Find and link the existing Resolve timeline — simulated", style: this.pill(true), run: () => this.setState({ tlRecoverNote: "Simulated: VERA would open Resolve’s timeline list so you can point it at the right one." }) },
+        { label: "Create a fresh timeline from this script", aria: "Create a fresh Resolve timeline from the current script — simulated, nothing existing is overwritten", style: this.pill(false), run: () => this.setState({ runtime: "first", tlStep: "review", tlRecoverNote: "" }) }
+      ],
+      tlPlanTitle: firstRun ? "What “Create timeline” will do" : free ? "What “Prepare timeline file” will do" : "What “Update timeline” will do",
+      tlPlan: plan,
+      tlKeepOpen: s.tlKeep, tlKeepCaret: s.tlKeep ? "▾" : "▸",
+      tlToggleKeep: () => this.setState({ tlKeep: !s.tlKeep }),
+      tlKeepLabel: free ? "What the imported file can and cannot bring" : "How your existing Resolve work is kept",
+      tlKeeps: free
+        ? ["The file contains the script's items, in order, with a marker at each section",
+           "It arrives as a new timeline; your current one is not touched",
+           "It cannot bring your effects, transitions, colour, mixing, markers or hand-added items across",
+           "Move anything you still need over yourself after importing"]
+        : ["Version " + newVer + " is duplicated from version " + fromVer + ", then the selected row changes are applied to the copy",
+           "Anything you did in Resolve is carried in the duplicate rather than rebuilt",
+           "VERA writes only the selected row changes into the copy",
+           "It does not interpret your effects, transitions, colour, mixing or hand-added items",
+           "Where a change lands on work VERA cannot read, that work is left as it is in the duplicate"],
+      tlKeepNote: free
+        ? "Nothing in your current Resolve timeline is read or changed."
+        : "Your current version stays untouched either way.",
+      tlRunOpen: running,
+      tlRunTitle: (s.tlFail ? "Stopped — " : atEnd ? "" : "") + stages[Math.min(s.tlStage, stages.length - 1)],
+      tlRunNature: s.tlRender ? "simulated — nothing is written to Resolve and no file is rendered" : "simulated — nothing is written to Resolve",
+      tlStageRows: stages.map((t, i) => {
+        const failedHere = !!s.tlFail && i === s.tlStage;
+        const done = i < s.tlStage;
+        return {
+          t: t,
+          mark: failedHere ? "✕" : done ? "✓" : i === s.tlStage ? "▸" : "·",
+          ink: failedHere ? "#efb0ad" : done ? "#a9c9b7" : i === s.tlStage ? "#d1ad67" : "#4a5160",
+          style: {
+            font: (i === s.tlStage ? "600 " : "400 ") + "var(--type-body-sm-size)/1.45 var(--font-ui)",
+            color: failedHere ? "#efb0ad" : i === s.tlStage ? "#f2efe8" : done ? "#c3c8d0" : "#7b828c",
+            textWrap: "pretty", minWidth: 0
+          }
+        };
+      }),
+      tlPausedNote: s.tlPaused
+        ? "⚠ Resolve closed. Waiting to resume — the review and your selections are held exactly as you left them."
+        : "",
+      tlFailOpen: !!s.tlFail,
+      tlFailTitle: s.tlFail === "render" ? "The render failed" : s.tlFail === "timeline" ? "The new timeline could not be created" : "Cancelled",
+      tlFailLines: s.tlFail === "render"
+        ? ["Version " + verLabel + " was created and verified. It has been kept.",
+           "Nothing was rendered. Retrying retries the render only — the timeline is not duplicated again.",
+           "Version " + fromVer + " remains intact."]
+        : s.tlFail === "timeline"
+        ? ["No timeline was created, and rendering did not begin.",
+           "Version " + fromVer + " remains intact."]
+        : [madeTimeline
+            ? "Version " + verLabel + " was created and verified before you cancelled. It has been kept."
+            : "No timeline was created.",
+           "Version " + fromVer + " remains intact."],
+      tlFailActions: (s.tlFail === "render"
+        ? [{ label: "Retry render", aria: "Retry the render only — the kept timeline is not created again, simulated",
+             run: () => { const i = this.tlRenderIdx(); this.setState({ tlFail: null, tlStage: i }); this.tlSchedule(); } },
+           { label: "Keep the timeline and stop", aria: "Stop here and keep the created timeline", run: () => this.setState({ tlStep: "review", tlFail: null, tlBarNote: "Version " + verLabel + " was kept. No render was made." }) }]
+        : [{ label: "Back to the review", aria: "Return to the review with your selections intact", run: () => this.setState({ tlStep: "review", tlFail: null, tlBarNote: "" }) }]
+      ).map((a, i) => Object.assign({}, a, { style: this.pill(i === 0) })),
+      tlSimShown: false,
+      tlCancelShown: running && !s.tlFail,
+      tlCancelStyle: this.pill(false),
+      tlCancelRun: () => { clearTimeout(this._tlT); this.setState({ tlFail: "cancel", tlPaused: false }); },
+      tlFrozenNote: "The reviewed script version, your row selections" + (s.tlRender ? ", the render settings and the chosen section range" : "") + " are held for this run.",
+      tlSimBtns: [],
+      tlRenderShown: !free,
+      tlRenderLabel: firstRun ? "Create and render" : "Update and render",
+      tlRenderAria: barBlocked
+        ? (blockedWhy + " — this action is unavailable until this is resolved")
+        : (firstRun ? "Open render settings for creating the first timeline and rendering it."
+          : "Open render settings for updating the timeline and rendering it."),
+      tlRenderStyle: {
+        font: "600 var(--type-control-size)/1 var(--font-ui)",
+        color: barBlocked ? "#8b929e" : "#17120a",
+        background: barBlocked ? "#1c2028" : "#c49b50",
+        border: "var(--border-w) solid " + (barBlocked ? "#3a4048" : "#d1ad67"),
+        borderRadius: "var(--radius-pill)", padding: "var(--space-8) var(--space-14)",
+        cursor: barBlocked ? "not-allowed" : "pointer"
+      },
+      tlRenderStart: () => {
+        if (barBlocked) { this.setState({ tlBarNote: "Not started. " + blockedWhy }); return; }
+        this.setState({ tlStep: "render", tlRender: true, tlBarNote: "", rsSaveNote: "", rsNaming: false, rsNewName: "" });
+        if (s.rsPreset === "auto") this.rsApply(firstRun ? "vera" : "last");
+        setTimeout(() => this.focusOp("rsdialog"), 0);
+      },
+      rsBackdropStyle: { position: "absolute", inset: 0, zIndex: 40, display: "flex", alignItems: "center", justifyContent: "center", padding: cmp ? "var(--space-12)" : "var(--space-16)", background: "rgb(8 9 12 / 74%)" },
+      rsDialogStyle: {
+        display: "flex", flexDirection: "column", gap: "var(--space-8)", minWidth: 0,
+        width: "min(680px, 100%)", maxHeight: "100%",
+        padding: cmp ? "var(--space-10) var(--space-12)" : "var(--space-12) var(--space-14)",
+        background: "#131519", border: "var(--border-w) solid #5d5036", borderRadius: "var(--radius-panel)",
+        boxShadow: "0 24px 60px rgb(0 0 0 / 60%)", outline: "none"
+      },
+      rsScrollStyle: { flex: "1 1 auto", minHeight: 0, overflowY: "auto", overflowX: "hidden", display: "grid", gap: "var(--space-8)", alignContent: "start" },
+      rsNameLabStyle: { font: "var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family)", color: "#c3c8d0" },
+      rsSaveOff: nameBlank ? "true" : "false",
+      rsSaveAria: nameBlank ? "Save preset — give the preset a name first" : "Save these settings as the preset “" + (s.rsNewName || "").trim() + "”",
+      rsSaveStyle: Object.assign({}, this.pill(false), nameBlank ? { color: "#5b626c", borderColor: "#2a2f38", cursor: "not-allowed" } : null),
+      rsKeys: (e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          if (this.state.rsNaming) { this.setState({ rsNaming: false, rsNewName: "" }); setTimeout(() => this.focusOp("rspreset"), 0); }
+          else this.closeRender();
+          return;
+        }
+        if (e.key !== "Tab") return;
+        const box = document.querySelector("[data-rsdialog]");
+        if (!box) return;
+        const items = [].slice.call(box.querySelectorAll('button,input,[href],select,textarea,[tabindex]:not([tabindex="-1"])'))
+          .filter(el => !el.disabled && el.offsetParent !== null);
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        const at = document.activeElement;
+        if (e.shiftKey && (at === first || at === box)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
+        else if (at === box) { e.preventDefault(); first.focus(); }
+      },
+      rsNameKeys: (e) => {
+        if (e.key === "Enter") { e.preventDefault(); this.rsSavePreset(); }
+      },
+      rsOpen: s.tlStep === "render",
+      rsLabStyle: { minWidth: "112px", font: "var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family)", color: "#8b929e" },
+      rsPresets: [{ id: "last", label: "Last used", show: !firstRun }, { id: "vera", label: "VERA default", show: true }]
+        .filter(p => p.show)
+        .concat(s.rsSaved.map(p => ({ id: p.id, label: p.name + " · saved" })))
+        .map(p => ({
+          label: p.label, on: s.rsPreset === p.id ? "true" : "false",
+          aria: p.id === "last" ? "Use the settings from your last render"
+            : p.id === "vera" ? "Use VERA's default render settings"
+            : "Use your saved preset " + p.label.replace(" · saved", ""),
+          pick: () => this.rsApply(p.id),
+          style: Object.assign({}, this.pill(s.rsPreset === p.id),
+            p.id === "last" && s.rsPreset !== p.id ? { borderStyle: "dashed" } : null)
+        })),
+      rsPresetNote: s.rsPreset === "last"
+        ? (firstRun ? "No render yet for this project." : "Prefilled from your last render, on 9 September.")
+        : s.rsPreset === "vera"
+        ? (firstRun ? "Nothing has been rendered from this project yet, so VERA's defaults are shown. Saving a preset keeps your own values for later." : "VERA's defaults, not your last render.")
+        : "A preset you saved. Editing a value below leaves the preset as it was saved.",
+      rsFields: [
+        { k: "Format", cur: s.rsFormat, opts: RS_FORMATS, set: (v) => this.setState({ rsFormat: v }) },
+        { k: "Resolution", cur: s.rsRes, opts: RS_RES, set: (v) => this.setState({ rsRes: v }) },
+        { k: "Quality", cur: s.rsQual, opts: RS_QUAL, set: (v) => this.setState({ rsQual: v }) }
+      ].map(f => ({
+        k: f.k, isText: false, v: "", set: null, aria: "", inputStyle: null,
+        opts: f.opts.map(o => ({
+          label: o, on: f.cur === o ? "true" : "false", aria: f.k + " " + o,
+          pick: () => f.set(o), style: this.pill(f.cur === o)
+        }))
+      })).concat([
+        { k: "Destination", isText: true, v: s.rsDest, opts: [], aria: "Destination folder",
+          set: (e) => this.setState({ rsDest: e.target.value }),
+          inputStyle: { flex: "1 1 24ch", minWidth: 0, font: "400 var(--type-micro-tight-size)/1.6 var(--font-mono)", color: "#e2dfd7", background: "#0c0e12", border: "var(--border-w) solid #3a4048", borderRadius: "var(--radius-hairline)", padding: "var(--space-4) var(--space-8)" } },
+        { k: "Filename", isText: true, v: s.rsFile, opts: [], aria: "Filename pattern",
+          set: (e) => this.setState({ rsFile: e.target.value }),
+          inputStyle: { flex: "1 1 24ch", minWidth: 0, font: "400 var(--type-micro-tight-size)/1.6 var(--font-mono)", color: "#e2dfd7", background: "#0c0e12", border: "var(--border-w) solid #3a4048", borderRadius: "var(--radius-hairline)", padding: "var(--space-4) var(--space-8)" } }
+      ]),
+      rsScopes: [{ id: "all", label: "Complete timeline" }, { id: "range", label: "Section range" }].map(o => ({
+        label: o.label, on: s.rsScope === o.id ? "true" : "false",
+        aria: o.id === "all" ? "Render the complete timeline" : "Render a continuous range of script sections",
+        pick: () => this.setState({ rsScope: o.id }), style: this.pill(s.rsScope === o.id)
+      })),
+      rsRangeShown: s.rsScope === "range",
+      rsFromOpts: RENDER_SECTIONS.map(n => ({
+        label: n, on: s.rsFrom === n ? "true" : "false", aria: "Render from " + n,
+        pick: () => this.setState({ rsFrom: n, rsThrough: RENDER_SECTIONS.indexOf(s.rsThrough) < RENDER_SECTIONS.indexOf(n) ? n : s.rsThrough }),
+        style: this.pill(s.rsFrom === n)
+      })),
+      rsThroughOpts: RENDER_SECTIONS.map(n => {
+        const early = RENDER_SECTIONS.indexOf(n) < RENDER_SECTIONS.indexOf(s.rsFrom);
+        return {
+          label: n, on: s.rsThrough === n ? "true" : "false",
+          aria: early ? n + " is before " + s.rsFrom + " and cannot end this range" : "Render through " + n,
+          pick: early ? () => {} : () => this.setState({ rsThrough: n }),
+          style: Object.assign({}, this.pill(s.rsThrough === n), early ? { color: "#5b626c", background: "#15181c", borderColor: "#2a2f38", cursor: "not-allowed" } : null)
+        };
+      }),
+      rsRangeNote: s.rsScope === "all"
+        ? "The whole timeline renders as one file."
+        : "One continuous run: the first frame of " + s.rsFrom + " to the last frame of " + s.rsThrough + ". Sections cannot be picked apart, so a range never skips a section in the middle.",
+      rsWarns: (ignoredN ? ["This row has a newer script version. Continuing will use the version shown in this review."] : []).concat(warnAll),
+      rsNaming: s.rsNaming, rsNamingOff: !s.rsNaming,
+      rsNewName: s.rsNewName,
+      rsSetName: (e) => this.setState({ rsNewName: e.target.value }),
+      rsStartSave: () => { this.setState({ rsNaming: true, rsNewName: "", rsSaveNote: "" }); setTimeout(() => this.focusOp("rsname"), 0); },
+      rsCancelSave: () => { this.setState({ rsNaming: false, rsNewName: "" }); setTimeout(() => this.focusOp("rspreset"), 0); },
+      rsSave: () => this.rsSavePreset(),
+      rsSaveNote: s.rsSaveNote,
+      rsInputStyle: { flex: "1 1 18ch", minWidth: 0, font: "400 var(--type-control-sm-size)/1.6 var(--font-ui)", color: "#e2dfd7", background: "#0c0e12", border: "var(--border-w) solid #3a4048", borderRadius: "var(--radius-hairline)", padding: "var(--space-4) var(--space-8)" },
+      rsGoLabel: firstRun ? "Create timeline and render" : "Update timeline and render",
+      rsGoAria: (firstRun ? "Create the first timeline and render " : "Update the timeline and render ")
+        + rsRangeLabel + " at " + rsSettingsLabel + " — no further confirmation, simulated",
+      rsGo: () => {
+        this.setState({ tlBarNote: "Simulated — nothing was written to Resolve and no file was rendered." });
+        this.tlBegin(true);
+      },
+      rsCancel: () => this.closeRender(),
+      tlResultOpen: s.tlStep === "done",
+      tlResultTitle: firstRun ? "Version 1 created" : free ? "Timeline file prepared" : "Version " + newVer + " created beside version " + fromVer,
+      tlResultNature: free ? "simulated — no file was written" : "simulated — nothing was written to Resolve",
+      tlHandworkTitle: free ? "Next, in Resolve" : "Check these by hand in Resolve",
+      tlResultLines: resultLines,
+      tlHasHandwork: handwork.length > 0,
+      tlHandwork: handwork,
+      tlActionsShown: s.mode === "s05" && !matchRun,
+      tlPrimaryLabel: free ? "Prepare timeline file" : firstRun ? "Create timeline" : "Update timeline",
+      tlPrimaryBlocked: barBlocked,
+      tlPrimaryAria: barBlocked
+        ? (blockedWhy + " — the update is unavailable until this is resolved")
+        : (free ? "Prepare a timeline file to import into Resolve Free — " + countBoth + ", simulated" : firstRun ? "Create the first timeline from the current script — simulated" : "Update the timeline — " + countBoth + ", creates a new version beside the current one, simulated"),
+      // only warnings appear beside the primary action; the ordinary explanation is dropped
+      // only warnings appear beside the primary action; the ordinary explanation is dropped
+      tlPrimaryNote: barBlocked
+        ? (blockedWhy + ((firstRun || stopped) ? "" : " " + countBoth + "."))
+        : (halfMove ? "⚠ " + halfMove : ""),
+      tlPrimaryNoteInk: (barBlocked || halfMove) ? "#f0d39b" : "#7b828c",
+      tlPrimaryStyle: {
+        font: "600 var(--type-control-size)/1 var(--font-ui)",
+        color: barBlocked ? "#8b929e" : "#17120a",
+        background: barBlocked ? "#1c2028" : "#c49b50",
+        border: "var(--border-w) solid " + (barBlocked ? "#3a4048" : "#d1ad67"),
+        borderRadius: "var(--radius-pill)", padding: "var(--space-8) var(--space-14)",
+        cursor: barBlocked ? "not-allowed" : "pointer"
+      },
+      tlPrimary: () => {
+        if (barBlocked) { this.setState({ tlBarNote: "Not started. " + blockedWhy }); return; }
+        if (free) { this.setState({ tlStep: "done", tlRender: false, tlBarNote: "Simulated — no file was written." }); return; }
+        this.setState({ tlBarNote: "Simulated — nothing was written to Resolve." });
+        this.tlBegin(false);
+      },
+      tlBarNote: s.tlBarNote,
+      tlTroubleOpen: s.tlTrouble, tlTroubleCaret: s.tlTrouble ? "▾" : "▸",
+      tlToggleTrouble: () => this.setState({ tlTrouble: !s.tlTrouble }),
+      tlTroubleFacts: [
+        { k: "Resolve", v: free ? "Resolve Free 19.1 · the computer running Resolve" : s.runtime === "version" ? "Resolve Studio 17.4 · not supported" : s.runtime === "closed" ? "Resolve Studio 19.1 · not running" : "Resolve Studio 19.1 · running" },
+        { k: "Connection", v: s.runtime === "helper" ? "no connection to the computer running Resolve" : free ? "not possible — Resolve Free cannot be driven from outside" : s.runtime === "closed" ? "reachable, but Resolve is closed" : "connected" },
+        { k: "Timeline", v: s.runtime === "lost" ? "link broken — not found in the project" : firstRun ? "none yet" : "Harbor Lights — Main · version " + fromVer },
+        { k: "Last read", v: liveRead ? "moments ago · items, positions, trims, tracks" : free ? "never — VERA cannot read a Resolve Free timeline" : "3 September, 16:20 · items, positions, trims, tracks — not current" },
+        { k: "Never read", v: "effects, transitions, colour, mixing, and hand-added items" },
+        { k: "Compared against", v: "Timeline version " + fromVer + ", created 3 September" }
+      ]
+    };
+  }
+}
+
+</script>
+</body>
+</html>

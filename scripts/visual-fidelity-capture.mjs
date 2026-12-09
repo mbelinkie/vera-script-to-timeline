@@ -1,0 +1,1071 @@
+/* global document, getComputedStyle, localStorage, Node, window */
+
+// Browser half of the design-fidelity gate (DF-01, #1109). Renders each
+// locked design and the real app in the pinned Chromium, compares them at
+// three levels (structure and values, pixels, interaction routes) and writes
+// the evidence: images, contact sheets, report.json and summary.md.
+
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { arch, platform, release } from "node:os";
+import path from "node:path";
+import { setTimeout, clearTimeout } from "node:timers";
+import { pathToFileURL, URL } from "node:url";
+
+import { chromium } from "playwright";
+import { PNG } from "pngjs";
+
+import {
+  REPOSITORY_ROOT,
+  VIEWPORTS,
+  blockingFailures,
+  captureAppSide,
+  designSideOf,
+  compareRgba,
+  compareStructure,
+  exceptionsFor,
+  loadFidelityInputs,
+  maskRectangles,
+  stageDesign,
+  verifyReferences,
+} from "./visual-fidelity.mjs";
+
+// Plan 5.2: a fixed clock, en-US, sRGB, no LCD text, reduced motion, scale 1.
+const FIXED_TIME = new Date("2026-12-04T15:00:00.000Z");
+const SETTLE_CLOCK_MS = 20_000;
+const STEP_CLOCK_MS = 2_000;
+const CONTEXT_OPTIONS = {
+  deviceScaleFactor: 1,
+  colorScheme: "light",
+  locale: "en-US",
+  timezoneId: "America/New_York",
+  reducedMotion: "reduce",
+};
+// Software rendering (--disable-gpu): with GPU raster, the corners of rounded boxes
+// came out a colour level or two different between two renders of the same state
+// (DF-02, #1110). --disable-partial-raster: redraw a changed tile whole, so
+// the edge of a redrawn patch never cuts across a rounded box.
+export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"];
+export const STAGING_ROOT = path.join(REPOSITORY_ROOT, "out", "fidelity-staged");
+const APP_HOST = "packages/project-service-host/test/fidelity-app-host.ts";
+
+// Computed values compared at level 1. Layout boxes are compared separately.
+const STYLE_PROPERTIES = [
+  "display", "position", "visibility", "opacity", "overflow-x", "overflow-y", "z-index",
+  "color", "background-color", "background-image", "font-family", "font-size", "font-weight", "font-style",
+  "line-height", "letter-spacing", "text-align", "text-decoration-line", "text-transform", "white-space",
+  "padding-top", "padding-right", "padding-bottom", "padding-left",
+  "margin-top", "margin-right", "margin-bottom", "margin-left",
+  "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+  "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+  "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+  "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+  "box-shadow", "outline-style", "outline-width", "outline-color", "cursor",
+  "flex-direction", "flex-wrap", "align-items", "justify-content", "gap", "transform",
+];
+
+function invariant(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function mimeType(file) {
+  return {
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".svg": "image/svg+xml",
+    ".webm": "video/webm",
+    ".webp": "image/webp",
+  }[path.extname(file).toLowerCase()] || "application/octet-stream";
+}
+
+export async function startStaticServer(root) {
+  const resolvedRoot = path.resolve(root);
+  const server = createServer(async (request, response) => {
+    try {
+      const pathname = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+      const requested = path.resolve(resolvedRoot, `.${pathname}`);
+      invariant(requested.startsWith(`${resolvedRoot}${path.sep}`), "path escapes the repository");
+      const info = await stat(requested);
+      invariant(info.isFile(), "requested path is not a file");
+      response.writeHead(200, { "Cache-Control": "no-store", "Content-Type": mimeType(requested) });
+      response.end(await readFile(requested));
+    } catch {
+      response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      response.end("Not found\n");
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+  };
+}
+
+function repositoryUrl(baseUrl, file) {
+  const relative = path.relative(REPOSITORY_ROOT, path.resolve(file));
+  invariant(relative && !relative.startsWith("..") && !path.isAbsolute(relative), `file is outside the repository: ${file}`);
+  return `${baseUrl}/${relative.split(path.sep).map(encodeURIComponent).join("/")}`;
+}
+
+/** Start the real app; resolves once it prints its origin and launch code. */
+async function startAppHost() {
+  const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
+    cwd: REPOSITORY_ROOT,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const stderr = [];
+  child.stderr.on("data", (chunk) => stderr.push(chunk.toString()));
+  const lines = createInterface({ input: child.stdout });
+  const ready = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the app did not start in 120 s:\n${stderr.join("")}`)), 120_000);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`the app exited (${code}) before it was ready:\n${stderr.join("")}`));
+    });
+    lines.on("line", (line) => {
+      if (!line.startsWith("FIDELITY_APP_READY ")) return;
+      clearTimeout(timer);
+      resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
+    });
+  });
+  child.removeAllListeners("exit");
+  return {
+    ...ready,
+    stop: () => new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once("exit", () => resolve());
+      child.stdin.end();
+      setTimeout(() => child.kill("SIGKILL"), 10_000).unref();
+    }),
+  };
+}
+
+/**
+ * DF-13 (#1137): the new front end, /next/, on the seeded Harbor Lights project. The seed
+ * (scripts/seed-design-script.mjs, as `npm run fidelity:seed` runs it) starts its own host; its
+ * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
+ * host open until stop().
+ */
+export async function startSeededApp(seedRun) {
+  const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let opened;
+  const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved }) => {
+    opened.resolve({ origin, projectId, revision: saved.revision, storageState: await page.context().storageState() });
+    await held;
+  })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+    (error) => opened.reject(error));
+  const app = await ready;
+  return { ...app, stop: async () => { release(); await finished; } };
+}
+
+/** Which app hosts the selected regions need: the classic app at / or the seeded /next/. */
+export function appHostsFor(regions) {
+  const states = regions.filter((region) => region.app).map((region) => region.app.state);
+  return { classic: states.some((state) => state !== "next-project"), next: states.includes("next-project") };
+}
+
+export function nextProjectUrl(app, query = {}) {
+  const url = new URL("/next/", app.origin);
+  url.searchParams.set("project", app.projectId);
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  return url.href;
+}
+
+/**
+ * How /next/ reaches a region's state: the same df-lift state hooks `node scripts/df-lift/measure.mjs`
+ * uses (scripts/df-lift/*.measure-state.mjs). Null when the seeded project cannot reach it, with the reason.
+ */
+export async function nextStatePlan(region, hooks) {
+  const { discoverStateHooks, resolveState, unreachableReason } = await import("./df-lift/measure-region.mjs");
+  const plan = resolveState(region, hooks ?? await discoverStateHooks());
+  return plan ? { plan } : { plan: null, reason: unreachableReason(region) ??
+    `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
+}
+
+/** Designs are served unmodified. Their React runtime comes from locked copies; nothing else leaves the machine. */
+async function routeDesignNetwork(context, references, log) {
+  const runtime = new Map();
+  for (const [url, entry] of Object.entries(references.runtime)) {
+    runtime.set(url, await readFile(path.join(REPOSITORY_ROOT, entry.path)));
+  }
+  const blocked = new Map(Object.entries(references.blockedRequests ?? {}));
+  await context.route(/^https?:\/\//, async (route) => {
+    const url = route.request().url();
+    const { hostname } = new URL(url);
+    if (hostname === "127.0.0.1") return route.continue();
+    if (runtime.has(url)) {
+      return route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: runtime.get(url) });
+    }
+    if (blocked.has(hostname)) log.blocked.add(`${hostname}: ${blocked.get(hostname)}`);
+    else log.unmapped.add(url);
+    return route.abort("blockedbyclient");
+  });
+}
+
+function watchPage(page, log) {
+  page.on("pageerror", (error) => log.errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") log.errors.push(`console: ${message.text()}`.slice(0, 400));
+  });
+}
+
+function targetLocator(page, target) {
+  const locator = target.selector ? page.locator(target.selector) : page.getByRole(target.role, { name: target.name, exact: true });
+  return locator.nth(target.nth ?? 0);
+}
+
+async function runStep(page, step, side, viewport) {
+  if (step.viewport && step.viewport !== viewport) return "skipped";
+  const target = side === "design" ? step.design ?? step.target : step.app === undefined ? step.target : step.app;
+  if (step.action === "press") {
+    if (target) await targetLocator(page, target).press(step.key);
+    else await page.keyboard.press(step.key);
+    return "done";
+  }
+  if (!target) return "unmapped";
+  const locator = targetLocator(page, target);
+  if (step.action === "click") await locator.click();
+  else if (step.action === "hover") await locator.hover();
+  else if (step.action === "focus") await locator.focus();
+  // A design whose harness picks states from a <select> (TL1104 r2): keys on a
+  // closed <select> behave differently on macOS and Linux, so choose by value.
+  else if (step.action === "select") await locator.selectOption(step.value);
+  return "done";
+}
+
+function regionLocator(page, selector) {
+  return selector ? page.locator(selector).first() : null;
+}
+
+/** The region's box in whole page pixels. */
+async function regionClip(page, selector) {
+  // Whole-pixel clip: a design frame placed at a half pixel must not gain a row.
+  // Page coordinates, since a full-page clip is measured from the document's corner.
+  const box = await regionLocator(page, selector).evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
+  });
+  invariant(box.width > 0 && box.height > 0, `region ${selector} has no visible box`);
+  return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+}
+
+export async function screenshotRegion(page, selector) {
+  const options = { animations: "disabled", caret: "hide", scale: "css" };
+  if (!selector) return page.screenshot(options);
+  const clip = await regionClip(page, selector);
+  return page.screenshot({ ...options, clip, fullPage: true });
+}
+
+/** The region's pixels cut from the screen's image, or null when it reaches outside the screen. */
+function cropFromScreen(screenPng, screenClip, clip) {
+  const x = clip.x - screenClip.x;
+  const y = clip.y - screenClip.y;
+  if (x < 0 || y < 0 || x + clip.width > screenPng.width || y + clip.height > screenPng.height) return null;
+  const crop = new PNG({ width: clip.width, height: clip.height });
+  PNG.bitblt(screenPng, crop, x, y, clip.width, clip.height, 0, 0);
+  return crop;
+}
+
+/**
+ * The page clock is paused (plan 5.2: a fixed clock). Run it forward so
+ * timed toasts, measuring passes and transitions finish the same way every
+ * time, then wait until the region paints the same twice running.
+ */
+export async function settle(page, selector) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.clock.runFor(SETTLE_CLOCK_MS);
+  let previous = await screenshotRegion(page, selector);
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    await page.waitForTimeout(250);
+    const current = await screenshotRegion(page, selector);
+    if (current.equals(previous)) return { stable: true, bytes: current, attempts: attempt + 1 };
+    previous = current;
+  }
+  return { stable: false, bytes: previous, attempts: 40 };
+}
+
+export async function collectStructure(page, selector) {
+  return page.evaluate(({ selector: rootSelector, properties }) => {
+    const root = rootSelector ? document.querySelector(rootSelector) : document.body;
+    if (!root) return null;
+    const origin = root.getBoundingClientRect();
+    const round = (value) => Math.round(value * 100) / 100;
+    const skipped = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "LINK", "META", "HELMET"]);
+    const elements = [];
+    const walk = (element, trail) => {
+      if (skipped.has(element.tagName)) return;
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      const aria = {};
+      for (const attribute of element.attributes) {
+        if (attribute.name.startsWith("aria-")) aria[attribute.name] = attribute.value;
+      }
+      const text = [...element.childNodes]
+        .filter((node) => node.nodeType === Node.TEXT_NODE)
+        .map((node) => node.textContent)
+        .join("")
+        .replace(/\s+/g, " ")
+        .trim();
+      elements.push({
+        path: trail,
+        tag: element.tagName.toLowerCase(),
+        role: element.getAttribute("role") ?? "",
+        text,
+        aria,
+        box: { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
+        // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
+        style: Object.fromEntries(properties.map((property) => [property,
+          style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:")])),
+      });
+      let index = 0;
+      for (const child of element.children) {
+        walk(child, `${trail}>${child.tagName.toLowerCase()}:${index}`);
+        index += 1;
+      }
+    };
+    walk(root, root.tagName.toLowerCase());
+    return elements;
+  }, { selector, properties: STYLE_PROPERTIES });
+}
+
+async function focusDescriptor(page) {
+  return page.evaluate(() => {
+    const element = document.activeElement;
+    if (!element || element === document.body) return "body";
+    const name = element.getAttribute("aria-label") ?? element.textContent?.replace(/\s+/g, " ").trim().slice(0, 60) ?? "";
+    return `${element.tagName.toLowerCase()}[role=${element.getAttribute("role") ?? ""}] ${name}`;
+  });
+}
+
+async function ariaSnapshot(page, selector) {
+  const locator = regionLocator(page, selector) ?? page.locator("body");
+  return locator.ariaSnapshot();
+}
+
+/** One side (design or app) in the requested state: base capture, then each interaction route. */
+async function captureSide(page, region, side, viewport) {
+  const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
+  await pauseClock(page);
+  const settled = await settle(page, selector);
+  const base = {
+    stable: settled.stable,
+    bytes: settled.bytes,
+    png: PNG.sync.read(settled.bytes),
+    structure: await collectStructure(page, selector),
+  };
+  const routes = [];
+  for (const route of region.routes ?? []) {
+    const steps = [];
+    for (const step of route.steps) {
+      const outcome = await runStep(page, step, side, viewport);
+      if (outcome !== "done") {
+        steps.push({ outcome });
+        if (outcome === "unmapped") break;
+        continue;
+      }
+      const after = await settle(page, selector);
+      steps.push({
+        outcome,
+        stable: after.stable,
+        png: PNG.sync.read(after.bytes),
+        bytes: after.bytes,
+        focus: await focusDescriptor(page),
+        aria: await ariaSnapshot(page, selector),
+      });
+    }
+    routes.push({ name: route.name, steps });
+  }
+  return { base, routes };
+}
+
+/** Every page starts at the same fixed time; the clock is paused once the state is reached. */
+async function installClock(page) {
+  await page.clock.install({ time: FIXED_TIME });
+}
+
+export async function pauseClock(page) {
+  // The page clock keeps running between reading it and pausing it; on a busy
+  // machine more than a second can pass, and pauseAt refuses a time in the past.
+  for (let attempt = 1; ; attempt += 1) {
+    const now = await page.evaluate(() => Date.now());
+    try {
+      await page.clock.pauseAt(now + 1_000);
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !/to the past/.test(String(error?.message))) throw error;
+    }
+  }
+}
+
+/**
+ * Open a design in one state (plan 5.1, the state book): its own URL options,
+ * then its viewport control, then the state's steps. The file is served unmodified.
+ */
+/**
+ * Wait for the design's screen. The clock is paused, so a design that only draws its
+ * screen after a timer gets the clock advanced in fixed steps; one that draws it at
+ * once never has its clock touched here.
+ */
+async function waitForScreen(page, selector) {
+  const screen = page.locator(selector).first();
+  try {
+    await screen.waitFor({ state: "visible", timeout: 10_000 });
+    return;
+  } catch {
+    // Fall through: advance the paused clock until the screen appears.
+  }
+  for (let step = 0; step < 60; step += 1) {
+    await page.clock.runFor(500);
+    if (await screen.isVisible()) return;
+  }
+  await screen.waitFor({ state: "visible", timeout: 1_000 });
+}
+
+export async function openDesign(browser, server, references, staged, side, viewportName, waitSelector) {
+  const viewport = VIEWPORTS[viewportName];
+  const window = side.window ?? { width: viewport.width, height: viewport.height };
+  const context = await browser.newContext({ ...CONTEXT_OPTIONS, viewport: window });
+  const log = { errors: [], blocked: new Set(), unmapped: new Set() };
+  await routeDesignNetwork(context, references, log);
+  const page = await context.newPage();
+  watchPage(page, log);
+  // The clock runs until it is paused, and pauseAt refuses a time in the past, so
+  // install it a minute early: a busy machine can take over a second to get here.
+  await page.clock.install({ time: new Date(FIXED_TIME.getTime() - 60_000) });
+  // Pause before the design loads, so none of its start-up timers fire on the real
+  // clock. On a busy machine a real-time start-up runs further before the pause, and
+  // r36's start-up scrolls then landed in a different order (the script page was left
+  // at its end in some renders and at its top in others).
+  await page.clock.pauseAt(new Date(FIXED_TIME.getTime() + 1_000));
+  const design = references.designs.find((candidate) => candidate.id === side.design);
+  const entry = design.entries[side.entry];
+  await page.goto(`${repositoryUrl(server.baseUrl, path.join(staged.get(design.id), entry))}${side.query ?? ""}`, { waitUntil: "load" });
+  if (waitSelector) await waitForScreen(page, waitSelector);
+  // Designs run their own start-up timers (r36 replays a fixture). Let them finish on the
+  // paused clock before the first step, and give every step the same fixed time after it,
+  // so a step never lands at a different moment of the design's own timeline.
+  const steps = [...(side.viewportSetup?.[viewportName] ?? []), ...(side.setup ?? [])];
+  if (steps.length) {
+    await pauseClock(page);
+    await page.clock.runFor(SETTLE_CLOCK_MS);
+    for (const step of steps) {
+      await runStep(page, step, "design", viewportName);
+      await page.clock.runFor(STEP_CLOCK_MS);
+    }
+  }
+  return { context, page, log };
+}
+
+/**
+ * One render of a state: settle once on the state's screen, then capture the
+ * screen and every region of the state from that same render.
+ */
+export async function captureState(page, screenSelector, regions) {
+  await pauseClock(page);
+  const settled = await settle(page, screenSelector);
+  const screen = { stable: settled.stable, bytes: settled.bytes, png: PNG.sync.read(settled.bytes), structure: null };
+  const captures = new Map();
+  for (const region of regions) {
+    try {
+      const selector = region.design.selector ?? null;
+      // The full-screen region is the settled state itself, and a region inside the
+      // screen is cut from it, never rastered again: a second raster of the same page
+      // can decode a thumbnail differently (#1245), and the self-render tie-break only
+      // checks the screen. Independently rendered states still compare exactly.
+      const wholeScreen = selector === screenSelector;
+      const crop = !wholeScreen && screenSelector && selector ?
+        cropFromScreen(screen.png, await regionClip(page, screenSelector), await regionClip(page, selector)) : null;
+      const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) : await screenshotRegion(page, selector);
+      captures.set(region.id, {
+        base: { stable: settled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
+        routes: [],
+      });
+    } catch (error) {
+      captures.set(region.id, { error: (error instanceof Error ? error.message : String(error)).split("\n")[0] });
+    }
+  }
+  return { screen, captures };
+}
+
+async function openApp(appContext, app, region, viewportName, plan) {
+  const viewport = VIEWPORTS[viewportName];
+  const page = await appContext.newPage();
+  const log = { errors: [], blocked: new Set(), unmapped: new Set() };
+  watchPage(page, log);
+  try {
+    await openAppState(page, app, region, viewport, viewportName, plan);
+  } catch (error) {
+    await page.close().catch(() => undefined);
+    throw error;
+  }
+  return { page, log };
+}
+
+async function openAppState(page, app, region, viewport, viewportName, plan) {
+  await page.setViewportSize({ width: viewport.width, height: viewport.height });
+  await installClock(page);
+  if (region.app.state === "new-project") {
+    await page.goto(app.origin, { waitUntil: "load" });
+    await page.locator("#new-project-title").fill(region.app.title);
+    await page.locator("#new-project-form button[type=submit]").click();
+    await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
+  } else if (region.app.state === "next-project") {
+    await page.goto(nextProjectUrl(app, plan?.query), { waitUntil: "load" });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+    // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
+    // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
+    await page.waitForLoadState("networkidle", { timeout: 60_000 });
+    await plan?.setup?.({ page, viewport: viewportName });
+    await plan?.verify?.({ page, viewport: viewportName });
+  } else if (region.app.state === "home") {
+    await page.goto(app.origin, { waitUntil: "load" });
+    await page.locator("#home-view").waitFor({ state: "visible", timeout: 30_000 });
+  } else {
+    throw new Error(`region ${region.id}: unknown app state ${region.app.state}`);
+  }
+  for (const step of region.app.setup ?? []) await runStep(page, step, "app", viewportName);
+}
+
+async function newAppContext(browser, app) {
+  const context = await browser.newContext({ ...CONTEXT_OPTIONS, viewport: { width: 1280, height: 800 },
+    ...(app.storageState ? { storageState: app.storageState } : {}) });
+  await context.route(/^https?:\/\//, (route) => {
+    const { hostname } = new URL(route.request().url());
+    return hostname === "127.0.0.1" ? route.continue() : route.abort("blockedbyclient");
+  });
+  // The seeded /next/ host enrolled this browser storage while seeding.
+  if (app.storageState) return context;
+  const page = await context.newPage();
+  await page.goto(`${app.origin}/#launch=${app.launchCode}`);
+  await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64, null, { timeout: 60_000 });
+  await page.close();
+  return context;
+}
+
+function blankPng(width, height, color) {
+  const png = new PNG({ width, height });
+  for (let index = 0; index < png.data.length; index += 4) png.data.set([...color, 255], index);
+  return png;
+}
+
+/**
+ * DFZ G (#1201): the design is rendered twice and the renders must match at 0 px. When they
+ * do not, a third render breaks the tie: it passes if it matches either earlier render
+ * exactly (still 0 px, no tolerance). Inputs are compareRgba results; the third render's
+ * comparisons are null until it exists. Returns whether a third render is needed and the
+ * outcome, with `keep` naming the pair of renders (indexes 0, 1, 2) to use afterwards.
+ */
+export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond = null }) {
+  if (firstSecond.pixelIdentical) return { needsRetry: false, pass: true, retried: false, keep: [0, 1] };
+  if (!thirdFirst && !thirdSecond) return { needsRetry: true, pass: false, retried: false, keep: [0, 1] };
+  const matchesFirst = Boolean(thirdFirst?.pixelIdentical);
+  const matchesSecond = Boolean(thirdSecond?.pixelIdentical);
+  return {
+    needsRetry: false,
+    pass: matchesFirst || matchesSecond,
+    retried: true,
+    matched: matchesFirst ? "first" : matchesSecond ? "second" : null,
+    keep: matchesFirst ? [0, 2] : matchesSecond ? [1, 2] : [0, 1],
+  };
+}
+
+/** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
+export function evidenceImages(source, candidate) {
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
+  const overlay = blankPng(width, height, [242, 243, 245]);
+  const diff = blankPng(width, height, [246, 247, 248]);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const outputOffset = (y * width + x) * 4;
+      const inSource = x < source.width && y < source.height;
+      const inCandidate = x < candidate.width && y < candidate.height;
+      if (!inSource || !inCandidate) {
+        const color = inSource ? [222, 57, 57] : [55, 114, 220];
+        overlay.data.set([...color, 255], outputOffset);
+        diff.data.set([...color, 255], outputOffset);
+        continue;
+      }
+      const sourceOffset = (y * source.width + x) * 4;
+      const candidateOffset = (y * candidate.width + x) * 4;
+      let maximumDelta = 0;
+      for (let channel = 0; channel < 3; channel += 1) {
+        const sourceChannel = source.data[sourceOffset + channel];
+        const candidateChannel = candidate.data[candidateOffset + channel];
+        maximumDelta = Math.max(maximumDelta, Math.abs(sourceChannel - candidateChannel));
+        overlay.data[outputOffset + channel] = Math.round((sourceChannel + candidateChannel) / 2);
+      }
+      if (maximumDelta > 0) {
+        const strength = Math.max(72, maximumDelta);
+        diff.data[outputOffset] = 255;
+        diff.data[outputOffset + 1] = 255 - strength;
+        diff.data[outputOffset + 2] = 255 - Math.round(strength / 2);
+      }
+    }
+  }
+  return { overlay, diff };
+}
+
+/** Compare two captures of the same region at all three levels. */
+function compareCaptures(left, right, { rectangles = [], ignoreProperties = [] } = {}) {
+  const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
+  const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
+  const pixels = compareRgba(leftPng, rightPng);
+  const structure = left.base.structure && right.base.structure ?
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties }) :
+    { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
+  const routes = (left.routes ?? []).map((route, index) => {
+    const other = right.routes?.[index];
+    const steps = route.steps.map((step, stepIndex) => {
+      const otherStep = other?.steps[stepIndex];
+      if (step.outcome !== "done" || otherStep?.outcome !== "done") {
+        return { pass: step.outcome === "skipped" && otherStep?.outcome === "skipped", outcome: `${step.outcome} / ${otherStep?.outcome ?? "missing"}` };
+      }
+      const stepPixels = compareRgba(step.png, otherStep.png);
+      return {
+        pass: stepPixels.pixelIdentical && step.focus === otherStep.focus && step.aria === otherStep.aria,
+        changedPixels: stepPixels.changedPixels ?? null,
+        geometryMatch: stepPixels.geometryMatch,
+        focus: step.focus === otherStep.focus ? "same" : { design: step.focus, other: otherStep.focus },
+        aria: step.aria === otherStep.aria ? "same" : "differs",
+      };
+    });
+    return { name: route.name, pass: steps.every((step) => step.pass), steps };
+  });
+  const stable = left.base.stable && right.base.stable;
+  const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass);
+  return { pass, stable, pixels, structure, routes, images: evidenceImages(leftPng, rightPng) };
+}
+
+function summarize(comparison) {
+  if (!comparison.pixels.geometryMatch) {
+    const { source, candidate } = comparison.pixels;
+    return `size ${source.width}×${source.height} vs ${candidate.width}×${candidate.height}`;
+  }
+  const parts = [`${comparison.pixels.changedPixels} px changed`, `${comparison.structure.differenceCount} structure differences`];
+  const routeFailures = comparison.routes.filter((route) => !route.pass).length;
+  if (comparison.routes.length) parts.push(`${routeFailures}/${comparison.routes.length} routes differ`);
+  if (!comparison.stable) parts.push("never settled");
+  return parts.join(", ");
+}
+
+export async function writePng(file, png) {
+  await writeFile(file, PNG.sync.write(png));
+}
+
+export function htmlEscape(value) {
+  return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function contactSheet(viewportName, results) {
+  const sections = results.map((result) => {
+    const folder = encodeURIComponent(result.region);
+    const app = result.app;
+    const appCaption = app?.measured ? `${htmlEscape(app.summary)}` : htmlEscape(app?.reason ?? "no app side");
+    const figures = [
+      `<figure><figcaption>Design (${htmlEscape(result.reference)})</figcaption><img src="${folder}/design.png"></figure>`,
+      app?.measured ?
+        `<figure><figcaption>App</figcaption><img src="${folder}/app.png"></figure><figure><figcaption>50/50 overlay</figcaption><img src="${folder}/app-overlay.png"></figure><figure><figcaption>Difference</figcaption><img src="${folder}/app-diff.png"></figure>` :
+        `<figure class="empty"><figcaption>App</figcaption><p>${appCaption}</p></figure>`,
+    ].join("");
+    return `<section><h2>${htmlEscape(result.region)} <small>${htmlEscape(result.kind)} · ${htmlEscape(result.status)} · authority ${htmlEscape(result.authority)}</small></h2><p>Design vs itself: <b class="${result.selfCheck.pass ? "ok" : "bad"}">${htmlEscape(result.selfCheck.summary)}</b>${app?.measured ? ` · Design vs app: <b>${appCaption}</b>` : app?.captureFailed ? ` · Design vs app: <b class="bad">${appCaption}</b>` : ""}</p><div class="grid">${figures}</div></section>`;
+  }).join("\n");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${viewportName} fidelity contact sheet</title><style>body{margin:24px;background:#11151b;color:#eef1f5;font:14px/1.45 Inter,system-ui,sans-serif}h1{font-size:22px}h2{margin:28px 0 2px;font-size:16px}small{font-weight:400;color:#9aa3b0}p{margin:0 0 8px;color:#b7bec9}.ok{color:#7fd69a}.bad{color:#ff8a8a}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}figure{margin:0;padding:10px;background:#202631;border:1px solid #394252;border-radius:6px}figure.empty{grid-column:span 3}figcaption{margin-bottom:7px;font-weight:700}img{display:block;width:100%;height:auto;background:#fff}</style></head><body><h1>Design fidelity · ${viewportName}</h1><p>Each row: the locked design, the app in the same state, a 50/50 overlay and the difference (magenta marks any changed pixel; red or blue marks a size mismatch). Pending regions report only; locked regions block a merge.</p>${sections}</body></html>`;
+}
+
+async function writeContactSheet(browser, viewportPath, viewportName, results) {
+  const htmlPath = path.join(viewportPath, "contact-sheet.html");
+  await writeFile(htmlPath, contactSheet(viewportName, results));
+  const page = await browser.newPage({ viewport: { width: 1800, height: 1200 }, deviceScaleFactor: 1 });
+  await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "load" });
+  // A long sheet is past what one screenshot can hold; the HTML sheet is the record then.
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  if (height <= 16_000) {
+    await page.screenshot({ path: path.join(viewportPath, "contact-sheet.png"), fullPage: true, animations: "disabled", caret: "hide", scale: "css" });
+  }
+  await page.close();
+}
+
+function summaryMarkdown(report) {
+  const lines = [
+    `## Design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
+    "",
+    `References: ${report.references.pass ? `${report.references.checked.length} designs hash-checked` : "**hash drift**"}. ` +
+      `Inter bundled: ${report.font.interAvailable ? "yes" : "**no**"}. Chromium ${report.environment.chromium} (revision ${report.environment.chromiumRevision}).`,
+    "",
+    ...(report.states?.length ? [
+      `### State book: ${report.states.filter((state) => state.selfCheck.pass).length} of ${report.states.length} state renders reproduce with 0 px`,
+      "",
+      "| State | Viewport | Screen | Governing design | Rendered twice |",
+      "| --- | --- | --- | --- | --- |",
+      ...report.states.map((state) => `| ${state.state} | ${state.viewport} | ${state.screen}: ${state.name} | ${state.governing} | ${state.selfCheck.pass ? "0 px, identical" : `**${state.selfCheck.summary}**`} |`),
+      "",
+      "### Regions",
+      "",
+    ] : []),
+    "| Region | Viewport | Status | Design vs itself | Design vs app |",
+    "| --- | --- | --- | --- | --- |",
+    ...report.results.map((result) => `| ${result.region} | ${result.viewport} | ${result.status} | ${result.selfCheck.pass ? "0 px, identical" : `**${result.selfCheck.summary}**`} | ${result.app?.measured ? result.app.summary : result.app?.captureFailed ? `**${result.app.reason}**` : result.app?.reason ?? "n/a"} |`),
+    "",
+  ];
+  if (report.failures.length) lines.push("### Blocking failures", "", ...report.failures.map((failure) => `- ${failure}`), "");
+  return `${lines.join("\n")}\n`;
+}
+
+export async function environment(browser) {
+  const packageMetadata = JSON.parse(await readFile(path.join(REPOSITORY_ROOT, "node_modules/playwright/package.json"), "utf8"));
+  const revision = /(?:chromium|headless_shell)-(\d+)/.exec(chromium.executablePath());
+  return {
+    node: process.versions.node,
+    playwright: packageMetadata.version,
+    chromium: browser.version(),
+    chromiumRevision: revision?.[1] ?? "unavailable",
+    platform: platform(),
+    release: release(),
+    arch: arch(),
+    deviceScaleFactor: 1,
+    colorProfile: "sRGB",
+    lcdText: false,
+    locale: CONTEXT_OPTIONS.locale,
+    timezone: CONTEXT_OPTIONS.timezoneId,
+    reducedMotion: CONTEXT_OPTIONS.reducedMotion,
+    fixedTime: FIXED_TIME.toISOString(),
+  };
+}
+
+export async function fontCheck(browser) {
+  const page = await browser.newPage();
+  await page.setContent("<p style=\"font-family: Inter\">Inter</p>");
+  const result = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return { interAvailable: document.fonts.check("16px Inter") && document.fonts.check("bold 16px Inter") };
+  });
+  // fonts.check() is true for any family the browser can fall back from; confirm the width really is Inter's.
+  const widths = await page.evaluate(() => {
+    const measure = (family) => {
+      const span = document.createElement("span");
+      span.style.cssText = `font: 40px ${family}; position: absolute; white-space: nowrap`;
+      span.textContent = "Harbor Lights 0123456789 Wwmm";
+      document.body.append(span);
+      const width = span.getBoundingClientRect().width;
+      span.remove();
+      return width;
+    };
+    return { inter: measure("Inter, monospace"), fallback: measure("monospace") };
+  });
+  await page.close();
+  return { interAvailable: result.interAvailable && widths.inter !== widths.fallback, widths };
+}
+
+/** Run `worker` over `items`, at most `size` at a time, keeping the input order in the output. */
+export async function pool(items, size, worker) {
+  const output = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.max(1, Math.min(size, items.length)) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      output[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(lanes);
+  return output;
+}
+
+function errorLine(error) {
+  return (error instanceof Error ? error.message : String(error)).split("\n")[0];
+}
+
+/**
+ * The render groups for one viewport. A state is rendered once per pass and
+ * every region in it is cropped from that render. A region with interaction
+ * routes, or one without a state (the DF-01 form), gets a render of its own.
+ */
+function renderGroups(viewportName, selectedStates, selectedRegions, book) {
+  const groups = [];
+  for (const state of selectedStates.filter((candidate) => candidate.viewports.includes(viewportName))) {
+    groups.push({
+      key: state.id,
+      state,
+      side: designSideOf({ state: state.id }, book),
+      screen: state.frame ?? null,
+      regions: selectedRegions.filter((region) => region.state === state.id && !region.routes?.length &&
+        region.viewports.includes(viewportName)),
+    });
+  }
+  for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
+    (!candidate.state || candidate.routes?.length))) {
+    const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
+    groups.push({ key: region.id, state, side: designSideOf(region, book), screen: region.design.selector ?? null, regions: [region], routed: true });
+  }
+  return groups;
+}
+
+export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewports, skipApp = false, shard,
+  workers = Number(process.env.FIDELITY_WORKERS ?? 2) }) {
+  const { references, states: book, regions, exceptions } = await loadFidelityInputs();
+  const verification = await verifyReferences(references);
+  await rm(evidencePath, { recursive: true, force: true });
+  await mkdir(evidencePath, { recursive: true });
+  const selfRenderRetries = [];
+  const failures = verification.pass ? [] : verification.problems.map((problem) => `reference hash check: ${problem}`);
+  const selectedRegions = regions.regions.filter((region) => (!onlyRegions || onlyRegions.includes(region.id)) &&
+    (!onlyStates || onlyStates.includes(region.state)));
+  const selectedStates = book.states.filter((state) => onlyStates ? onlyStates.includes(state.id) :
+    !onlyRegions || selectedRegions.some((region) => region.state === state.id));
+  invariant(selectedRegions.length + selectedStates.length > 0, "no region or state selected");
+
+  const staged = new Map();
+  if (verification.pass) {
+    await rm(STAGING_ROOT, { recursive: true, force: true });
+    const ids = new Set([...selectedRegions.map((region) => region.reference.design), ...selectedStates.map((state) => state.design)]);
+    for (const id of ids) {
+      const design = references.designs.find((candidate) => candidate.id === id);
+      staged.set(id, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
+    }
+  }
+
+  const server = await startStaticServer(REPOSITORY_ROOT);
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  let app;
+  let appContext;
+  let nextApp;
+  let nextContext;
+  const results = [];
+  const stateResults = [];
+  try {
+    const font = await fontCheck(browser);
+    if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
+    const hosts = skipApp ? { classic: false, next: false } : appHostsFor(selectedRegions);
+    if (verification.pass && hosts.classic) {
+      app = await startAppHost();
+      appContext = await newAppContext(browser, app);
+    }
+    if (verification.pass && hosts.next) {
+      nextApp = await startSeededApp();
+      nextContext = await newAppContext(browser, nextApp);
+    }
+    const viewportNames = Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name));
+    for (const viewportName of viewportNames) {
+      if (!verification.pass) break;
+      const viewportPath = path.join(evidencePath, viewportName);
+      // A CI shard takes every n-th render group, so the shards split the work evenly.
+      const groups = renderGroups(viewportName, selectedStates, selectedRegions, book)
+        .filter((_, index) => !shard || index % shard.count === shard.index - 1);
+      const grouped = await pool(groups, workers, (group) => runGroup(group, viewportName, viewportPath));
+      const viewportResults = grouped.flatMap((outcome) => outcome.regions);
+      stateResults.push(...grouped.flatMap((outcome) => outcome.state ? [outcome.state] : []));
+      results.push(...viewportResults);
+      if (viewportResults.length) {
+        await mkdir(viewportPath, { recursive: true });
+        await writeContactSheet(browser, viewportPath, viewportName, viewportResults);
+      }
+    }
+    failures.push(...blockingFailures(results));
+    for (const state of stateResults) {
+      if (!state.selfCheck.pass) failures.push(`state ${state.state} at ${state.viewport}: ${state.selfCheck.summary}`);
+    }
+    const report = {
+      schemaVersion: 1,
+      issue: 1110,
+      pass: failures.length === 0,
+      command: "npm run fidelity:gate",
+      environment: await environment(browser),
+      font,
+      references: verification,
+      failures,
+      selfRenderRetries,
+      states: stateResults,
+      results,
+    };
+    await writeFile(path.join(evidencePath, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+    await writeFile(path.join(evidencePath, "summary.md"), summaryMarkdown(report));
+    process.stdout.write(summaryMarkdown(report));
+    return report.pass ? 0 : 1;
+  } finally {
+    await appContext?.close();
+    await nextContext?.close();
+    await browser.close();
+    await app?.stop();
+    await nextApp?.stop();
+    await server.close();
+  }
+
+  /** Render one group twice, compare the two renders, then measure the app for each region. */
+  async function runGroup(group, viewportName, viewportPath) {
+    const renders = [];
+    let reachError = null;
+    const renderOnce = async () => {
+      let opened;
+      try {
+        opened = await openDesign(browser, server, references, staged, group.side, viewportName, group.screen);
+        let capture;
+        if (group.routed) {
+          const region = group.regions[0];
+          const side = await captureSide(opened.page, region, "design", viewportName);
+          capture = { screen: side.base, captures: new Map([[region.id, side]]) };
+        } else {
+          capture = await captureState(opened.page, group.screen, group.regions);
+        }
+        renders.push({ ...capture, log: opened.log });
+      } catch (error) {
+        reachError = `the state could not be reached: ${errorLine(error)}`;
+      } finally {
+        await opened?.context.close().catch(() => undefined);
+      }
+    };
+    for (let pass = 0; pass < 2 && !reachError; pass += 1) await renderOnce();
+    // DFZ G (#1201): the two renders of a state differ, so render a third time and keep the matching pair.
+    let retry = null;
+    if (group.state && !group.routed && !reachError && renders.length === 2) {
+      const firstSecond = compareRgba(renders[0].screen.png, renders[1].screen.png);
+      if (decideSelfRender({ firstSecond }).needsRetry) {
+        await renderOnce();
+        if (!reachError) {
+          const thirdFirst = compareRgba(renders[2].screen.png, renders[0].screen.png);
+          const thirdSecond = compareRgba(renders[2].screen.png, renders[1].screen.png);
+          const decision = decideSelfRender({ firstSecond, thirdFirst, thirdSecond });
+          const count = (pixels) => (pixels.geometryMatch ? pixels.changedPixels : "size differs");
+          retry = { state: group.state.id, viewport: viewportName, firstVsSecond: count(firstSecond),
+            thirdVsFirst: count(thirdFirst), thirdVsSecond: count(thirdSecond), matched: decision.matched, pass: decision.pass };
+          process.stdout.write(`${viewportName} state ${group.state.id}: RETRY first vs second ${retry.firstVsSecond} px; third vs first ${retry.thirdVsFirst} px, vs second ${retry.thirdVsSecond} px: ${decision.pass ? `third render matched the ${decision.matched}` : "no match, failing"}\n`);
+          selfRenderRetries.push(retry);
+          if (decision.pass) renders.splice(0, 3, ...decision.keep.map((index) => renders[index]));
+        }
+      }
+    }
+    const designLog = {
+      errors: renders.flatMap((render) => render.log.errors),
+      blocked: [...new Set(renders.flatMap((render) => [...render.log.blocked]))],
+      unmapped: [...new Set(renders.flatMap((render) => [...render.log.unmapped]))],
+    };
+
+    let stateOutcome = null;
+    if (group.state && !group.routed) {
+      const statePath = path.join(viewportPath, "states", group.state.id);
+      await mkdir(statePath, { recursive: true });
+      let selfCheck;
+      if (reachError) selfCheck = { pass: false, summary: reachError };
+      else {
+        const [first, second] = renders;
+        await writeFile(path.join(statePath, "screen.png"), first.screen.bytes);
+        await writeFile(path.join(statePath, "screen-repeat.png"), second.screen.bytes);
+        const pixels = compareRgba(first.screen.png, second.screen.png);
+        if (!pixels.pixelIdentical) await writePng(path.join(statePath, "self-diff.png"), evidenceImages(first.screen.png, second.screen.png).diff);
+        const stable = first.screen.stable && second.screen.stable;
+        const pass = pixels.pixelIdentical && stable && designLog.unmapped.length === 0;
+        selfCheck = {
+          pass,
+          summary: designLog.unmapped.length ? `requested unlocked resources: ${designLog.unmapped.join(", ")}` :
+            pass ? (retry?.pass ? `0 px, identical after a retry (third render matched the ${retry.matched})` : "0 px, identical") : !pixels.geometryMatch ? "the two renders differ in size" :
+              `${pixels.changedPixels} px changed${stable ? "" : ", never settled"}`,
+          pixels,
+          ...(retry ? { retry } : {}),
+        };
+      }
+      stateOutcome = {
+        state: group.state.id,
+        viewport: viewportName,
+        screen: group.state.screen,
+        name: group.state.name,
+        design: group.state.design,
+        governing: group.state.governing,
+        regions: group.regions.map((region) => region.id),
+        image: path.posix.join(viewportName, "states", group.state.id, "screen.png"),
+        selfCheck,
+      };
+      process.stdout.write(`${viewportName} state ${group.state.id}: ${selfCheck.summary}\n`);
+    }
+
+    const regionResults = [];
+    for (const region of group.regions) {
+      const regionPath = path.join(viewportPath, region.id);
+      await mkdir(regionPath, { recursive: true });
+      const allowed = exceptionsFor(exceptions, region.id, viewportName);
+      const firstCapture = renders[0]?.captures.get(region.id);
+      const secondCapture = renders[1]?.captures.get(region.id);
+      let selfCheck;
+      if (reachError || !firstCapture || !secondCapture || firstCapture.error || secondCapture.error) {
+        selfCheck = { pass: false, summary: reachError ?? `the region could not be captured: ${firstCapture?.error ?? secondCapture?.error ?? "missing"}` };
+      } else {
+        const self = compareCaptures(firstCapture, secondCapture);
+        await writeFile(path.join(regionPath, "design.png"), firstCapture.base.bytes);
+        await writeFile(path.join(regionPath, "design-repeat.png"), secondCapture.base.bytes);
+        if (!self.pixels.pixelIdentical) await writePng(path.join(regionPath, "self-diff.png"), self.images.diff);
+        selfCheck = {
+          pass: self.pass && designLog.unmapped.length === 0,
+          summary: designLog.unmapped.length ? `requested unlocked resources: ${designLog.unmapped.join(", ")}` :
+            self.pass ? `0 px, 0 structure differences${self.routes.length ? `, ${self.routes.length} routes identical` : ""}` : summarize(self),
+          pixels: self.pixels,
+          structure: { match: self.structure.match, differenceCount: self.structure.differenceCount, differences: self.structure.differences },
+          routes: self.routes,
+          stable: self.stable,
+        };
+      }
+
+      const onNext = region.app?.state === "next-project";
+      let nextState = null;
+      const [regionApp, regionContext] = onNext ? [nextApp, nextContext] : [app, appContext];
+      let appResult;
+      if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
+      else if (!regionContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
+      else if (!firstCapture?.base) appResult = { measured: false, reason: "the design side failed, so the app was not measured" };
+      else if (onNext && !(nextState = await nextStatePlan(region)).plan) appResult = { measured: false, reason: nextState.reason };
+      else appResult = await captureAppSide(async () => {
+        let opened;
+        let appCapture;
+        try {
+          opened = await openApp(regionContext, regionApp, region, viewportName, nextState?.plan);
+          appCapture = await captureSide(opened.page, region, "app", viewportName);
+        } finally {
+          await opened?.page.close().catch(() => undefined);
+        }
+        const comparison = compareCaptures(firstCapture, appCapture, allowed);
+        await writeFile(path.join(regionPath, "app.png"), appCapture.base.bytes);
+        await writePng(path.join(regionPath, "app-overlay.png"), comparison.images.overlay);
+        await writePng(path.join(regionPath, "app-diff.png"), comparison.images.diff);
+        return {
+          measured: true,
+          pass: comparison.pass,
+          summary: comparison.pass ? "identical" : summarize(comparison),
+          pixels: comparison.pixels,
+          structure: { match: comparison.structure.match, elements: comparison.structure.elements,
+            differenceCount: comparison.structure.differenceCount, differences: comparison.structure.differences },
+          routes: comparison.routes,
+          stable: comparison.stable,
+          exceptionsApplied: allowed.ids,
+          log: { errors: opened.log.errors },
+        };
+      });
+      const result = {
+        region: region.id,
+        kind: region.kind,
+        status: region.status,
+        authority: region.authority,
+        reference: `${region.reference.design}/${region.reference.entry}`,
+        state: region.state ?? null,
+        viewport: viewportName,
+        selfCheck,
+        designLog,
+        app: appResult,
+      };
+      await writeFile(path.join(regionPath, "metrics.json"), `${JSON.stringify(result, null, 2)}\n`);
+      regionResults.push(result);
+      process.stdout.write(`${viewportName} ${region.id}: self ${selfCheck.summary}; app ${appResult.measured ? appResult.summary : appResult.reason}\n`);
+    }
+    return { state: stateOutcome, regions: regionResults };
+  }
+}

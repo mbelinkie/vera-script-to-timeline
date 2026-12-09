@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, tabAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
+
+const base = { schemaVersion: "script-document/v2" };
+const saved = {
+  ...base,
+  stash: [{ rows: [{ id: "note", attachedFootage: { clip: {} } }, { id: "clip" }, { id: "row" }] }],
+  stashOutline: [{ rowId: "note", kind: "note" }, { rowId: "clip", kind: "clip" }, { rowId: "row", kind: "row" }],
+  stashResearchItems: [{ id: "research" }],
+};
+const viewports = ["1280x800", "1024x768"];
+const walk = (node) => [node, ...(node.children ?? []).flatMap(walk)];
+const content = (node) => node.text ?? (node.children ?? []).map(content).join("");
+const marker = (node, name) => walk(node).find((item) => item.attrs?.[name] === "1");
+const fakeDocument = {
+  createTextNode: (text) => ({ text }),
+  createElementNS: (_namespace, tag) => ({
+    tag, attrs: {}, children: [],
+    setAttribute(name, value) { this.attrs[name] = value; },
+    removeAttribute(name) { delete this.attrs[name]; },
+    hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    append(child) { child.parent = this; this.children.push(child); },
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+    querySelectorAll(selector) {
+      const attribute = /^\[([a-z0-9-]+)\]$/u.exec(selector)?.[1];
+      return walk(this).filter((node) => attribute ? node.attrs?.[attribute] !== undefined : node.tag === selector);
+    },
+  }),
+};
+
+test("Z11 Stash derives totals from saved items including attached footage and legacy rows", () => {
+  assert.equal(savedStashCount(saved), 5);
+  assert.equal(savedStashCount(base), 0);
+  assert.equal(savedStashCount({ ...base, stash: [{ rows: [{ id: "legacy" }] }] }), 1);
+  assert.equal(savedStashCount(undefined), null);
+  assert.equal(savedStashCount({ ...saved, schemaVersion: "script-document/v1" }), null);
+  assert.equal(savedStashCount({ ...saved, stash: [{ rows: [...saved.stash[0].rows, { id: "row" }] }] }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: [] }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: [...saved.stashOutline, saved.stashOutline[0]] }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: saved.stashOutline.map((entry, index) =>
+    index === 0 ? { ...entry, rowId: "missing" } : entry) }), null);
+  assert.equal(savedStashCount({ ...saved, stashOutline: saved.stashOutline.map((entry, index) =>
+    index === 0 ? saved.stashOutline[1] : entry) }), null);
+});
+
+const known = { library: { quotes: 4, clips: 10 }, stash: 8, comments: 8, contributions: 6 };
+const unknown = { library: null, stash: null, comments: null, contributions: null };
+const tabOf = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments" };
+
+test("Z11 counts come from the real catalogs and comment groups, or stay unknown", () => {
+  const available = (n) => ({ status: "available", cards: Array.from({ length: n }, (_, id) => ({ id })) });
+  assert.deepEqual(libraryCount(available(10), available(4)), { quotes: 4, clips: 10 });
+  assert.deepEqual(libraryCount(available(0), available(0)), { quotes: 0, clips: 0 });
+  assert.equal(libraryCount(available(10), { status: "unavailable", cards: [] }), null);
+  assert.equal(libraryCount({ status: "unavailable", cards: [] }, available(4)), null);
+  assert.equal(libraryCount(undefined, null), null);
+  assert.equal(activeCommentCount({ groups: [{ key: "active", count: 8 }, { key: "res", count: 2 }] }), 8);
+  assert.equal(activeCommentCount({ groups: [{ key: "active", count: 0 }] }), 0);
+  assert.equal(activeCommentCount(null), null);
+  assert.equal(activeCommentCount({ groups: [{ key: "active", count: -1 }] }), null);
+  const project = { head: { document: saved }, libraryFootage: available(10),
+    commentPanelView: { groups: [{ key: "active", count: 3 }] } };
+  const original = structuredClone(project);
+  assert.deepEqual(row2Counts(project, available(4)), { library: { quotes: 4, clips: 10 }, stash: 5, comments: 3, contributions: null });
+  assert.deepEqual(row2Counts(project), { library: null, stash: 5, comments: 3, contributions: null });
+  assert.deepEqual(row2Counts(undefined), unknown);
+  assert.deepEqual(project, original);
+});
+
+test("Z11 labels use r36's wording with the real counts", () => {
+  const at = (state, counts, prefix) => {
+    const values = row2Bindings(state, counts);
+    return (key) => values[prefix + key];
+  };
+  const editor = at("default", known, "0.6");
+  assert.equal(editor(".0:aria-label"), "Library, 4 quotes and 10 clips. Closes the library panel.");
+  assert.equal(editor(".0.1.0.0:text"), "14");
+  assert.equal(editor(".1:aria-label"), "Stash, 8 items. Opens Stash in the sidebar.");
+  assert.equal(editor(".2:aria-label"), "Comments, 8 active. Opens the sidebar.");
+  assert.equal(editor(".0:aria-controls"), "cmt-sidebar");
+  const values = row2Bindings("default", known);
+  assert.equal(values["0.4:aria-label"], "Show contributions, 6 unreviewed changes by others. Shows the contributions bar.");
+  assert.equal(values["0.4.1.0.0:text"], "6");
+  assert.equal(values["0.0.0:aria-label"], "Nothing to undo in this session");
+  assert.equal(values["0.3:aria-controls"], "r32-history");
+  assert.equal(values["0.8:aria-controls"], "r32-build");
+  const stashOpen = at("stash", { ...known, stash: 1 }, "0.6");
+  assert.equal(stashOpen(".0:aria-label"), "Library, 4 quotes and 10 clips. Opens the library panel.");
+  assert.equal(stashOpen(".1:aria-label"), "Stash, 1 item. Closes Stash in the sidebar.");
+  assert.equal(at("comments", known, "0.6")(".2:aria-label"), "Comments, 8 active. Closes the sidebar.");
+  const empty = at("default", { ...known, library: { quotes: 0, clips: 0 } }, "0.6");
+  assert.equal(empty(".0:aria-label"), "Library, empty. Closes the library panel.");
+  assert.equal(empty(".0.1.0.0:text"), "0");
+  const blank = row2Bindings("default", unknown);
+  assert.equal(blank["0.6.0:aria-label"], "Library, count unavailable. Closes the library panel.");
+  assert.equal(blank["0.6.1:aria-label"], "Stash, count unavailable. Opens Stash in the sidebar.");
+  assert.equal(blank["0.6.2:aria-label"], "Comments, count unavailable. Opens the sidebar.");
+  assert.equal(blank["0.4:aria-label"], "Show contributions, count unavailable. Shows the contributions bar.");
+  assert.equal(blank["0.6.0.1.0.0:text"], "");
+  for (const key of ["0.6.1.1.0.0:text", "0.6.2.1.0.0:text", "0.4.1.0.0:text"]) assert.equal(blank[key], "—");
+  const none = row2Bindings("default", { ...known, contributions: 0 });
+  assert.equal(none["0.4:aria-label"], "Show contributions. Shows the contributions bar.");
+  assert.equal(row2Bindings("role-viewer", known)["0.4.0:aria-label"], "Library, 4 quotes and 10 clips. Closes the library panel.");
+  assert.deepEqual(row2OmittedBadges(known), []);
+  assert.deepEqual(row2OmittedBadges(unknown), ["data-fpcount"]);
+  assert.deepEqual(row2OmittedBadges({ ...known, contributions: 0 }), ["data-cxpend"]);
+});
+
+test("Z11 a tab opens the same project with that tab's state", () => {
+  const href = "http://127.0.0.1:4000/next/?project=p&z11-state=stash";
+  assert.equal(tabAddress(href, "comments"), "http://127.0.0.1:4000/next/?project=p&z11-state=comments");
+  assert.equal(tabAddress(href, "library"), "http://127.0.0.1:4000/next/?project=p");
+  assert.equal(tabAddress("http://127.0.0.1:4000/next/?project=p", "stash"), "http://127.0.0.1:4000/next/?project=p&z11-state=stash");
+  assert.deepEqual(row2States.map(row2Tab), ["library", "library", "library", "stash", "comments"]);
+});
+
+test("Z11 every generated slot is explicitly bound in all five states and both sizes", async () => {
+  for (const state of row2States) {
+    const template = await import("../../packages/project-service-host/browser/next/z11-row2-" + state + ".generated.js");
+    for (const viewport of viewports) {
+      const values = row2Bindings(state, known);
+      const keys = template.variants[viewport].slots.map(({ key }) => key);
+      assert.deepEqual(Object.keys(values).sort(), keys.sort());
+      const missing = { ...values };
+      delete missing[keys[0]];
+      assert.throws(() => template.instantiate(fakeDocument, viewport, missing), /Missing/);
+      const root = renderRow2(fakeDocument, viewport, state, known);
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(root.attrs["data-df-lift"], "z11-row2-" + state);
+      assert.equal(content(marker(root, "data-stash-btn")), "Stash8");
+      assert.equal(content(marker(root, "data-foot-btn")), "Library14");
+      assert.equal(content(marker(root, "data-cmt-view-btn")), "Comments8");
+      assert.equal(content(marker(root, "data-cxpend")), "6");
+      assert.equal(content(marker(root, "data-r32build-btn")), state === "role-viewer" ? "Build results" : "Build");
+      assert.equal(Boolean(marker(root, "data-otosort")), state !== "role-viewer");
+      assert.equal(Boolean(marker(root, "data-undo")), state !== "role-viewer");
+      const open = row2Tab(state);
+      for (const [key, tab] of Object.entries(tabOf)) {
+        const button = marker(root, key);
+        assert.equal(button.attrs["aria-pressed"], String(tab === open));
+        assert.equal(button.attrs["aria-controls"], "cmt-sidebar");
+        // The open tab's own action (close the panel) is not wired yet, nor a Viewer's tabs.
+        const wired = tab !== open && state !== "role-viewer";
+        assert.equal(button.attrs["data-z11-tab"], wired ? tab : undefined);
+        assert.equal(Object.hasOwn(button.attrs, "data-z11-unwired"), !wired);
+      }
+      for (const button of root.querySelectorAll("button")) {
+        assert.equal(button.attrs.type, "button");
+        assert.equal(button.attrs.tabindex, undefined, "every control is reachable by keyboard");
+        assert.ok(Object.hasOwn(button.attrs, "data-z11-tab") !== Object.hasOwn(button.attrs, "data-z11-unwired"));
+        // Only r36's own disabled Undo carries aria-disabled.
+        assert.equal(button.attrs["aria-disabled"], button.attrs["data-undo"] ? "true" : undefined);
+      }
+      for (const node of walk(root)) {
+        assert.ok(!["form", "a", "script", "input"].includes(node.tag));
+        assert.ok(Object.keys(node.attrs ?? {}).every((name) => !/^on|^href$|^formaction$/u.test(name)));
+      }
+      const blank = renderRow2(fakeDocument, viewport, state, unknown);
+      assert.equal(marker(blank, "data-fpcount"), undefined, "an unread Library count is left out, as r36 does");
+      assert.equal(content(marker(blank, "data-cxpend")), "—", "an unknown count is a dash, not zero");
+      assert.equal(content(marker(blank, "data-stash-btn")), "Stash—");
+      assert.equal(content(marker(blank, "data-cmt-view-btn")), "Comments—");
+      assert.equal(marker(renderRow2(fakeDocument, viewport, state, { ...known, contributions: 0 }), "data-cxpend"), undefined);
+    }
+  }
+  assert.equal(row2State("administrator"), "default");
+});
+
+test("Z11 mount re-renders on breakpoint and count changes, opens tabs and releases listeners", () => {
+  const listeners = new Set();
+  const media = {
+    matches: false,
+    addEventListener(type, fn) { assert.equal(type, "change"); listeners.add(fn); },
+    removeEventListener(type, fn) { assert.equal(type, "change"); listeners.delete(fn); },
+  };
+  const clicks = new Set();
+  const host = {
+    ownerDocument: fakeDocument, children: [],
+    replaceChildren(...children) { this.children = children; },
+    contains(node) { return this.children.some((child) => walk(child).includes(node)); },
+    addEventListener(type, fn) { assert.equal(type, "click"); clicks.add(fn); },
+    removeEventListener(type, fn) { assert.equal(type, "click"); clicks.delete(fn); },
+  };
+  const opened = [];
+  const click = (node) => { for (const fn of clicks) fn({ target: { closest: () => node.attrs["data-z11-tab"] !== undefined ? node : null } }); };
+  const row = mountRow2(host, "comments", unknown, media, (tab) => opened.push(tab));
+  const first = host.children[0];
+  assert.equal(first.attrs["data-df-variant"], viewports[0]);
+  assert.equal(content(marker(first, "data-cmt-view-btn")), "Comments—");
+  assert.equal(listeners.size, 1);
+  for (const fn of listeners) fn();
+  assert.equal(host.children[0], first, "same breakpoint keeps the row");
+  media.matches = true;
+  for (const fn of listeners) fn();
+  assert.equal(host.children.length, 1);
+  assert.notEqual(host.children[0], first);
+  assert.equal(host.children[0].attrs["data-df-variant"], viewports[1]);
+  assert.equal(marker(host.children[0], "data-cmt-view-btn").attrs["aria-pressed"], "true");
+  row.update(known);
+  assert.equal(host.children[0].attrs["data-df-variant"], viewports[1]);
+  assert.equal(content(marker(host.children[0], "data-foot-btn")), "Library14");
+  click(marker(host.children[0], "data-stash-btn"));
+  click(marker(host.children[0], "data-cmt-view-btn"));
+  click(marker(host.children[0], "data-r32hist-btn"));
+  click(marker(host.children[0], "data-foot-btn"));
+  assert.deepEqual(opened, ["stash", "library"], "only the other tabs open; unwired controls do nothing");
+  row.stop();
+  assert.equal(host.children.length, 0);
+  assert.equal(listeners.size, 0);
+  assert.equal(clicks.size, 0);
+});
+
+test("Z11 viewer chrome follows only the real role", () => {
+  assert.equal(row2Selected("producer", "role-viewer"), "default");
+  assert.equal(row2Selected(undefined, "role-viewer"), "default");
+  assert.equal(row2Selected("viewer", null), "role-viewer");
+  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  assert.equal(row2Selected("producer", "stash"), "stash");
+  assert.equal(row2Selected("producer", "bogus"), "default");
+});

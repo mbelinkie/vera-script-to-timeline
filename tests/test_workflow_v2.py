@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,10 +22,13 @@ from vera_timeline_agent.studio_spike import (
     _still_source_frame_duration,
 )
 from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EDGE_WIPE,
+    QUALIFIED_EFFECT,
     TransitionRefusal,
     apply_guarded_transition,
+    verify_edge_wipe_otio,
 )
-from vera_timeline_agent.v2_package import verify_v2_package
+from vera_timeline_agent.v2_package import _build_otio, verify_v2_package
 from vera_timeline_agent.workflow_package import SOURCE_PINS, sha256
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 
@@ -35,6 +39,7 @@ def _issue88_live_boundary(
     """Small mutable live adapter; adding a transition never changes audio/markers."""
     plan: dict[str, Any] = {
         "id": "transition-88",
+        "effectIdentity": QUALIFIED_EFFECT,
         "outgoingEventId": "out-88",
         "incomingEventId": "in-88",
         "boundaryFrame": 96,
@@ -3927,6 +3932,7 @@ _ISSUE769_NATIVE_WRITES = {
     "configure_project",
     "create_bin",
     "import_media",
+    "import_verified_otio",
     "create_timeline",
     "configure_tracks",
     "place_event",
@@ -3976,6 +3982,8 @@ def _issue769_opening(
 class _Issue769Adapter(_FakeAdapter):
     """Strict fake: a placement is accepted only for real, distinct endpoints."""
 
+    _v2_transition_plans: tuple[dict[str, Any], ...]
+
     def __init__(self, version: str, build: str, event_ids: tuple[str, ...]) -> None:
         super().__init__()
         self.identity = (version, build)
@@ -3985,6 +3993,14 @@ class _Issue769Adapter(_FakeAdapter):
     def connected_facts(self) -> Any:
         self._call("connected_facts")
         return _Connected(version=self.identity[0], build=self.identity[1])
+
+    def preflight_existing_project(
+        self, project: str, settings: Any, name: str
+    ) -> None:
+        assert project == "Review Project"
+        assert name.startswith("VERA Delivery ")
+        assert settings["timelineFrameRate"] == "24"
+        self._call("existing_preflight")
 
     def apply_v2_transition(self, plan: Any) -> None:
         self._call("apply_v2_transition")
@@ -4014,9 +4030,15 @@ def _issue769_run(
     existing_project: str | None = None,
     external_scripting: str | None = "Local",
     qualified_route: bool = True,
+    bar_removal: bool = False,
+    source_audio: bool = False,
+    configure_package: Callable[[workflow_v2.VerifiedPackageV2], None] | None = None,
+    adapter_factory: Callable[
+        [str, str, tuple[str, ...]], _Issue769Adapter
+    ] = _Issue769Adapter,
 ) -> tuple[dict[str, Any], _Issue769Adapter]:
     attestation, digest, _ = _make_package(
-        tmp_path, frame_rate=rate, visual_event_count=4
+        tmp_path, frame_rate=rate, visual_event_count=4, source_audio=source_audio
     )
     package = workflow_v2.load_verified_package_v2(attestation, digest)
     visual_ids = tuple(
@@ -4036,8 +4058,15 @@ def _issue769_run(
             plan["incomingEventId"] = visual_ids[0]
         bound.append(plan)
     package.manifest["transitions"] = bound
+    if bar_removal:
+        package.view["events"][-1]["barRemoval"] = {
+            "decision": "apply",
+            "zoom": 1.25,
+        }
+    if configure_package is not None:
+        configure_package(package)
     monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
-    adapter = _Issue769Adapter(*identity, visual_ids)
+    adapter = adapter_factory(*identity, visual_ids)
     before = _tree_digest(tmp_path / "package")
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
@@ -4051,9 +4080,8 @@ def _issue769_run(
         allow_fractional_native=existing_project is None,
         qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE if qualified_route else None,
     )
-    if result["status"] != "verified":
-        # Saved intent (the signed package on disk) is untouched by a refusal.
-        assert _tree_digest(tmp_path / "package") == before
+    # The saved package is immutable on successful builds and refusals alike.
+    assert _tree_digest(tmp_path / "package") == before
     return result, adapter
 
 
@@ -4253,3 +4281,862 @@ def test_issue769_otio_incompatibility_text_reaches_the_cli(
     with pytest.raises(NeedsAction) as raised:
         build_timeline_once._require_workflow_status(result, "verified")
     assert str(raised.value) == text
+
+
+@pytest.mark.parametrize(
+    ("identity", "qualified_route"),
+    [(("21.1.1", "10"), True), (("21.2.0", "6"), False), (("21.2.0", "7"), True)],
+)
+def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    qualified_route: bool,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1034_wipe()],
+        qualified_route=qualified_route,
+    )
+    assert result["status"] == "stopped_safely"
+    assert "Edge Wipe is unavailable" in result["refusal"]
+    assert "create_project" not in adapter.calls
+    assert "import_verified_otio" not in adapter.calls
+    assert "apply_v2_transition" not in adapter.calls
+
+
+def _issue1034_wipe() -> dict[str, Any]:
+    return {
+        **_issue769_two_sided(boundary=72),
+        "effectIdentity": QUALIFIED_EDGE_WIPE,
+        "angle": 180,
+    }
+
+
+@pytest.mark.parametrize(
+    "conflict", ["bar-removal", "direct-transition", "existing-project"]
+)
+def test_issue1034_conflicting_build_refuses_by_name_before_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conflict: str
+) -> None:
+    plans = [_issue1034_wipe()]
+    if conflict == "direct-transition":
+        plans.append(_issue769_two_sided(boundary=144))
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        plans,
+        bar_removal=conflict == "bar-removal",
+        existing_project="Current project" if conflict == "existing-project" else None,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    with pytest.raises(NeedsAction, match="Edge Wipe is unavailable"):
+        build_timeline_once._require_workflow_status(result, "verified")
+    if conflict == "bar-removal":
+        assert "black-bar removal" in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    "incompatible",
+    [
+        "still-source",
+        "intentional-placeholder",
+        "placeholder-kind",
+        "music",
+        "other-event-kind",
+        "gain",
+        "stereo-narration",
+        "nonzero-start",
+        "non-local-scripting",
+    ],
+)
+def test_issue1076_incompatible_applied_wipe_refuses_before_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    incompatible: str,
+) -> None:
+    def configure(package: workflow_v2.VerifiedPackageV2) -> None:
+        # Exercise dispatch after verification, not the package signing/schema
+        # boundary. Keep the unrelated route predicates compatible.
+        view, manifest = package.view, package.manifest
+        visual = view["events"][-1]
+        if incompatible in {"still-source", "intentional-placeholder"}:
+            view["sources"][0]["kind"] = "still"
+            if incompatible == "intentional-placeholder":
+                visual.update(
+                    kind="placeholder",
+                    pictureTreatment={
+                        "kind": "slate",
+                        "purpose": "intentional",
+                        "text": "Synthetic slate",
+                    },
+                )
+        elif incompatible in {"music", "stereo-narration"}:
+            # Reuse the verified synthetic audio sidecar as a narration/music
+            # event, not as source_audio (which has its own earlier guard).
+            audio = next(e for e in view["events"] if e["kind"] == "source_audio")
+            source = next(s for s in view["sources"] if s["id"] == audio["sourceId"])
+            kind = "music" if incompatible == "music" else "narration"
+            audio.update(kind=kind, gainDb=None)
+            audio["v2Event"].update(kind=kind, audio=None)
+            audio["v2Event"]["provenance"]["sourceId"] = source["id"]
+            manifest_source: dict[str, Any] = {
+                "id": source["id"],
+                "deliveredHash": source["contentHash"],
+            }
+            if incompatible == "stereo-narration":
+                manifest_source["narrationAudio"] = {
+                    "channels": 2,
+                    "sampleRate": 48000,
+                    "durationSamples": 20000,
+                    "audioHash": source["contentHash"],
+                }
+            manifest["sources"].append(manifest_source)
+        elif incompatible in {"placeholder-kind", "other-event-kind"}:
+            # No music/OTIO requirement, still source, or graphic setting:
+            # this is the independent event-kind predicate.
+            visual["kind"] = (
+                "placeholder" if incompatible == "placeholder-kind" else "child_visual"
+            )
+        elif incompatible == "gain":
+            visual["gainDb"] = -3
+        elif incompatible == "nonzero-start":
+            manifest["timeline"]["startFrame"] = view["timeline"]["startFrame"] = 24
+        assert workflow_v2._requires_native_otio(view) is (incompatible == "music")
+
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [_issue1034_wipe()],
+        action=action,
+        external_scripting="None" if incompatible == "non-local-scripting" else "Local",
+        source_audio=incompatible in {"music", "stereo-narration"},
+        configure_package=configure,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is False
+    assert result["discrepancies"] == []
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    assert result["nativePictureTreatmentsQualified"] is True
+    assert result["nativeMusicRateQualified"] is True
+    assert result["sourceAudioPresent"] is False
+    assert result["nativeRateQualified"] is True
+    assert result["nativeOtioMixedStillsQualified"] is (
+        incompatible not in {"still-source", "intentional-placeholder"}
+    )
+    if action == "build" and incompatible in {
+        "still-source",
+        "intentional-placeholder",
+    }:
+        # The general whole-OTIO still guard precedes connection on Build.
+        assert result["nativeOtioMixedStillsQualified"] is False
+        assert result["failureStage"] == "package validation"
+        refusal = "native OTIO mixed plain-still composition is unqualified"
+        assert adapter.calls == []
+    else:
+        assert result["failureStage"] == "Resolve connection preflight"
+        refusal = (
+            "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
+            "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+            "timeline through the supported CLI route. Change to Cut to build."
+        )
+        assert adapter.calls == ["connected_facts"]
+    assert result["refusal"] == refusal
+    with pytest.raises(NeedsAction) as caught:
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+    assert str(caught.value) == refusal
+
+
+def _issue1076_cut_wipe(boundary: int = 10) -> dict[str, Any]:
+    plan = {
+        **_issue1034_wipe(),
+        **_issue769_two_sided(boundary=boundary),
+    }
+    # The fixture has adjacent ten-frame visuals; the requested centered wipe
+    # is too long. The real endpoint IDs are bound by _issue769_run.
+    return {
+        **plan,
+        "startFrame": max(0, boundary - 12),
+        "disposition": "cut_insufficient_handles",
+        "reason": (
+            f"Edge Wipe cut-{boundary} on row-a to row-b: insufficient handles; Cut."
+        ),
+    }
+
+
+class _Issue1076CutAdapter(_Issue769Adapter):
+    """Observe fake placements after reopening, not the expected plan."""
+
+    def __init__(
+        self,
+        version: str,
+        build: str,
+        event_ids: tuple[str, ...],
+        *,
+        unexpected_transition: bool = False,
+    ) -> None:
+        super().__init__(version, build, event_ids)
+        self.unexpected_transition = unexpected_transition
+        self.live_items: list[Any] = []
+        self.reopened_items: list[Any] | None = None
+        self.inventory_reads: list[int] = []
+
+    def place_event(self, event: Any) -> None:
+        super().place_event(event)
+        assert event["trackId"] == "video-root"
+        self.live_items.append(SimpleNamespace(GetType=lambda: "clip"))
+
+    def save_close_reopen(self, name: str) -> None:
+        super().save_close_reopen(name)
+        self.reopened_items = deepcopy(self.live_items)
+        if self.unexpected_transition:
+            self.reopened_items.append(
+                SimpleNamespace(
+                    GetType=lambda: "transition",
+                    GetUniqueId=lambda: "unexpected-reopened-transition",
+                )
+            )
+
+    def verify(self, view: Any) -> tuple[str, ...]:
+        discrepancies = list(super().verify(view))
+        assert self.reopened_items is not None
+        assert self.calls.index("save_close_reopen") < self.calls.index("verify")
+
+        def items(kind: str, index: int) -> list[Any]:
+            assert kind == "video"
+            self.inventory_reads.append(index)
+            return (self.reopened_items or []) if index == 1 else []
+
+        reader = workflow_v2.PublicResolveAdapter.__new__(
+            workflow_v2.PublicResolveAdapter
+        )
+        reader._v2_tracks = tuple(view["tracks"])
+        reader._v2_transition_plans = self._v2_transition_plans
+        reader.timeline = SimpleNamespace(GetItemListInTrack=items)
+        reader._verify_v2_transitions(discrepancies)
+        return tuple(discrepancies)
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    ("identity", "options"),
+    [
+        pytest.param(("21.1.1", "10"), {}, id="older-supported-studio"),
+        pytest.param(
+            ("21.2.0", "6"),
+            {"existing_project": "Review Project"},
+            id="existing-project",
+        ),
+        pytest.param(
+            ("21.2.0", "6"),
+            {"external_scripting": "None", "qualified_route": False},
+            id="ordinary-non-cli-route",
+        ),
+    ],
+)
+def test_issue1076_named_cut_uses_ordinary_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    options: dict[str, Any],
+    action: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1076_cut_wipe()],
+        action=action,
+        adapter_factory=_Issue1076CutAdapter,
+        **options,
+    )
+    assert isinstance(adapter, _Issue1076CutAdapter)
+    assert result["status"] == ("verified" if action == "build" else "preflight_passed")
+    assert result["partialTargetRetained"] is False
+    assert "refusal" not in result
+    assert result["nativeOtioMotionRoute"] is False
+    assert "import_verified_otio" not in adapter.calls
+    assert "apply_v2_transition" not in adapter.calls
+    if options.get("existing_project"):
+        assert result["projectName"] == "Review Project"
+        assert adapter.calls[:3] == ["connected_facts", "probe", "existing_preflight"]
+        assert not {"create_project", "configure_project", "collision"} & set(
+            adapter.calls
+        )
+    if action == "preflight":
+        assert adapter.calls == [
+            "connected_facts",
+            "probe",
+            "existing_preflight" if options.get("existing_project") else "collision",
+        ]
+        assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    else:
+        assert result["verified"] is True
+        assert "rowTimelineMap" in result
+        assert adapter.calls.count("place_event") == 4
+        assert adapter.inventory_reads == [1, 2]
+        assert result["discrepancies"] == []
+        assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+        if options.get("existing_project"):
+            assert adapter.calls.index("existing_preflight") < adapter.calls.index(
+                "create_bin"
+            )
+        assert (
+            adapter._v2_transition_plans[0]["disposition"] == "cut_insufficient_handles"
+        )
+
+
+def test_issue1076_named_cut_reopened_extra_transition_fails_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.1.1", "10"),
+        [_issue1076_cut_wipe()],
+        adapter_factory=lambda *args: _Issue1076CutAdapter(
+            *args, unexpected_transition=True
+        ),
+    )
+    assert isinstance(adapter, _Issue1076CutAdapter)
+    assert adapter.inventory_reads == [1, 2]
+    assert adapter.calls.count("place_event") == 4
+    assert "apply_v2_transition" not in adapter.calls
+    assert "import_verified_otio" not in adapter.calls
+    assert result["status"] == "verification_failed"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is True
+    assert result["discrepancies"] == ["transition-inventory", "transition-extra"]
+    assert "rowTimelineMap" not in result
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue1076_named_cut_does_not_bypass_existing_otio_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setattr(workflow_v2, "_requires_native_otio", lambda _: True)
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [_issue1076_cut_wipe()],
+        action=action,
+        existing_project="Review Project",
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["failureStage"] == "package validation"
+    assert (
+        result["refusal"]
+        == "whole-timeline native OTIO is unsafe inside an existing project"
+    )
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    ("identity", "options"),
+    [
+        (("21.1.1", "10"), {}),
+        (("21.2.0", "6"), {"existing_project": "Review Project"}),
+        (("21.2.0", "6"), {"qualified_route": False}),
+    ],
+)
+def test_issue1076_mixed_applied_and_cut_wipes_still_require_qualified_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    options: dict[str, Any],
+    action: str,
+) -> None:
+    applied = {**_issue1034_wipe(), **_issue769_two_sided(boundary=20)}
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1076_cut_wipe(), applied],
+        action=action,
+        **options,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["failureStage"] == "Resolve connection preflight"
+    assert "Edge Wipe is unavailable" in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue1076_named_cut_still_refuses_unsupported_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.0", "7"), [_issue1076_cut_wipe()], action=action
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["refusal"] == "unsupported connected Resolve edition or build"
+    assert adapter.calls == ["connected_facts"]
+
+
+def test_issue1076_applied_wipe_dispatches_checked_host_otio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), visual_event_count=2
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    manifest, view = package.manifest, package.view
+    manifest["timeline"]["durationFrames"] = view["timeline"]["durationFrames"] = 144
+    outgoing, incoming = view["events"]
+    for event, row, start in ((outgoing, "row-a", 0), (incoming, "row-b", 72)):
+        event["recordRange"] = {"startFrame": start, "durationFrames": 72}
+        event["sourceRange"] = {"startFrame": 12, "durationFrames": 72}
+        original = event["v2Event"]
+        original["recordRange"] = {"startFrame": start, "endFrame": start + 72}
+        original["sourceRange"] = {"startFrame": 12, "endFrame": 84}
+        original["provenance"]["blockId"] = row
+        original["sourceTimeMapping"] = {"deliveredRate": view["timeline"]["frameRate"]}
+    by_id = {event["id"]: event["v2Event"] for event in view["events"]}
+    manifest["events"] = [
+        by_id.get(event["eventId"], event) for event in manifest["events"]
+    ]
+    wipe = {
+        **_issue1034_wipe(),
+        "outgoingEventId": outgoing["id"],
+        "incomingEventId": incoming["id"],
+    }
+    manifest["transitions"] = [wipe]
+    portable = package.root / "Builds" / manifest["buildId"] / "timeline.otio"
+    portable.write_text(
+        _build_otio(
+            view, manifest["id"], manifest["buildId"], manifest, {}, {}
+        ).to_json_string(),
+        encoding="utf-8",
+    )
+    # Post-verification fixture: only cryptographic admission is stubbed.
+    # The workflow still validates portable OTIO and derives the host import.
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    before = _tree_digest(package.root)
+    portable_doc = json.loads(portable.read_bytes())
+    assert [
+        item["OTIO_SCHEMA"]
+        for item in portable_doc["tracks"]["children"][0]["children"]
+    ] == ["Clip.2", "Clip.2"]
+
+    class StrictImport(_Issue769Adapter):
+        imported_digest: str
+        imported_items: list[dict[str, Any]]
+        reopened_items: list[dict[str, Any]]
+
+        def import_verified_otio(
+            self, path: Path, imported_view: Any, name: str
+        ) -> None:
+            assert "import_verified_otio" not in self.calls
+            super().import_verified_otio(path, imported_view, name)
+            assert name == package.attestation["timelineName"]
+            assert imported_view == view
+            assert path.is_absolute() and not path.is_relative_to(package.root)
+            data = path.read_bytes()
+            self.imported_digest = hashlib.sha256(data).hexdigest()
+            document = json.loads(data)
+            verify_edge_wipe_otio(document, [wipe], 1)
+            left, effect, right = document["tracks"]["children"][0]["children"]
+            assert effect["metadata"]["Resolve_OTIO"]["Effects"]["Type"] == 13
+            assert [clip["metadata"]["vera"]["event_id"] for clip in (left, right)] == [
+                outgoing["id"],
+                incoming["id"],
+            ]
+            sources = {source["id"]: source for source in view["sources"]}
+            self.imported_items = []
+            for index, clip in enumerate((left, right)):
+                meta = clip["metadata"]["vera"]
+                source = sources[meta["source_id"]]
+                reference = clip["media_references"][clip["active_media_reference_key"]]
+                assert reference["target_url"] == str(package.root / source["path"])
+                self.imported_items.append(
+                    {
+                        "eventId": meta["event_id"],
+                        "resolveItemId": f"reopened-imported-{index}",
+                        "trackId": document["tracks"]["children"][0]["metadata"][
+                            "vera"
+                        ]["track_id"],
+                        "trackKind": "video",
+                        "trackIndex": 1,
+                        **meta["record_range"],
+                        "name": clip["name"],
+                        "mediaId": None,
+                        "sourceStartFrame": None,
+                        "sourceEndFrame": None,
+                    }
+                )
+
+        def save_close_reopen(self, name: str) -> None:
+            assert self.calls.count("import_verified_otio") == 1
+            assert self.calls.index("import_verified_otio") < self.calls.index(
+                "add_marker"
+            )
+            super().save_close_reopen(name)
+            self.reopened_items = deepcopy(self.imported_items)
+
+        def verify(self, reopened_view: Any) -> tuple[str, ...]:
+            assert self.calls.index("add_marker") < self.calls.index(
+                "save_close_reopen"
+            )
+            assert [item["eventId"] for item in self.reopened_items] == [
+                event["id"] for event in reopened_view["events"]
+            ]
+            return super().verify(reopened_view)
+
+        def reopened_row_observation(self) -> dict[str, Any]:
+            assert self.calls[-1] == "verify"
+            return {
+                "resolveProjectId": "reopened-project-uid",
+                "timelineId": "reopened-timeline-uid",
+                "observed": self.reopened_items,
+            }
+
+    adapter = StrictImport("21.2.0", "6", (outgoing["id"], incoming["id"]))
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        adapter_factory=lambda _: adapter,
+        allow_fractional_native=True,
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+    )
+    assert result["status"] == "verified", result
+    assert result["verified"] is True
+    assert result["partialTargetRetained"] is False
+    assert result["discrepancies"] == []
+    assert result["nativeOtioMotionRoute"] is True
+    assert result["nativeBoundOtioSha256"] == adapter.imported_digest
+    assert adapter.calls.count("import_verified_otio") == 1
+    assert not {
+        "place_event",
+        "apply_v2_transition",
+        "create_timeline",
+        "import_media",
+    } & set(adapter.calls)
+    assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+    assert adapter._v2_transition_plans == (wipe,)
+    row_map = result["rowTimelineMap"]
+    assert row_map["version"] == 2
+    assert row_map["timelineId"] == "reopened-timeline-uid"
+    assert [
+        (
+            row["rowId"],
+            row["startFrame"],
+            row["lengthFrames"],
+            row["items"][0]["eventId"],
+        )
+        for row in row_map["rows"]
+    ] == [("row-a", 0, 72, outgoing["id"]), ("row-b", 72, 72, incoming["id"])]
+    assert [row["items"][0]["resolveItemId"] for row in row_map["rows"]] == [
+        "reopened-imported-0",
+        "reopened-imported-1",
+    ]
+    assert _tree_digest(package.root) == before
+
+
+def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), source_audio=True, visual_event_count=2
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    view = package.view
+    view["timeline"]["durationFrames"] = 144
+    outgoing, narration, incoming = view["events"]
+    for event, start in ((outgoing, 0), (incoming, 72), (narration, 0)):
+        event["recordRange"] = {"startFrame": start, "durationFrames": 72}
+        event["sourceRange"] = {"startFrame": 0, "durationFrames": 72}
+        event["v2Event"]["sourceTimeMapping"] = {
+            "deliveredRate": view["timeline"]["frameRate"]
+        }
+    narration.update(kind="narration", gainDb=None)
+    audio_track = next(track for track in view["tracks"] if track["kind"] == "audio")
+    audio_track.update(index=3, name="Narration")
+    wipe = {
+        **_issue1034_wipe(),
+        "outgoingEventId": outgoing["id"],
+        "incomingEventId": incoming["id"],
+    }
+    manifest = package.manifest
+    signed_path = package.root / "Builds" / manifest["buildId"] / "timeline.otio"
+    signed_path.write_text(
+        _build_otio(
+            view, manifest["id"], manifest["buildId"], manifest, {}, {}
+        ).to_json_string()
+    )
+    signed_bytes = signed_path.read_bytes()
+    bound_path, _ = workflow_v2._bind_native_otio_media_to_host(
+        package, signed_path, attestation, digest, [wipe]
+    )
+    assert signed_path.read_bytes() == signed_bytes
+    document = json.loads(bound_path.read_bytes())
+    root, _, a1, a2, a3 = document["tracks"]["children"]
+    left, effect, right = root["children"]
+    assert [clip["metadata"]["vera"]["event_id"] for clip in (left, right)] == [
+        outgoing["id"],
+        incoming["id"],
+    ]
+    verify_edge_wipe_otio(document, [wipe], 1)
+    for padding, index in ((a1, 1), (a2, 2)):
+        assert padding["name"] == f"Audio {index}"
+        assert "vera" not in padding["metadata"]
+        (gap,) = padding["children"]
+        assert gap["OTIO_SCHEMA"] == "Gap.1"
+        assert gap["source_range"]["duration"]["value"] == 144
+    assert a3["name"] == "Narration"
+    for track in (a1, a2, a3):
+        assert track["metadata"]["Resolve_OTIO"] == {
+            "Audio Type": "Stereo",
+            "Locked": False,
+            "SoloOn": False,
+        }
+    voice = a3["children"][0]
+    assert voice["metadata"]["Resolve_OTIO"]["Channels"] == [
+        {"Source Channel ID": 0, "Source Track ID": 0},
+    ]
+    media = {
+        source["id"]: SimpleNamespace(
+            GetMediaId=lambda source=source: source["id"],
+            GetClipProperty=lambda _, source=source: str(package.root / source["path"]),
+        )
+        for source in view["sources"]
+    }
+    for clip in (left, right, voice):
+        source_id = clip["metadata"]["vera"]["source_id"]
+        reference = clip["media_references"][clip["active_media_reference_key"]]
+        assert reference["target_url"] == media[source_id].GetClipProperty("File Path")
+
+    stamps: dict[str, str] = {}
+    mapping = {
+        "embedded_audio_channels": 1,
+        "linked_audio": {},
+        "track_mapping": {"1": {"channel_idx": [1], "mute": False, "type": "mono"}},
+    }
+    audio_state = {"stereo": True, "enabled": True}
+
+    def clip_item(event: dict[str, Any]) -> Any:
+        event_id = event["id"]
+
+        def stamp(*args: Any) -> bool:
+            assert event_id not in stamps
+            stamps[event_id] = args[-1]
+            return True
+
+        return SimpleNamespace(
+            GetUniqueId=lambda: event_id,
+            GetType=lambda: "clip",
+            GetStart=lambda _: event["recordRange"]["startFrame"],
+            GetDuration=lambda _: 72,
+            GetMediaPoolItem=lambda: media[event["sourceId"]],
+            AddMarker=stamp,
+            GetMarkerCustomData=lambda _: stamps.get(event_id),
+            GetSourceAudioChannelMapping=lambda: json.dumps(mapping),
+        )
+
+    transition = SimpleNamespace(
+        GetType=lambda: "transition",
+        GetName=lambda: "Edge Wipe",
+        GetProperties=lambda: {"TransitionCategory": "simple"},
+        GetFusionCompCount=lambda: 0,
+        GetStart=lambda *args: 72 if args else 60,
+        GetEnd=lambda: 84,
+        GetDuration=lambda: 24,
+        GetUniqueId=lambda: "imported-wipe",
+    )
+    items = {
+        ("video", 1): [clip_item(outgoing), transition, clip_item(incoming)],
+        ("audio", 3): [clip_item(narration)],
+    }
+    names = {(t["kind"], t["index"]): t["name"] for t in view["tracks"]}
+    calls: list[str] = []
+
+    def export(path: str, mode: str) -> bool:
+        assert calls[-1] == "reopen"
+        assert mode == "OTIO"
+        Path(path).write_text(json.dumps(document))
+        return True
+
+    timeline = SimpleNamespace(
+        GetUniqueId=lambda: "timeline",
+        GetName=lambda: "T",
+        GetMediaPoolItem=lambda: None,
+        GetStartFrame=lambda: 0,
+        GetEndFrame=lambda: 144,
+        GetTrackCount=lambda kind: {"audio": 3, "video": 2, "subtitle": 0}[kind],
+        GetTrackName=lambda kind, index: names[kind, index],
+        GetTrackSubType=lambda *_: "stereo" if audio_state["stereo"] else "mono",
+        GetIsTrackEnabled=lambda *_: audio_state["enabled"],
+        GetItemListInTrack=lambda kind, index: items.get((kind, index), []),
+        GetMarkers=lambda: {},
+        Export=export,
+    )
+    active: dict[str, Any] = {"timeline": None}
+
+    def import_timeline(path: str, options: Any) -> Any:
+        assert Path(path) == bound_path
+        assert options == {"timelineName": "T", "importSourceClips": True}
+        calls.append("import")
+        return timeline
+
+    def select(candidate: Any) -> bool:
+        active["timeline"] = candidate
+        return True
+
+    pool = SimpleNamespace(
+        ImportTimelineFromFile=import_timeline,
+        GetRootFolder=lambda: SimpleNamespace(
+            GetUniqueId=lambda: "root",
+            GetClipList=lambda: list(media.values()),
+            GetSubFolderList=lambda: [],
+        ),
+    )
+    project = SimpleNamespace(
+        GetUniqueId=lambda: "project",
+        GetTimelineCount=lambda: int("import" in calls),
+        SetCurrentTimeline=select,
+        GetCurrentTimeline=lambda: active["timeline"],
+        GetMediaPool=lambda: pool,
+    )
+    active["project"] = project
+
+    def save() -> bool:
+        calls.append("save")
+        return True
+
+    def close(candidate: Any) -> bool:
+        assert candidate is project
+        calls.append("close")
+        active.update(project=None, timeline=None)
+        return True
+
+    def reopen(name: str) -> Any:
+        assert name == "P" and active["project"] is None
+        calls.append("reopen")
+        active.update(project=project, timeline=deepcopy(timeline))
+        return project
+
+    manager = SimpleNamespace(
+        GetCurrentProject=lambda: active["project"],
+        SaveProject=save,
+        CloseProject=close,
+        LoadProject=reopen,
+    )
+    adapter = workflow_v2.PublicResolveAdapter(
+        SimpleNamespace(GetProjectManager=lambda: manager, EXPORT_OTIO="OTIO")
+    )
+    adapter.manager = manager
+    adapter.project, adapter.pool = project, pool
+    adapter.expected_project_id = "project"
+    adapter._v2_root = package.root
+    adapter._v2_tracks = tuple(view["tracks"])
+    adapter._v2_transition_plans = (wipe,)
+    adapter.import_verified_otio(bound_path, view, "T")
+    assert stamps == {
+        event["id"]: workflow_v2._stamp(event) for event in view["events"]
+    }
+    assert adapter._v2_transition_uids == {wipe["id"]: "imported-wipe"}
+    adapter.save_close_reopen("P")
+    assert calls == ["import", "save", "close", "reopen"]
+    assert adapter.timeline is not timeline
+
+    def discrepancies() -> list[str]:
+        found: list[str] = []
+        adapter._verify_v2_transitions(found)
+        return found
+
+    assert discrepancies() == []
+    angle = effect["metadata"]["Resolve_OTIO"]["Effects"]["Parameters"][1]
+    angle["Parameter Value"] = 90
+    assert discrepancies() == ["edge-wipe-angle"]
+    angle["Parameter Value"] = 180
+    transition.GetUniqueId = lambda: "changed-wipe"
+    assert "transition-uid" in discrepancies()
+    transition.GetUniqueId = lambda: "imported-wipe"
+    for key in audio_state:
+        audio_state[key] = False
+        assert discrepancies() == ["edge-wipe-audio-routing"]
+        audio_state[key] = True
+    mapping["embedded_audio_channels"] = 2
+    assert discrepancies() == ["edge-wipe-audio-routing"]
+
+
+@pytest.mark.parametrize(
+    ("drift", "expected_error"),
+    [
+        (None, None),
+        ("angle", "boundary or Angle"),
+        ("type", "identity"),
+        ("span", "duration"),
+        ("cut", "boundary or Angle"),
+    ],
+)
+def test_issue1034_export_checks_exact_effect_angle_and_span(
+    drift: str | None, expected_error: str | None
+) -> None:
+    clip = {
+        "OTIO_SCHEMA": "Clip.2",
+        "source_range": {"duration": {"value": 72, "rate": 24}},
+    }
+    wipe: dict[str, Any] = {
+        "OTIO_SCHEMA": "Transition.1",
+        "name": "Edge Wipe",
+        "transition_type": "Custom_Transition",
+        "in_offset": {"value": 12, "rate": 24},
+        "out_offset": {"value": 12, "rate": 24},
+        "metadata": {
+            "Resolve_OTIO": {
+                "Transition Type": "Edge Wipe",
+                "Effects": {
+                    "Type": 13,
+                    "Name": "Edge Wipe",
+                    "Effect Name": "Edge Wipe",
+                    "Enabled": True,
+                    "Parameters": [
+                        {
+                            "Parameter ID": "angle",
+                            "Variant Type": "Int",
+                            "Parameter Value": 180,
+                        }
+                    ],
+                },
+            }
+        },
+    }
+    document = {
+        "global_start_time": {"value": 0, "rate": 24},
+        "tracks": {
+            "children": [
+                {"kind": "Video", "children": [clip, wipe, clip]},
+            ]
+        },
+    }
+    plan = {"boundaryFrame": 73 if drift == "cut" else 72, "angle": 180}
+    effect = wipe["metadata"]["Resolve_OTIO"]["Effects"]
+    if drift == "angle":
+        effect["Parameters"][0]["Parameter Value"] = 90
+    elif drift == "type":
+        effect["Type"] = 12
+    elif drift == "span":
+        wipe["out_offset"]["value"] = 11
+    if expected_error is None:
+        verify_edge_wipe_otio(document, [plan], 1)
+    else:
+        with pytest.raises(TransitionRefusal, match=expected_error):
+            verify_edge_wipe_otio(document, [plan], 1)

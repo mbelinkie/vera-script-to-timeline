@@ -291,7 +291,7 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
     await expect.poll(roster).toContain(h.actors.editor!.principalId);
     const openLeases = await leaseCount();
 
-    const read = vi.spyOn(ProjectCollaborationService.prototype, "encodeState")
+    const read = vi.spyOn(ProjectCollaborationService.prototype, "encodeSyncState")
       .mockRejectedValueOnce(new Error("Transient state read failure"));
     restoreRead = () => { read.mockRestore(); };
     const sessions = h.mode.sessions!;
@@ -347,6 +347,113 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
     expect(saved).toContain("Buffered during interruption.");
   } finally {
     restoreRead?.();
+    await browser?.close();
+    await h.stop();
+  }
+}, 45_000);
+
+it("#1095 reloads a retained offline draft in the browser while showing the restored live head", async () => {
+  const h = await accountFixture();
+  let releaseRestoredHead!: () => void;
+  const restoredHeadTicket = { promise: new Promise<void>((resolve) => { releaseRestoredHead = resolve; }) };
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const owner = await openPage(browser, h, "owner");
+    await startClient(owner, h.projectId);
+    const editor = await openPage(browser, h, "editor");
+    await editor.clock.install();
+    await editor.addInitScript(() => {
+      const NativeSocket = window.WebSocket;
+      window.WebSocket = class extends NativeSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          window.addEventListener("test-disconnect", () => { this.close(); }, { once: true });
+        }
+      };
+    });
+    let offline = false;
+    let returningAfterRestore = false;
+    let reconnectTickets = 0;
+    await editor.route(`**${collaborationPath(h)}-ticket`, async (route) => {
+      if (offline) return await route.abort();
+      if (returningAfterRestore && ++reconnectTickets === 2) await restoredHeadTicket.promise;
+      await route.continue();
+    });
+    await editor.goto(`/?project=${h.projectId}`);
+    const sync = () => editor.locator(".collaboration-panel__sync").innerText();
+    const row = editor.locator("[data-narration-editor]").first();
+    const drafts = () => editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().read().retainedRestoreDrafts)");
+    const live = () => editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().read())");
+    await expect.poll(sync).toBe("Synced");
+    const original = await row.innerText();
+    const initial = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.actors.owner!, {
+      checkpointId, clientMutationId: randomUUID(), name: "Before later edits", sourceRevision: initial.revision,
+    });
+    const laterText = original + " Saved after the checkpoint.";
+    await edit(owner, " Saved after the checkpoint.");
+    await owner.evaluate(() => window.collaborationFixture.client.whenSynced());
+    await expect.poll(() => row.innerText()).toBe(laterText);
+    offline = true;
+    await editor.evaluate(() => window.dispatchEvent(new Event("test-disconnect")));
+    await expect.poll(sync).toBe("Offline");
+    const offlineText = laterText + " Written offline.";
+    await row.fill(offlineText);
+    await expect.poll(() => editor.evaluate(
+      "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)",
+    )).toBe(true);
+
+    const ownerStatus = () => owner.evaluate(() => window.collaborationFixture.client.status);
+    await expect.poll(ownerStatus, { timeout: 10_000 }).toMatchObject({
+      documentRevision: initial.revision + 1, materialization: "current",
+    });
+    const beforeRestore = (await ownerStatus())!;
+    const writeSessionId = await h.auth.openWriteSession(h.projectId, h.actors.owner!);
+    const restore = await h.request(`/authoring/projects/${h.projectId}/checkpoints/${checkpointId}/restore`, "owner", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId },
+      body: JSON.stringify({ expectedRevision: beforeRestore.documentRevision, clientMutationId: randomUUID(),
+        liveHead: { digest: beforeRestore.documentDigest, liveSequence: beforeRestore.liveSequence } }),
+    });
+    expect(restore.status).toBe(200);
+    const restored = await restore.json() as { revision: number; digest: string };
+    // The replacement connection must start even when backoff timers cannot run.
+    await editor.clock.pauseAt(await editor.evaluate(() => Date.now() + 1000));
+    returningAfterRestore = true;
+    offline = false;
+    await editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().retry())");
+    await expect.poll(() => reconnectTickets, { timeout: 10_000 }).toBe(2);
+    const visibleNarration = editor.locator('.script-row[data-row-kind="narration"] .narration-text').first();
+    expect(await visibleNarration.innerText()).toBe(offlineText);
+    expect(await visibleNarration.evaluate((element: HTMLElement) => element.isContentEditable)).toBe(false);
+
+    releaseRestoredHead();
+    await editor.clock.resume();
+    await expect.poll(live, { timeout: 10_000 }).toMatchObject({
+      acknowledged: true, status: { documentRevision: restored.revision, restoreRevision: restored.revision },
+    });
+    await expect.poll(() => row.innerText()).toBe(original);
+    expect(await row.isEditable()).toBe(true);
+    const retained = await drafts();
+    expect(retained).toHaveLength(1);
+    expect(JSON.stringify(retained)).toContain(offlineText);
+
+    await editor.reload();
+    await expect.poll(sync).toBe("Synced");
+    expect(await row.innerText()).toBe(original);
+    await expect.poll(drafts).toEqual(retained);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toMatchObject({
+      revision: restored.revision, digest: restored.digest,
+    });
+    // The same browser storage is scoped by verified account and project.
+    expect(await editor.evaluate(`import('/collaboration-client.js').then(module => Promise.all([
+      module.browserRestoreDraftStore({ actorId: ${JSON.stringify(h.actors.viewer!.principalId)}, projectId: ${JSON.stringify(h.projectId)} }).load(),
+      module.browserRestoreDraftStore({ actorId: ${JSON.stringify(h.actors.editor!.principalId)}, projectId: ${JSON.stringify(randomUUID())} }).load()
+    ]))`)).toEqual([[], []]);
+  } finally {
+    releaseRestoredHead();
     await browser?.close();
     await h.stop();
   }

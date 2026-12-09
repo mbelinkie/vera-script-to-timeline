@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { URL, fileURLToPath } from "node:url";
+
+import { testWorkspaces } from "./ci-workspace-tests.mjs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const workflow = readFileSync(new URL("../.github/workflows/validate.yml", import.meta.url), "utf8");
+const HOST = "@vera/project-service-host";
+
+function job(id) {
+  const match = workflow.match(new RegExp(`^  ${id}:\\n([\\s\\S]*?)(?=^  \\S|(?![\\s\\S]))`, "m"));
+  assert.ok(match, `validate.yml has no job ${id}`);
+  return match[1];
+}
+
+test("every workspace with a test script is covered by exactly one CI job group", () => {
+  const workspaces = testWorkspaces(root);
+  assert.ok(workspaces.includes(HOST));
+  const others = job("checks");
+  // The first job runs every workspace except the excluded ones, by exclusion.
+  const root_script = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
+  assert.match(others, /npm run test:typescript:others/);
+  const excluded = [...root_script["test:typescript:others"].matchAll(/--except (\S+)/g)].map((m) => m[1]);
+  assert.equal(root_script["test:typescript"],
+    `npm run test --workspaces --if-present && ${root_script["test:typescript:root"]}`,
+    "test:typescript:root must match the root tests in test:typescript");
+  assert.deepEqual(excluded, [HOST], "only service-host may be excluded from the catch-all job");
+  // service-host is covered by the sharded job, once per shard, and not by the catch-all.
+  const sharded = job("service-host");
+  assert.match(sharded, /shard: \[1, 2\]/);
+  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/2`));
+  assert.doesNotMatch(others, /project-service-host/);
+});
+
+test("the required result job needs every test job", () => {
+  assert.match(job("result"), /name: TypeScript and Python/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift\]/);
+  assert.match(job("result"), /\[ "\$SERVICE_HOST" = success \]/);
+  assert.match(job("result"), /\[ "\$REVISIONS" = success \] && \[ "\$C0" = success \] && \[ "\$LIFT" = success \]/);
+});
+
+test("the lift drift check regenerates every recipe with the bundled Inter (DF-05)", () => {
+  assert.match(job("df-lift-drift"), /chromium: "true"/);
+  assert.match(job("df-lift-drift"), /cp design\/fidelity\/fonts\/Inter\.ttc/);
+  assert.match(job("df-lift-drift"), /node scripts\/df-lift\/regenerate\.mjs --check --ci/);
+});
+
+test("the draft guard runs on pull requests only, and result fails if it fails or is skipped on a PR", () => {
+  assert.match(job("df-draft-guard"), /if: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.match(job("df-draft-guard"), /issues: read/);
+  assert.match(job("result"), /skipped\) \[ "\$GITHUB_EVENT_NAME" != pull_request \] \|\| exit 1/);
+});

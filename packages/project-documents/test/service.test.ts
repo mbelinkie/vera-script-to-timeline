@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { applyRowEditV2, transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross } from "@vera/contracts/transition-menu-v2";
 
 import {
   ProjectAuthorizationService,
@@ -22,6 +24,39 @@ async function setup() {
 }
 afterEach(async () => {
   for (const cleanup of close.splice(0)) await cleanup();
+});
+
+describe("durable transition menu (#1033)", () => {
+  it("saves the menu and exact Cut together under a single storage revision", async () => {
+    const { service, owner } = await setup();
+    const projectId = randomUUID();
+    const { document, rowId } = extrasDocumentFor(projectId);
+    document.scriptSettings = { ...document.scriptSettings, transitionMenu: [cross] };
+    const transitionId = randomUUID();
+    document.rowTransitions = [{ id: transitionId, toRowId: rowId, effect: "Cross Dissolve",
+      state: "active", settings: { durationFrames: 24, alignment: "right" } }];
+    await service.createProject(owner, { projectId, title: "Transition menu", clientRequestId: randomUUID(), document });
+    const before = await service.getDocument(projectId, owner);
+    const cut = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0, {
+      kind: "set_transition_menu", expectedMenu: [cross], menu: [],
+      removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(before.document, cross),
+        actions: [{ kind: "cut", transitionId }] }],
+    });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    const receipt = await service.putDocument(projectId, owner, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document: cut.document,
+    });
+    expect(receipt.revision).toBe(before.revision + 1);
+    const saved = await service.getDocument(projectId, owner);
+    expect(saved.document).toEqual(cut.document);
+    expect(saved.document.scriptSettings?.transitionMenu).toEqual([]);
+    expect(saved.document.rowTransitions ?? []).toEqual([]);
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document: before.document,
+    })).rejects.toMatchObject({ status: 409, code: "version_conflict" });
+    expect(await service.getDocument(projectId, owner)).toEqual(saved);
+    expect((await service.getDocumentRevision(projectId, owner, before.revision)).document).toEqual(before.document);
+  });
 });
 
 describe("durable Extras operations", () => {

@@ -19,6 +19,58 @@ export interface MusicSpanFrames {
   fadeOutFrames: number;
 }
 
+/** Fit three pins, clipping only the calculated edge against the program or source. */
+export function planRowAudioFrames(
+  sourceIn: number | undefined, sourceOut: number | undefined,
+  scriptIn: number | undefined, scriptOut: number | undefined,
+  sourceLength: number, programStart: number, programEnd: number,
+  fixedFade: number,
+): MusicSpanFrames & { uncoveredStartFrames: number; cutOffFrames: number; cutOffAtStart: boolean } {
+  const pins = [sourceIn, sourceOut, scriptIn, scriptOut].filter((value) => value !== undefined);
+  if (pins.length !== 3 || !pins.every(Number.isSafeInteger)) {
+    throw new RangeError("Set exactly three source or script timing points.");
+  }
+  if (sourceIn !== undefined && (sourceIn < 0 || sourceIn >= sourceLength) ||
+      sourceOut !== undefined && (sourceOut <= 0 || sourceOut > sourceLength)) {
+    throw new RangeError("A pinned audio point falls outside the source. Adjust a source trim.");
+  }
+  if (scriptIn !== undefined && (scriptIn < programStart || scriptIn >= programEnd) ||
+      scriptOut !== undefined && (scriptOut <= programStart || scriptOut > programEnd)) {
+    throw new RangeError("A pinned audio point falls outside the program. Move a script pin.");
+  }
+  const fixedLength = sourceIn !== undefined && sourceOut !== undefined;
+  const duration = fixedLength ? sourceOut - sourceIn : scriptOut! - scriptIn!;
+  const available = fixedLength
+    ? scriptIn === undefined ? scriptOut! - programStart : programEnd - scriptIn
+    : sourceIn === undefined ? sourceOut! : sourceLength - sourceIn;
+  const play = Math.min(duration, available);
+  if (play <= 0) throw new RangeError("Choose ordered audio timing points with at least one playable frame.");
+  const from = scriptIn === undefined || sourceIn === undefined ? scriptOut! - play : scriptIn;
+  const through = from + play;
+  const trim = scriptIn === undefined || sourceIn === undefined ? sourceOut! - play : sourceIn;
+  const fade = Math.min(fixedFade, Math.floor(play / 2));
+  return {
+    recordRange: { startFrame: from, endFrame: through },
+    sourceRange: { startFrame: trim, endFrame: trim + play },
+    requestedEndFrame: scriptOut ?? through,
+    shorterThanRows: !fixedLength && sourceIn !== undefined && play < duration,
+    uncoveredStartFrames: !fixedLength && sourceIn === undefined ? duration - play : 0,
+    cutOffFrames: fixedLength ? duration - play : 0,
+    cutOffAtStart: scriptIn === undefined,
+    fadeInFrames: fade,
+    fadeOutFrames: fade,
+  };
+}
+
+/** The S17 cap applies before rounding, and a rounded ramp cannot cross the midpoint. */
+export function resolveRowAudioFadeFrames(milliseconds: number, cueFrames: number, rate: RationalRate): number {
+  const frames = resolveMusicFadeOutFrames(milliseconds, cueFrames, rate);
+  if (milliseconds > 8000 || BigInt(milliseconds) * 2n * BigInt(rate.numerator) > BigInt(cueFrames) * 1000n * BigInt(rate.denominator)) {
+    throw new RangeError("Each audio fade can be at most half the playable cue or eight seconds.");
+  }
+  return Math.min(frames, Math.floor(cueFrames / 2));
+}
+
 export function availableMusicFrames(
   sourceSamples: number,
   sampleRate: number,

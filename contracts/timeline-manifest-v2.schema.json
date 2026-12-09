@@ -144,7 +144,7 @@
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonEmptyString"
         },
         "route": {
-          "const": "direct_add_transition"
+          "enum": ["direct_add_transition", "seeded_native_otio"]
         }
       }
     },
@@ -196,6 +196,7 @@
         "effectIdentity": {
           "$ref": "#/$defs/TransitionEffectIdentityV2"
         },
+        "angle": { "enum": [90, 180] },
         "requestedDurationFrames": {
           "type": "integer",
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger",
@@ -555,7 +556,7 @@
         "endRowId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
         "audioHash": { "$ref": "#/$defs/ContentHash" },
         "gainDb": { "type": "number", "minimum": -60, "maximum": 0 },
-        "fadeInFrames": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "fadeInFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
         "fadeOutFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
         "requestedEndFrame": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" }
       }

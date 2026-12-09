@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
-import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { createRowEditSessionV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -107,6 +107,15 @@ describe("durable anchored comments", () => {
     expect(current.threads[0]?.resolved).toBe(false);
     expect(current.threads[0]?.messages.map((msg) => [msg.actorId, msg.mentionActorIds])).toEqual([
       [h.editor.principalId, [h.owner.principalId]], [h.owner.principalId, [h.editor.principalId]],
+    ]);
+    expect(current.threads).toMatchObject([
+      { history: [
+        { kind: "create", actorId: h.editor.principalId },
+        { kind: "reply", actorId: h.owner.principalId },
+        { kind: "resolve", actorId: h.editor.principalId },
+        { kind: "reopen", actorId: h.owner.principalId },
+      ] },
+      ...threads.slice(1).map(() => ({ history: [{ kind: "create", actorId: h.editor.principalId }] })),
     ]);
     const count = await h.db.query<{ n: number }>(
       "SELECT count(*)::integer AS n FROM stt_comment_events WHERE project_id=$1", [h.projectId]);
@@ -304,10 +313,65 @@ describe("durable anchored comments", () => {
     expect((await h.comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("attached");
     expect(await operation(h, h.editor, 0, first, initial.clientMutationId))
       .toEqual({ ...initial, duplicateDelivery: true });
+    const reopened = new ProjectCommentService(h.pool, h.auth);
+    expect((await reopened.getComments(h.projectId, h.viewer)).threads[0]).toMatchObject({
+      history: [
+        { kind: "create", actorId: h.editor.principalId },
+        { kind: "reattach", actorId: h.editor.principalId },
+      ],
+    });
     const events = await h.db.query<{ revision: string }>(
       "SELECT comment_revision::text AS revision FROM stt_comment_events ORDER BY comment_revision",
     );
     expect(events.rows.map(({ revision }) => revision)).toEqual(["1", "3"]);
+  });
+
+  it.each(["stash_rows", "delete_rows"] as const)("reattaches only newly orphaned row and card comments after saved %s Undo", async (kind) => {
+    const h = await setup();
+    const cardAnchor = h.anchors[1]!;
+    if (cardAnchor.kind !== "card") throw new Error("Expected a card fixture.");
+    const rowIds = [cardAnchor.blockId];
+    const save = (document: ScriptDocumentV2, expectedRevision: number) => h.service.putDocument(h.projectId, h.owner, {
+      expectedRevision, clientMutationId: id(), document,
+    });
+
+    // An earlier removal followed by a non-identical restoration must leave its
+    // comment stale, even though the original card identity is back in Draft.
+    const earlier = createRowEditSessionV2(h.document);
+    await operation(h, h.editor, 0, create(cardAnchor));
+    const firstRemoval = earlier.apply({ kind: "stash_rows", rowIds, bundleId: id() });
+    expect(firstRemoval.ok).toBe(true);
+    await save(firstRemoval.document, 0);
+    const ordinaryRestore = earlier.undo();
+    expect(ordinaryRestore.ok).toBe(true);
+    (ordinaryRestore.document.activeDraft.blocks[0] as NarrationBlockV2).notes.push("Not the exact preimage");
+    await save(ordinaryRestore.document, 1);
+    expect((await h.comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment)
+      .toMatchObject({ status: "stale", anchor: cardAnchor });
+
+    const rowComment = create({ kind: "block", blockId: cardAnchor.blockId });
+    const cardComment = create(cardAnchor);
+    await operation(h, h.editor, 3, rowComment);
+    await operation(h, h.editor, 4, cardComment);
+    await operation(h, h.owner, 5, reply(cardComment.threadId));
+    const before = await h.comments.getComments(h.projectId, h.viewer);
+    expect(before.threads.map((thread) => thread.attachment.status)).toEqual(["stale", "attached", "attached"]);
+
+    const session = createRowEditSessionV2(ordinaryRestore.document);
+    const removed = session.apply(kind === "stash_rows" ? { kind, rowIds, bundleId: id() } : { kind, rowIds });
+    expect(removed.ok).toBe(true);
+    await save(removed.document, 2);
+    expect((await h.comments.getComments(h.projectId, h.viewer)).threads.map((thread) => thread.attachment.status))
+      .toEqual(["stale", "stale", "stale"]);
+
+    const undone = session.undo();
+    expect(undone.ok).toBe(true);
+    await save(undone.document, 3);
+    const reopened = new ProjectCommentService(h.pool, h.auth);
+    const after = await reopened.getComments(h.projectId, h.viewer);
+    expect(after).toMatchObject({ documentRevision: 4, commentRevision: 8 });
+    expect(after.threads).toEqual(before.threads);
+    expect((await h.service.getDocument(h.projectId, h.viewer)).document).toEqual(undone.document);
   });
 
   it("keeps a failed trusted replacement and head write in one rollback boundary", async () => {

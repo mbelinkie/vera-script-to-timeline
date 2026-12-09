@@ -1,0 +1,18 @@
+/* The lifted inline cap's glyph is display chrome, not saved narration text.
+   Native inline layout follows the real token edge at every wrap and resize. */
+[data-z22-cap]::after { content: attr(data-z22-glyph); }
+[data-z22-cap][data-z22-slot][data-df-family],
+[data-z22-cap][data-z22-slot][data-df-family]::before,
+[data-z22-highlight][data-cmt-hl][data-df-lift] { cursor: default; }
+[data-z22-cap][data-z22-slot][data-df-family],
+[data-z22-cap][data-z22-slot][data-df-family]::before { pointer-events: none; user-select: none; }
+/* r36 sameTypeJoin: a visual straight after one of its type starts 4px apart
+   (r36 puts the margin on the segment; here the segment opens with this cap). */
+[data-z22-cap="start"][data-z22-join][data-df-family][data-df-node="0"] { margin-left: 4px; }
+/* r36 wrapStyle: a word that carries a bracket does not break inside it. Only the
+   wrap mode changes; Z21's saved whitespace (white-space-collapse) is kept. */
+[data-df-family="z21-prose"] [data-z22-nowrap][data-df-node],
+[data-df-family="z21-prose"] [data-z22-nowrap] [data-df-node] { text-wrap-mode: nowrap; }
+/* r36's trailing space after a row's last word, before its close bracket
+   (generated, so the saved text is unchanged; the word's own font draws it). */
+[data-prose][data-z22-row] [data-w][data-z22-tail]::after { content: " "; white-space: pre; }

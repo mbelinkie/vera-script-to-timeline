@@ -101,6 +101,7 @@ export type OverlayEventV2 = {
   timing: TimedPlacement;
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
+  table?: TableV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -864,6 +865,10 @@ export interface ScriptDocumentV2 {
 }
 export interface ScriptSettings {
   presenterStillOverride?: PresenterStillReference;
+  /**
+   * Ordered project chooser identities, not applied transition policy. Absence uses the legacy menu; an empty array offers only Cut.
+   */
+  transitionMenu?: string[];
 }
 export interface PresenterStillReference {
   mediaReferenceId: string;
@@ -1243,6 +1248,52 @@ export interface LowerThirdValuesV2 {
   bottomLineOverride: string | null;
   badgeOverrideAssetId: string | null;
 }
+/**
+ * An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.
+ */
+export interface TableV2 {
+  /**
+   * The accepted EV24 Table .setting hash (#1040).
+   */
+  templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274";
+  values: TableValuesV2;
+}
+/**
+ * Template column and row limits depend on the layout and are checked by semantic validation, which reports what does not fit.
+ */
+export interface TableValuesV2 {
+  title: string;
+  /**
+   * The pasted rectangle: header row first, every cell plain text, blank cells kept as empty strings.
+   *
+   * @minItems 1
+   */
+  tableData: [[string, ...string[]], ...[string, ...string[]][]];
+  layout: "auto" | "single" | "two_groups";
+  /**
+   * One-based data row numbers; the header row cannot be highlighted.
+   */
+  highlightRows: number[];
+  tableTextSize: number;
+  shrinkToFit: boolean;
+  /**
+   * Optional, one positive width per column.
+   *
+   * @minItems 1
+   */
+  columnWidths?: [number, ...number[]];
+  highlightWord?: WordInpointAnchor1;
+}
+/**
+ * A word token inside the overlay's own range, anchored by token id like a visual cue.
+ */
+export interface WordInpointAnchor1 {
+  blockId: string;
+  tokenId: string;
+  affinity: "before";
+  quotedWord: string;
+  anchorVersion: number;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -1417,6 +1468,13 @@ export interface RowStashBundleV2 {
   ];
   supportingItems: SupportingItemV2[];
   originalGap?: RowGapV2;
+  /**
+   * Historical next section heading immediately after the original last parked row.
+   */
+  originalFollowingSection?: {
+    rowId: string;
+    sectionId: string;
+  };
 }
 export interface RowGapV2 {
   sectionId: string | null;
@@ -1569,10 +1627,18 @@ export interface RowAudioSpanIntentV2 {
   source: RowAudioSourceV2;
   role?: "music" | "ambience" | "effects" | "dialogue";
   /**
-   * Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
+   * Per-cue Full gain, optional Low choice and independent fade durations. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.
    */
   settings: {
     gainDb?: number;
+    /**
+     * Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.
+     */
+    level?: "low";
+    /**
+     * Explicit fade-in in milliseconds, including zero. Omit for the legacy short fade.
+     */
+    fadeInMs?: number;
     /**
      * Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.
      */
@@ -1583,7 +1649,7 @@ export interface RowAudioSpanIntentV2 {
   review?: RowAudioReviewV2;
 }
 /**
- * Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.
+ * Fix three points at normal playback speed. Legacy Dialogue can retain all four. Source points are frame boundaries on the build's timeline rate.
  */
 export interface MusicCueTimingV2 {
   sourceInFrame?: number;
@@ -1707,6 +1773,10 @@ export interface CompilerDependenciesV2 {
   tracks: [TrackV2, ...TrackV2[]];
   roles: TrackRolesV2;
   narrationTimingMaps: NarrationTokenTimingMapV2[];
+  /**
+   * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
+   */
+  rowAudioLowAttenuationDb?: number;
   /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
@@ -2324,6 +2394,7 @@ export interface TransitionPlanV2 {
   outgoingEventId?: string;
   incomingEventId: string;
   effectIdentity: TransitionEffectIdentityV2;
+  angle?: 90 | 180;
   requestedDurationFrames: number;
   alignment: "left" | "center" | "right";
   startFrame: number;
@@ -2340,7 +2411,7 @@ export interface TransitionEffectIdentityV2 {
   sourceIdentity: string;
   fingerprint: string;
   resolveBuild: string;
-  route: "direct_add_transition";
+  route: "direct_add_transition" | "seeded_native_otio";
 }
 export interface VisualSequenceResolutionV2 {
   documentId: string;
@@ -2529,7 +2600,8 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TEMPLATE_MISSING"
     | "LOWER_THIRD_TEMPLATE_MISMATCH"
     | "LOWER_THIRD_TOO_SHORT"
-    | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE";
+    | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
+    | "TABLE_BUILD_UNAVAILABLE";
   message: string;
   entity: EntityReferenceV2;
   evidence:

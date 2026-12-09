@@ -1,0 +1,126 @@
+import * as editor from "./z10-header-authoring-editor.generated.js";
+import * as producer from "./z10-header-authoring-producer.generated.js";
+import * as viewer from "./z10-header-authoring-viewer.generated.js";
+import * as researcher from "./z10-header-authoring-researcher.generated.js";
+import * as offline from "./z10-header-signin-unavailable-in-app.generated.js";
+import * as checking from "./z10-header-signin-reconnect-checking.generated.js";
+import * as longTitle from "./z10-header-authoring-long-name.generated.js";
+import * as demoted from "./z10-header-other-demoted.generated.js";
+import { headerLabels, headerModel } from "./z10-header-model.js";
+
+const templates = {
+  "authoring-editor": editor, "authoring-producer": producer,
+  "authoring-viewer": viewer, "authoring-researcher": researcher,
+  "signin-unavailable-in-app": offline, "signin-reconnect-checking": checking,
+  "authoring-long-name": longTitle, "other-demoted": demoted,
+};
+
+// Explicit state selection is for synthetic measurement callers only. The live
+// mount derives its variant exclusively from the authorized saved receipt.
+export function headerState(model) {
+  switch (model.role) {
+    case "producer": return "authoring-producer";
+    case "editor": return "authoring-editor";
+    case "researcher": return "authoring-researcher";
+    default: return "authoring-viewer";
+  }
+}
+export function headerTemplate(state) {
+  if (!Object.hasOwn(templates, state)) throw new Error("Unknown header state");
+  return templates[state];
+}
+// Load exactly the state delta the live mount will use.
+export function headerStyleStates(receipt) { return [headerTemplate(headerState(headerModel(receipt)))]; }
+
+export function renderHeader(document, viewport, model, state = headerState(model)) {
+  const template = headerTemplate(state);
+  const labels = headerLabels(model);
+  const presence = model.presence;
+  if (presence != null && (!presence.label || typeof presence.label !== "string" ||
+      !presence.initials || typeof presence.initials !== "string")) {
+    throw new Error("Missing presence label or initials");
+  }
+  const wide = viewport === "1280x800";
+  // All eight r2 captures share these paths. Only the wide presence label and
+  // account name slots differ at 1024. Diagnostic media-href slots are NOT
+  // instantiated: no captured prototype URL ever enters the app.
+  const values = {
+    "0:data-topline1": "1",
+    "0.0:data-vera-home": "1",
+    "0.0:aria-label": "VERA home",
+    "0.0.0:text": "VERA",
+    "0.2:data-toptitle": "1",
+    "0.2:data-trunc": "1",
+    "0.2:title": model.title,
+    "0.2.0.0:text": model.title,
+    "0.3:data-modeswitch": "1",
+    "0.3:aria-label": "Mode",
+    "0.3.0:data-mode": "research",
+    "0.3.0.0:text": "Research",
+    "0.3.1:data-mode": "authoring",
+    "0.3.1.0:text": "Authoring",
+    "0.4:data-topstatus": "1",
+    "0.4:aria-label": "Status",
+    "0.4.0:data-chip": "1",
+    "0.4.0:aria-label": labels.roleLabel,
+    "0.4.0.0.0:text": labels.role,
+    "0.4.1.1:data-sync": "1",
+    "0.4.1.1.0.0:text": model.saveStatus,
+    "0.4.2:data-pres": "1",
+    "0.4.2:aria-label": presence?.label ?? "",
+    "0.4.2:title": presence?.label ?? "",
+    "0.4.2.0.0.0:text": presence?.initials ?? "",
+    "0.4.2.1.0.0:text": presence?.label ?? "",
+    "0.4.3:data-chip-pad": "1",
+    "0.6:data-popwrap": "settings",
+    "0.6.0:data-gear": "1",
+    "0.6.0:aria-label": "Project settings",
+    "0.6.0:aria-haspopup": "dialog",
+    "0.6.0:aria-controls": "",
+    "0.6.0.0.0:text": "⚙",
+    "0.7:data-popwrap": "vs",
+    "0.7.0:data-vs-btn": "1",
+    "0.7.0:aria-haspopup": "dialog",
+    "0.7.0:aria-controls": "",
+    "0.7.0.0:text": "View settings",
+    "0.7.0.1.0:text": "▾",
+    "0.8:data-popwrap": "acct",
+    "0.8.0:data-acct-btn": "1",
+    "0.8.0:aria-haspopup": "menu",
+    "0.8.0:aria-label": model.account,
+    "0.8.0:title": model.account,
+    "0.8.0.0.0.0:text": model.accountInitials,
+    ...(wide ? {
+      "0.8.0.1:data-trunc": "1",
+      "0.8.0.1:title": model.account,
+      "0.8.0.1.0.0:text": model.account,
+      "0.8.0.2.0:text": "▾",
+    } : { "0.8.0.1.0:text": "▾" }),
+  };
+  const root = template.instantiate(document, viewport, values);
+  // There is no live presence feed. Remove the sample slot rather than invent
+  // a participant. A supplied synthetic fixture retains the lifted avatar.
+  if (!presence) root.querySelector("[data-pres]").remove();
+  for (const control of root.querySelectorAll("a,button")) {
+    control.removeAttribute("aria-controls");
+    control.removeAttribute("aria-describedby");
+    control.setAttribute("aria-disabled", "true");
+    if (control.hasAttribute("aria-expanded")) control.setAttribute("aria-expanded", "false");
+  }
+  for (const link of root.querySelectorAll("a")) {
+    link.removeAttribute("href");
+    link.setAttribute("role", "link");
+    link.setAttribute("tabindex", "0");
+  }
+  root.querySelector("[data-gear]").setAttribute("title", "Project settings");
+  return root;
+}
+
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)")) {
+  const model = headerModel(receipt);
+  const render = () => host.replaceChildren(renderHeader(host.ownerDocument,
+    media.matches ? "1024x768" : "1280x800", model));
+  render();
+  media.addEventListener("change", render);
+  return () => { media.removeEventListener("change", render); host.replaceChildren(); };
+}
