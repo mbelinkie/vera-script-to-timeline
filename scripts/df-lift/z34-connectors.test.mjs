@@ -184,8 +184,14 @@ test("each full card opens with r36's slot zone, aligned beside its cap; lanes b
   assert.equal(lane.getAttribute("data-z34-start"), f.ranges[0].startTokenId);
   assert.equal(lane.children.length, 6);
   assert.equal(lane.getAttribute("aria-hidden"), "true");
+  // A resize re-measures the live layout: a card that moves right gets a longer lane.
+  const width = lane.style.width;
+  f.cards[0].box.left += 20;
   mounted.resize("1024x768");
-  assert.equal(lanes(f)[0].getAttribute("data-df-variant"), "1024x768");
+  const resized = lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  assert.notEqual(resized.style.width, width);
+  assert.equal(parseInt(resized.style.width, 10) - parseInt(width, 10), 20);
+  assert.equal(resized.getAttribute("data-df-variant"), "1024x768");
   assert.equal(zones(f).length, 2);
   mounted.dispose();
   assert.deepEqual(f.right.children, f.cards);
@@ -201,6 +207,8 @@ test("missing, duplicate, foreign and compact targets cannot acquire a lane", ()
     f => f.cards[0].setAttribute("data-next-card-owner", "z35"),
     f => f.annotations.dispose(),
     f => f.right.setAttribute("data-rowid", "foreign"),
+    f => { const word = new Node("span"); word.setAttribute("data-w", f.ranges[0].startTokenId); f.prose.append(word); },
+    f => { f.cards[0].remove(); f.left.append(f.cards[0]); },
   ]) {
     const f = fixture();
     corrupt(f);
