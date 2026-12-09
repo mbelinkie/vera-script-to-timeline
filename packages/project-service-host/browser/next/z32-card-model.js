@@ -1,4 +1,5 @@
 import { z32Kind } from "./z20-card-order.js";
+import { z20Blocks } from "./z20-model.js";
 export { z32Kind };
 // Read-only projection of saved occurrences, not of timing or design samples.
 const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
@@ -44,14 +45,19 @@ function savedHold(timing) {
   return null;
 }
 
+// Spoken words, as r36 counts them: bracketed directions are not words.
+const spoken = text => String(text ?? "").replace(/\[[^\]]*\]/gu, " ").trim().length > 0;
+
 export function z32Rows(document) {
+  const names = new Map(z20Blocks(document).map(item => [item.id, item.name]));
   const seenRows = new Set();
   const rows = [];
   for (const block of document.activeDraft.blocks) {
     if (!["narration", "visual_only"].includes(block?.type)) continue;
     if (!validId(block.id) || seenRows.has(block.id)) throw Error("Invalid or duplicate Z32 row identity");
     seenRows.add(block.id);
-    const cards = [], seen = new Set();
+    const rowWords = block.type === "narration" && spoken(block.text);
+    const cards = [], seen = new Set(), swaps = new Set();
     function reserve(id) {
       if (!validId(id) || seen.has(id)) throw Error("Invalid or duplicate Z32 occurrence identity");
       seen.add(id);
@@ -63,25 +69,41 @@ export function z32Rows(document) {
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
       cards.push({
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal,
-        holdSeconds: placement === "standalone" ? savedHold(timing) : null,
+        holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
       });
     }
+    // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither
+    // a cutaway nor the visual a cutaway cuts away from.
+    const swappable = payload => payload?.kind !== "on_camera" && z32Kind(payload) !== "placeholder";
     if (block.type === "narration") {
       const slots = block.primaryVisualSequence?.slots ?? [];
+      const content = slots.filter(slot => slot.kind === "content");
+      content.forEach((slot, i) => {
+        const cut = item => item?.relation?.kind === "cutaway";
+        if (swappable(slot.payload) && !cut(slot) && !cut(content[i + 1])) swaps.add(slot.id);
+      });
       let numbered = 0;
       slots.forEach((slot, i) => {
         if (slot.kind === "content") {
-          // Structural order only; exact timed overlay ordinals belong to the
-          // canonical appearance projection, not this draft card model.
-          const displayOrdinal = slot.payload?.kind === "on_camera" ? null : ++numbered;
-          add(slot.id, slot.payload, i, "content", displayOrdinal);
+          // Structural order only; exact timed overlay ordinals belong to the canonical
+          // appearance projection. r36 numbers neither On Camera nor Visual Undefined.
+          const timed = !["on_camera", "undefined"].includes(slot.payload?.kind);
+          add(slot.id, slot.payload, i, "content", timed ? ++numbered : null);
         } else if (slot.kind === "return") reserve(slot.id);
       });
       (block.unattachedVisuals ?? []).forEach((item, i) =>
         add(item.slotId, item.payload, slots.length + i, "waiting", null));
     } else {
-      [block, ...(block.additionalVisuals ?? [])].forEach((item, i) =>
+      const items = [block, ...(block.additionalVisuals ?? [])];
+      for (const item of items) if (swappable(item.payload)) swaps.add(item.payload?.payloadId);
+      items.forEach((item, i) =>
         add(item.payload?.payloadId, item.payload, i, "standalone", null, item.visualOnlyTiming, item.researchClip));
+    }
+    // r36 cmRowName: a row with no words is named by its first titled visual.
+    const rowName = rowWords ? names.get(block.id) : cards.find(card => card.detail)?.detail ?? names.get(block.id);
+    for (const card of cards) {
+      card.rowName = rowName;
+      card.swappable = swaps.size > 1 && swaps.has(card.occurrenceId);
     }
     rows.push({ id: block.id, type: block.type, cards });
   }

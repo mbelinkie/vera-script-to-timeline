@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { bracketEndpoints, matchingCommentView, textAttachmentRange, commentRanges } from "../../packages/project-service-host/browser/next/z22-data.js";
+import { bracketEndpoints, joinedBracketSlots, matchingCommentView, textAttachmentRange, commentRanges } from "../../packages/project-service-host/browser/next/z22-data.js";
 
 const row = { id: "r", type: "narration", text: "a  🌊 z", tokens: [
   { id: "a", value: "a", startOffset: 0, endOffset: 1 },
@@ -56,4 +56,19 @@ test("saved bracket identity spans the root return, excludes camera and fails cl
   assert.equal(bracketEndpoints(saved)[0].slotId, child.id);
   returned.inpoint = null;
   assert.deepEqual(bracketEndpoints(saved), []);
+});
+
+test("a visual straight after another of its type joins it (r36 sameTypeJoin); camera, returns and other types do not", () => {
+  const { document } = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8"));
+  const saved = document.activeDraft.blocks[0];
+  // Clip, then On Camera, then the clip returns: nothing follows a visual of its own type.
+  assert.deepEqual([...joinedBracketSlots(saved)], []);
+  const [root, camera] = saved.primaryVisualSequence.slots;
+  const next = (slot, n, pictureKind, token) => ({ ...slot, id: "00000000-0000-4000-8000-0000000001" + n,
+    relation: { kind: "sequential" }, boundaryBefore: camera.boundaryBefore.kind === "spoken_word" &&
+      { ...camera.boundaryBefore, anchor: { ...camera.boundaryBefore.anchor, tokenId: saved.tokens[token].id, quotedWord: saved.tokens[token].value } },
+    payload: { ...root.payload, payloadId: "00000000-0000-4000-8000-0000000002" + n, pictureKind } });
+  saved.primaryVisualSequence.slots = [root, next(root, "01", "clip", 1), next(root, "02", "still", 2)];
+  assert.deepEqual(bracketEndpoints(saved).map(bracket => bracket.startTokenIndex), [0, 1, 2]);
+  assert.deepEqual([...joinedBracketSlots(saved)], [saved.primaryVisualSequence.slots[1].id]);
 });

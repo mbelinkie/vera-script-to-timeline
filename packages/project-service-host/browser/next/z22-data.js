@@ -121,32 +121,43 @@ function attachedFootageMatches(row, slots) {
  * editing state or overlay brackets. The saved API validates the full document;
  * this adapter additionally refuses ambiguous identity and structural evidence. */
 export function bracketEndpoints(row) {
+  return primaryBrackets(row).brackets;
+}
+
+/** Slot ids of brackets r36 sets 4px apart (sameTypeJoin): a visual that starts
+ * straight after another visual of its type, neither On Camera nor a return. */
+export function joinedBracketSlots(row) {
+  return primaryBrackets(row).joined;
+}
+
+function primaryBrackets(row) {
+  const none = { brackets: [], joined: new Set() };
   if (row?.type !== "narration" || row.state !== "active" || row.plainDirection ||
-      !validTokens(row)) return [];
+      !validTokens(row)) return none;
   const spoken = row.tokens.filter(token => token.spoken !== false);
   const sequence = row.primaryVisualSequence;
   const slots = sequence?.slots;
-  if (!spoken.length || !Array.isArray(slots) || !slots.length || !attachedFootageMatches(row, slots)) return [];
+  if (!spoken.length || !Array.isArray(slots) || !slots.length || !attachedFootageMatches(row, slots)) return none;
   const ids = new Set();
   const add = id => {
     if (!entityId(id) || ids.has(id)) return false;
     ids.add(id);
     return true;
   };
-  if (!add(row.id) || !add(sequence.id) || row.tokens.some(token => !add(token.id))) return [];
+  if (!add(row.id) || !add(sequence.id) || row.tokens.some(token => !add(token.id))) return none;
   for (const slot of slots) {
-    if (!add(slot?.id)) return [];
+    if (!add(slot?.id)) return none;
     if (slot.kind === "return") continue;
     if (slot.kind !== "content" || !["on_camera", "visual", "undefined"].includes(slot.payload?.kind) ||
         (slot.payload.kind !== "on_camera" && !add(slot.payload.payloadId)) ||
         (slot.payload.researchClip && (slot.payload.pictureKind !== "clip" || !slot.payload.frameBinding)) ||
-        slot.playoutPolicy !== "match_structural_interval") return [];
+        slot.playoutPolicy !== "match_structural_interval") return none;
   }
   for (const item of row.unattachedVisuals ?? []) {
-    if (!add(item?.slotId) || !add(item.payload?.payloadId)) return [];
+    if (!add(item?.slotId) || !add(item.payload?.payloadId)) return none;
   }
   for (const event of row.overlayEvents ?? []) {
-    if (!add(event?.id) || !add(event.payload?.payloadId)) return [];
+    if (!add(event?.id) || !add(event.payload?.payloadId)) return none;
   }
 
   // Strict ordering is by word edge, not rounded coverage index: "after"
@@ -163,21 +174,21 @@ export function bracketEndpoints(row) {
     const root = slots[cursor++];
     const first = groups.length === 0;
     if (root.kind !== "content" || root.relation?.kind !== (first ? "base" : "sequential") ||
-        (root.boundaryBefore?.kind === "row_start") !== first) return [];
+        (root.boundaryBefore?.kind === "row_start") !== first) return none;
     const order = boundaryOrder(row, root.boundaryBefore);
-    if (!consume(order)) return [];
+    if (!consume(order)) return none;
     const group = { root, start: Math.ceil(order), children: [], returned: null };
     while (slots[cursor]?.kind === "content" && slots[cursor].relation?.kind === "cutaway") {
       const child = slots[cursor++];
       const childOrder = boundaryOrder(row, child.boundaryBefore);
       if (child.relation.parentSlotId !== root.id || child.boundaryBefore?.kind === "row_start" ||
-          !consume(childOrder)) return [];
+          !consume(childOrder)) return none;
       group.children.push({ slot: child, start: Math.ceil(childOrder) });
     }
     if (group.children.length) {
       const returned = slots[cursor++];
       if (returned?.kind !== "return" || returned.parentSlotId !== root.id ||
-          !consume(edgeOrder(row, returned.inpoint))) return [];
+          !consume(edgeOrder(row, returned.inpoint))) return none;
       group.returned = Math.ceil(prior);
     }
     groups.push(group);
@@ -187,8 +198,14 @@ export function bracketEndpoints(row) {
   // A cutaway may entirely cover a root's interval, so do not emit a bracket
   // merely because a slot exists. Never merge separate slots by media source.
   const result = new Map();
-  const appearance = (slot, start, end) => {
-    if (start >= end || slot.payload.kind === "on_camera") return;
+  const joined = new Set();
+  const type = slot => slot.payload.kind === "visual" ? slot.payload.pictureKind : slot.payload.kind;
+  let previous = null;
+  const appearance = (slot, start, end, returned = false) => {
+    if (start >= end) return;
+    const before = previous;
+    previous = { slot, returned };
+    if (slot.payload.kind === "on_camera") return;
     const existing = result.get(slot.id);
     if (existing) {
       existing.endTokenIndexExclusive = end;
@@ -198,6 +215,8 @@ export function bracketEndpoints(row) {
     result.set(slot.id, { slotId: slot.id, payloadId: slot.payload.payloadId,
       startTokenIndex: start, endTokenIndexExclusive: end,
       startTokenId: spoken[start].id, lastTokenId: spoken[end - 1].id });
+    if (!returned && before && !before.returned && before.slot.payload.kind !== "on_camera" &&
+        type(before.slot) === type(slot)) joined.add(slot.id);
   };
   for (const [i, group] of groups.entries()) {
     const end = groups[i + 1]?.start ?? spoken.length;
@@ -205,7 +224,7 @@ export function bracketEndpoints(row) {
     for (const [j, child] of group.children.entries()) {
       appearance(child.slot, child.start, group.children[j + 1]?.start ?? group.returned);
     }
-    if (group.returned !== null) appearance(group.root, group.returned, end);
+    if (group.returned !== null) appearance(group.root, group.returned, end, true);
   }
-  return [...result.values()];
+  return { brackets: [...result.values()], joined };
 }

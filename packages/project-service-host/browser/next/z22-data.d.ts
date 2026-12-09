@@ -22,3 +22,4 @@ export function matchingCommentView(view: unknown, head: Head): CommentEvidenceV
 export function textAttachmentRange(row: NarrationBlockV2, thread: unknown): TextRange | null;
 export function commentRanges(row: NarrationBlockV2, view: unknown, head: Head): TextRange[];
 export function bracketEndpoints(row: NarrationBlockV2): ProjectedBracketV2[];
+export function joinedBracketSlots(row: NarrationBlockV2): Set<string>;
