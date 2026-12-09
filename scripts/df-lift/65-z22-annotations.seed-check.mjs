@@ -21,19 +21,38 @@ async function verify(next, saved, viewport, expected) {
   await next.locator('[data-z22-cap][data-df-variant="' + viewport + '"]').first().waitFor();
   const actual = await next.locator("[data-z22-cap]").evaluateAll(nodes => nodes.map(node => {
     const edge = node.dataset.z22Cap;
-    const adjacent = edge === "start" ? node.nextElementSibling : node.previousElementSibling;
+    // r36: "⟦N word " and "word " then "N⟧"; a close follows its word's trailing space.
+    let adjacent = edge === "start" ? node.nextElementSibling : node.previousElementSibling;
+    const gap = edge === "end" && adjacent && adjacent.dataset.w === undefined ? adjacent.textContent : null;
+    if (gap !== null) adjacent = adjacent.previousElementSibling;
     const rect = node.getBoundingClientRect();
     return {
       row: node.closest("[data-prose]").dataset.prose, slot: node.dataset.z22Slot,
       token: adjacent?.dataset.w, edge, ordinal: Number(node.dataset.z22Ordinal),
+      gap, tail: adjacent ? getComputedStyle(adjacent, "::after").content : null,
+      label: node.getAttribute("aria-label"), wrap: getComputedStyle(node.parentElement).textWrapMode,
+      wordWrap: adjacent ? getComputedStyle(adjacent).textWrapMode : null,
       identity: node.dataset.z22Token, variant: node.dataset.dfVariant,
       width: rect.width, height: rect.height, glyph: getComputedStyle(node, "::after").content,
       tag: node.tagName, pointer: getComputedStyle(node).pointerEvents,
     };
   }));
   assert.deepEqual(order(actual.map(({row,slot,token,edge,ordinal}) => ({row,slot,token,edge,ordinal}))), order([...expected]));
+  const names = new Map(await next.evaluate(async () => {
+    const { z20Blocks } = await import("/next/z20-model.js");
+    return z20Blocks((await import("/next/app.js")).currentProject().head.document).map(block => [block.id, block.name]);
+  }));
+  const values = new Map(saved.document.activeDraft.blocks.flatMap(row => (row.tokens ?? []).map(token => [token.id, token.value])));
   for (const cap of actual) {
     assert.equal(cap.token, cap.identity);
+    assert.equal(cap.label, "“" + names.get(cap.row) + "”, visual " + cap.ordinal +
+      (cap.edge === "start" ? " starts on “" : " ends on “") + values.get(cap.token) + "”.");
+    assert.equal(cap.wrap, "nowrap");
+    assert.equal(cap.wordWrap, "nowrap");
+    if (cap.edge === "end") {
+      // A saved trailing gap, or (at the row's end) r36's space drawn by the word.
+      assert.ok(cap.gap === null ? cap.tail === '" "' : /^\s+$/u.test(cap.gap) && cap.tail !== '" "', JSON.stringify(cap));
+    }
     assert.equal(cap.variant, viewport);
     assert.equal(cap.tag, "SPAN");
     assert.equal(cap.pointer, "none");

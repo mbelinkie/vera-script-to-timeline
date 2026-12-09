@@ -686,21 +686,6 @@ npm run df:next-acceptance
 node scripts/df-lift/measure.mjs --region s03.dfz-z33-graphic.default,s03.dfz-z33-graphic.role-viewer --viewport 1280x800,1024x768
 ```
 
-## DF-23 music brackets (Z23)
-
-r36 `bedPass` draws one saved bed as: a spine in every covered row's left cell, a start
-tick, a face (note, title, duration) before the first row's prose, and caps at the first
-and last covered words. The six parts are lifted from `s03.default`
-([z23.lift.json](regions/z23.lift.json)); each recipe focuses the row's "+ Comment on row"
-button so the part is on screen (no bed control is touched). The data is the saved
-document's `rowAudioSpans`: the cue's `timelineIn`/`timelineOut` pins, else its
-`startRowId`/`endRowId` edges (`z23-music-model.js`). Live geometry follows r36
-`bedMeasure` from the real boxes. Caps draw their glyph from CSS, as Z22's do, so the
-prose keeps its saved text; a bed start cap sits outside Z22's visual start cap.
-
-The six regions have no `state`: like `s03.dfz-z33-graphic.default`, their design and app
-setups bring the part whole into view with the rows' own comment buttons and the arrow keys.
-
 ## Seeded `/next/` acceptance: phase vs final
 
 `npm run df:next-acceptance` runs every region's seed check (about 15 minutes) and
