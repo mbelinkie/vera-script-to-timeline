@@ -18,6 +18,8 @@ async function verify(next, viewport, saved) {
   const button=panel.locator("[data-cmt-side-close]");
   assert.equal(await button.getAttribute("data-z45-unwired"),"");
   assert.equal(await button.getAttribute("aria-disabled"),null);
+  // The panel keeps a focused control across a resize, so start this check unfocused.
+  await button.evaluate(el=>el.blur());
   assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").display),"none");
   await button.focus();
   assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").content),'"Not available yet"');
