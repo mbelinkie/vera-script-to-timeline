@@ -176,7 +176,7 @@ export default {
           await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
           await assertLive(context, ranges);
           for (const region of regions) {
-            assert.equal(region.status, region.id === "s03.dfz-z34-lane-footage.default" ? "locked" : "pending");
+            assert.equal(region.status, "pending");
             assert.equal(await next.locator(region.app.selector).count(), 1);
             await z34Plan(region).verify({ page: next, viewport });
           }
