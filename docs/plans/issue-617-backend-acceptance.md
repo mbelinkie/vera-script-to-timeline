@@ -99,3 +99,29 @@ routes are required by this backend ticket.
   exact-SHA preflight and unchanged `validate:fast` remain queued for
   Conductor, not passed here: the shared Linux validation slot was occupied.
   Protected delivery must wait for their terminal green receipts.
+
+## Final-gate recovery (2026-12-09)
+
+- The published receipt at `6a32d8e49673c2cfa7f229e3506e7744dadbf558`
+  recorded all mandatory preflight checks green and 309/309 focused contract
+  tests green. Host suite: 85 passed, two new #617 tests failed; aggregate
+  gate did not start.
+- Root causes were test inputs, not relaxed production admission. Real project
+  creation stores revision zero, whereas frozen compiler evidence requires
+  a positive revision. The transition test now explicitly proves refusal at
+  zero, saves a revised script through the authenticated PUT, prepares at
+  revision one, and retains all subsequent save/history/CAS assertions.
+  Music deletion uses the existing structural command envelope (without
+  expectedRowEditRevision), not the endpoint-edit envelope; the test proves
+  the wrong envelope is refused without storage mutation, then deletes and
+  saves using the correct route.
+- Fresh main `0c495e09ecd904171b63af479230c6501bb34b92` merged.
+  On candidate `f42d261882eb62e2348472ca05660b39b96a02a5`, the existing
+  locked Linux-local scratch was refreshed with tracked changes, and
+  `npm run test --workspace @vera/project-service-host -- test/http.test.ts test/research-music-authoring.test.ts -t '#617'`
+  ran via the shared slot: **2 passed**, 10 skipped, terminal exit 0
+  (22.7 s command, 16.71 s Vitest). Log: phase3-recovery-focused.log.
+  Reviewed the recovery diff and retained earlier mutation results. No
+  production/browser change or new native operation. Full affected suites,
+  standard preflight and unchanged aggregate gate must be rerun at the new
+  exact committed SHA by Conductor; no aggregate pass is claimed.
