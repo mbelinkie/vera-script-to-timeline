@@ -144,7 +144,7 @@ describe("structured History comparison", () => {
     const stashedChange = entity(compare(before, saved), a.id);
     expect(stashedChange.kinds).toContain("moved");
     expect(stashedChange).toMatchObject({
-      before: { area: "draft", parentId: null }, after: { area: "stash", parentId: id(70) } });
+      before: { area: "draft", parentId: null }, after: { area: "stash", parentId: null } });
     const restored = apply(saved, { kind: "restore_stash", bundleId: id(70), destination: gap(null, null, b.id) });
     const restoredChange = entity(compare(saved, restored), a.id);
     expect(restoredChange.kinds).toContain("moved");
@@ -269,13 +269,35 @@ describe("structured History comparison", () => {
       expect(compare(after, after)).toEqual([]);
     });
 
+    it("uses shared root order for legacy Stash without an outline", () => {
+      const { before } = stashed();
+      const legacy = structuredClone(before);
+      delete legacy.stashOutline;
+      const ordered = (legacy.stash ?? []).flatMap(bundle => bundle.rows.map(r => ({
+        rowId: r.id, kind: "row" as const, parentRowId: null, sectionId: null,
+      })));
+      expect(ordered).toHaveLength(3);
+      const last = ordered.at(-1)!;
+      const after: ScriptDocumentV2 = {
+        ...legacy, stashOutline: [last, ...ordered.slice(0, -1)],
+      };
+      const changes = compare(legacy, after).filter(change => change.surface === "row");
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({
+        entityId: last.rowId, kinds: ["moved"], fields: [],
+        before: { area: "stash", parentId: null, index: 2 },
+        after: { area: "stash", parentId: null, index: 0 },
+      });
+      expectMirror(legacy, after);
+    });
+
     it("reports a row moved into a Stash section as a row move with real locations", () => {
       const { before, ids: [a, b] } = stashed();
       const withSection = apply(before, { kind: "create_stash_section", sectionId: id(80), title: "Saved" });
       const after = apply(withSection, { kind: "move_stash_rows", rowIds: [a], sectionId: id(80) });
       const changes = compare(withSection, after);
       expect(rowChange(changes, a)).toMatchObject({ kinds: ["moved"],
-        before: { area: "stash", parentId: id(70) }, after: { area: "stash", parentId: id(80), index: 0 } });
+        before: { area: "stash", parentId: null }, after: { area: "stash", parentId: id(80), index: 0 } });
       expect(changes.some(change => change.surface === "row" && change.entityId === b)).toBe(false);
       expectMirror(withSection, after);
     });
@@ -306,7 +328,7 @@ describe("structured History comparison", () => {
         { rowId: a, kind: "row" as const, parentRowId: note.id, sectionId: null }, ...rest.slice(noteAt + 1)];
       const nested = apply(withNote, { kind: "set_stash_outline", entries: nestedOutline });
       expect(rowChange(compare(withNote, nested), a)).toMatchObject({ kinds: ["moved"],
-        before: { area: "stash", parentId: id(70) }, after: { area: "stash", parentId: note.id, index: 0 } });
+        before: { area: "stash", parentId: null }, after: { area: "stash", parentId: note.id, index: 0 } });
     });
 
     const research = (n: number, sectionId: string | null, noteRowId: string | null = null) => ({
