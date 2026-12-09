@@ -1,3 +1,4 @@
+/* global document, getComputedStyle */
 import assert from "node:assert/strict";
 import { measureRegions } from "./seed-measure.mjs";
 
@@ -12,7 +13,16 @@ async function assertRegions(next, saved, viewport, projectId) {
   assert.ok(await footer.isVisible());
   assert.ok(await scroller.isVisible());
   assert.equal(await footer.locator("[data-zone]").count(), 5);
-  assert.equal(await footer.locator("#next-picture-count").innerText(), "Picture changes and transitions unavailable");
+  // r36 trBounds() over the saved rows: main-level pictures (no cutaways or returns),
+  // one cut between rows, plus the start and the end.
+  const rows = saved.document.activeDraft.blocks
+    .filter((block) => block.type === "visual_only" || (block.type === "narration" && block.state === "active"));
+  const inRow = rows.map((row) => row.type === "visual_only" ? 1 + (row.additionalVisuals?.length ?? 0)
+    : (row.primaryVisualSequence?.slots ?? []).filter((item) => item.kind === "content" && item.relation.kind !== "cutaway").length);
+  const pictures = rows.length ? inRow.reduce((sum, n) => sum + Math.max(n - 1, 0), 0) + rows.length + 1 : 0;
+  const transitions = (saved.document.rowTransitions ?? []).filter((item) => item.state === "active").length;
+  assert.equal(await footer.locator("#next-picture-count").innerText(),
+    pictures + " picture change" + (pictures === 1 ? "" : "s") + " · " + transitions + " transition" + (transitions === 1 ? "" : "s"));
   assert.equal(await footer.locator("[data-r34rt-main]").innerText(), "Runtime not estimated · no narration pace set");
   assert.equal(await footer.locator("[data-r34rt-sub]").innerText(),
     count.toLocaleString("en-US") + " spoken words · no pace set");
@@ -60,11 +70,32 @@ export default {
   },
   async afterLoad({ next, saved, viewport, projectId, requests, url }) {
     await assertRegions(next, saved, viewport, projectId);
+    const count = saved.document.activeDraft.blocks
+      .filter((block) => block.type === "narration" && block.state === "active" && block.plainDirection !== true)
+      .flatMap((block) => block.tokens).filter((token) => token.spoken !== false).length;
     const footer = next.locator("#next-footer");
     const beforeClick = requests.length;
-    await footer.locator("button[data-r34rt]").click();
+    const runtime = footer.locator("button[data-r34rt]");
+    const note = () => runtime.evaluate((el) => {
+      const style = getComputedStyle(el, "::after");
+      return style.display === "none" ? null : style.content;
+    });
+    assert.equal(await note(), null, "no note until hover or focus");
+    assert.equal(await runtime.getAttribute("aria-label"),
+      "Runtime not estimated · no narration pace set. " + count.toLocaleString("en-US") + " spoken words · no pace set. Opens Project settings, Narration pace.");
+    await runtime.hover();
+    assert.equal(await note(), '"Not available yet"', "hover says the control is not available yet");
+    await runtime.click();
     assert.equal(next.url(), url);
-    assert.equal(requests.length, beforeClick, "runtime draft control makes no requests");
+    assert.equal(requests.length, beforeClick, "runtime control makes no requests");
+    await next.mouse.move(0, 0);
+    await next.evaluate(() => document.activeElement?.blur());
+    assert.equal(await note(), null);
+    await runtime.focus();
+    await next.keyboard.press("Shift+Tab");
+    await next.keyboard.press("Tab");
+    assert.equal(await note(), '"Not available yet"', "keyboard focus says the control is not available yet");
+    await next.evaluate(() => document.activeElement?.blur());
   },
 
   async beforeResize({ next }) {
@@ -99,6 +130,7 @@ export default {
   async empty({ next, emptySaved, viewport, emptyId }) {
     await assertRegions(next, emptySaved, viewport, emptyId);
     assert.equal(await next.locator("[data-r34rt-sub]").innerText(), "0 spoken words · no pace set");
+    assert.equal(await next.locator("#next-picture-count").innerText(), "0 picture changes · 0 transitions");
   },
   async denied({ denied }) {
     assert.equal(await denied.locator("#next-footer, #next-page-scroller").count(), 0);

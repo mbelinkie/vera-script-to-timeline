@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createFooter, footerBindings, spokenWordCount } from "../../packages/project-service-host/browser/next/footer.js";
+import { createFooter, footerBindings, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
 import { instantiate as instantiateFooter, variants as footerVariants } from "../../packages/project-service-host/browser/next/dfz-footer.generated.js";
@@ -25,19 +25,62 @@ const draftDom = {
   createElementNS: (namespace, tag) => ({
     namespace, tag, attrs: {}, children: [],
     setAttribute(key, value) { this.attrs[key] = value; },
+    querySelector(selector) { return descendants(this).find((item) => selector === "[data-r34rt]" && item.attrs?.["data-r34rt"] !== undefined); },
     set id(value) { this.attrs.id = value; },
     append(...values) { this.children.push(...values); },
   }),
 };
 const descendants = (element) => [element, ...(element.children ?? []).flatMap(descendants)];
 
-test("footer counts only active spoken tokens and reports unavailable runtime and picture metrics", () => {
+const slot = (relation, extra = {}) => ({ kind: "content", id: relation + Math.random(), relation: { kind: relation }, ...extra });
+const pictured = (slots, extra = {}) => narration([{ id: "w" }], { primaryVisualSequence: { id: "seq", slots }, ...extra });
+const visualOnly = (extra = {}) => ({ type: "visual_only", id: "vo", ...extra });
+
+test("footer counts only active spoken tokens", () => {
   assert.equal(spokenWordCount(savedDocument), 2);
   assert.equal(spokenWordCount(emptyDocument), 0);
   assert.equal(spokenWordCount({ activeDraft: { blocks: [narration([{ spoken: false }])] } }), 0);
   assert.match(footerBindings(savedDocument)["0.3.1.1.0.0:text"], /^2 spoken words · no pace set$/);
   assert.match(footerBindings(emptyDocument)["0.3.1.1.0.0:text"], /^0 spoken words · no pace set$/);
-  assert.match(footerBindings(savedDocument)["0.3.0.0.0.0:text"], /unavailable/i);
+});
+
+// r36 trBounds(): a cut between each pair of main-level pictures in a row, one
+// between consecutive rows, plus the start and the end of the cut.
+test("picture changes follow r36's boundaries over the saved rows", () => {
+  assert.equal(pictureChangeCount(emptyDocument), 0);
+  const doc = (blocks) => ({ activeDraft: { blocks } });
+  // One row, one picture: the start and the end.
+  assert.equal(pictureChangeCount(doc([pictured([slot("base")])])), 2);
+  // Sequential pictures cut inside the row; sections add nothing.
+  assert.equal(pictureChangeCount(doc([{ type: "section" }, pictured([slot("base"), slot("sequential"), slot("sequential")])])), 4);
+  // A cutaway sits above the main level and its return resumes the parent: neither is a main-level cut.
+  assert.equal(pictureChangeCount(doc([pictured([slot("base"), slot("cutaway"), { kind: "return", id: "r" }])])), 2);
+  // Visual-only rows are rows; each additional visual is one more cut. A row without pictures still divides.
+  assert.equal(pictureChangeCount(doc([visualOnly(), visualOnly({ additionalVisuals: [{}, {}] }), narration([{ id: "x" }])])), 2 + 2 + 2);
+  // Rows outside the cut (excluded narration) and Stash/supporting items never count.
+  assert.equal(pictureChangeCount(doc([pictured([slot("base")], { state: "excluded" }), pictured([slot("base")])])), 2);
+  assert.equal(pictureChangeCount(savedDocument), 2 + 2);
+});
+
+test("transitions count the saved active row transitions only", () => {
+  assert.equal(transitionCount(emptyDocument), 0);
+  assert.equal(transitionCount({ rowTransitions: [{ state: "active" }, { state: "needs_review" }, { state: "active" }] }), 2);
+});
+
+test("footer binds r36's wording to real counts and keeps the design's runtime label", () => {
+  const values = footerBindings({ ...savedDocument, rowTransitions: [{ state: "active" }] });
+  assert.equal(values["0.3.0.0.0.0:text"], "4 picture changes · 1 transition");
+  assert.equal(footerBindings(emptyDocument)["0.3.0.0.0.0:text"], "0 picture changes · 0 transitions");
+  const one = { activeDraft: { blocks: [] } };
+  one.activeDraft.blocks.push(visualOnly());
+  assert.equal(footerBindings(one)["0.3.0.0.0.0:text"], "2 picture changes · 0 transitions");
+  // The saved project has no narration pace, so r36's no-pace wording applies.
+  assert.equal(values["0.3.1.0.0.0:text"], "Runtime not estimated · no narration pace set");
+  assert.equal(values["0.3.1:aria-label"],
+    "Runtime not estimated · no narration pace set. 2 spoken words · no pace set. Opens Project settings, Narration pace.");
+  assert.equal(values["0.3.1:title"], "");
+  assert.equal(footerBindings({ activeDraft: { blocks: [narration(Array.from({ length: 3117 }, (_, i) => ({ id: "t" + i })))] } })["0.3.1.1.0.0:text"],
+    "3,117 spoken words · no pace set");
 });
 
 test("both lifted footer variants use explicit slots, and missing bindings fail closed", () => {
@@ -54,7 +97,9 @@ test("both lifted footer variants use explicit slots, and missing bindings fail 
     assert.equal(footer.attrs["data-df-variant"], viewport);
     const button = descendants(footer).find((item) => item.tag === "button");
     assert.equal(button.attrs.type, "button");
-    assert.match(button.attrs["aria-label"], /2 spoken words.*Read-only draft/);
+    assert.match(button.attrs["aria-label"], /2 spoken words.*Opens Project settings, Narration pace\.$/);
+    // Project settings are not in /next/ yet: the button says so only on hover or focus (footer.css).
+    assert.equal(button.attrs["data-next-unwired"], "");
     assert.ok(descendants(button).some((item) => item.text === "2 spoken words · no pace set"));
     assert.doesNotMatch(JSON.stringify(footer), /3,117|52 picture changes|150 wpm/);
   }
