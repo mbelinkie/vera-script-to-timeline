@@ -6,7 +6,7 @@
         "--design",
         "s17-r10",
         "--selector",
-        "[data-f=\"float\"][role=\"dialog\"], aside[data-f=\"panel\"]"
+        "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2), aside[data-f=\"panel\"]"
       ],
       "states": [
         {
