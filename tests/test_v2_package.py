@@ -3294,3 +3294,75 @@ def _close_test_mapping_hashes(
         binding = bindings_by_requirement[source["preparationRequirementKey"]]
         event["preparationBindingHash"] = _compiler_hash(binding)
         event["sourceTimeMapping"] = copy.deepcopy(binding["timeMapping"])
+
+
+def test_presenter_crop_survives_manifest_and_delivery_projection() -> None:
+    fixture = (
+        Path(__file__).parent
+        / "data/authoring_v2/issue_173/compiler/presenter-still-fallback"
+    )
+    manifest = json.loads(Path(f"{fixture}.manifest.golden.json").read_text())
+    inputs = json.loads(Path(f"{fixture}.input.golden.json").read_text())
+    report = json.loads(Path(f"{fixture}.report.golden.json").read_text())
+    event = next(e for e in manifest["events"] if e["kind"] == "placeholder")
+    treatment = event["pictureTreatment"]
+    composition = treatment["composition"]
+    crop = {"framing": "tight", "zoomPercent": 240, "centerX": 0.48, "centerY": 0.27}
+    composition["presenterCrop"] = crop
+    v2_package._validate_schema(
+        manifest, "timeline-manifest-v2", "timeline manifest v2"
+    )
+    event_id = event["eventId"]
+    source = manifest["sources"][0]
+    artifacts = {
+        f"event:{event_id}": _InputArtifact(
+            f"event:{event_id}",
+            Path("."),
+            f"Media/Resolved/{event_id}.png",
+            treatment["reference"]["contentHash"],
+            "still",
+        ),
+        f"source:{source['id']}": _InputArtifact(
+            f"source:{source['id']}",
+            Path("."),
+            f"Media/Narration/{source['id']}.wav",
+            source["narrationAudio"]["audioHash"],
+            "audio",
+        ),
+    }
+    view = _delivery_view(
+        manifest,
+        inputs["dependencies"],
+        {},
+        artifacts,
+        document=inputs["document"],
+        report=report,
+    )
+    projected = next(e for e in view["events"] if e["id"] == event_id)
+    assert projected["pictureTreatment"]["composition"]["presenterCrop"] == crop
+    assert projected["v2Event"]["pictureTreatment"] == treatment
+    assert workflow_v2._picture_supported(
+        "placeholder", projected["pictureTreatment"], "still"
+    )
+    assert workflow_v2._native_otio_has_unqualified_plain_stills(view)
+    tampered = copy.deepcopy(view)
+    tampered_event = next(e for e in tampered["events"] if e["id"] == event_id)
+    tampered_event["pictureTreatment"]["composition"]["presenterCrop"]["centerX"] = 0.1
+    with pytest.raises(
+        V2PackageError, match="differs from the exact v2 manifest projection"
+    ):
+        v2_package._validate_delivery_view(
+            manifest,
+            inputs["dependencies"],
+            tampered,
+            {},
+            artifacts,
+            document=inputs["document"],
+            report=report,
+        )
+    composition["presenterCrop"] = {**crop, "zoomPercent": 301}
+    with pytest.raises(V2PackageError):
+        v2_package._validate_schema(
+            manifest, "timeline-manifest-v2", "timeline manifest v2"
+        )
+    assert not workflow_v2._picture_supported("placeholder", treatment, "still")

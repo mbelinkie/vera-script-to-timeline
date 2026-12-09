@@ -2376,6 +2376,12 @@ export interface StillPictureTreatmentV2 {
     verticalAlignment: "center";
     backgroundColor: "#000000";
     motionPreset: "none";
+    presenterCrop?: {
+      framing: "wide" | "tight";
+      zoomPercent: number;
+      centerX: number;
+      centerY: number;
+    };
   };
 }
 export interface SlatePictureTreatmentV2 {
