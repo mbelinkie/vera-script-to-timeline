@@ -456,7 +456,8 @@ function follow(map: Map<string, Edge>, rowId: string | null | undefined): strin
 }
 
 /** Move row-level references so each still means the same place in the script. */
-function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move: Move, targets: NarrationBlockV2[]): Problem | null {
+function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move: Move, targets: NarrationBlockV2[],
+  joinedGap?: { beforeBlockId: string; afterBlockId: string }): Problem | null {
   const refuse = (message: string, entityId?: string): Problem => problem("ROW_REFERENCE_REVIEW_REQUIRED", message, move.source.id, entityId);
 
   for (const pair of working.rowTransitions ?? []) {
@@ -506,17 +507,22 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     bundle.originalGap.beforeRowId = before as string | null;
   }
 
-  const gaps = (value: unknown): boolean => {
+  const gaps = (value: unknown, parked = false): boolean => {
     if (!value || typeof value !== "object") return true;
     const item = value as Record<string, unknown>;
     if (!Array.isArray(value) && typeof item.afterBlockId === "string" && typeof item.beforeBlockId === "string") {
       const after = follow(edges.leading, item.afterBlockId);
       const before = follow(edges.trailing, item.beforeBlockId);
-      if (isProblem(after) || isProblem(before)) return false;
-      item.afterBlockId = after;
-      item.beforeBlockId = before;
+      if (isProblem(after) || isProblem(before)) {
+        if (!parked || !joinedGap ||
+          (item.beforeBlockId === joinedGap.beforeBlockId && item.afterBlockId === joinedGap.afterBlockId)) return false;
+        // An unrelated historical gap is not the live boundary being removed.
+        // Keep its interior endpoint rather than inventing a different timing.
+      }
+      if (!isProblem(after)) item.afterBlockId = after;
+      if (!isProblem(before)) item.beforeBlockId = before;
     }
-    return Object.values(item).every(gaps);
+    return Object.values(item).every((child) => gaps(child, parked));
   };
   for (const item of working.activeDraft.supportingItems) {
     if (!gaps(item.placement) || !gaps(item.displayAttachment)) {
@@ -530,7 +536,7 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     for (const row of bundle.rows) {
       if (row.type !== "narration") continue;
       for (const event of row.overlayEvents) {
-        if (!gaps(event.timing)) return refuse("A saved Stash row times an overlay at the gap between these two rows. Restore or delete it before joining them.", event.id);
+        if (!gaps(event.timing, true)) return refuse("A saved Stash row times an overlay at the gap between these two rows. Restore or delete it before joining them.", event.id);
       }
     }
   }
@@ -718,7 +724,11 @@ function join(working: ScriptDocumentV2, command: JoinRowsCommandV2): Problem | 
   const spoken = moving.tokens.some((token) => token.spoken !== false);
   const pictures = recover(previous ? [target, stored] : [stored, target], targets, spoken);
   if (pictures) return pictures;
-  const references = retargetReferences(working, edges, move, targets);
+  const joinedGap = removed ? {
+    beforeBlockId: previous ? target.id : stored.id,
+    afterBlockId: previous ? stored.id : target.id,
+  } : undefined;
+  const references = retargetReferences(working, edges, move, targets, joinedGap);
   if (references) return references;
   const first = Math.min(index, neighbourIndex);
   blocks.splice(first, 2, ...targets);
