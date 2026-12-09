@@ -484,7 +484,7 @@ describe("Producer-only project setup", () => {
     const { db, service, auth, owner, editor } = await setup();
     const initial = initialProject();
     await service.createProject(owner, initial);
-    await expect(service.getSettings(initial.projectId, owner)).rejects.toMatchObject({ status: 404 });
+    expect(await service.getSettings(initial.projectId, owner)).toMatchObject({ settingsRevision: 0, settings: null, digest: null });
     await auth.changeMembership(initial.projectId, owner, editor.principalId, "editor");
     const settings = settingsFor(initial.projectId);
     const put = { expectedSettingsRevision: 0, clientMutationId: randomUUID(), settings };
@@ -495,7 +495,7 @@ describe("Producer-only project setup", () => {
     await expect(service.putSettings(initial.projectId, owner,
       { ...put, settings: { ...settings, version: 2 } }))
       .rejects.toMatchObject({ status: 409, code: "idempotency_conflict" });
-    expect((await service.getSettings(initial.projectId, editor)).settings).toEqual(settings);
+    expect((await service.getSettings(initial.projectId, editor)).settings).toEqual({ ...settings, schemaVersion: "authoring-project-settings/v2" });
     await expect(service.putSettings(initial.projectId, owner,
       { ...put, clientMutationId: randomUUID() })).rejects.toMatchObject({ status: 409 });
     await expect(service.putSettings(initial.projectId, owner,

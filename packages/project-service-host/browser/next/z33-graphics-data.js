@@ -1,4 +1,5 @@
 import { cardOwner } from "./z20-card-order.js";
+import { z20Blocks } from "./z20-model.js";
 // Read-only saved occurrence projection. Graphic source/revision IDs are not
 // placement identities: several placements can refer to the same graphic.
 const isGraphic = payload => cardOwner(payload) === "z33";
@@ -38,6 +39,20 @@ function rowOccurrences(row) {
   }))];
 }
 
+// r36's card label (cardAria and defaultNote in S03 Integrated Authoring r36). The row is named by
+// its words (cmUniqueName, as DF-20 names it); a row without words has no row prefix.
+const NOTES = {
+  overlay: "Transparent Graphic layer. The base visual stays visible beneath this independently timed range; " +
+    "it has no parent clip and creates no return.",
+  primary: "Full-frame graphic. Narration is VO over this range.",
+  visual_only: "Visual-only row timed by duration; there are no narration anchors.",
+};
+export function cardLabel(graphic) {
+  const note = NOTES[graphic.kind];
+  return (graphic.rowWords ? "“" + graphic.rowName + "”, visual " + graphic.number + ", " : "") +
+    "Graphic, " + graphic.title + (note ? ". " + note : "") + " — activate for details.";
+}
+
 export function savedGraphics(document) {
   const rows = new Set(), identities = new Set(), result = [];
   for (const row of document.activeDraft.blocks) {
@@ -56,9 +71,15 @@ export function savedGraphics(document) {
         ? payload.displayName : lowerThird ? "Lower third" : "Graphic";
       result.push({
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
+        rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
         payloadId: payload.payloadId, kind, number: index + 1, title, source, timing, lowerThird,
       });
     }
+  }
+  // Identities are checked above, so the row frame's naming sees valid rows.
+  if (result.length) {
+    const names = new Map(z20Blocks(document).map(block => [block.id, block.name]));
+    for (const graphic of result) graphic.rowName = names.get(graphic.rowId);
   }
   return result;
 }

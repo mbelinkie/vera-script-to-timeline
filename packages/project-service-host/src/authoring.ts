@@ -838,8 +838,8 @@ export function createAuthoringHandler(
     }));
     if (response.status === 404) return LEGACY_VISUAL_HOLD_MS;
     if (!response.ok) throw new Error("Project visual hold setting is unavailable.");
-    const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } };
-    return settings.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
+    const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
+    return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
   }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);

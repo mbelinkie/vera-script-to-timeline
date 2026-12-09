@@ -22,8 +22,8 @@ function expectedCards(saved) {
       const row = projection.rows.find(r => r.blockId === rowId);
       const slot = row?.cards.find(c => c.slotId === placementId && !c.compact);
       const block = doc.activeDraft.blocks.find(b => b.id === rowId);
-      const payload = kind === "visual_only"
-        ? [block, ...(block.additionalVisuals ?? [])].find(v => v.payload.payloadId === o.payloadId).payload
+      const visual = kind === "visual_only" ? [block, ...(block.additionalVisuals ?? [])].find(v => v.payload.payloadId === o.payloadId) : null;
+      const payload = kind === "visual_only" ? visual.payload
         : kind === "primary" ? block.primaryVisualSequence.slots.find(s => s.id === placementId).payload
         : kind === "overlay" ? block.overlayEvents.find(e => e.id === placementId).payload
         : block.unattachedVisuals.find(v => v.slotId === placementId).payload;
@@ -39,8 +39,13 @@ function expectedCards(saved) {
           c.snapshot.researchProjectId === o.snapshot.researchProjectId).length),
         cue: kind === "primary" ? String(slot.startTokenIndex) : null,
         ordinal: kind === "primary" ? String(slot.humanOrdinal) : null,
-        title, transcript, duration: o.selectedSourceRange.durationFrames,
-        audio: ({ mute: "Sound off", quiet: "Sound quiet", full: "Sound on" })[payload.audioPolicy] ?? "Sound unavailable" };
+        title, transcript,
+        // r36 durationLine: a narrated card's words at 2.6 a second, else the selected seconds
+        // at the receipt's own logged frames per logged milliseconds.
+        duration: (b => kind !== "visual_only" && slot ? "~" + ((slot.endTokenIndexExclusive - slot.startTokenIndex) / 2.6).toFixed(1) + "s needed"
+          : (o.selectedSourceRange.durationFrames * (o.snapshot.loggedSelection.exportEndMs - o.snapshot.loggedSelection.exportStartMs) /
+            (b.loggedEndFrame - b.loggedStartFrame) / 1000).toFixed(1) + "s selected")(visual ? visual.frameBinding : payload.frameBinding),
+        audio: ({ mute: "No sound", quiet: "Quiet sound", full: "Full sound" })[payload.audioPolicy] ?? "Sound unavailable" };
     })));
   `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(saved.document), encoding: "utf8" });
   return JSON.parse(output);
@@ -79,22 +84,26 @@ async function assertCards(next, saved, viewport, expected) {
     media: el.getAttribute("data-z31-media"),
     paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
       style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
-    inert: el.getAttribute("aria-disabled") === "true" &&
-      [...el.querySelectorAll("button")].every(b => b.type === "button" && b.getAttribute("aria-disabled") === "true"),
+    inert: el.hasAttribute("data-z31-unwired") && !el.hasAttribute("aria-disabled") &&
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && b.hasAttribute("data-z31-unwired") &&
+        !b.hasAttribute("aria-disabled")),
+    more: el.querySelector("[data-vmore]")?.getAttribute("aria-label") ?? null,
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
     strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
   })));
-  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, remote, strip,
+  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, remote, strip, more,
     body, rangeLabel, sound, thumbnail, template, label, buttons, box, paint, ...fields }) => fields),
   expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
-    assert.equal(card.body, standalone ? oracle.transcript : oracle.title);
-    assert.equal(card.rangeLabel, "Selected: " + oracle.duration + " frames");
+    const headline = standalone ? "“" + oracle.transcript + "”" : oracle.title;
+    assert.equal(card.body, headline);
+    assert.equal(card.rangeLabel, oracle.duration);
     assert.equal(card.sound, standalone ? null : oracle.audio);
-    assert.equal(card.thumbnail, (hasFrame(oracle) ? "Footage frame: " : "Thumbnail unavailable: ") + oracle.title);
-    assert.ok(card.label.startsWith("Footage: " + oracle.title + " · Frames "));
+    assert.equal(card.thumbnail, hasFrame(oracle) ? "“" + oracle.transcript + "”" : headline, "r36 thumbAria");
+    assert.ok(card.label.includes("Footage, " + headline + ". ") && card.label.endsWith(" — activate for details"), card.label);
+    assert.equal(card.more, "Visual actions: Trim, Change type, Stash, Comment, Delete");
     assert.equal(card.template, "z31-footage-" + (standalone ? "wordless" : "narrated"));
     assert.equal(card.buttons, 1, "producer overflow, no fabricated comment count");
     assert.ok(card.box.width > 0 && card.box.height > 0, "whole card occupies real layout");
@@ -135,6 +144,28 @@ export default {
     const markup = await cards.evaluateAll(elements => elements.map(el => el.outerHTML));
     const scroller = next.locator("#next-page-scroller");
     const originalScroll = await scroller.evaluate(el => el.scrollTop);
+    // "Not available yet" shows only on hover or keyboard focus, on the card and on its ⋯.
+    const note = locator => locator.evaluate(el => {
+      const after = globalThis.getComputedStyle(el, "::after");
+      return after.display === "none" ? null : after.content;
+    });
+    const first = cards.first(), menu = first.locator("[data-vmore]");
+    assert.equal(await note(first), null);
+    assert.equal(await note(menu), null);
+    await first.hover();
+    assert.equal(await note(first), '"Not available yet"');
+    await menu.hover();
+    assert.equal(await note(menu), '"Not available yet"');
+    assert.equal(await note(first), null, "one note at a time");
+    await next.mouse.move(0, 0);
+    assert.equal(await note(menu), null);
+    await first.focus();
+    await next.keyboard.press("Tab");
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(menu), '"Not available yet"');
+    await next.keyboard.press("Shift+Tab");
+    assert.equal(await note(first), '"Not available yet"');
+    await next.evaluate(() => document.activeElement?.blur());
     for (const card of await cards.all()) {
       await card.click({ force: true });
       for (const control of await card.locator("button").all()) {
@@ -155,6 +186,24 @@ export default {
     assert.equal(frames.length, framesBefore, "inert controls perform no frame reads");
     assert.deepEqual(await cards.evaluateAll(elements => elements.map(el => el.outerHTML)), markup);
     await assertCards(next, saved, viewport, expected);
+    // The footage jump (r36 r12Goto): each use of a repeated clip lands 90 px below the script
+    // pane's top and flashes. It reads nothing and changes nothing saved.
+    const repeated = expected.find(card => Number(card.repeatCount) > 1);
+    for (let index = 0; index < Number(repeated.repeatCount); index++) {
+      const landed = await next.evaluate(async ({ clipId, index }) => {
+        document.dispatchEvent(new globalThis.CustomEvent("vera:footage-jump", { detail: { clipId, index } }));
+        await new Promise(resolve => globalThis.setTimeout(resolve, 120));
+        const card = [...document.querySelectorAll("[data-z31-footage]")].filter(el => el.getAttribute("data-z31-clip") === clipId)[index];
+        const pane = card.closest("[data-scroller]");
+        return { offset: card.getBoundingClientRect().top - pane.getBoundingClientRect().top,
+          max: pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1, flashing: card.getAnimations().length };
+      }, { clipId: repeated.clipId, index });
+      assert.ok(landed.max || Math.abs(landed.offset - 90) < 1, JSON.stringify(landed));
+      assert.equal(landed.flashing, 1);
+    }
+    await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
+    assert.equal(requests.length, before, "the jump performs no requests");
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {
     return next.locator("[data-z31-footage], [data-rowstrip]").elementHandles();
