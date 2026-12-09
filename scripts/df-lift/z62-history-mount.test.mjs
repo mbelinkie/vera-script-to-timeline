@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import region, { mountZ62 } from "../../packages/project-service-host/browser/next/97-z62-history.region.js";
+import { mountHistory, renderHistory } from "../../packages/project-service-host/browser/next/z62-history.js";
+
+const projectId = "12345678-1234-1234-1234-123456789abc";
+const saved = { project: { projectId }, head: { revision: 4 }, headerContext: { mode: "local" } };
+const available = { status: "available", revisions: [
+  { revision: 4, actorId: "saved-actor", createdAt: "2026-12-01T00:00:00Z", restoreOrigin: { sourceRevision: 2 } },
+  { revision: 3, actorId: "other-actor", createdAt: "2026-11-30T00:00:00Z", restoreOrigin: null },
+] };
+const unavailable = { status: "unavailable", revisions: [], reason: "private diagnostic" };
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
+
+class Element {
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.events = []; this.activations = 0; }
+  setAttribute(key, value) { this.attrs[key] = String(value); }
+  removeAttribute(key) { delete this.attrs[key]; }
+  append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+  prepend(...nodes) { for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
+  get textContent() { return (this.text ?? "") + this.children.map(n => n.textContent).join(""); }
+  set textContent(value) { this.text = value; this.children = []; }
+  querySelectorAll(selector) {
+    const matches = n => selector.split(",").some(s => {
+      const rule = s.trim();
+      const attr = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(rule);
+      return attr ? Object.hasOwn(n.attrs ?? {}, attr[1]) && (attr[2] === undefined || n.attrs[attr[1]] === attr[2]) : n.tag === rule;
+    });
+    return this.children.flatMap(n => n.tag ? [...(matches(n) ? [n] : []), ...n.querySelectorAll(selector)] : []);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  addEventListener(...args) { this.events.push(args); }
+  click() { if (!Object.hasOwn(this.attrs, "disabled")) this.activations++; }
+}
+
+function fixture(float = "history") {
+  const frame = new Element("frame"), disposals = [], resizes = [], requests = [];
+  let viewport = "1280x800";
+  const document = {
+    createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+    createTextNode: textContent => ({ textContent }),
+    defaultView: {
+      localStorage: { getItem: key => { assert.equal(key, "vera.authoring.sessionProof"); return "a".repeat(64); } },
+      fetch: (...args) => { requests.push(args); throw Error("unexpected request"); },
+    },
+  };
+  const ctx = { frame, document, savedProject: saved, params: new URLSearchParams({ project: projectId }),
+    viewport: () => viewport, defer: fn => disposals.push(fn), onResize: fn => resizes.push(fn) };
+  if (float !== null) ctx.params.set("float", float);
+  return { ctx, requests, resize: v => { viewport = v; resizes.forEach(fn => fn()); },
+    dispose: () => { while (disposals.length) disposals.pop()(); }, root: () => frame.querySelector("[data-z62-history]") };
+}
+
+test("the region is gated before lazy import; only the exact History selection opens", async () => {
+  assert.equal(region.styleOrder, 162);
+  assert.equal(region.id, "z62-history");
+  for (const value of [null, "", "unknown", "History", "music", "lower-third"]) {
+    const f = fixture(value);
+    assert.equal(mountZ62(f.ctx, () => assert.fail("unexpected lazy import")), undefined);
+    assert.equal(f.root(), null);
+    assert.deepEqual(f.requests, []);
+  }
+  const f = fixture();
+  f.ctx.savedProject = undefined;
+  assert.equal(mountZ62(f.ctx, () => assert.fail("no saved project")), undefined);
+});
+
+test("both variants bind only real saved revisions and inert checkpoint controls", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const f = fixture();
+    for (const result of [available, unavailable, { status: "available", revisions: [] }]) {
+      const root = renderHistory(f.ctx.document, viewport, saved, result);
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(root.attrs.id, "r32-history");
+      assert.equal(root.attrs.role, "dialog");
+      assert.equal(root.attrs["data-z62-history"], result.status);
+      assert.deepEqual(root.querySelectorAll("[data-z62-revision]").map(n => n.attrs["data-z62-revision"]),
+        result.revisions.map(n => String(n.revision)));
+      assert.equal(root.querySelectorAll("[data-r32cp]").length, 0);
+      assert.equal(root.querySelectorAll("form").length, 0);
+      assert.match(root.textContent, /Named checkpoints not loaded/);
+      if (result === available) {
+        assert.match(root.textContent, /Revision 4 · saved-actor · 2026-12-01T00:00:00Z/);
+        assert.match(root.textContent, /Restored from revision 2/);
+        assert.match(root.textContent, /other-actor/);
+      } else if (result === unavailable) {
+        assert.match(root.textContent, /History unavailable in this session/);
+        assert.doesNotMatch(root.textContent, /private diagnostic|saved-actor/);
+      } else assert.match(root.textContent, /No saved revisions/);
+      const controls = root.querySelectorAll("button, input");
+      assert.equal(controls.length, 5);
+      for (const c of controls) {
+        assert.equal(c.attrs.disabled, "");
+        assert.equal(c.attrs["aria-disabled"], "true");
+        assert.equal(c.attrs.tabindex, "-1");
+        assert.deepEqual(c.events, []);
+        assert.ok(!Object.keys(c.attrs).some(k => /^on|^href$|^action$/i.test(k)));
+        c.click();
+        assert.equal(c.activations, 0);
+      }
+      assert.deepEqual(f.requests, []);
+    }
+  }
+});
+
+test("read promise gates mounting, resize uses latest viewport and cached data; disposal cleans up", async () => {
+  const f = fixture(), pending = deferred();
+  let reads = 0, loads = 0, signal;
+  const load = async () => {
+    loads++;
+    return { mountHistory: (...args) => mountHistory(...args, async (receipt, request, proof, abort, current) => {
+      reads++; signal = abort; assert.equal(receipt, saved); assert.equal(proof, "a".repeat(64)); assert.ok(current());
+      return pending.promise;
+    }) };
+  };
+  const ready = mountZ62(f.ctx, load);
+  assert.throws(() => mountZ62(f.ctx, load), /Duplicate floating panel/);
+  await Promise.resolve();
+  assert.equal(reads, 1);
+  f.resize("1024x768");
+  assert.equal(f.root(), null);
+  pending.resolve(available);
+  await ready;
+  assert.equal(f.root().attrs["data-df-variant"], "1024x768");
+  const first = f.root();
+  f.resize("1280x800");
+  assert.notEqual(f.root(), first);
+  assert.equal(f.root().attrs["data-df-variant"], "1280x800");
+  assert.equal(f.ctx.frame.children.length, 1);
+  assert.equal(loads, 1);
+  assert.equal(reads, 1);
+  for (const control of f.root().querySelectorAll("button, input")) control.click();
+  assert.deepEqual(f.requests, []);
+  f.dispose();
+  assert.equal(f.root(), null);
+  assert.ok(signal.aborted);
+});
+
+test("disposal during lazy import or read and replacement receipt ignore late results", async () => {
+  const f = fixture(), imported = deferred();
+  const ready = mountZ62(f.ctx, () => imported.promise);
+  f.dispose();
+  imported.resolve({ mountHistory: () => assert.fail("late import mounted") });
+  await ready;
+  assert.equal(f.root(), null);
+  for (const replace of [false, true]) {
+    const f = fixture(), pending = deferred();
+    let signal;
+    const ready = mountZ62(f.ctx, async () => ({
+      mountHistory: (...args) => mountHistory(...args, (_, __, ___, abort) => { signal = abort; return pending.promise; }),
+    }));
+    await Promise.resolve();
+    if (replace) f.ctx.savedProject = { ...saved };
+    else f.dispose();
+    pending.resolve(available);
+    await ready;
+    assert.equal(f.root(), null);
+    if (!replace) assert.ok(signal.aborted);
+    f.dispose();
+  }
+});
+
+test("unavailable and thrown reads render an explicit status; existing dark float stays exclusive", async () => {
+  for (const read of [async () => unavailable, async () => { throw Error("read failed"); }]) {
+    const f = fixture();
+    await mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, read) }));
+    assert.equal(f.root().attrs["data-z62-history"], "unavailable");
+    assert.match(f.root().textContent, /History unavailable/);
+    f.dispose();
+  }
+  const f = fixture();
+  const dark = new Element("section"); dark.setAttribute("data-f", "float"); f.ctx.frame.append(dark);
+  assert.throws(() => mountZ62(f.ctx, () => assert.fail("not exclusive")), /Duplicate floating panel/);
+});
+
+test("actual lazy owner wires the saved receipt to the two read-only GETs, and control activation adds none", async () => {
+  const f = fixture();
+  const digest = "sha256:" + "b".repeat(64);
+  f.ctx.savedProject = { ...saved, head: { ...saved.head, projectId, digest, document: { projectId } } };
+  f.ctx.document.defaultView.fetch = async (path, options) => {
+    f.requests.push({ path, options });
+    if (path === "/authoring/account") return { status: 404, ok: false, json: async () => ({ mode: "local" }) };
+    assert.equal(path, "/authoring/projects/" + projectId + "/history?limit=20");
+    return { status: 200, ok: true, json: async () => ({
+      projectId, nextBeforeRevision: null, revisions: [{
+        revision: 4, expectedRevision: 3, digest, actorId: "saved-actor",
+        clientMutationId: "synthetic-mutation", createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
+      }],
+    }) };
+  };
+  const sibling = new Element("aside");
+  f.ctx.frame.append(sibling);
+  await mountZ62(f.ctx);
+  assert.equal(f.root().attrs["data-z62-history"], "available");
+  assert.deepEqual(f.root().querySelectorAll("[data-z62-revision]").map(n => n.attrs["data-z62-revision"]), ["4"]);
+  assert.deepEqual(f.requests.map(r => r.path), ["/authoring/account", "/authoring/projects/" + projectId + "/history?limit=20"]);
+  assert.ok(f.requests.every(r => r.options.method === "GET"));
+  assert.equal(f.requests[1].options.headers["X-VERA-Session"], "a".repeat(64));
+  assert.equal(f.ctx.frame.children[0].attrs["data-z62-anchor"], "1");
+  for (const control of f.root().querySelectorAll("button, input")) control.click();
+  f.resize("1024x768");
+  assert.equal(f.requests.length, 2);
+  f.dispose();
+  assert.deepEqual(f.ctx.frame.children, [sibling]);
+});
