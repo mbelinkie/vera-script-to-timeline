@@ -57,7 +57,9 @@ export default {
     const projectResponse = responses.find(r => r.url === base && r.status === 200);
     assert.ok(projectResponse, "authorized Research project list");
     assert.ok((await projectResponse.response.json()).projects.some(p => p.id === state.project));
-    const pages = responses.filter(r => r.url.startsWith(base + "/" + state.project + "/quotes?offset=") && r.status === 200);
+    // Row 2 (Z11) reads the same catalog for the Library count: count each page once.
+    const pages = [...new Map(responses.filter(r => r.url.startsWith(base + "/" + state.project + "/quotes?offset=") && r.status === 200)
+      .map(r => [r.url, r])).values()];
     assert.ok(pages.length, "authorized quote catalog");
     const quotes = (await Promise.all(pages.map(r => r.response.json()))).flatMap(p => p.quotes);
     assert.deepEqual(new Set(quotes.map(q => q.itemId)), new Set(state.identities.map(q => q.id)));
