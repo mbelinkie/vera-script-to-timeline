@@ -43,6 +43,20 @@ describe("saved transition menu and qualified capability projection", () => {
     expect(projectTransitionMenuV2(undefined).inMenu[0]?.availability.available).toBe(false);
   });
 
+  it("#617 retains menu order across runtime changes without advertising an unsupported occurrence", () => {
+    const settings = { transitionMenu: [wipe, cross] };
+    for (const runtime of [target, oldTarget, undefined]) {
+      const projected = projectTransitionMenuV2(settings, runtime);
+      expect(projected.inMenu.map(entry => entry.id)).toEqual([wipe, cross]);
+      expect(projected.inMenu.map(entry => entry.availability.available)).toEqual(
+        runtime === target ? [true, true] : runtime === oldTarget ? [false, true] : [false, false]);
+      expect(projected.outsideMenu).toEqual([]);
+    }
+    expect(transitionMenuRequestAvailabilityV2(cross, target, { ...adjacent, durationFrames: 12 }, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, adjacent, []).available).toBe(true);
+    expect(settings.transitionMenu).toEqual([wipe, cross]);
+  });
+
   it("compares exact order and accepts only unique permutations for reorder", () => {
     expect(sameTransitionMenuOrderV2([cross, wipe], [wipe, cross])).toBe(false);
     expect(sameTransitionMenuOrderV2([cross], [cross, wipe])).toBe(false);
