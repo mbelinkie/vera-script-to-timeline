@@ -6,18 +6,20 @@ import {
   deserializeAuthoringDocumentV2,
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
-import type { AuthoringProjectSettingsV1, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
 
+import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.schema.json" with { type: "json" };
+
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
-  "idempotency_conflict" | "already_exists" | "service_unavailable";
+  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";
   constructor(
     readonly code: ErrorCode,
     readonly status: 400 | 404 | 409 | 503,
-    readonly metadata?: Readonly<Record<string, string | number>>,
+    readonly metadata?: Readonly<Record<string, ProjectSettingValue | string | number>>,
   ) { super(code); }
 }
 
@@ -113,16 +115,201 @@ export function checkedDocument(
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 formatsModule.default.default(ajv);
 const validSettings = ajv.compile<AuthoringProjectSettingsV1>(settingsSchema);
+const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema);
 
-/** settingsHash is caller-supplied contract data, NOT a server storage digest or permission proof. */
-export function checkedSettings(
-  input: unknown, projectId: string, expectedSettingsId?: string,
-): { settings: AuthoringProjectSettingsV1; settingsJson: string; digest: string } {
-  if (!validSettings(input)) throw new ProjectDocumentInputError("Invalid authoring project settings.");
-  if (requireUuid(input.projectId) !== requireUuid(projectId) ||
-      (expectedSettingsId !== undefined && requireUuid(input.id) !== requireUuid(expectedSettingsId))) {
+export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
+export const PROJECT_SETTING_KEYS = [
+  "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars",
+] as const;
+export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
+type V2 = AuthoringProjectSettingsV2;
+export type PresenterImage = {
+  presenterStill: NonNullable<V2["presenterStill"]>;
+  framingProfile?: NonNullable<V2["framingProfile"]>;
+};
+export type ProjectSettingValue = NonNullable<V2[Exclude<ProjectSettingKey, "presenterImage">]> |
+  PresenterImage | null;
+
+export const HOST_VOICE_PROFILE_IDS: readonly string[] = Object.freeze(["inworld-arthur-tts-2-en-us-v1"]);
+export const QUALIFIED_VIDEO_FORMATS: readonly NonNullable<V2["videoFormat"]>[] = Object.freeze([
+  Object.freeze({ frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 } as const),
+]);
+export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
+  narrationPace: Object.freeze({ source: "manual", manualWordsPerMinute: 150 } as const),
+  narratorVoice: Object.freeze({ profileId: "inworld-arthur-tts-2-en-us-v1" }),
+  videoFormat: QUALIFIED_VIDEO_FORMATS[0]!,
+  imageBackground: Object.freeze({ mode: "black" } as const),
+  framingProfile: Object.freeze({
+    wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
+    tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
+  }),
+});
+
+export type EffectiveProjectSettings = Required<Pick<V2,
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground">> & {
+  framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
+};
+
+export function requireSettingKey(value: unknown): ProjectSettingKey {
+  if (!PROJECT_SETTING_KEYS.some(key => key === value)) {
+    throw new ProjectDocumentInputError("Unknown project setting.");
+  }
+  return value as ProjectSettingKey;
+}
+
+/** Upgrade the read representation without rewriting historical bytes or filling stored fields. */
+export function upgradeSettingsV1(doc: ProjectSettings): V2 {
+  return { ...structuredClone(doc), schemaVersion: "authoring-project-settings/v2" };
+}
+
+/** Effective defaults are distinct from stored values used for conflicts. */
+export function effectiveSettings(doc: ProjectSettings | null): EffectiveProjectSettings {
+  const v2 = doc && upgradeSettingsV1(doc);
+  return structuredClone({
+    narrationPace: v2?.narrationPace ?? PROJECT_SETTINGS_DEFAULTS.narrationPace,
+    narratorVoice: v2?.narratorVoice ?? PROJECT_SETTINGS_DEFAULTS.narratorVoice,
+    videoFormat: v2?.videoFormat ?? PROJECT_SETTINGS_DEFAULTS.videoFormat,
+    imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
+    framingProfile: v2?.framingProfile ?? {
+      ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
+      ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),
+    },
+  });
+}
+
+export function settingValue(doc: ProjectSettings | null, key: ProjectSettingKey): ProjectSettingValue {
+  requireSettingKey(key);
+  if (!doc) return null;
+  if (key === "presenterImage") {
+    return doc.presenterStill === undefined ? null : structuredClone({
+      presenterStill: doc.presenterStill,
+      ...(doc.schemaVersion === "authoring-project-settings/v2" && doc.framingProfile !== undefined
+        ? { framingProfile: doc.framingProfile } : {}),
+    });
+  }
+  if (doc.schemaVersion === "authoring-project-settings/v1") {
+    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars"
+      ? structuredClone(doc[key] ?? null) : null;
+  }
+  return structuredClone(doc[key] ?? null);
+}
+
+export function sameSettingValue(a: ProjectSettings | null, b: ProjectSettings | null, key: ProjectSettingKey): boolean {
+  return fingerprint(settingValue(a, key)) === fingerprint(settingValue(b, key));
+}
+
+export class SettingConflictError extends ProjectDocumentError {
+  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number) {
+    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision });
+  }
+}
+
+/** AJV treats optional undefined as absent; reject non-JSON direct-call values before hashing. */
+export function requireJsonValue(value: unknown, ancestors = new Set<object>()): void {
+  if (value === null || typeof value === "string" || typeof value === "boolean" ||
+      (typeof value === "number" && Number.isFinite(value))) return;
+  if (typeof value !== "object" || ancestors.has(value) ||
+      Object.getPrototypeOf(value) !== Object.prototype || Array.isArray(value)) {
+    throw new ProjectDocumentInputError("Invalid settings JSON value.");
+  }
+  ancestors.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if (typeof key !== "string" || !descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
+      throw new ProjectDocumentInputError("Invalid settings JSON property.");
+    }
+    requireJsonValue(descriptor.value, ancestors);
+  }
+  ancestors.delete(value);
+}
+
+function checkSettingsSemantics(settings: V2, qualify: boolean): void {
+  const measured = settings.narrationPace?.measured;
+  if (measured && measured.wordsPerMinute !== Math.round(measured.spokenWords / (measured.durationMs / 60000))) {
+    throw new ProjectDocumentInputError("Measured pace does not match the sample.");
+  }
+  if (settings.framingProfile && settings.framingProfile.stillContentHash !== settings.presenterStill?.contentHash) {
+    throw new ProjectDocumentInputError("Framing profile does not match the presenter image.");
+  }
+  if (qualify && settings.narratorVoice && !HOST_VOICE_PROFILE_IDS.includes(settings.narratorVoice.profileId)) {
+    throw new ProjectDocumentInputError("Voice is not configured.");
+  }
+  if (qualify && settings.videoFormat &&
+      !QUALIFIED_VIDEO_FORMATS.some(format => fingerprint(format) === fingerprint(settings.videoFormat))) {
+    throw new ProjectDocumentInputError("Video format is not qualified.");
+  }
+}
+
+type CheckedSettings<T extends ProjectSettings = ProjectSettings> = {
+  settings: T; settingsJson: string; digest: string;
+};
+
+function checkSettings(
+  input: unknown, projectId: string, expectedSettingsId: string | undefined, qualify: boolean,
+): CheckedSettings {
+  let settings: ProjectSettings;
+  if (validSettings(input)) {
+    // Legacy PUT/create retain their original serialization and caller hash.
+    settings = input;
+  } else {
+    requireJsonValue(input);
+    if (!validSettingsV2(input)) throw new ProjectDocumentInputError("Invalid authoring project settings.");
+    checkSettingsSemantics(input, qualify);
+    settings = input;
+  }
+  if (requireUuid(settings.projectId) !== requireUuid(projectId) ||
+      (expectedSettingsId !== undefined && requireUuid(settings.id) !== requireUuid(expectedSettingsId))) {
     throw new ProjectDocumentInputError("Settings identity does not match the project.");
   }
-  const settingsJson = JSON.stringify(input);
-  return { settings: input, settingsJson, digest: sha256(settingsJson) };
+  const settingsJson = JSON.stringify(settings);
+  return { settings, settingsJson, digest: sha256(settingsJson) };
+}
+
+/** settingsHash is caller-supplied contract data, NOT a server storage digest or permission proof. */
+export function checkedSettings(input: unknown, projectId: string, expectedSettingsId?: string): CheckedSettings {
+  return checkSettings(input, projectId, expectedSettingsId, true);
+}
+
+/** Historic reads retain structural/relational validation but not today's write qualification. */
+export function checkedStoredSettings(input: unknown, projectId: string, expectedSettingsId?: string): CheckedSettings {
+  return checkSettings(input, projectId, expectedSettingsId, false);
+}
+
+/** Merge one setting into the current head; never mutate the head or the caller's value. */
+export function mergedSettings(
+  current: ProjectSettings | null, projectId: string, settingsId: string,
+  revision: number, key: ProjectSettingKey, value: unknown,
+): CheckedSettings<V2> {
+  requireSettingKey(key);
+  requireRevision(revision);
+  requireJsonValue(value);
+  const next: Record<string, unknown> = current ? { ...upgradeSettingsV1(current) } : {
+    schemaVersion: "authoring-project-settings/v2", id: settingsId, projectId,
+  };
+  if (key === "presenterImage") {
+    delete next.presenterStill;
+    delete next.framingProfile;
+    if (value !== null) {
+      const group = requireObject(value);
+      if (!Object.hasOwn(group, "presenterStill") ||
+          Object.keys(group).some(k => k !== "presenterStill" && k !== "framingProfile")) {
+        throw new ProjectDocumentInputError("Invalid presenter image group.");
+      }
+      next.presenterStill = structuredClone(group.presenterStill);
+      if (Object.hasOwn(group, "framingProfile")) next.framingProfile = structuredClone(group.framingProfile);
+    }
+  } else if (value === null) {
+    delete next[key];
+  } else {
+    next[key] = structuredClone(value);
+  }
+  next.version = revision;
+  delete next.settingsHash;
+  next.settingsHash = fingerprint(next);
+  const checked = checkedSettings(next, projectId, settingsId);
+  if (checked.settings.schemaVersion !== "authoring-project-settings/v2") {
+    throw new ProjectDocumentInputError("Expected merged v2 settings.");
+  }
+  return { ...checked, settings: checked.settings };
 }

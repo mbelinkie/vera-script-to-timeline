@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request as nodeRequest } from "node:http";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_PROJECT_API_BODY_BYTES, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
 
@@ -45,9 +45,12 @@ async function rawRequest(port: number, path: string, chunks: readonly Buffer[] 
 }
 afterEach(async () => { for (const close of closers.splice(0)) await close(); });
 
-describe("restricted Node HTTP to Web Request bridge", () => {
+describe("restricted Node HTTP to Web Request bridge: saved transitions", () => {
+  let h: Awaited<ReturnType<typeof harness>>;
+  // PGlite startup and migrations are fixture setup, not the HTTP behavior
+  // being exercised. Keep the default five-second budget for the test itself.
+  beforeEach(async () => { h = await harness(); }, 120_000);
   it("#617 admits only current saved transition commands over real HTTP and persists explicit menu replacement", async () => {
-    const h = await harness();
     const dir = await mkdtemp(join(tmpdir(), "vera-617-transition-http-"));
     try {
       const { document } = JSON.parse(readFileSync(new URL(
@@ -156,7 +159,9 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
 
+describe("restricted Node HTTP to Web Request bridge", () => {
   it("preserves raw method, path, body and response status/headers without trusting forwarded URL", async () => {
     const called = vi.fn((req: Request) => Promise.resolve(new Response("{\"ok\":true}", {
       status: 207, headers: { "x-service-result": "retained", "x-seen-method": req.method, "Cache-Control": "no-store" },

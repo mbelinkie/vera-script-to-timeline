@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import type { PrincipalRef } from "@vera/contracts";
-import type { AuthoringProjectSettingsV1, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -15,6 +15,19 @@ import {
 import {
   checkedDocument,
   checkedSettings,
+  checkedStoredSettings,
+  effectiveSettings,
+  mergedSettings,
+  requireJsonValue,
+  requireSettingKey,
+  sameSettingValue,
+  settingValue,
+  SettingConflictError,
+  upgradeSettingsV1,
+  type EffectiveProjectSettings,
+  type ProjectSettings,
+  type ProjectSettingKey,
+  type ProjectSettingValue,
   fingerprint,
   ProjectDocumentError,
   ProjectDocumentInputError,
@@ -276,7 +289,7 @@ export interface CreateProjectInput {
   projectId: string;
   title: string;
   document: ScriptDocumentV2;
-  settings?: AuthoringProjectSettingsV1;
+  settings?: ProjectSettings;
 }
 export interface PutDocumentInput {
   expectedRevision: number;
@@ -347,7 +360,22 @@ export interface IdeaPromotionReceipt extends IdeasMutationReceipt {
 export interface PutSettingsInput {
   expectedSettingsRevision: number;
   clientMutationId: string;
-  settings: AuthoringProjectSettingsV1;
+  settings: ProjectSettings;
+}
+export interface PatchSettingInput {
+  clientMutationId: string;
+  baseSettingsRevision: number;
+  setting: ProjectSettingKey;
+  value: unknown;
+}
+export interface PatchSettingReceipt {
+  projectId: string;
+  clientMutationId: string;
+  settingsRevision: number;
+  digest: string;
+  setting: ProjectSettingKey;
+  value: ProjectSettingValue;
+  duplicateDelivery: boolean;
 }
 export interface PatchProjectInput {
   writeSessionId?: string;
@@ -370,8 +398,9 @@ export interface DocumentView {
 export interface SettingsView {
   projectId: string;
   settingsRevision: number;
-  digest: string;
-  settings: AuthoringProjectSettingsV1;
+  digest: string | null;
+  settings: AuthoringProjectSettingsV2 | null;
+  effective: EffectiveProjectSettings;
 }
 export interface MutationReceipt {
   projectId: string;
@@ -449,9 +478,34 @@ function viewDocument(projectId: string, row: HeadRow): DocumentView {
   return { projectId, revision: int(row.revision), digest: row.content_digest,
     document: JSON.parse(row.document_json) as ScriptDocumentV2 };
 }
-function viewSettings(projectId: string, row: SettingsRow): SettingsView {
-  return { projectId, settingsRevision: int(row.settings_revision), digest: row.content_digest,
-    settings: JSON.parse(row.settings_json) as AuthoringProjectSettingsV1 };
+/** Storage integrity failures are not malformed client requests. */
+function verifiedSettingsRow(projectId: string, row: SettingsRow): ProjectSettings {
+  try {
+    if (int(row.settings_revision) < 1 || sha256(row.settings_json) !== row.content_digest) throw unavailable();
+    return checkedStoredSettings(JSON.parse(row.settings_json), projectId, row.settings_id).settings;
+  } catch {
+    throw unavailable();
+  }
+}
+function viewSettings(projectId: string, row?: SettingsRow): SettingsView {
+  const settings = row ? upgradeSettingsV1(verifiedSettingsRow(projectId, row)) : null;
+  return { projectId, settingsRevision: row ? int(row.settings_revision) : 0,
+    digest: row?.content_digest ?? null, settings, effective: effectiveSettings(settings) };
+}
+
+// A missing head cannot be row-locked. Only its project PK collision is a
+// first-save race; other unique constraints retain their usual error mapping.
+class FirstSettingsInsertRace extends ProjectDocumentError {
+  constructor() { super("already_exists", 409); }
+}
+async function retryFirstSettingsInsert<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!(error instanceof FirstSettingsInsertRace)) throw error;
+    // authorized() has rolled back; retry must reauthorize and reread.
+    return await operation();
+  }
 }
 
 function verifiedIdeas(projectId: string, documentId: string, row: IdeasHeadRow | undefined): IdeasView {
@@ -1603,7 +1657,6 @@ export class ProjectDocumentService {
           "FROM stt_project_settings WHERE project_id=$1",
         [projectId],
       );
-      if (!head.rows[0]) throw missing();
       return viewSettings(projectId, head.rows[0]);
     });
   }
@@ -2006,6 +2059,65 @@ export class ProjectDocumentService {
     }, sessionId);
   }
 
+  private async lockedSettingsHead(db: SqlClient, projectId: string): Promise<SettingsRow | undefined> {
+    await this.selectProject(db, projectId);
+    const head = await db.query<SettingsRow>(
+      "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+        "FROM stt_project_settings WHERE project_id=$1 FOR UPDATE",
+      [projectId],
+    );
+    return head.rows[0];
+  }
+
+  private async settingsReceipt(db: SqlClient, projectId: string, actor: string, mutationId: string) {
+    const prior = await db.query<SettingsRow & { request_digest: string }>(
+      "SELECT settings_id,settings_revision::text,settings_json,content_digest,request_digest " +
+        "FROM stt_settings_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+      [projectId, actor, mutationId],
+    );
+    return prior.rows[0];
+  }
+
+  private async appendSettings(
+    db: SqlClient, projectId: string, current: SettingsRow | undefined, revision: number,
+    expected: number, actor: string, mutationId: string, requestDigest: string,
+    settings: ReturnType<typeof checkedSettings>,
+  ): Promise<void> {
+    if (!current) {
+      try {
+        // Insert head first so a missing-row race is distinguished from a
+        // revision/receipt collision; both rows still commit atomically.
+        await db.query(
+          "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision," +
+            "settings_json,content_digest,updated_by) VALUES($1,$2,$3,$4,$5,$6)",
+          [projectId, settings.settings.id, revision, settings.settingsJson, settings.digest, actor],
+        );
+      } catch (error) {
+        if (pgCode(error) === "23505" && error && typeof error === "object" &&
+            "constraint" in error && error.constraint === "stt_project_settings_pkey") {
+          throw new FirstSettingsInsertRace();
+        }
+        throw error;
+      }
+    } else {
+      const headRevision = int(current.settings_revision);
+      const changed = await db.query<{ settings_revision: string }>(
+        "UPDATE stt_project_settings SET settings_revision=$3,settings_json=$4," +
+          "content_digest=$5,updated_by=$6,updated_at=now() WHERE project_id=$1 AND settings_revision=$2 " +
+          "RETURNING settings_revision::text",
+        [projectId, headRevision, revision, settings.settingsJson, settings.digest, actor],
+      );
+      if (!changed.rows[0]) throw conflict({ currentSettingsRevision: headRevision });
+    }
+    await db.query(
+      "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
+        "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
+        "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [projectId, revision, settings.settings.id, expected, actor, mutationId,
+        requestDigest, settings.digest, settings.settingsJson],
+    );
+  }
+
   async putSettings(
     projectIdInput: string, principal: PrincipalRef, input: PutSettingsInput,
   ): Promise<MutationReceipt> {
@@ -2014,27 +2126,21 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedSettingsRevision);
     const settings = checkedSettings(input.settings, projectId);
     const requestDigest = fingerprint({ expectedSettingsRevision: expected, settings: settings.settings });
-    return await this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
-      const prior = await db.query<MutationRow>(
-        "SELECT request_digest,settings_revision::text AS revision,content_digest " +
-          "FROM stt_settings_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest) throw reused();
-        return { projectId, clientMutationId: mutationId, revision: int(prior.rows[0].revision),
-          digest: prior.rows[0].content_digest, duplicateDelivery: true };
+    return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
+      const current = await this.lockedSettingsHead(db, projectId);
+      const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
+      if (prior) {
+        if (prior.request_digest !== requestDigest) throw reused();
+        verifiedSettingsRow(projectId, prior);
+        return { projectId, clientMutationId: mutationId, revision: int(prior.settings_revision),
+          digest: prior.content_digest, duplicateDelivery: true };
       }
-      await this.selectProject(db, projectId);
-      const head = await db.query<SettingsRow>(
-        "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
-          "FROM stt_project_settings WHERE project_id=$1",
-        [projectId],
-      );
-      const current = head.rows[0];
       const currentRevision = current ? int(current.settings_revision) : 0;
-      if (current && requireUuid(settings.settings.id) !== requireUuid(current.settings_id)) {
-        throw new ProjectDocumentInputError("Settings ID cannot change.");
+      if (current) {
+        verifiedSettingsRow(projectId, current);
+        if (requireUuid(settings.settings.id) !== requireUuid(current.settings_id)) {
+          throw new ProjectDocumentInputError("Settings ID cannot change.");
+        }
       }
       if (currentRevision !== expected) {
         throw conflict({ currentSettingsRevision: currentRevision,
@@ -2042,30 +2148,57 @@ export class ProjectDocumentService {
       }
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
-      await db.query(
-        "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
-          "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
-          "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-        [projectId, revision, settings.settings.id, expected, actor, mutationId,
-          requestDigest, settings.digest, settings.settingsJson],
-      );
-      if (!current) {
-        await db.query(
-          "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision," +
-            "settings_json,content_digest,updated_by) VALUES($1,$2,$3,$4,$5,$6)",
-          [projectId, settings.settings.id, revision, settings.settingsJson, settings.digest, actor],
-        );
-      } else {
-        const changed = await db.query<{ settings_revision: string }>(
-          "UPDATE stt_project_settings SET settings_revision=$3,settings_json=$4," +
-            "content_digest=$5,updated_by=$6,updated_at=now() WHERE project_id=$1 AND settings_revision=$2 " +
-            "RETURNING settings_revision::text",
-          [projectId, expected, revision, settings.settingsJson, settings.digest, actor],
-        );
-        if (!changed.rows[0]) throw conflict({ currentSettingsRevision: expected });
-      }
+      await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);
       return { projectId, clientMutationId: mutationId, revision,
         digest: settings.digest, duplicateDelivery: false };
-    });
+    }));
+  }
+
+  async patchSetting(
+    projectIdInput: string, principal: PrincipalRef, input: PatchSettingInput,
+  ): Promise<PatchSettingReceipt> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const base = requireRevision(input.baseSettingsRevision);
+    const key = requireSettingKey(input.setting);
+    requireJsonValue(input.value);
+    const value = structuredClone(input.value);
+    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value });
+    return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
+      const current = await this.lockedSettingsHead(db, projectId);
+      const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
+      if (prior) {
+        if (prior.request_digest !== requestDigest) throw reused();
+        const doc = verifiedSettingsRow(projectId, prior);
+        return { projectId, clientMutationId: mutationId, settingsRevision: int(prior.settings_revision),
+          digest: prior.content_digest, setting: key, value: settingValue(doc, key), duplicateDelivery: true };
+      }
+      const headRevision = current ? int(current.settings_revision) : 0;
+      if (base > headRevision) throw new ProjectDocumentInputError("Base settings revision exceeds head.");
+      const headDoc = current ? verifiedSettingsRow(projectId, current) : null;
+      let baseDoc: ProjectSettings | null = null;
+      if (base > 0) {
+        if (base === headRevision) baseDoc = headDoc;
+        else {
+          const old = await db.query<SettingsRow>(
+            "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+              "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2",
+            [projectId, base],
+          );
+          const row = old.rows[0];
+          if (!row || !current || row.settings_id !== current.settings_id) throw unavailable();
+          baseDoc = verifiedSettingsRow(projectId, row);
+        }
+      }
+      if (!sameSettingValue(baseDoc, headDoc, key)) {
+        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
+      }
+      if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
+      const revision = headRevision + 1;
+      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
+      return { projectId, clientMutationId: mutationId, settingsRevision: revision,
+        digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };
+    }));
   }
 }

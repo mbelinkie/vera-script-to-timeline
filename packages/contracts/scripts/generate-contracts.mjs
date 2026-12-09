@@ -47,6 +47,7 @@ const v2SchemaFiles = [
   "compiler-dependencies-v2.schema.json",
   "timeline-manifest-v2.schema.json",
   "build-report-v2.schema.json",
+  "authoring-project-settings-v2.schema.json",
 ];
 const typeScriptGroups = [
   {
@@ -101,6 +102,7 @@ const typeScriptGroups = [
       ["boundaryTokenEvidence", v2SchemaFiles[2] + "#/$defs/BoundaryTokenEvidenceV1"],
       ["boundaryVerification", v2SchemaFiles[2] + "#/$defs/BoundaryVerificationV1"],
       ["wordAudibleEndAnchor", v2SchemaFiles[0] + "#/$defs/WordAudibleEndAnchor"],
+      ["authoringProjectSettingsV2", v2SchemaFiles[5]],
     ],
   },
 ];
@@ -139,6 +141,7 @@ const pythonGroups = [
       ["script_document_v2_schema", "WordAudibleEndAnchor"],
       ["script_document_v2_schema", "ScriptDocumentV2"],
       ["timeline_manifest_v2_schema", "TimelineManifestV2"],
+      ["authoring_project_settings_v2_schema", "AuthoringProjectSettingsV2"],
     ],
   },
 ];
