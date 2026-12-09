@@ -130,6 +130,20 @@ export function resolveProjectName(nameOrId: string, visible: readonly ResearchP
   throw new Error(`No visible Research project matches that name; visible projects: ${choices}.`);
 }
 
+/** Bound even injected transports that do not honor AbortSignal. Observe late rejection. */
+function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new Error("Research read cancelled."));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    operation.then(value => { signal.removeEventListener("abort", abort); resolve(value); },
+      error => { signal.removeEventListener("abort", abort); reject(error); });
+    if (signal.aborted) abort();
+  });
+}
+
 export function createResearchClient(options: {
   bearer: string | undefined;
   url?: string;
@@ -142,10 +156,12 @@ export function createResearchClient(options: {
   }
   const request = options.request ?? fetch;
 
-  async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000): Promise<Response> {
+  async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000, signal?: AbortSignal): Promise<Response> {
     let response: Response;
     try {
-      response = await request(new URL(path, origin), {
+      signal?.throwIfAborted();
+      const stop = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+      const pending = request(new URL(path, origin), {
         method: update ? "PATCH" : "GET",
         redirect: "manual",
         headers: {
@@ -153,8 +169,13 @@ export function createResearchClient(options: {
           ...(update ? { "Content-Type": "application/json" } : {}),
         },
         ...(update ? { body: JSON.stringify(update) } : {}),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: stop,
       });
+      // A late response from a noncooperative transport must not keep its body open.
+      if (signal) void pending.then(late => {
+        if (stop.aborted) void late.body?.cancel().catch(() => undefined);
+      }, () => undefined);
+      response = signal ? await abortable(pending, stop) : await pending;
     } catch {
       // Fetch errors may embed the full request URL or headers, including secrets.
       throw new Error(update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
@@ -285,11 +306,13 @@ export function createResearchClient(options: {
 
   // Active published workspace only; no acquisition, historical read, or
   // guessed word timing. Keep the response bounded before parsing JSON.
-  async function readClipTranscript(pin: ResearchClipSnapshotV2): Promise<unknown> {
+  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal): Promise<unknown> {
     if (!UUID.test(pin.researchProjectId) || !UUID.test(pin.catalogVideoId)) return null;
+    const timeout = AbortSignal.timeout(10_000);
+    const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const response = await send(
       `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en`,
-      "application/json",
+      "application/json", undefined, 10_000, stop,
     );
     const reader = response.body?.getReader();
     if (!reader) return null;
@@ -297,19 +320,22 @@ export function createResearchClient(options: {
     let size = 0;
     try {
       while (true) {
-        const part = await reader.read();
+        stop.throwIfAborted();
+        const part = await abortable(reader.read(), stop);
         if (part.done) break;
         size += part.value.byteLength;
         if (size > 4 * 1024 * 1024) {
-          await reader.cancel();
           return null;
         }
         chunks.push(part.value);
       }
+      stop.throwIfAborted();
       return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     } catch {
       return null;
     } finally {
+      // cancel() settles outstanding reads; do not wait for a hostile underlying cancel hook.
+      void reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
@@ -318,8 +344,8 @@ export function createResearchClient(options: {
     return matchingResearchClipCues(await readClipTranscript(pin), pin);
   }
 
-  async function matchedCutTranscript(pin: ResearchClipSnapshotV2, clock: ResearchCutTranscriptClock) {
-    return matchingResearchCutTranscript(await readClipTranscript(pin), pin, clock);
+  async function matchedCutTranscript(pin: ResearchClipSnapshotV2, clock: ResearchCutTranscriptClock, signal?: AbortSignal) {
+    return matchingResearchCutTranscript(await readClipTranscript(pin, signal), pin, clock);
   }
 
   async function source(projectId: string, sourceId: string) {
