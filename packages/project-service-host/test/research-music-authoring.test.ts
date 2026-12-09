@@ -237,8 +237,13 @@ describe("project Research Music", () => {
         expectedRevision: pinned.document.rowEditRevision, fadeOutMs: 500 }, pinned.document);
       expect(noTiming.status).toBe(422);
       expect(await read()).toEqual(pinned);
-      const removed = await submit({ kind: "delete_row_audio_span", cueId: pin.id }, pinned.document);
-      expect(removed.status).toBe(200);
+      const remove = { kind: "delete_row_audio_span", cueId: pin.id };
+      // The existing structural deletion route uses the document's own row
+      // revision, not the revisioned command envelope for endpoint edits.
+      expect((await submit(remove, pinned.document)).status).toBe(400);
+      expect(await read()).toEqual(pinned);
+      const removed = await send("/command", "POST", { document: pinned.document, command: remove });
+      expect(removed.status, await removed.clone().text()).toBe(200);
       const deletion = await removed.json() as { ok: boolean; document: ScriptDocumentV2 };
       expect(deletion.ok).toBe(true);
       expect(deletion.document.rowAudioSpans).toBeUndefined();

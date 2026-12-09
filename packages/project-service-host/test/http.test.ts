@@ -95,8 +95,6 @@ describe("restricted Node HTTP to Web Request bridge", () => {
         expect(response.status).toBe(200);
         return await response.json() as DocumentView;
       };
-      const original = await read();
-      await writeFile(join(dir, "compiler-dependencies.json"), JSON.stringify(transitionEvidenceFixture(original.document, original.revision)));
       const command = async (head: DocumentView, edit: unknown) => {
         const response = await send("/command", "POST", { document: head.document, expectedRowEditRevision: head.document.rowEditRevision ?? 0, command: edit });
         expect(response.status, await response.clone().text()).toBe(200);
@@ -110,9 +108,20 @@ describe("restricted Node HTTP to Web Request bridge", () => {
         expect(next.document).toEqual(candidate);
         return next;
       };
+      const initial = await read();
+      expect(initial.revision).toBe(0);
+      const evidencePath = join(dir, "compiler-dependencies.json");
       const pair = { transitionId: randomUUID(), fromRowId: first.id, toRowId: second.id,
         expectedFromVersion: first.version, expectedToVersion: second.version };
       const add = { kind: "add_row_transition", ...pair, choice: { menuId: cross, settings: { durationFrames: 24, alignment: "center" } } };
+      // Creation is revision zero; frozen compiler inputs require a positive
+      // storage revision. Prepare evidence only after a real document save.
+      await writeFile(evidencePath, JSON.stringify(transitionEvidenceFixture(initial.document, initial.revision)));
+      expect(await command(initial, add)).toMatchObject({ ok: false, document: initial.document,
+        diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
+      const original = await save(initial, { ...initial.document, title: "Prepared transition script" });
+      expect(original.revision).toBe(1);
+      await writeFile(evidencePath, JSON.stringify(transitionEvidenceFixture(original.document, original.revision)));
       const unsupported = await command(original, { ...add, choice: { ...add.choice, settings: { durationFrames: 12, alignment: "center" } } });
       expect(unsupported).toMatchObject({ ok: false, document: original.document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE" }] });
       const added = await command(original, add);
