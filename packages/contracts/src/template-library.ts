@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { QUOTE_TEMPLATE_VALIDATOR, validateQuoteTemplateProfile, verifyQuoteInstallProof, type QuoteInstallProof, type QuoteTemplateProfile } from "./quote-template-profile.js";
+
 export type Capability =
   | "project:create"
   | "project:member"
@@ -62,6 +64,7 @@ export interface PackageManifest {
     declarations: RightsDeclaration[];
   };
   files: PackageFileDeclaration[];
+  quoteTemplateProfile?: QuoteTemplateProfile;
 }
 
 export interface ExternalTemplatePackage {
@@ -194,6 +197,8 @@ interface AuditEvent {
 export interface TemplateLibraryServiceOptions {
   projects?: ProjectDefinition[];
   validatorProfiles: Array<{ profile: string; version: string }>;
+  /** Server-owned receipt lookup, not a client registration field. */
+  quoteInstallProof?: (projectId: string, packageDigest: string) => QuoteInstallProof | undefined;
 }
 
 function compareText(left: string, right: string): number {
@@ -326,10 +331,12 @@ export class TemplateLibraryService {
   readonly #projectRevisions = new Map<string, ProjectRevisionState>();
   readonly #uses = new Map<string, TemplateUse>();
   readonly #validatorProfiles: Set<string>;
+  readonly #quoteInstallProof: TemplateLibraryServiceOptions["quoteInstallProof"];
   readonly #idempotency = new Map<string, IdempotencyRecord>();
   readonly #audit: AuditEvent[] = [];
 
   constructor(options: TemplateLibraryServiceOptions) {
+    this.#quoteInstallProof = options.quoteInstallProof;
     this.#validatorProfiles = new Set(
       options.validatorProfiles.map(({ profile, version }) => `${profile}@${version}`),
     );
@@ -357,6 +364,25 @@ export class TemplateLibraryService {
       ]);
     }
 
+    const projectRevisionId = stableId("revision", `${input.projectId}\u0000${packageDigest}`);
+    const profile = input.package.manifest.quoteTemplateProfile;
+    if (input.package.manifest.validator.profile === QUOTE_TEMPLATE_VALIDATOR || profile !== undefined) {
+      try {
+        if (profile === undefined || input.package.manifest.validator.profile !== QUOTE_TEMPLATE_VALIDATOR ||
+            input.package.manifest.validator.version !== "1" || input.package.manifest.packageKind !== "graphic") {
+          throw new Error("Quote package requires the approved quote-template/v1 profile");
+        }
+        validateQuoteTemplateProfile(profile);
+        const entry = input.package.manifest.files.find((file) => file.path === input.package.manifest.entryPoint);
+        if (!entry || !entry.path.endsWith(".setting") || entry.sha256 !== profile.settingSha256) {
+          throw new Error("Quote profile setting SHA must match the verified package entry point");
+        }
+        verifyQuoteInstallProof(profile, input.projectId, projectRevisionId, packageDigest, this.#quoteInstallProof?.(input.projectId, packageDigest));
+      } catch (error) {
+        return failure("register_package", [issue("QUOTE_INSTALL_INVALID", error instanceof Error ? error.message : "Quote installation validation failed.")]);
+      }
+    }
+
     const registeredRevisionId = stableId("registered", packageDigest);
     const manifest = structuredClone(input.package.manifest);
     const files = new Map(input.package.files.map((file) => [file.path, new Uint8Array(file.bytes)]));
@@ -371,7 +397,6 @@ export class TemplateLibraryService {
     const lineageKey = `${input.projectId}\u0000${manifest.externalLineageKey}`;
     const existingItemId = this.#itemByProjectLineage.get(lineageKey);
     const itemId = existingItemId ?? stableId("template", lineageKey);
-    const projectRevisionId = stableId("revision", `${input.projectId}\u0000${packageDigest}`);
     const revision: ProjectRevisionState = {
       id: projectRevisionId,
       templateItemId: itemId,
