@@ -15,6 +15,7 @@ export default {
     "dfz-page-shell.generated.css",
     "dfz-doc-body-shell.generated.css",
     "dfz-footer.generated.css",
+    "footer.css",
   ],
   mount(ctx) {
     let mounted;

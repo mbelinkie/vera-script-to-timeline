@@ -6,7 +6,7 @@ import { compareRgba, compareStructure } from "../visual-fidelity.mjs";
 export function selectPairs(regions, viewports, args = {}) {
   const eligible = r => r.status === "pending" && r.app?.state === "next-project";
   const wanted = args.regions === undefined
-    ? regions.filter(r => eligible(r) && r.id.startsWith("s03.dfz-"))
+    ? regions.filter(r => eligible(r) && (r.id.startsWith("s03.dfz-") || r.id.startsWith("s17.dfz-")))
     : args.regions.map(id => {
         const matches = regions.filter(r => r.id === id);
         if (matches.length !== 1 || !eligible(matches[0])) throw new Error("not a pending unique next-project region: " + id);
