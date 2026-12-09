@@ -3162,7 +3162,8 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     h.fake.catalog.matchedCutTranscript = confirm;
     expect(await cut.snapshot()).toEqual(before);
     const manifest = await readFile(cut.manifest);
-    const tampered = { ...JSON.parse(manifest.toString()), audioStartOffset: { numerator: 1, denominator: 2 } };
+    const parsedManifest = JSON.parse(manifest.toString()) as Record<string, unknown>;
+    const tampered = { ...parsedManifest, audioStartOffset: { numerator: 1, denominator: 2 } };
     await writeFile(cut.manifest, JSON.stringify(tampered));
     const tamperedBefore = await cut.snapshot();
     expect((await candidateOf()).entry.script).toEqual({ count: null, confirmedUses: [] });

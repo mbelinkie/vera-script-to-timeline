@@ -46,13 +46,13 @@ const entry = (start = 850, end = 900) => ({ kind: "transcript" as const,
   candidate: { ...base, selection: { ...base.selection, exportStartMs: start, exportEndMs: end } } });
 function access() {
   const catalog = {
-    projects: vi.fn(async () => [{ id: base.projectId, name: "Synthetic" }]),
-    clips: vi.fn(async () => [entry().candidate]),
-    clip: vi.fn(async () => base),
+    projects: vi.fn(() => Promise.resolve([{ id: base.projectId, name: "Synthetic" }])),
+    clips: vi.fn(() => Promise.resolve([entry().candidate])),
+    clip: vi.fn(() => Promise.resolve(base)),
     matchedCutTranscript: vi.fn<NonNullable<AuthoringResearchAccess["catalog"]["matchedCutTranscript"]>>()
       .mockResolvedValue({ precision: "cue", entries: [] }),
   };
-  const authorizeTimelineProject = vi.fn(async () => {});
+  const authorizeTimelineProject = vi.fn(() => Promise.resolve());
   const research = { catalog, authorizeTimelineProject };
   return { research, catalog, authorizeTimelineProject };
 }
@@ -62,7 +62,7 @@ const calculate = (doc: ReturnType<typeof fixture>, research: AuthoringResearchA
 
 beforeEach(() => {
   worker.mockReset();
-  worker.mockImplementation(async (_config, command) => bytes(verified((command as { clipVersion: number }).clipVersion)));
+  worker.mockImplementation((_config, command) => Promise.resolve(bytes(verified((command as { clipVersion: number }).clipVersion))));
 });
 
 describe("exact pinned trim overlap evidence", () => {
@@ -125,8 +125,8 @@ describe("exact pinned trim overlap evidence", () => {
     const { research, catalog } = access();
     const invalid = row(919200);
     invalid.researchClip!.loggedSelection.firstSegmentId = researchId(929900);
-    catalog.matchedCutTranscript.mockImplementation(async pin => pin.loggedSelection.firstSegmentId ===
-      base.selection.firstSegmentId ? { precision: "cue", entries: [] } : null);
+    catalog.matchedCutTranscript.mockImplementation(pin => Promise.resolve(pin.loggedSelection.firstSegmentId ===
+      base.selection.firstSegmentId ? { precision: "cue", entries: [] } : null));
     const [result] = await calculate(fixture([invalid, row(919100)]), research);
     expect(result?.script).toMatchObject({ count: null, confirmedUses: [{ rowId: researchId(919100) }] });
     expect(worker).toHaveBeenCalledTimes(1);
@@ -190,7 +190,7 @@ describe("overlap read gates with bounded evidence", () => {
     const doc = fixture();
     const digest = "sha256:" + "a".repeat(64);
     const head = { projectId, revision: 1, digest, document: doc };
-    const projects = vi.fn(async () => Response.json(head));
+    const projects = vi.fn(() => Promise.resolve(Response.json(head)));
     catalog.matchedCutTranscript.mockImplementation(async () => {
       if (gate === "head") head.revision += 1;
       if (gate === "permission") authorizeTimelineProject.mockRejectedValue(new ProjectAuthError("action_not_allowed", 403));
