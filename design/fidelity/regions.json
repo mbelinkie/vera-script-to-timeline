@@ -2687,7 +2687,7 @@
     {
       "id": "s03.dfz-z20-section.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
