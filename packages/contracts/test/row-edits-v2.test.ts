@@ -282,6 +282,29 @@ describe("#677 ordinary row transitions", () => {
     const replace = (transitionId: string) => ({ transitionId, kind: "replace" as const, menuId: wipe,
       settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } });
 
+    it("#617 preserves the Music pin across a keep, reorder and explicitly selected Cut", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const kept = session.apply(removal(original));
+      expect(kept.ok, JSON.stringify(kept.diagnostics)).toBe(true);
+      expect(kept.document.rowAudioSpans).toEqual(original.rowAudioSpans);
+      expect(kept.document.rowTransitions).toEqual(original.rowTransitions);
+      const restored = session.undo().document;
+      const reordered = session.apply({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] });
+      expect(reordered.ok).toBe(true);
+      const stale = removal(restored, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]);
+      const depth = session.undoDepth;
+      expect(session.apply(stale).ok).toBe(false);
+      expect(session.undoDepth).toBe(depth);
+      expect(session.document).toEqual(reordered.document);
+      const cut = session.apply({ ...stale, expectedMenu: [wipe, cross] });
+      expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+      expect(cut.document.rowTransitions).toEqual([original.rowTransitions![1]]);
+      expect(cut.document.rowAudioSpans).toEqual(original.rowAudioSpans);
+      expect(cut.document.activeDraft).toEqual(original.activeDraft);
+      expect(session.undo().document.scriptSettings?.transitionMenu).toEqual([wipe, cross]);
+    });
+
     it("reorders without geometry, keeps historical occurrences and records one Undo for each action", () => {
       const original = fixture();
       const session = createRowEditSessionV2(original);
