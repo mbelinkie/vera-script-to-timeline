@@ -1,0 +1,6 @@
+/* The locked dialog's first-child positioning wrapper, not a second column. */
+[data-z62-anchor] {
+  position: relative;
+  height: 0;
+  z-index: 85;
+}
