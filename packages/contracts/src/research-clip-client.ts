@@ -139,7 +139,10 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
     };
     signal.addEventListener("abort", abort, { once: true });
     operation.then(value => { signal.removeEventListener("abort", abort); resolve(value); },
-      error => { signal.removeEventListener("abort", abort); reject(error); });
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        reject(error instanceof Error ? error : new Error("Research read failed."));
+      });
     if (signal.aborted) abort();
   });
 }

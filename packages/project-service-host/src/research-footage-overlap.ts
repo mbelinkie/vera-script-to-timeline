@@ -129,11 +129,14 @@ function bounded<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const abort = () => {
       signal.removeEventListener("abort", abort);
-      reject(signal.reason);
+      reject(new Error("Research evidence read cancelled."));
     };
     signal.addEventListener("abort", abort, { once: true });
     pending.then(value => { signal.removeEventListener("abort", abort); resolve(value); },
-      error => { signal.removeEventListener("abort", abort); reject(error); });
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        reject(error instanceof Error ? error : new Error("Research evidence read failed."));
+      });
     if (signal.aborted) abort();
   });
 }
