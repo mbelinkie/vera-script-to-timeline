@@ -176,6 +176,21 @@ class QuoteInstallRecord:
     profile: dict[str, Any]
     evidence: QuoteProbeEvidence
 
+    def frozen_binding(self) -> dict[str, str]:
+        identity = self.identity
+        return {
+            "projectId": identity.project_id,
+            "projectRevisionId": identity.project_revision_id,
+            "settingSha256": identity.setting_sha256,
+            "packageDigest": identity.package_digest,
+            "profileDigest": identity.profile_digest,
+            "receiptDigest": _sha(
+                json.dumps(
+                    asdict(self), sort_keys=True, separators=(",", ":"), allow_nan=False
+                ).encode()
+            ),
+        }
+
     def registration_proof(self) -> dict[str, Any]:
         """Safe metadata for the TypeScript registration port; no local path."""
         return {
@@ -330,11 +345,38 @@ class QuoteTemplateRegistry:
             Path(temp_name).unlink(missing_ok=True)
         return record
 
+    def resolve_pin(
+        self, project_id: str, project_revision_id: str, setting_sha256: str
+    ) -> QuoteInstallRecord:
+        """Resolve an exact authored pin using private receipt and live authority."""
+        self._check_root()
+        if not _REVISION.fullmatch(project_revision_id):
+            raise QuoteRegistryError("Invalid project revision identity")
+        record = self._read_record(self._root / (project_revision_id + ".json"))
+        identity = record.identity
+        if (
+            identity.project_id,
+            identity.project_revision_id,
+            identity.setting_sha256,
+        ) != (project_id, project_revision_id, setting_sha256):
+            raise QuoteRegistryError("Exact quote receipt identity mismatch")
+        self._check_authority(identity)
+        self._setting(identity)
+        return record
+
     def resolve(self, identity: QuoteInstallIdentity) -> QuoteInstallRecord:
         self._check_authority(identity)
         self._check_root()
+        record = self._read_record(self._record_path(identity))
+        if record.identity != identity:
+            raise QuoteRegistryError("Exact quote receipt identity mismatch")
+        self._setting(identity)
+        return record
+
+    @staticmethod
+    def _read_record(path: Path) -> QuoteInstallRecord:
         try:
-            data = json.loads(_read_regular(self._record_path(identity), 256 * 1024))
+            data = json.loads(_read_regular(path, 256 * 1024))
             record = QuoteInstallRecord(
                 QuoteInstallIdentity(**data["identity"]),
                 data["profile"],
@@ -350,7 +392,4 @@ class QuoteTemplateRegistry:
             _validate_record(record)
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise QuoteRegistryError("Invalid private quote install receipt") from error
-        if record.identity != identity:
-            raise QuoteRegistryError("Exact quote receipt identity mismatch")
-        self._setting(identity)
         return record

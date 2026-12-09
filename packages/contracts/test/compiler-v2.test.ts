@@ -4876,6 +4876,31 @@ describe("Quote box compiler bindings", () => {
     expect(problem?.message).toContain("must stay on a video track below");
   });
 
+  it.each(["ready", "missing", "wrong-project", "wrong-sha", "duplicate", "legacy-only"] as const)(
+    "requires the exact registered quote binding: %s", (mode) => {
+      const { doc, deps, overlayId } = quoteBoxFixture();
+      const quote = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox!;
+      const revision = "revision_" + "a".repeat(24);
+      const setting = digest("separate attribution template");
+      Object.assign(quote, { templateProjectRevisionId: revision, templateRevision: setting });
+      const binding = { projectId: doc.projectId, projectRevisionId: revision, settingSha256: setting,
+        packageDigest: digest("package"), profileDigest: digest("profile"), receiptDigest: digest("receipt") };
+      if (mode !== "legacy-only") deps.quoteBoxTemplateBindings = mode === "missing" ? [] : [binding];
+      if (mode === "wrong-project") binding.projectId = id(99);
+      if (mode === "wrong-sha") binding.settingSha256 = quoteBoxRevision;
+      if (mode === "duplicate") deps.quoteBoxTemplateBindings!.push({ ...binding, receiptDigest: digest("other receipt") });
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status).toBe(mode === "ready" ? "ready" : "blocked");
+      const event = compiled.manifest.events.find((item) => item.kind === "quote_box");
+      expect(event).toMatchObject({ quoteBox: quote, trackId: "quote-graphics" });
+      if (mode !== "ready") expect(compiled.report.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: ["missing", "legacy-only"].includes(mode) ? "QUOTE_BOX_TEMPLATE_MISSING" : "QUOTE_BOX_TEMPLATE_MISMATCH",
+          entity: expect.objectContaining({ id: overlayId }) }),
+      ]));
+    },
+  );
+
   it("keeps the quote event visible in the report while blocking a missing installed template", () => {
     const { doc, deps } = quoteBoxFixture();
     deps.quoteBoxTemplateRevision = null;

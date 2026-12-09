@@ -103,6 +103,12 @@
         }
       ]
     },
+    "quoteBoxTemplateBindings": {
+      "description": "Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/QuoteBoxTemplateBindingV2" }
+    },
     "narrationBoundaryEvidence": {
       "type": "array",
       "items": {
@@ -228,6 +234,19 @@
     },
     "ContentHash": {
       "$ref": "script-document-v2.schema.json#/$defs/ContentHash"
+    },
+    "QuoteBoxTemplateBindingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "projectRevisionId", "settingSha256", "packageDigest", "profileDigest", "receiptDigest"],
+      "properties": {
+        "projectId": { "$ref": "#/$defs/EntityId" },
+        "projectRevisionId": { "type": "string", "pattern": "^revision_[a-f0-9]{24}$" },
+        "settingSha256": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "packageDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "profileDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "receiptDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      }
     },
     "RationalTime": {
       "description": "A reduced signed fraction of seconds. Reduction is checked by the compiler; this schema validates its safe-integer wire shape.",

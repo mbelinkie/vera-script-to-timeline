@@ -36,6 +36,7 @@ from .music_input import (
 )
 from .package_cache import default_cache_root
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
 from .still_credit import freeze_still_credit_inputs
 from .v2_package import V2PackageError, build_v2_package, verify_v2_package
@@ -60,6 +61,7 @@ class BuildOptions:
     existing_project: str | None = None
     package_cache: Path | None = None
     resolve_app: Path | None = None
+    quote_template_registry: QuoteTemplateRegistry | None = None
 
 
 @dataclass(frozen=True)
@@ -322,9 +324,16 @@ def compile_prepared(
     effective_deps = (
         music.dependencies if music is not None else _read_json(inputs.dependencies)
     )
-    has_quotes = freeze_quote_box_inputs(document, effective_deps)
+    has_quotes = freeze_quote_box_inputs(
+        document, effective_deps, registry=options.quote_template_registry
+    )
     has_lower_thirds = freeze_lower_third_inputs(document, effective_deps)
     has_still_credits = freeze_still_credit_inputs(document, effective_deps)
+    if (
+        hash_file(inputs.script) != source_hash
+        or hash_file(inputs.dependencies) != original_deps_hash
+    ):
+        raise BuildJobError("compiler inputs changed during graphic resolution")
     if has_quotes or has_lower_thirds or has_still_credits or music is not None:
         dependencies = output / "effective-compiler-dependencies.json"
         publish_immutable_output(

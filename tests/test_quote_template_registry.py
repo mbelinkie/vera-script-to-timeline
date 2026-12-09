@@ -74,6 +74,28 @@ def test_separate_install_restart_and_exact_resolution(tmp_path: Path) -> None:
         lambda _: setting,
     )
     assert restarted.resolve(identity) == record
+    assert (
+        restarted.resolve_pin(
+            identity.project_id, identity.project_revision_id, identity.setting_sha256
+        ).frozen_binding()
+        == record.frozen_binding()
+    )
+    with pytest.raises(QuoteRegistryError, match="identity mismatch"):
+        restarted.resolve_pin(
+            "other", identity.project_revision_id, identity.setting_sha256
+        )
+    with pytest.raises(QuoteRegistryError, match="identity mismatch"):
+        restarted.resolve_pin(
+            identity.project_id, identity.project_revision_id, "sha256:" + "0" * 64
+        )
+    revoked = QuoteTemplateRegistry(
+        tmp_path / "receipts", lambda _: False, lambda _: setting
+    )
+    with pytest.raises(QuoteRegistryError, match="Unauthorized"):
+        revoked.resolve_pin(
+            identity.project_id, identity.project_revision_id, identity.setting_sha256
+        )
+
     with pytest.raises(QuoteRegistryError, match="Unauthorized"):
         restarted.resolve(replace(identity, project_id="other"))
     with pytest.raises(QuoteRegistryError, match="already registered"):

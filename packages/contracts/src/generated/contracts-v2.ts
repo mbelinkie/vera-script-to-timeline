@@ -1805,6 +1805,10 @@ export interface CompilerDependenciesV2 {
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
   quoteBoxTemplateRevision?: string | null;
+  /**
+   * Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.
+   */
+  quoteBoxTemplateBindings?: QuoteBoxTemplateBindingV2[];
   narrationBoundaryEvidence?: NarrationBoundaryEvidenceV1[];
   /**
    * Quiet intervals observed on the delivered narration PCM and bound to its frozen timing map.
@@ -2070,6 +2074,14 @@ export interface PresenterAlignmentResolutionV1 {
   recognizedWord: {
     text: string;
   };
+}
+export interface QuoteBoxTemplateBindingV2 {
+  projectId: string;
+  projectRevisionId: string;
+  settingSha256: string;
+  packageDigest: string;
+  profileDigest: string;
+  receiptDigest: string;
 }
 export interface NarrationBoundaryEvidenceV1 {
   blockId: string;

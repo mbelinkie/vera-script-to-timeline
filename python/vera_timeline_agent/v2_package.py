@@ -58,6 +58,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     _stable_compiler_id,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
 from vera_timeline_agent.source_audio_endpoint import endpoint_plan, endpoint_wav
 from vera_timeline_agent.still_credit import (
     TRACK_ID as STILL_CREDIT_TRACK_ID,
@@ -1020,6 +1021,30 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "quoteBox" in overlay
     }
+    # Independently check the frozen metadata even if a ready report was supplied.
+    # Receipt authority and installed bytes are rechecked by the host/native path.
+    quote_bindings = dependencies.get("quoteBoxTemplateBindings", [])
+    for quote in authored_quotes.values():
+        revision = quote.get("templateProjectRevisionId")
+        if revision is None:
+            if (
+                quote["templateRevision"] != QUOTE_BOX_TEMPLATE_REVISION
+                or dependencies.get("quoteBoxTemplateRevision")
+                != QUOTE_BOX_TEMPLATE_REVISION
+            ):
+                raise _error("legacy quote box has no exact frozen EV24 revision")
+            continue
+        matches = [
+            binding
+            for binding in quote_bindings
+            if binding["projectRevisionId"] == revision
+        ]
+        if (
+            len(matches) != 1
+            or matches[0]["projectId"] != document["projectId"]
+            or matches[0]["settingSha256"] != quote["templateRevision"]
+        ):
+            raise _error("quote box has no exact frozen project template binding")
     authored_lower_thirds = {
         (block["id"], overlay["id"]): overlay["lowerThird"]
         for block in document["activeDraft"]["blocks"]
