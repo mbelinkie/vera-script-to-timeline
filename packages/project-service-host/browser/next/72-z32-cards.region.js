@@ -8,12 +8,12 @@ export default {
   styleOrder: 72,
   styles: [
     "z32-still-base.generated.css",
-    "z32-still-unpicked.generated.css",
     "z32-still-standalone.generated.css",
     "z32-capture.generated.css",
     "z32-placeholder.generated.css",
     "z32-need-to-find.generated.css",
     "z32-undefined.generated.css",
+    "z32-cards.css",
   ],
   styleStates(ctx) {
     const templates = z32Rows(ctx.savedProject.head.document)

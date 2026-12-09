@@ -1,0 +1,52 @@
+/* r36's hover and focus rules for the Still Image, Web Capture, Onscreen Placeholder, Need to
+   Find and Visual Undefined cards (S03 Integrated Authoring r36). The card's ⋯ rests at opacity 0
+   and shows while the card or its row is hovered, while the card has focus (focusCard sets
+   hoverSlot and hoverRow) or while the ⋯ itself has focus. */
+#z20-script [data-rowband]:hover [data-z32-kind] [data-vmore],
+#z20-script [data-z32-kind]:hover [data-vmore],
+#z20-script [data-z32-kind]:focus [data-vmore],
+#z20-script [data-z32-kind] [data-vmore]:focus-visible {
+  opacity: 1;
+}
+/* Hovered or focused, the card takes its type's border (TYPE_THEME), and keyboard focus draws
+   r36's global :focus-visible ring. */
+#z20-script :is([data-z32-kind="still"], [data-z32-kind="web-capture"]):is(:hover, :focus) { border-color: #4f9aa3; }
+#z20-script :is([data-z32-kind="placeholder"], [data-z32-kind="need-to-find"]):is(:hover, :focus) { border-color: #8b929e; }
+#z20-script [data-z32-kind="undefined"]:is(:hover, :focus) { border-color: #c9cdd3; }
+#z20-script [data-z32-kind]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#z20-script [data-z32-kind] [data-vmore]:hover {
+  border-color: #9aa1ab;
+  color: #16181c;
+}
+#z20-script [data-z32-kind] [data-z32-unwired]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* Not wired yet: the card (r36 opens its details), its ⋯, Hold and type select look exactly as
+   designed. Only while the card is hovered or it or one of its controls has keyboard focus does
+   a note below the card say so (the card is the nearest positioned box), so nothing moves. */
+#z20-script [data-z32-kind]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  left: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#z20-script [data-z32-kind]:is(:hover, :focus-visible, :has(:focus-visible))::after {
+  display: block;
+}

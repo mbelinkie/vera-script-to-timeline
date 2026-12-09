@@ -3735,7 +3735,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+        "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])" } }]
       },
       "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
     },
@@ -3779,7 +3780,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-z20-block=\"89006a15-f926-5f14-a8ef-ddf960c0f834\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+        "selector": "#z20-script > [data-z20-block=\"89006a15-f926-5f14-a8ef-ddf960c0f834\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"89006a15-f926-5f14-a8ef-ddf960c0f834\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])" } }]
       },
       "note": "Same logical Harbor door: reference standalone Hold, saved seed uses blank narration. Measure actual saved card without inventing hold."
     },

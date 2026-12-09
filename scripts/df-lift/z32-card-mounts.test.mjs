@@ -7,10 +7,16 @@ import { z32Rows } from "../../packages/project-service-host/browser/next/z32-ca
 import { z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
 
 class Element {
-  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.attrs = {}; this.nodes = []; }
+  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.localName = tag; this.attrs = {}; this.nodes = []; }
   get children() { return this.nodes.filter(n => n instanceof Element); }
   setAttribute(key, value) { this.attrs[key] = value; }
   getAttribute(key) { return this.attrs[key] ?? null; }
+  removeAttribute(key) { delete this.attrs[key]; }
+  addEventListener() {}
+  querySelectorAll(selector) {
+    const tags = selector.split(", ");
+    return this.children.flatMap(child => [...(tags.includes(child.tag) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
   append(...children) {
     for (const child of children) {

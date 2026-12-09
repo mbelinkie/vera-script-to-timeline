@@ -33,18 +33,6 @@
       "--state",
       "s03.default",
       "--selector",
-      "[data-slot=\"PILOT-newer-11-s10-s10v1\"]",
-      "--name",
-      "z32-still-unpicked",
-      "--setup",
-      "[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-r33view-btn]\"}},{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
-    ],
-    [
-      "--design",
-      "s03-r36",
-      "--state",
-      "s03.default",
-      "--selector",
       "[data-slot=\"PILOT-newer-22-c2-c2v1\"]",
       "--name",
       "z32-still-standalone",
