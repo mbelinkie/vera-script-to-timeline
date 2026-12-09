@@ -3236,9 +3236,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus the c3 still to scroll the row into view."
     },
     {
       "id": "s03.dfz-z34-overlay-close.default",
@@ -3280,9 +3281,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus the c3 still to scroll the row into view."
     },
     {
       "id": "s03.dfz-z34-overlay-open.text-small",
@@ -3345,9 +3347,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus the c3 still to scroll the row into view."
     },
     {
       "id": "s03.dfz-z34-overlay-close.text-small",
@@ -3410,9 +3413,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus the c3 still to scroll the row into view."
     },
     {
       "id": "s03.dfz-z34-overlay-open.thumbs-off",
@@ -3475,9 +3479,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]"
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus the c3 still to scroll the row into view."
     },
     {
       "id": "s03.dfz-z34-overlay-close.thumbs-off",
@@ -3540,9 +3545,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]"
+        "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap. Offscreen row must be scrolled into view on both sides before the unchanged draft comparators capture it; no lane score is implied."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus the c3 still to scroll the row into view."
     },
     {
       "id": "s03.dfz-z30-oc-wide.default",

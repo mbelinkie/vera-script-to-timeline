@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z34-lane-primary.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-rowid] > [data-lane]:nth-child(1 of [data-lane]) > span:nth-child(2)",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z34-lane][data-df-lift=\"z34-lane-primary\"] > [data-df-node=\"0.1\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]"
+            }
+          }
+        ]
+      },
+      "note": "Pin of the c3 still's lane (teal, 1). A lane is zero-height in r36 (its parts are absolute), so the gate crops its pin; the whole lane's geometry is compared by the seeded Z34 check."
+    },
+    {
+      "id": "s03.dfz-z34-lane-overlay.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] > [data-rowband] > [data-rowid] > [data-lane]:nth-child(2 of [data-lane]) > span:nth-child(2)",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"c3\"] [data-rowid] > [data-anchor] > [data-slot$=\"-c3v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z34-lane][data-df-lift=\"z34-lane-overlay\"] > [data-df-node=\"0.1\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]"
+            }
+          }
+        ]
+      },
+      "note": "Pin of the c3 lower third's lane (graphic purple, 2), nudged 18px under the still's pin. Whole-lane geometry is compared by the seeded Z34 check."
+    },
+    {
+      "id": "s03.dfz-z34-lane-footage.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] > [data-rowband] > [data-rowid] > [data-lane]:nth-child(1 of [data-lane]) > span:nth-child(2)",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"] > [data-z34-lane][data-df-lift=\"z34-lane-footage\"] > [data-df-node=\"0.1\"]"
+      },
+      "note": "Pin of the first row's footage cutaway lane (blue, 1); on screen at load on both sides. Whole-lane geometry is compared by the seeded Z34 check."
+    }
+  ]
+}

@@ -60,10 +60,31 @@ async function assertLive({ next, saved, viewport }, ranges) {
     const row = id => [...root.children].find(el => el.getAttribute("data-z20-block") === id);
     const cap = [...root.querySelectorAll("[data-z34-cap]")].map(el => ({
       id: el.getAttribute("data-z34-cap"), token: el.getAttribute("data-z34-token"),
-      edge: el.getAttribute("data-overlay-cap"), row: el.parentElement.getAttribute("data-leftcell"),
-      size: el.getAttribute("data-df-variant"), inert: el.getAttribute("aria-disabled"),
-      text: el.textContent, visible: el.getBoundingClientRect().width > 0,
+      edge: el.getAttribute("data-overlay-cap"), row: el.closest("[data-leftcell]").getAttribute("data-leftcell"),
+      size: el.getAttribute("data-df-variant"), tag: el.tagName, inProse: Boolean(el.closest("[data-prose]")),
+      text: el.textContent, glyph: getComputedStyle(el.firstElementChild, "::after").content,
+      visible: el.getBoundingClientRect().width > 0,
     }));
+    // r36 geometry: the pin sits 3px below the cap the lane starts from, and the
+    // dot ends on the card's left edge; a card slot opens with a zone and never
+    // sits higher than 14px above its cap.
+    const geometry = [...root.querySelectorAll("[data-z34-lane]")].map(el => {
+      const right = el.parentElement, cell = right.getBoundingClientRect();
+      const id = el.getAttribute("data-z34-lane");
+      const card = [...right.children].find(node => node.getAttribute("data-next-card-slot") === id);
+      const zone = card.previousElementSibling;
+      const cap = document.getElementById("cap-" + id) ??
+        root.querySelector('[data-z22-cap="start"][data-z22-slot="' + id + '"]');
+      const capTop = cap.getBoundingClientRect().top - cell.top;
+      const dot = el.children[5].getBoundingClientRect();
+      const zoom = right.currentCSSZoom, zoneTop = zone.getBoundingClientRect().top;
+      // r36's slot top is the zone's top moved down by the slot's alignment offset.
+      const base = new URL(location.href).searchParams.get("thumbs") === "0" ? 6 : 10;
+      const anchorTop = zoneTop + (parseFloat(zone.style.height) - base) * zoom;
+      return { id, pinTop: parseFloat(el.style.top), capTop: capTop / zoom, zone: zone?.getAttribute("data-z34-zone"),
+        anchorTop: (anchorTop - cell.top) / zoom,
+        dotRight: Math.round((dot.right - card.getBoundingClientRect().left) / zoom) };
+    });
     const endpoints = ranges.map(range => {
       const block = row(range.rowId);
       const left = [...block.children].find(el => el.getAttribute("data-z20-mount") === "left");
@@ -78,7 +99,7 @@ async function assertLive({ next, saved, viewport }, ranges) {
       const cards = [...right.children].filter(el => el.getAttribute("data-slot") === range.occurrenceId);
       if (cards.length !== 1) return [];
       const cell = right.getBoundingClientRect(), card = cards[0].getBoundingClientRect();
-      const scale = cell.height / right.offsetHeight;
+      const scale = right.currentCSSZoom;
       return card.height > 0 && card.width > 0 && Math.round((card.left - cell.left) / scale) >= 25
         ? [range.occurrenceId] : [];
     });
@@ -89,16 +110,16 @@ async function assertLive({ next, saved, viewport }, ranges) {
       appearance: el.getAttribute("data-z34-appearance"),
       text: el.textContent, children: el.children.length, width: el.getBoundingClientRect().width,
     }));
-    return { projection: savedConnectors(savedDocument), cap, lane, expectedLanes, endpoints };
+    return { projection: savedConnectors(savedDocument), cap, lane, expectedLanes, endpoints, geometry };
   }, { savedDocument: saved.document, ranges });
   assert.deepEqual(actual.projection, ranges, "real browser projection from all saved rows");
   assert.deepEqual(actual.endpoints, ranges.map(range => ({ id: range.occurrenceId, first: 1, last: 1 })),
     "all saved ranges resolve to unique real rendered words in the matching row");
   const expectedCaps = ranges.filter(r => r.kind === "overlay").flatMap(r => [
     { id: r.occurrenceId, token: r.startTokenId, edge: "open", row: r.rowId, size: viewport,
-      inert: "true", text: "│" + r.ordinal, visible: true },
+      tag: "SPAN", inProse: true, text: "", glyph: '"│' + r.ordinal + '"', visible: true },
     { id: r.occurrenceId, token: r.lastTokenId, edge: "close", row: r.rowId, size: viewport,
-      inert: "true", text: r.ordinal + "│", visible: true },
+      tag: "SPAN", inProse: true, text: "", glyph: '"' + r.ordinal + '│"', visible: true },
   ]);
   const sortCaps = items => items.sort((a, b) => (a.id + a.edge).localeCompare(b.id + b.edge));
   assert.deepEqual(sortCaps(actual.cap), sortCaps(expectedCaps), "actual saved overlay caps at " + viewport);
@@ -109,6 +130,12 @@ async function assertLive({ next, saved, viewport }, ranges) {
     assert.deepEqual([lane.row, lane.start, lane.last, lane.payload, lane.appearance, lane.size, lane.text, lane.children],
       [range.rowId, range.startTokenId, range.lastTokenId, range.payloadId, String(range.start), viewport, String(range.ordinal), 6]);
     assert.ok(lane.width > 0);
+  }
+  for (const g of actual.geometry) {
+    assert.equal(g.zone, g.id, "a lane's card opens with its own slot zone");
+    assert.ok(Math.abs(g.pinTop - Math.round(g.capTop + 3)) <= 0, "pin 3px below its cap: " + JSON.stringify(g));
+    assert.ok(g.anchorTop >= g.capTop - 14 - 0.5, "no card slot above its cap's line: " + JSON.stringify(g));
+    assert.ok(g.dotRight >= 1, "the dot reaches the card: " + JSON.stringify(g));
   }
 }
 
@@ -133,11 +160,11 @@ export default {
   async perViewportStates(context, { ranges }) {
     const { next, saved, inputs, viewport, url, frame, requests, origin } = context;
     const owned = inputs.regions.regions.filter(region => matchesZ34(region));
-    assert.equal(owned.length, 6, "complete Z34 cap/state matrix");
+    assert.equal(owned.length, 9, "complete Z34 cap/state matrix and the three lane pins");
     try {
       for (const state of ["default", "text-small", "thumbs-off"]) {
         const regions = owned.filter(region => z34Variant(region) === state);
-        assert.equal(regions.length, 2);
+        assert.equal(regions.length, state === "default" ? 5 : 2);
         const plan = z34Plan(regions[0]);
         assert.ok(plan);
         const target = new URL(url);
@@ -165,6 +192,6 @@ export default {
       await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     }
   },
-  async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane]").count(), 0); },
-  async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane]").count(), 0); },
+  async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane], [data-z34-zone]").count(), 0); },
+  async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane], [data-z34-zone]").count(), 0); },
 };
