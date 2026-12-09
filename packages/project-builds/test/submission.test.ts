@@ -424,9 +424,11 @@ describe("transactionally frozen submission from #380 and #379", () => {
         return merge(...args);
       }
       const merged = merge(current, projectId, settingsId, revision, key, defaultFormat);
-      const { settingsHash: _previousHash, ...body } = { ...merged.settings, videoFormat: alternate };
+      const { settingsHash: previousHash, ...body } = { ...merged.settings, videoFormat: alternate };
+      const nextHash = settingsModel.fingerprint(body);
+      expect(nextHash).not.toBe(previousHash);
       const checked = settingsModel.checkedStoredSettings({ ...body,
-        settingsHash: settingsModel.fingerprint(body) }, projectId, settingsId);
+        settingsHash: nextHash }, projectId, settingsId);
       if (checked.settings.schemaVersion !== "authoring-project-settings/v2") throw new Error("expected v2");
       return { ...checked, settings: checked.settings };
     });
