@@ -1,4 +1,4 @@
-/* global document, URL */
+/* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,34 +9,59 @@ import { measureReference } from "./measure-seed.mjs";
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
 
+const tabs = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments" };
+const openTab = (state) => state === "stash" || state === "comments" ? state : "library";
+const note = (button) => button.evaluate((element) => {
+  const after = getComputedStyle(element, "::after");
+  return { display: after.display, content: after.content };
+});
+
 async function assertRow2(page, state, viewport) {
   const row = page.locator(row2Selector);
   await row.waitFor();
   assert.equal(await row.count(), 1);
   assert.equal(await row.getAttribute("data-df-variant"), viewport);
   assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-" + state);
+  // Real counts: the saved Stash outline and the Library's quote and footage catalogs.
   assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), "8");
-  assert.match(await row.locator("[data-stash-btn]").getAttribute("aria-label"), /8 items/);
-  for (const marker of ["[data-fpcount]", "[data-cxpend]", "[data-cmt-view-btn] span"]) {
+  assert.match(await row.locator("[data-stash-btn]").getAttribute("aria-label"), /^Stash, 8 items\. /);
+  assert.equal(await row.locator("[data-fpcount]").innerText(), "14");
+  assert.match(await row.locator("[data-foot-btn]").getAttribute("aria-label"), /^Library, 4 quotes and 10 clips\. /);
+  // A local enrollment has no comment read, and contributions have no read route.
+  for (const marker of ["[data-cxpend]", "[data-cmt-view-btn] span"]) {
     assert.equal(await row.locator(marker).last().innerText(), "—");
   }
-  const selected = state === "stash" ? "data-stash-btn" : state === "comments" ? "data-cmt-view-btn" : "data-foot-btn";
-  for (const marker of ["data-foot-btn", "data-stash-btn", "data-cmt-view-btn"]) {
-    assert.equal(await row.locator("[" + marker + "]").getAttribute("aria-pressed"), String(marker === selected));
+  for (const [marker, tab] of Object.entries(tabs)) {
+    const button = row.locator("[" + marker + "]");
+    assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
+    assert.equal(await button.getAttribute("data-z11-tab"), tab === openTab(state) ? null : tab);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
   assert.equal(await row.locator("[data-otosort]").count(), state === "role-viewer" ? 0 : 1);
   assert.equal(await row.locator("[data-r32build-btn]").innerText(), state === "role-viewer" ? "Build results" : "Build");
   const controls = await row.locator("button").evaluateAll((buttons) => buttons.map((button) => ({
-    type: button.type, disabled: button.getAttribute("aria-disabled"), tabIndex: button.tabIndex,
-    target: button.getAttribute("aria-controls"), popup: button.getAttribute("aria-haspopup"),
+    type: button.type, tabIndex: button.tabIndex, tab: button.hasAttribute("data-z11-tab"),
+    unwired: button.hasAttribute("data-z11-unwired"),
+    disabled: button.getAttribute("aria-disabled"), undo: button.hasAttribute("data-undo"),
   })));
   assert.ok(controls.length > 0);
-  for (const control of controls) assert.deepEqual(control, { type: "button", disabled: "true", tabIndex: -1, target: null, popup: null });
+  for (const control of controls) {
+    assert.equal(control.type, "button");
+    assert.equal(control.tabIndex, 0);
+    assert.notEqual(control.tab, control.unwired);
+    assert.equal(control.disabled, control.undo ? "true" : null);
+  }
+  // Unwired controls do nothing, and their note shows only on hover or focus.
+  const unwired = row.locator("button[data-z11-unwired]");
   const before = await row.innerHTML();
   const url = page.url();
-  await row.locator("button").evaluateAll((buttons) => buttons.forEach((button) => button.click()));
-  for (const button of await row.locator("button").all()) {
+  await unwired.evaluateAll((buttons) => buttons.forEach((button) => button.click()));
+  for (const button of await unwired.all()) {
+    assert.equal((await note(button)).display, "none");
+    await button.hover();
+    assert.deepEqual(await note(button), { display: "block", content: '"Not available yet"' });
+    await page.mouse.move(1, 1);
+    assert.equal((await note(button)).display, "none");
     await button.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
@@ -51,10 +76,35 @@ async function assertRow2(page, state, viewport) {
   assert.ok(box && box.width > 0 && box.height > 0, "whole row visible");
 }
 
+// Keyboard focus shows the note too (focus-visible needs a real Tab press).
+async function assertKeyboardNote(page) {
+  const first = page.locator(row2Selector + " button").first();
+  await first.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await first.evaluate((element) => element === element.ownerDocument.activeElement), true);
+  assert.deepEqual(await note(first), { display: "block", content: '"Not available yet"' });
+  await first.evaluate((element) => element.blur());
+}
+
+// A tab opens its panel at the same project; the panels read the same address.
+async function assertTabs(page, url, frame) {
+  await page.goto(url);
+  await page.locator(frame + '[data-state="ready"]').waitFor();
+  for (const [marker, tab] of [["data-stash-btn", "stash"], ["data-cmt-view-btn", "comments"], ["data-foot-btn", "library"]]) {
+    await Promise.all([page.waitForURL((next) => tab === "library" ? !next.searchParams.has("z11-state") :
+      next.searchParams.get("z11-state") === tab), page.locator(row2Selector + " [" + marker + "]").click()]);
+    await page.locator(frame + '[data-state="ready"]').waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("project"), new URL(url).searchParams.get("project"));
+    assert.equal(await page.locator(row2Selector + " [" + marker + "]").getAttribute("aria-pressed"), "true");
+  }
+}
+
 export default {
   id: "z11-row2",
   async afterLoad({ next, viewport, url }) {
     await assertRow2(next, "default", viewport);
+    await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },
   async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame }) {
@@ -106,6 +156,8 @@ export default {
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
     }
+    assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+    await assertTabs(next, url, frame);
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
   },
 
