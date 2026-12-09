@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
@@ -9,7 +14,9 @@ import { ResearchReadError } from "@vera/contracts/research-clip-client";
 import { ResearchReadDeniedError, type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { researchCandidate, researchNote, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
+import { resolveResearchMedia, type ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { accountFixture } from "./account-fixture.js";
+import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 
 const old = researchCandidate();
 const revised = {
@@ -25,7 +32,7 @@ type Actor = "editor" | "viewer" | "outsider";
 const supported = { status: "supported" } as const;
 const refused = "refused_as_expected" as const;
 
-/** Phase 1: same mounted host and saved occurrence will continue into media preparation. */
+/** One disposable mounted host from reviewed choice to verified media binding. */
 export async function runResearchRangeRuntimeCheck() {
   let current = revised;
   let editor: PrincipalRef | undefined;
@@ -60,8 +67,25 @@ export async function runResearchRangeRuntimeCheck() {
       return catalogRead();
     },
   };
-  const host = await accountFixture(false, undefined, port, { catalog });
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vera-research-range-")));
+  let running: Awaited<ReturnType<typeof accountFixture>> | undefined;
   try {
+    const exportRoot = join(root, "exports");
+    const mediaRoot = join(root, "media");
+    await mkdir(exportRoot);
+    await mkdir(mediaRoot);
+    const cwd = fileURLToPath(new URL("../../../", import.meta.url));
+    const config: ResearchMediaConfig = {
+      projectId: "", mediaRoot, exportRoot, cwd,
+      python: process.env.VERA_PROOF_PYTHON ?? join(cwd, ".venv", "bin", "python"),
+    };
+    const host = await accountFixture(false, undefined, port, {
+      catalog, media: (projectId) => {
+        config.projectId = projectId;
+        return config;
+      },
+    });
+    running = host;
     assert(host.host.authoringLaunchCode, "QA authoring route must be mounted");
     const owner = host.actors.owner!;
     editor = host.actors.editor!;
@@ -220,12 +244,168 @@ export async function runResearchRangeRuntimeCheck() {
     assert.deepEqual(reads, Array.from({ length: 7 }, () => ({ principal: editor,
       project: old.projectId, clip: old.id })));
 
+    // Enroll through the real authoring route on the SAME host (fixed QA Editor).
+    const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin",
+      origin: host.origin, "content-type": "application/json" };
+    const enrolled = await fetch(host.origin + "/authoring/session", {
+      method: "POST", headers: { ...headers, "x-vera-launch": host.host.authoringLaunchCode },
+    });
+    assert.equal(enrolled.status, 200);
+    const { sessionProof } = await enrolled.json() as { sessionProof: string };
+    assert(typeof sessionProof === "string" && sessionProof.length > 0);
+    const bind = (basis: typeof updated = updated) => fetch(host.origin + "/authoring/research-media", {
+      method: "POST", headers: { ...headers, "x-vera-session": sessionProof },
+      body: JSON.stringify({
+        timelineProjectId: host.projectId, clipRowId: occurrence.id, action: "bind",
+        expectedRevision: basis.revision, expectedDigest: basis.digest,
+        expectedRowEditRevision: basis.document.rowEditRevision ?? 0,
+      }),
+    });
+    const prepRefusals: string[] = [];
+    const expectPrepRefusal = async (response: Response, status: number,
+      body: { error: string; bindable?: boolean }) => {
+      assert.equal(response.status, status, body.error);
+      assert.deepEqual(await response.json(), body);
+      assert.deepEqual(await head(), updated);
+      assert.deepEqual(await history(), savedHistory);
+      prepRefusals.push(body.error);
+    };
+    await expectPrepRefusal(await bind(), 404, { error: "research_media_missing", bindable: true });
+    await expectPrepRefusal(await bind(before), 409, { error: "research_media_stale" });
+
+    // Publish the versioned package exactly as #930 does, using only generated media.
+    const proofRoot = join(root, "proof");
+    await mkdir(proofRoot);
+    const proof = await makeResearchBindingProofMedia(proofRoot, pin, occurrence.id, occurrence.payload.payloadId);
+    const folder = join(proofRoot, "verified-cut");
+    const manifestPath = join(folder, pin.clipId + ".json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, clipVersion: pin.clipVersion }));
+    const published = join(exportRoot, pin.clipId + "-v" + pin.clipVersion);
+    await rename(folder, published);
+
+    // A damaged synthetic artifact exercises the real worker's refusal, not a mocked success.
+    const subtitles = join(published, pin.clipId + ".en.srt");
+    const originalSubtitles = await readFile(subtitles);
+    await writeFile(subtitles, "Damaged synthetic subtitles");
+    try {
+      await expectPrepRefusal(await bind(), 422, { error: "research_media_unavailable" });
+    } finally {
+      await writeFile(subtitles, originalSubtitles);
+    }
+    current = old;
+    try {
+      await expectPrepRefusal(await bind(), 409, { error: "research_pin_changed" });
+    } finally {
+      current = revised;
+    }
+    const retryBasis = await head();
+    const failedPrepRevisions = retryBasis.revision - updated.revision;
+    const additionalUpdateRevisions = retryBasis.revision - before.revision - revisions;
+    assert.equal(failedPrepRevisions, 0);
+    assert.equal(additionalUpdateRevisions, 0);
+    assert.deepEqual(retryBasis, updated);
+
+    // Inspect the decoded descriptor independently before the successful HTTP retry.
+    const verified = await resolveResearchMedia(config, pin, occurrence.id, occurrence.payload.payloadId, false);
+    const { binding, sourceFrameMap, descriptor } = verified;
+    assert.equal(descriptor.sourceSnapshot.version, pin.clipVersion);
+    assert.equal(descriptor.sourceSnapshot.contentHash, proof.digest);
+    assert.equal(binding.clipId, pin.clipId);
+    assert.equal(binding.clipVersion, 4);
+    assert.equal(binding.loggedStartFrame, 0);
+    assert.equal(binding.loggedEndFrame, 8);
+    assert.equal(sourceFrameMap.decodedPackageFrameCount, 8);
+    assert.deepEqual(sourceFrameMap.decodedPackageFrameRate, { numerator: 24000, denominator: 1001 });
+    assert.deepEqual(descriptor.selectedSourceRange, { startFrame: 0, endFrame: 8 });
+    assert(occurrence.frameBinding);
+    assert.notEqual(binding.mediaReferenceId, occurrence.frameBinding.mediaReferenceId);
+
+    // Retry the original saved Update clocks; there is no second choice mutation.
+    const bound = await bind();
+    assert.equal(bound.status, 200);
+    const after = await head();
+    const bindingRevisions = after.revision - updated.revision;
+    assert.equal(bindingRevisions, 1);
+    assert.notEqual(after.digest, updated.digest);
+    const receipt = await bound.json() as { clientMutationId: string };
+    assert(typeof receipt.clientMutationId === "string" && receipt.clientMutationId.length > 0);
+    assert.deepEqual(receipt, { projectId: host.projectId, revision: after.revision, digest: after.digest,
+      clientMutationId: receipt.clientMutationId, duplicateDelivery: false });
+
+    // Independent expected projection, with explicit version, range and source changes.
+    const expectedBound = structuredClone(updated.document);
+    const expectedNote = expectedBound.activeDraft.blocks[0];
+    assert(expectedNote?.type === "narration" && expectedNote.attachedFootage && expectedNote.primaryVisualSequence);
+    const boundClip = expectedNote.attachedFootage.clip;
+    const boundSequence = expectedNote.primaryVisualSequence;
+    const boundSlot = boundSequence.slots[0];
+    assert(boundSlot?.kind === "content" && boundSlot.payload.kind === "visual");
+    boundClip.frameBinding = binding;
+    boundClip.payload.pictureKind = "clip";
+    boundClip.payload.source = { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId };
+    boundClip.visualOnlyTiming.selectedSourceRange = { startFrame: 0, durationFrames: 8 };
+    boundClip.version++;
+    boundSlot.payload.frameBinding = binding;
+    boundSlot.payload.pictureKind = "clip";
+    boundSlot.payload.source = structuredClone(boundClip.payload.source);
+    boundSlot.payload.sourceUsage = { sourceInFrame: 0 };
+    boundSlot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 8 };
+    boundSlot.version++;
+    boundSequence.version++;
+    expectedNote.version++;
+    expectedBound.rowEditRevision = (expectedBound.rowEditRevision ?? 0) + 1;
+    assert.deepEqual(after.document, expectedBound);
+    assert.deepEqual(after.document.activeDraft.blocks[1], other);
+    const boundNote = after.document.activeDraft.blocks[0];
+    assert(boundNote?.type === "narration");
+    assert.equal(parkAttachedFootageForSortingV2(structuredClone(boundNote)), true);
+    const boundHistory = await history();
+    assert.equal(boundHistory.revisions.length, savedHistory.revisions.length + 1);
+    assert.equal(boundHistory.revisions[0]?.revision, after.revision);
+    assert.equal(boundHistory.revisions[0]?.digest, after.digest);
+    assert.deepEqual(boundHistory.revisions.slice(1), savedHistory.revisions);
+    const savedUpdateRevision = await host.documents.getDocumentRevision(host.projectId, owner, updated.revision);
+    assert.deepEqual(savedUpdateRevision.document, updated.document);
+    assert.equal(savedUpdateRevision.digest, updated.digest);
+    assert.deepEqual(await host.documents.getDocumentRevision(host.projectId, owner, before.revision), originalRevision);
+
+    const alreadyBound = await bind(after);
+    assert.equal(alreadyBound.status, 200);
+    assert.deepEqual(await alreadyBound.json(), {
+      binding, sourceFrameMap, bound: true, bindable: true,
+      savedRange: { startFrame: 0, durationFrames: 8 }, transcriptTiming: null,
+      revision: after.revision, digest: after.digest,
+    });
+    const final = await head();
+    const alreadyBoundRetryRevisions = final.revision - after.revision;
+    assert.equal(alreadyBoundRetryRevisions, 0);
+    assert.deepEqual(final, after);
+    assert.deepEqual(await history(), boundHistory);
+
     return {
       compareUntouched, keepPreserved, updateApplied: { ...supported, revisions },
       staleOrRevokedRefusal: { status: refused, refusals: [stale, revoked] },
       unauthorizedActor: { status: refused, refusals: [...unauthorized], researchReads },
+      prepBoundInterval: { ...supported, clipVersion: binding.clipVersion,
+        startFrame: binding.loggedStartFrame, endFrame: binding.loggedEndFrame,
+        decodedFrames: sourceFrameMap.decodedPackageFrameCount,
+        frameRate: sourceFrameMap.decodedPackageFrameRate },
+      prepFailureSafe: { status: refused, refusals: prepRefusals, revisions: failedPrepRevisions },
+      retryReusesSavedUpdate: { ...supported, additionalUpdateRevisions,
+        failedPrepRevisions, bindingRevisions, alreadyBoundRetryRevisions },
     };
   } finally {
-    await host.stop();
+    try { await running?.stop(); }
+    finally { await rm(root, { recursive: true, force: true }); }
   }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+  void runResearchRangeRuntimeCheck().then(result => {
+    process.stdout.write(JSON.stringify(result) + "\n");
+  }).catch(() => {
+    process.stderr.write("Research range runtime check unverified/refused\n");
+    process.exitCode = 1;
+  });
 }
