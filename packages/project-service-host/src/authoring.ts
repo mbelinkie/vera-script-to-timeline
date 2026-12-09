@@ -1013,8 +1013,8 @@ export function createAuthoringHandler(
     }
     if (isResearchOverlap) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
-      // Trimmed occurrences are always unknown (no verified audio start offset); no media is read.
-      return await handleResearchFootageOverlap(request, research, readSavedHead, authorization);
+      // Trimmed occurrences require read-only verification of the exact pinned cut and offset.
+      return await handleResearchFootageOverlap(request, research, readSavedHead, authorization, researchMedia);
     }
     if (isResearchReplace || isResearchReplaceUndo) {
       const body: unknown = await request.json().catch(() => null);

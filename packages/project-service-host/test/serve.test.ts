@@ -1,9 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { request as nodeRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { SqlClient } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,7 @@ import { checkTable } from "../browser/table-paste.js";
 import type { TableLimits } from "../browser/table-paste.js";
 import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
-import { createResearchClient } from "@vera/contracts/research-clip-client";
+import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
@@ -32,6 +33,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
 const dirs: string[] = [];
@@ -3004,10 +3006,8 @@ describe("saved occurrence trim HTTP boundary", () => {
   });
 });
 
-describe("range-aware Library footage counts: exact for full-range occurrences, unknown for trims (#919)", () => {
-  // The cut manifest carries no verified audio start offset, so a trimmed occurrence's position in the
-  // original video's player time cannot be proven. Only untrimmed (full-range) occurrences, which use
-  // their frozen logged bounds (exportStartMs 500, exportEndMs 4500), get exact counts.
+describe("range-aware Library footage counts (#919, #997)", () => {
+  // Without a verified audio start offset, trims remain unknown. Full-range counts use frozen bounds.
   const OLD_VERSION = 2;
   const MEDIA = researchId(710008);
   const binding = { clipId: RESEARCH_CLIP, clipVersion: OLD_VERSION, mediaReferenceId: MEDIA, loggedStartFrame: 0, loggedEndFrame: 8 };
@@ -3017,14 +3017,14 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
   interface Scenario { trims?: number; full?: number }
 
   /** A saved script with `trims` trimmed and `full` untrimmed occurrences, plus the Stash's untrimmed footage. */
-  function fixture({ trims = 0, full = 0 }: Scenario = {}) {
+  function fixture({ trims = 0, full = 0 }: Scenario = {}, verifiedBinding = binding) {
     const { doc } = researchStashFixture(false);
     doc.projectId = TIMELINE_PROJECT;
     const trim = (rowNumber: number, startFrame: number, durationFrames: number) => {
       const row = researchOccurrence(rowNumber);
       row.researchClip!.clipVersion = OLD_VERSION;
-      row.frameBinding = { ...binding };
-      row.payload.source = { kind: "media_reference", mediaReferenceId: MEDIA };
+      row.frameBinding = { ...verifiedBinding };
+      row.payload.source = { kind: "media_reference", mediaReferenceId: verifiedBinding.mediaReferenceId };
       row.visualOnlyTiming.selectedSourceRange = { startFrame, durationFrames };
       return row;
     };
@@ -3041,9 +3041,9 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
 
   type Surface = { count: number | null; confirmedUses: Array<{ rowId: string }> };
 
-  async function overlapSetup(scenario: Scenario = {}) {
-    const h = await researchBrowserRequests();
-    const f = fixture(scenario);
+  async function overlapSetup(scenario: Scenario = {}, media?: ResearchMediaConfig, verifiedBinding = binding, origin?: string) {
+    const h = await researchBrowserRequests(media, origin);
+    const f = fixture(scenario, verifiedBinding);
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     const read = (body: unknown = f.body) => h.read("research-footage-overlap", { method: "POST", body });
     const candidateOf = async (body: unknown = f.body) => {
@@ -3056,6 +3056,205 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
     };
     return { h, f, read, candidateOf };
   }
+
+  const clock: Omit<ResearchCutTranscriptClock, "mediaSha256"> = {
+    schemaVersion: 1, transcriptVersionId: researchId(919901),
+    trackId: researchCandidate().selection.trackId, trackVersion: 4,
+    trackContentSha256: "b".repeat(64), alignmentFingerprint: "c".repeat(64),
+    alignmentAudioSha256: `sha256:${"d".repeat(64)}`,
+    firstFrame: { numerator: 2, denominator: 1 },
+    frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8,
+  };
+  const offset = { numerator: -1, denominator: 2 };
+
+  async function pinnedCut(legacy = false) {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "vera-overlap-proof-")));
+    dirs.push(root);
+    const row = fixture({ trims: 1 }).trimmed[0]!;
+    const proof = await makeResearchBindingProofMedia(root, row.researchClip!, row.id,
+      row.payload.payloadId, clock, legacy ? undefined : offset);
+    const mediaRoot = join(root, "project");
+    const version = join(mediaRoot, "Research Clips", RESEARCH_CLIP, String(OLD_VERSION));
+    await mkdir(version, { recursive: true });
+    const cut = join(version, proof.digest.replace("sha256:", ""));
+    await rename(proof.folder, cut);
+    const manifest = join(cut, `${RESEARCH_CLIP}.json`);
+    const config = { projectId: TIMELINE_PROJECT, mediaRoot, python: proof.python,
+      cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+      exportRoot: join(root, "unused-export") };
+    const snapshot = async () => {
+      const files = await readdir(mediaRoot, { recursive: true, withFileTypes: true });
+      const paths = files.map(file => join(file.parentPath, file.name)).sort();
+      const bytes = await Promise.all(files.filter(file => file.isFile())
+        .map(async file => [join(file.parentPath, file.name),
+          (await readFile(join(file.parentPath, file.name))).toString("hex")]));
+      return { paths, bytes: bytes.sort() };
+    };
+    return { root, manifest, config, proof, snapshot };
+  }
+
+  function confirmTranscript(h: Awaited<ReturnType<typeof overlapSetup>>["h"]) {
+    const candidate = researchCandidate();
+    h.fake.state.transcriptOverride = {
+      schemaVersion: 1, catalogState: "active_verified", transcriptVersionId: clock.transcriptVersionId,
+      projectId: RESEARCH_PROJECT, catalogVideoId: candidate.catalogVideoId, youtubeVideoId: candidate.video.youtubeVideoId,
+      english: {
+        track: { id: clock.trackId, version: clock.trackVersion, videoId: candidate.video.youtubeVideoId,
+          contentSha256: clock.trackContentSha256, alignment: { fingerprint: clock.alignmentFingerprint,
+            audio: { hash: clock.alignmentAudioSha256, sampleRate: 16000, durationSamples: 64000 } } },
+        segments: [
+          { id: candidate.selection.firstSegmentId, trackId: clock.trackId, startMs: 1000, endMs: 2000, text: "First cue" },
+          { id: candidate.selection.lastSegmentId, trackId: clock.trackId, startMs: 2000, endMs: 4000, text: "Second cue" },
+        ], tokens: [],
+      },
+    };
+    // Player origin = 2 - 1/2 s; trim 1 = [1541.708...,1625.125) ms,
+    // trim 2 = [1708.541...,1833.666...) ms. Neither uses package-local PTS.
+    h.fake.state.selectionOverride = range(1550, 1600);
+  }
+
+  it("counts two trims of a real older fractional-rate pinned cut, refuses tampered offset and preserves saved bytes and gates", async () => {
+    const cut = await pinnedCut();
+    const { h, f, candidateOf, read } = await overlapSetup({ trims: 2 }, cut.config, cut.proof.binding);
+    confirmTranscript(h);
+    const before = await cut.snapshot();
+    const saved = structuredClone(f.head);
+    const { entry, result } = await candidateOf();
+    expect(entry.clipVersion).toBeGreaterThan(OLD_VERSION);
+    expect(entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: f.trimmed[0]!.id }] });
+    expect(entry.stash.count).toBe(1);
+    expect(h.fake.calls.filter(call => call.pathname.endsWith("/transcript"))).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(cut.root);
+    expect(JSON.stringify(result)).not.toContain("transcriptClock");
+    h.fake.state.selectionOverride = range(1650, 1700);
+    expect((await candidateOf()).entry.script).toEqual({ count: 0, confirmedUses: [] });
+    h.fake.state.selectionOverride = range(1710, 1750);
+    expect((await candidateOf()).entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: f.trimmed[1]!.id }] });
+    // Refuse results even after the real worker and transcript decoder have supplied evidence.
+    const confirm = h.fake.catalog.matchedCutTranscript.bind(h.fake.catalog);
+    h.fake.catalog.matchedCutTranscript = async (...args) => {
+      const verified = await confirm(...args);
+      expect(verified).not.toBeNull();
+      h.fake.state.visible = false;
+      return verified;
+    };
+    const denied = await read();
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "research_project_forbidden" });
+    h.fake.state.visible = true;
+    h.fake.catalog.matchedCutTranscript = async (...args) => {
+      const verified = await confirm(...args);
+      expect(verified).not.toBeNull();
+      h.projects.mockImplementation(() => Promise.resolve(Response.json({ ...f.head, revision: 8 })));
+      return verified;
+    };
+    const stale = await read();
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "research_overlap_stale" });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    h.fake.catalog.matchedCutTranscript = async (...args) => {
+      h.fake.state.failStatus = 403;
+      try { return await confirm(...args); } finally { h.fake.state.failStatus = 0; }
+    };
+    const transcriptDenied = await read();
+    expect(transcriptDenied.status).toBe(403);
+    expect(await transcriptDenied.json()).toEqual({ error: "research_project_forbidden" });
+    h.fake.catalog.matchedCutTranscript = confirm;
+    expect(await cut.snapshot()).toEqual(before);
+    const manifest = await readFile(cut.manifest);
+    const parsedManifest = JSON.parse(manifest.toString()) as Record<string, unknown>;
+    const tampered = { ...parsedManifest, audioStartOffset: { numerator: 1, denominator: 2 } };
+    await writeFile(cut.manifest, JSON.stringify(tampered));
+    const tamperedBefore = await cut.snapshot();
+    expect((await candidateOf()).entry.script).toEqual({ count: null, confirmedUses: [] });
+    expect(await cut.snapshot()).toEqual(tamperedBefore);
+    await writeFile(cut.manifest, manifest);
+    expect(await cut.snapshot()).toEqual(before);
+    expect(f.head).toEqual(saved);
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect(h.fake.calls.every(call => (call.method ?? "GET") === "GET")).toBe(true);
+    expect(await readdir(cut.root)).not.toContain("unused-export");
+  }, 120_000);
+
+  it("keeps an independently generated legacy clock-only cut unknown even for a disjoint candidate", async () => {
+    const cut = await pinnedCut(true);
+    const { h, candidateOf } = await overlapSetup({ trims: 2 }, cut.config, cut.proof.binding);
+    confirmTranscript(h);
+    const before = await cut.snapshot();
+    expect((await candidateOf()).entry.script).toEqual({ count: null, confirmedUses: [] });
+    h.fake.state.selectionOverride = range(1650, 1700);
+    expect((await candidateOf()).entry.script).toEqual({ count: null, confirmedUses: [] });
+    expect(await cut.snapshot()).toEqual(before);
+  }, 120_000);
+
+  it("reaps the real pinned-cut worker and active probe on TCP disconnect, then retries exactly", async () => {
+    const cut = await pinnedCut();
+    const bin = join(cut.root, "bin");
+    await mkdir(bin);
+    const marker = join(cut.root, "probe-started");
+    const probe = join(bin, "ffprobe");
+    await writeFile(probe, `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(marker + ".tmp")}, JSON.stringify({ worker: process.ppid, probe: process.pid }));
+fs.renameSync(${JSON.stringify(marker + ".tmp")}, ${JSON.stringify(marker)});
+setTimeout(() => process.exit(1), 15000);
+`, { mode: 0o700 });
+    // exec retains the actual Python PID; only this request gets a deliberately slow ffprobe.
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+    const wrapper = join(cut.root, "python");
+    await writeFile(wrapper, `#!/bin/sh
+if [ -x ${quote(probe)} ]; then export PATH=${quote(bin)}:"$PATH"; fi
+exec ${quote(cut.config.python)} "$@"
+`, { mode: 0o700 });
+    const port = await unusedLoopbackPort();
+    const origin = `http://127.0.0.1:${port}`;
+    const { h, f, candidateOf } = await overlapSetup({ trims: 2 }, { ...cut.config, python: wrapper }, cut.proof.binding, origin);
+    confirmTranscript(h);
+    const before = await cut.snapshot();
+    let handled: Promise<Response | undefined> | undefined;
+    const server = await listenQaHttp("127.0.0.1", port, async request => {
+      handled = h.host.handle(request);
+      return (await handled) ?? new Response(null, { status: 404 });
+    });
+    const client = nodeRequest({ hostname: "127.0.0.1", port, path: "/authoring/research-footage-overlap",
+      method: "POST", headers: { Origin: origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1",
+        "X-VERA-Session": h.sessionProof } });
+    client.on("error", () => undefined);
+    let owned: { worker: number; probe: number } | undefined;
+    try {
+      client.end(JSON.stringify(f.body));
+      await vi.waitFor(async () => {
+        const pids = JSON.parse(await readFile(marker, "utf8")) as NonNullable<typeof owned>;
+        expect(Number.isSafeInteger(pids.worker) && pids.worker > 1).toBe(true);
+        expect(Number.isSafeInteger(pids.probe) && pids.probe > 1).toBe(true);
+        owned = pids;
+      }, { timeout: 5000 });
+      const aborted = expect(handled).rejects.toMatchObject({ name: "AbortError" });
+      client.destroy();
+      await aborted;
+      await vi.waitFor(() => {
+        expect(() => process.kill(owned!.worker, 0)).toThrow(/ESRCH/);
+        expect(() => process.kill(owned!.probe, 0)).toThrow(/ESRCH/);
+      }, { timeout: 5000 });
+      owned = undefined;
+      expect(h.projects.mock.calls.map(([request]) => request.method)).toEqual(["GET"]);
+      expect(h.fake.calls.some(call => call.pathname.endsWith("/transcript"))).toBe(false);
+      expect(await cut.snapshot()).toEqual(before);
+      await chmod(probe, 0o600);
+      expect((await candidateOf()).entry.script).toMatchObject({ count: 1, confirmedUses: [{ rowId: f.trimmed[0]!.id }] });
+      expect(await cut.snapshot()).toEqual(before);
+    } finally {
+      client.destroy();
+      if (owned) {
+        // Only the PIDs emitted by this disposable probe are eligible for cleanup.
+        for (const pid of [owned.worker, owned.probe]) {
+          try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
+        }
+      }
+      await handled?.catch(() => undefined);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }, 120_000);
 
   it("counts full-range occurrences exactly, including an exact zero for a disjoint candidate", async () => {
     const { h, f, candidateOf } = await overlapSetup({ full: 1 });
@@ -3077,7 +3276,7 @@ describe("range-aware Library footage counts: exact for full-range occurrences, 
     expect(f.head.document).toEqual(before);
   }, 120_000);
 
-  it("reports every trimmed occurrence as unknown, never a guessed overlap or zero, and leaves the Stash exact", async () => {
+  it("reports trims without verified cut evidence as unknown, never a guessed overlap or zero, and leaves the Stash exact", async () => {
     const { h, candidateOf } = await overlapSetup({ trims: 2 });
     for (const selection of [range(600, 700), range(900, 1000), range(5000, 6000)]) {
       h.fake.state.selectionOverride = selection;

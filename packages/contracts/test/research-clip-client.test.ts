@@ -406,6 +406,39 @@ describe("digest-bound Research cut transcript", () => {
       ],
     });
   });
+  it("aborts a stalled fetch without exposing the caller's abort reason", async () => {
+    const controller = new AbortController();
+    const service = fakeService(() => new Promise<Response>(() => {}));
+    const pending = client(service.request).matchedCutTranscript(pin, clock, controller.signal);
+    controller.abort(new Error(SECRET));
+    await expect(pending).rejects.toThrow("Research is unavailable");
+    expect(service.calls[0]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it("cancels a stalled response body even when an injected fetch ignores its signal", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const stream = new ReadableStream<Uint8Array>({
+      pull() { started(); return new Promise<void>(() => {}); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const service = fakeService(() => new Response(stream));
+    const pending = client(service.request).matchedCutTranscript(pin, clock, controller.signal);
+    await reading;
+    controller.abort();
+    expect(await pending).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(service.calls[0]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it.each([401, 403])("preserves transcript access refusal %s under a live signal", async status => {
+    const service = fakeService(() => serviceError(status));
+    await expect(client(service.request).matchedCutTranscript(pin, clock, new AbortController().signal))
+      .rejects.toMatchObject({ status });
+  });
+
   it("falls back to verified cues for unaligned words or full text for a mismatched identity", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
