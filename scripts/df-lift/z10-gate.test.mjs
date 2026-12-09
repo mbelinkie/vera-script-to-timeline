@@ -7,6 +7,35 @@ import { test } from "node:test";
 import { headerFixtureKeys, headerFixtureFor } from "./z10-header.measure-state.mjs";
 import { REPOSITORY_ROOT, loadFidelityInputs } from "../visual-fidelity.mjs";
 
+function assertGateAppDiagnostic(region, app) {
+  // The generic gate uses the producer seed, not a real viewer session.
+  // Require the exact refusal for these two states and actual captures for
+  // all six reachable states. A capture error is not a viewer refusal.
+  if (region.id.endsWith(".role-viewer") || region.id.endsWith(".made-viewer")) {
+    assert.deepEqual(app, { measured: false,
+      reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
+  } else {
+    assert.equal(app.measured, true, region.id + ": reachable app capture required");
+    assert.notEqual(app.captureFailed, true);
+  }
+}
+
+test("Z10 gate diagnostic distinguishes viewer refusal from capture failures", async () => {
+  const inputs = await loadFidelityInputs();
+  for (const fixture of headerFixtureKeys) {
+    const id = "s03.dfz-z10.header-row1." + fixture;
+    const viewer = fixture === "role-viewer" || fixture === "made-viewer";
+    const region = inputs.regions.regions.find(item => item.id === id);
+    assert.ok(headerFixtureFor(region));
+    const refusal = { measured: false, reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` };
+    assertGateAppDiagnostic(region, viewer ? refusal : { measured: true });
+    assert.throws(() => assertGateAppDiagnostic(region, viewer ? { measured: true } : refusal));
+    assert.throws(() => assertGateAppDiagnostic(region, { ...refusal, captureFailed: true }));
+    assert.throws(() => assertGateAppDiagnostic(region, { ...refusal, reason: refusal.reason.replace(region.state, "tl1104.wrong") }));
+    assert.throws(() => assertGateAppDiagnostic(region, { measured: false, reason: "unknown app state next-project" }));
+  }
+});
+
 test("Z10 unchanged gate covers all eight pending regions at both sizes", { timeout: 900_000 }, async () => {
   const ids = headerFixtureKeys.map((state) => "s03.dfz-z10.header-row1." + state);
   const inputs = await loadFidelityInputs();
@@ -30,14 +59,9 @@ test("Z10 unchanged gate covers all eight pending regions at both sizes", { time
       console.log("Z10 unchanged gate:", JSON.stringify(result));
       assert.equal(result.status, "pending");
       assert.equal(result.selfCheck.pass, true);
-      // A pending capture diagnostic is expected from the existing gate's
-      // unsupported next-project launcher. Never treat it as app success.
-      if (!result.app.measured) {
-        assert.equal(result.app.captureFailed, true);
-        assert.match(result.app.reason, /unknown app state next-project/);
-      }
       const region = inputs.regions.regions.find(item => item.id === id);
       assert.ok(region);
+      assertGateAppDiagnostic(region, result.app);
       const entry = headerFixtureFor(region);
       assert.ok(entry, "exact r2 fixture mapping");
       const state = entry.fixture;
