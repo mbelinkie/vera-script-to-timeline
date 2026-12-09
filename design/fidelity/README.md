@@ -187,7 +187,9 @@ every image and `report.json`. The `r30 versus r36` job uploads
 `c0-sheet` artifact: open its `index.html`.
 
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
-`~/.local/share/fonts` and run `fc-cache -f`). Then:
+`~/.local/share/fonts`, copy `fonts/no-hinting.conf` to
+`~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf` as CI does, and run
+`fc-cache -f`). Then:
 
 ```bash
 npm run fidelity:gate -- --region s03.app-window --viewport 1280x800
