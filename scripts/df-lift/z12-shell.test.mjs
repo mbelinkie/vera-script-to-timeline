@@ -59,6 +59,8 @@ test("picture changes follow r36's boundaries over the saved rows", () => {
   assert.equal(pictureChangeCount(doc([visualOnly(), visualOnly({ additionalVisuals: [{}, {}] }), narration([{ id: "x" }])])), 2 + 2 + 2);
   // Rows outside the cut (excluded narration) and Stash/supporting items never count.
   assert.equal(pictureChangeCount(doc([pictured([slot("base")], { state: "excluded" }), pictured([slot("base")])])), 2);
+  // A visual waiting for "Attach to words" is kept apart from the slots and is not on screen.
+  assert.equal(pictureChangeCount(doc([pictured([slot("base")], { unattachedVisuals: [{ slotId: "w1" }, { slotId: "w2" }] })])), 2);
   assert.equal(pictureChangeCount(savedDocument), 2 + 2);
 });
 

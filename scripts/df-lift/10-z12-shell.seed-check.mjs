@@ -74,6 +74,9 @@ export default {
       .filter((block) => block.type === "narration" && block.state === "active" && block.plainDirection !== true)
       .flatMap((block) => block.tokens).filter((token) => token.spoken !== false).length;
     const footer = next.locator("#next-footer");
+    // Pinned independently of the formula: r36 shows 52 because it stores s11 as three
+    // main-level cards, while the seed saves s11 as a cutaway with a return.
+    assert.equal(await footer.locator("#next-picture-count").innerText(), "50 picture changes · 0 transitions");
     const beforeClick = requests.length;
     const runtime = footer.locator("button[data-r34rt]");
     const note = () => runtime.evaluate((el) => {
