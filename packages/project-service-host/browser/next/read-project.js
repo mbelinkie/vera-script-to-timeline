@@ -1,18 +1,21 @@
-import { matchingCommentView } from "./z22-data.js";
-
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includeCommentPanel = false, includeLibraryFootage = false, includeLibraryStatus = false, includePictureHeaders = false } = {}) {
+export async function readProjectSession(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeLibraryFootage = false, includeLibraryStatus = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
   const headers = { "X-VERA-Authoring": "1" };
-  const get = (path) => request(path, {
-    method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
-    redirect: "error", signal: AbortSignal.timeout(12_000),
-  });
+  const get = async (path) => {
+    if (typeof path !== "string" || !path.startsWith("/authoring/")) {
+      throw new Error("Expected an authoring read path.");
+    }
+    return request(path, {
+      method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
+      redirect: "error", signal: AbortSignal.timeout(12_000),
+    });
+  };
   const account = await get("/authoring/account");
   const identity = await account.json();
   if (account.status === 404 && identity?.mode === "local") {
@@ -52,25 +55,7 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
     const { readLibraryStatus } = await import("./z43-library-state-data.js");
     result.libraryStatus = await readLibraryStatus(get, projectId, result.libraryFootage);
   }
-  if (includeCommentContext || includeCommentPanel) {
-    if (includeCommentContext) result.commentView = null;
-    if (includeCommentPanel) result.commentPanelView = null;
-    if (identity.mode === "account") {
-      try {
-        const response = await get(path + "/comments");
-        if (response.ok) {
-          const view = await response.json();
-          if (includeCommentContext) result.commentView = matchingCommentView(view, head);
-          if (includeCommentPanel) {
-            // Only account readers requesting this optional projection need its module.
-            const { commentPanelView } = await import("./z45-comments-model.js");
-            result.commentPanelView = commentPanelView(view, head);
-          }
-        }
-      } catch { /* Optional comment evidence is unavailable; preserve the saved snapshot. */ }
-    }
-  }
-  if (!includeHeaderContext) return result;
+  if (!includeHeaderContext) return { savedProject: result, get };
   const headerContext = { mode: identity.mode, role: null, memberCount: null };
   try {
     const accessResponse = await get(path + "/access");
@@ -98,5 +83,10 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
       }
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
-  return { ...result, headerContext };
+  return { savedProject: { ...result, headerContext }, get };
+}
+
+// Existing core-only readers receive the saved receipt, not the session capability.
+export async function readProject(projectId, sessionProof, request, options) {
+  return (await readProjectSession(projectId, sessionProof, request, options)).savedProject;
 }

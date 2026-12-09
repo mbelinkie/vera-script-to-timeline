@@ -1,5 +1,4 @@
 import type { DocumentView, ProjectView } from "@vera/project-documents";
-import type { CommentEvidenceView } from "./z22-data.js";
 type HeaderContext = {
   mode: "local" | "account";
   role: "producer" | "editor" | "viewer" | null;
@@ -10,19 +9,17 @@ type LibraryFootageCard = { projectId: string; clipId: string; clipVersion: numb
 type LibraryFootage = { status: "unavailable"; projectId: null; cards: null } |
   { status: "available"; projectId: string; cards: LibraryFootageCard[] };
 type SavedProject = { project: ProjectView; head: DocumentView; libraryFootage?: LibraryFootage; libraryStatus?: "empty" | "media" | null };
-type CommentPanelView = { projectId: string; documentRevision: number; commentRevision: number;
-  groups: {key: string; title: string; count: number; items: {id: string; target: string; snippet: string; meta: string}[]}[] };
 
+type ReadOptions = { includeHeaderContext?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean; includePictureHeaders?: boolean };
+type Receipt = SavedProject & { headerContext?: HeaderContext; pictureHeaders?: Record<string, string> };
+export type SessionGet = (path: string) => Promise<Response>;
+export function readProjectSession(projectId: string | null, sessionProof: string,
+  request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
+  Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet }>;
+export function readProjectSession(projectId: string | null, sessionProof: string,
+  request?: typeof fetch, options?: ReadOptions): Promise<{ savedProject: Receipt; get: SessionGet }>;
 export function readProject(projectId: string | null, sessionProof: string,
-  request: typeof fetch | undefined, options: { includeHeaderContext: true; includeCommentContext: true; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean }):
-  Promise<SavedProject & { headerContext: HeaderContext; commentView: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
+  request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
+  Promise<Receipt & { headerContext: HeaderContext }>;
 export function readProject(projectId: string | null, sessionProof: string,
-  request: typeof fetch | undefined, options: { includeHeaderContext: true; includeCommentContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean }):
-  Promise<SavedProject & { headerContext: HeaderContext; commentView?: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
-export function readProject(projectId: string | null, sessionProof: string,
-  request: typeof fetch | undefined, options: { includeCommentContext: true; includeHeaderContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean }):
-  Promise<SavedProject & { headerContext?: HeaderContext; commentView: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null }>;
-export function readProject(projectId: string | null, sessionProof: string,
-  request?: typeof fetch, options?: { includeHeaderContext?: boolean; includeCommentContext?: boolean; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean; includePictureHeaders?: boolean }):
-  Promise<SavedProject & { headerContext?: HeaderContext; commentView?: CommentEvidenceView | null; commentPanelView?: CommentPanelView | null;
-    pictureHeaders?: Record<string, string> }>;
+  request?: typeof fetch, options?: ReadOptions): Promise<Receipt>;

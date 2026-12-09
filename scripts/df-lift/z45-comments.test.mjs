@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderComments } from "../../packages/project-service-host/browser/next/z45-comments.js";
-import { readProject } from "../../packages/project-service-host/browser/next/read-project.js";
+import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
+
+import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
+import annotations from "../../packages/project-service-host/browser/next/65-z22-annotations.region.js";
+import comments from "../../packages/project-service-host/browser/next/96-z45-comments.region.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const blocks = [
@@ -64,20 +68,32 @@ test("Z45 instantiates both lifts from real summary bindings and arbitrary count
 });
 
 test("Z45 GET projection is explicit, authorized, same-revision and distinct from the evidence-only view", async () => {
-  for (const mode of ["local","account"]) for (const includeCommentPanel of [false,true]) {
+  for (const mode of ["local","account"]) for (const selected of ["stash","comments","viewer-comments"]) {
     const paths=[];
+    const actorId = "22222222-2222-4222-8222-222222222222";
     const request=async(path,init)=>{
       paths.push(path); assert.equal(init.method,"GET"); assert.equal(init.credentials,"same-origin");
-      if(path==="/authoring/account") return mode==="local"?Response.json({mode},{status:404}):Response.json({mode,csrfToken:"synthetic"});
+      if(path==="/authoring/account") return mode==="local"?Response.json({mode},{status:404}):Response.json({mode,actorId,csrfToken:"synthetic"});
+      if(path.endsWith("/access")) return Response.json({actorId,role:selected==="viewer-comments"?"viewer":"editor",membershipVersion:1});
       if(path.endsWith("/document")) return Response.json(head);
       if(path.endsWith("/comments")) {assert.equal(mode,"account");return Response.json(raw);}
       return Response.json({project:{projectId,title:"Synthetic"}});
     };
-    const result=await readProject(projectId,"a".repeat(64),request,{includeCommentContext:true,includeCommentPanel});
+    const {savedProject: result, get}=await readProjectSession(projectId,"a".repeat(64),request,{includeHeaderContext:true});
+    const runtime = createRegionRuntime({params:new URLSearchParams({ "z11-state":selected==="viewer-comments"?"comments":selected })}, [annotations, comments]);
+    await runtime.readRegions(result,get);
+    assert.equal(Object.hasOwn(result,"get"),false);
+    assert.equal(Object.hasOwn(result,"pictureHeaders"),false);
     assert.equal(paths.filter(p=>p.endsWith("/comments")).length,mode==="account"?1:0);
     assert.doesNotMatch(JSON.stringify(result.commentView),/Saved message/);
-    if (!includeCommentPanel) assert.equal(Object.hasOwn(result,"commentPanelView"),false);
-    else if(mode==="local") assert.equal(result.commentPanelView,null);
-    else assert.equal(result.commentPanelView.groups[0].items[0].snippet,"Saved message one");
+    if(mode==="local") assert.equal(result.commentPanelView,null);
+    else {
+      assert.equal(result.commentPanelView.groups[0].count,3);
+      if (selected === "comments") assert.equal(result.commentPanelView.groups[0].items[0].snippet,"Saved message one");
+      else {
+        assert.deepEqual(result.commentPanelView.groups[0].items,[]);
+        assert.doesNotMatch(JSON.stringify(result),/Saved message|private-replay/);
+      }
+    }
   }
 });

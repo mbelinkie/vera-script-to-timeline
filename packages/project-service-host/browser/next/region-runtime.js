@@ -6,7 +6,8 @@ export function orderedStyles(regions) {
   for (const region of regions) {
     if (typeof region.id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region.id) || ids.has(region.id)
       || typeof region.mount !== "function"
-      || (region.prepare !== undefined && typeof region.prepare !== "function")) {
+      || (region.prepare !== undefined && typeof region.prepare !== "function")
+      || (region.read !== undefined && typeof region.read !== "function")) {
       throw new Error("Invalid or duplicate region: " + region.id);
     }
     ids.add(region.id);
@@ -121,6 +122,18 @@ export function createRegionRuntime({ document, frame, status, compact, params }
       const styles = orderedStyles(regions);
       for (const region of regions) region.prepare?.(ctx);
       return styles;
+    },
+    // Ordered pre-reads supply data needed by state styles and early mounts.
+    // The shared scope is temporary for this load; neither it nor get enters the receipt.
+    async readRegions(savedProject, get) {
+      ctx.savedProject = savedProject;
+      const scope = new Map();
+      try {
+        for (const region of regions) await region.read?.(ctx, get, scope);
+      } finally {
+        scope.clear();
+        ctx.savedProject = undefined;
+      }
     },
     // Regions name the family templates their live mount will render; load just those deltas.
     loadStateStyles(savedProject) {
