@@ -4033,6 +4033,9 @@ def _issue769_run(
     bar_removal: bool = False,
     source_audio: bool = False,
     configure_package: Callable[[workflow_v2.VerifiedPackageV2], None] | None = None,
+    adapter_factory: Callable[
+        [str, str, tuple[str, ...]], _Issue769Adapter
+    ] = _Issue769Adapter,
 ) -> tuple[dict[str, Any], _Issue769Adapter]:
     attestation, digest, _ = _make_package(
         tmp_path, frame_rate=rate, visual_event_count=4, source_audio=source_audio
@@ -4063,7 +4066,7 @@ def _issue769_run(
     if configure_package is not None:
         configure_package(package)
     monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
-    adapter = _Issue769Adapter(*identity, visual_ids)
+    adapter = adapter_factory(*identity, visual_ids)
     before = _tree_digest(tmp_path / "package")
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
@@ -4472,6 +4475,59 @@ def _issue1076_cut_wipe(boundary: int = 10) -> dict[str, Any]:
     }
 
 
+class _Issue1076CutAdapter(_Issue769Adapter):
+    """Observe fake placements after reopening, not the expected plan."""
+
+    def __init__(
+        self,
+        version: str,
+        build: str,
+        event_ids: tuple[str, ...],
+        *,
+        unexpected_transition: bool = False,
+    ) -> None:
+        super().__init__(version, build, event_ids)
+        self.unexpected_transition = unexpected_transition
+        self.live_items: list[Any] = []
+        self.reopened_items: list[Any] | None = None
+        self.inventory_reads: list[int] = []
+
+    def place_event(self, event: Any) -> None:
+        super().place_event(event)
+        assert event["trackId"] == "video-root"
+        self.live_items.append(SimpleNamespace(GetType=lambda: "clip"))
+
+    def save_close_reopen(self, name: str) -> None:
+        super().save_close_reopen(name)
+        self.reopened_items = deepcopy(self.live_items)
+        if self.unexpected_transition:
+            self.reopened_items.append(
+                SimpleNamespace(
+                    GetType=lambda: "transition",
+                    GetUniqueId=lambda: "unexpected-reopened-transition",
+                )
+            )
+
+    def verify(self, view: Any) -> tuple[str, ...]:
+        discrepancies = list(super().verify(view))
+        assert self.reopened_items is not None
+        assert self.calls.index("save_close_reopen") < self.calls.index("verify")
+
+        def items(kind: str, index: int) -> list[Any]:
+            assert kind == "video"
+            self.inventory_reads.append(index)
+            return (self.reopened_items or []) if index == 1 else []
+
+        reader = workflow_v2.PublicResolveAdapter.__new__(
+            workflow_v2.PublicResolveAdapter
+        )
+        reader._v2_tracks = tuple(view["tracks"])
+        reader._v2_transition_plans = self._v2_transition_plans
+        reader.timeline = SimpleNamespace(GetItemListInTrack=items)
+        reader._verify_v2_transitions(discrepancies)
+        return tuple(discrepancies)
+
+
 @pytest.mark.parametrize("action", ["preflight", "build"])
 @pytest.mark.parametrize(
     ("identity", "options"),
@@ -4502,8 +4558,10 @@ def test_issue1076_named_cut_uses_ordinary_route(
         identity,
         [_issue1076_cut_wipe()],
         action=action,
+        adapter_factory=_Issue1076CutAdapter,
         **options,
     )
+    assert isinstance(adapter, _Issue1076CutAdapter)
     assert result["status"] == ("verified" if action == "build" else "preflight_passed")
     assert result["partialTargetRetained"] is False
     assert "refusal" not in result
@@ -4527,6 +4585,8 @@ def test_issue1076_named_cut_uses_ordinary_route(
         assert result["verified"] is True
         assert "rowTimelineMap" in result
         assert adapter.calls.count("place_event") == 4
+        assert adapter.inventory_reads == [1, 2]
+        assert result["discrepancies"] == []
         assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
         if options.get("existing_project"):
             assert adapter.calls.index("existing_preflight") < adapter.calls.index(
@@ -4535,6 +4595,30 @@ def test_issue1076_named_cut_uses_ordinary_route(
         assert (
             adapter._v2_transition_plans[0]["disposition"] == "cut_insufficient_handles"
         )
+
+
+def test_issue1076_named_cut_reopened_extra_transition_fails_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.1.1", "10"),
+        [_issue1076_cut_wipe()],
+        adapter_factory=lambda *args: _Issue1076CutAdapter(
+            *args, unexpected_transition=True
+        ),
+    )
+    assert isinstance(adapter, _Issue1076CutAdapter)
+    assert adapter.inventory_reads == [1, 2]
+    assert adapter.calls.count("place_event") == 4
+    assert "apply_v2_transition" not in adapter.calls
+    assert "import_verified_otio" not in adapter.calls
+    assert result["status"] == "verification_failed"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is True
+    assert result["discrepancies"] == ["transition-inventory", "transition-extra"]
+    assert "rowTimelineMap" not in result
 
 
 @pytest.mark.parametrize("action", ["preflight", "build"])
@@ -4603,6 +4687,169 @@ def test_issue1076_named_cut_still_refuses_unsupported_identity(
     assert result["partialTargetRetained"] is False
     assert result["refusal"] == "unsupported connected Resolve edition or build"
     assert adapter.calls == ["connected_facts"]
+
+
+def test_issue1076_applied_wipe_dispatches_checked_host_otio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), visual_event_count=2
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    manifest, view = package.manifest, package.view
+    manifest["timeline"]["durationFrames"] = view["timeline"]["durationFrames"] = 144
+    outgoing, incoming = view["events"]
+    for event, row, start in ((outgoing, "row-a", 0), (incoming, "row-b", 72)):
+        event["recordRange"] = {"startFrame": start, "durationFrames": 72}
+        event["sourceRange"] = {"startFrame": 12, "durationFrames": 72}
+        original = event["v2Event"]
+        original["recordRange"] = {"startFrame": start, "endFrame": start + 72}
+        original["sourceRange"] = {"startFrame": 12, "endFrame": 84}
+        original["provenance"]["blockId"] = row
+        original["sourceTimeMapping"] = {"deliveredRate": view["timeline"]["frameRate"]}
+    by_id = {event["id"]: event["v2Event"] for event in view["events"]}
+    manifest["events"] = [
+        by_id.get(event["eventId"], event) for event in manifest["events"]
+    ]
+    wipe = {
+        **_issue1034_wipe(),
+        "outgoingEventId": outgoing["id"],
+        "incomingEventId": incoming["id"],
+    }
+    manifest["transitions"] = [wipe]
+    portable = package.root / "Builds" / manifest["buildId"] / "timeline.otio"
+    portable.write_text(
+        _build_otio(
+            view, manifest["id"], manifest["buildId"], manifest, {}, {}
+        ).to_json_string(),
+        encoding="utf-8",
+    )
+    # Post-verification fixture: only cryptographic admission is stubbed.
+    # The workflow still validates portable OTIO and derives the host import.
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    before = _tree_digest(package.root)
+    portable_doc = json.loads(portable.read_bytes())
+    assert [
+        item["OTIO_SCHEMA"]
+        for item in portable_doc["tracks"]["children"][0]["children"]
+    ] == ["Clip.2", "Clip.2"]
+
+    class StrictImport(_Issue769Adapter):
+        imported_digest: str
+        imported_items: list[dict[str, Any]]
+        reopened_items: list[dict[str, Any]]
+
+        def import_verified_otio(
+            self, path: Path, imported_view: Any, name: str
+        ) -> None:
+            assert "import_verified_otio" not in self.calls
+            super().import_verified_otio(path, imported_view, name)
+            assert name == package.attestation["timelineName"]
+            assert imported_view == view
+            assert path.is_absolute() and not path.is_relative_to(package.root)
+            data = path.read_bytes()
+            self.imported_digest = hashlib.sha256(data).hexdigest()
+            document = json.loads(data)
+            verify_edge_wipe_otio(document, [wipe], 1)
+            left, effect, right = document["tracks"]["children"][0]["children"]
+            assert effect["metadata"]["Resolve_OTIO"]["Effects"]["Type"] == 13
+            assert [clip["metadata"]["vera"]["event_id"] for clip in (left, right)] == [
+                outgoing["id"],
+                incoming["id"],
+            ]
+            sources = {source["id"]: source for source in view["sources"]}
+            self.imported_items = []
+            for index, clip in enumerate((left, right)):
+                meta = clip["metadata"]["vera"]
+                source = sources[meta["source_id"]]
+                reference = clip["media_references"][clip["active_media_reference_key"]]
+                assert reference["target_url"] == str(package.root / source["path"])
+                self.imported_items.append(
+                    {
+                        "eventId": meta["event_id"],
+                        "resolveItemId": f"reopened-imported-{index}",
+                        "trackId": document["tracks"]["children"][0]["metadata"][
+                            "vera"
+                        ]["track_id"],
+                        "trackKind": "video",
+                        "trackIndex": 1,
+                        **meta["record_range"],
+                        "name": clip["name"],
+                        "mediaId": None,
+                        "sourceStartFrame": None,
+                        "sourceEndFrame": None,
+                    }
+                )
+
+        def save_close_reopen(self, name: str) -> None:
+            assert self.calls.count("import_verified_otio") == 1
+            assert self.calls.index("import_verified_otio") < self.calls.index(
+                "add_marker"
+            )
+            super().save_close_reopen(name)
+            self.reopened_items = deepcopy(self.imported_items)
+
+        def verify(self, reopened_view: Any) -> tuple[str, ...]:
+            assert self.calls.index("add_marker") < self.calls.index(
+                "save_close_reopen"
+            )
+            assert [item["eventId"] for item in self.reopened_items] == [
+                event["id"] for event in reopened_view["events"]
+            ]
+            return super().verify(reopened_view)
+
+        def reopened_row_observation(self) -> dict[str, Any]:
+            assert self.calls[-1] == "verify"
+            return {
+                "resolveProjectId": "reopened-project-uid",
+                "timelineId": "reopened-timeline-uid",
+                "observed": self.reopened_items,
+            }
+
+    adapter = StrictImport("21.2.0", "6", (outgoing["id"], incoming["id"]))
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        adapter_factory=lambda _: adapter,
+        allow_fractional_native=True,
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+    )
+    assert result["status"] == "verified", result
+    assert result["verified"] is True
+    assert result["partialTargetRetained"] is False
+    assert result["discrepancies"] == []
+    assert result["nativeOtioMotionRoute"] is True
+    assert result["nativeBoundOtioSha256"] == adapter.imported_digest
+    assert adapter.calls.count("import_verified_otio") == 1
+    assert not {
+        "place_event",
+        "apply_v2_transition",
+        "create_timeline",
+        "import_media",
+    } & set(adapter.calls)
+    assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+    assert adapter._v2_transition_plans == (wipe,)
+    row_map = result["rowTimelineMap"]
+    assert row_map["version"] == 2
+    assert row_map["timelineId"] == "reopened-timeline-uid"
+    assert [
+        (
+            row["rowId"],
+            row["startFrame"],
+            row["lengthFrames"],
+            row["items"][0]["eventId"],
+        )
+        for row in row_map["rows"]
+    ] == [("row-a", 0, 72, outgoing["id"]), ("row-b", 72, 72, incoming["id"])]
+    assert [row["items"][0]["resolveItemId"] for row in row_map["rows"]] == [
+        "reopened-imported-0",
+        "reopened-imported-1",
+    ]
+    assert _tree_digest(package.root) == before
 
 
 def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> None:
