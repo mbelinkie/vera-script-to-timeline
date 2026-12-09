@@ -117,6 +117,9 @@ class FakeTransport:
     data: dict[str, Any] = field(default_factory=manifest)
     reports: list[tuple[str, str, str | None, str | None]] = field(default_factory=list)
     inspections: list[tuple[str, str]] = field(default_factory=list)
+    bar_reports: list[dict[str, Any]] = field(default_factory=list)
+    transport_order: list[str] = field(default_factory=list)
+    fail_bar_report: bool = False
     claims: int = 0
     reads: int = 0
     fail_on_read: int = -1
@@ -148,9 +151,17 @@ class FakeTransport:
         assert (job_id, epoch) == (JOB, 1)
         self.reports.append((stage, status, receipt_digest, reason))
 
+    def bar_results(self, job_id: str, epoch: int, report: dict[str, Any]) -> None:
+        assert (job_id, epoch) == (JOB, 1)
+        self.transport_order.append("bar-results")
+        if self.fail_bar_report:
+            raise AgentTransportRefusal("synthetic transport interruption")
+        self.bar_reports.append(report)
+
     def inspect(self, job_id: str, epoch: int, stage: str, digest: str) -> None:
         assert (job_id, epoch) == (self.data["jobId"], 1)
         self.inspections.append((stage, digest))
+        self.transport_order.append("inspect")
 
 
 @dataclass
@@ -419,3 +430,201 @@ def test_invalid_frozen_framing_refused_after_overlay() -> None:
     value["settingsDigest"] = digest(value["settingsJson"])
     with pytest.raises(FrozenInputRefusal, match="invalid frozen compiler defaults"):
         checked_compiler_dependencies(complete_dependencies(value), value, {})
+
+
+class FakeVerifiedBarPort(FakePort):
+    """Fixture receipt uses the real stage composition; package loader is injected."""
+
+    def inspect(
+        self, context: StageContext, snapshot: FrozenBuildSnapshot
+    ) -> Inspection:
+        root = snapshot.write_root / context.job_id
+        attestation = root / "v2-attestation.json"
+        if not attestation.exists():
+            return Inspection(EffectState.ABSENT)
+        return Inspection(
+            EffectState.VERIFIED,
+            StageEvidence(
+                adapter_id="v2-attestation",
+                adapter_version="vera-injected-delivery-attestation/v2",
+                inputs={
+                    "packageVerification": root
+                    / "package"
+                    / "Builds"
+                    / JOB
+                    / "package-verification.json"
+                },
+                outputs={"attestation": attestation},
+                attestation=attestation,
+            ),
+        )
+
+    def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
+        self.calls += 1
+        root = snapshot.write_root / context.job_id
+        build = root / "package" / "Builds" / JOB
+        build.mkdir(parents=True)
+        (build / "package-verification.json").write_text("{}")
+        (root / "v2-attestation.json").write_text("{}")
+        (build / "encoded-bars.json").write_text(json.dumps(BAR_EVIDENCE))
+
+
+BAR_EVIDENCE = {
+    "schemaVersion": "encoded-bars-evidence/v1",
+    "buildId": JOB,
+    "manifestId": TARGET,
+    "events": [
+        {
+            "eventId": "11111111-1111-4111-8111-111111111111",
+            "sourceId": TARGET,
+            "decision": {"decision": "apply", "zoom": 1.2},
+        },
+        {
+            "eventId": "22222222-2222-4222-8222-222222222222",
+            "sourceId": TARGET,
+            "decision": {"decision": "skip", "reason": "insufficient_evidence"},
+        },
+        {
+            "eventId": "33333333-3333-4333-8333-333333333333",
+            "sourceId": TARGET,
+            "decision": {"decision": "skip", "reason": "analysis_failed"},
+        },
+    ],
+}
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_bar_results_report_before_free_terminal_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    from vera_timeline_agent import build_agent_service as agent_module
+    from vera_timeline_agent.workflow_v2 import VerifiedPackageV2
+
+    transport, port = FakeTransport(), FakePort()
+    settings = json.loads(transport.data["settingsJson"])
+    settings["hideEncodedBars"] = enabled
+    transport.data["settingsJson"] = json.dumps(settings)
+    transport.data["settingsDigest"] = digest(transport.data["settingsJson"])
+    bar_port = FakeVerifiedBarPort()
+
+    def build_service() -> LocalBuildAgentService:
+        agent = service(tmp_path, transport, port)
+        agent.ports["verifying_import_package"] = bar_port
+        agent.adapter_versions["v2-attestation"] = (
+            "vera-injected-delivery-attestation/v2"
+        )
+        return agent
+
+    def load(path: Path, expected: str) -> VerifiedPackageV2:
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == expected
+        root = path.parent / "package"
+        # A fake independent package loader returns the immutable expected digest,
+        # not a fresh digest of potentially changed evidence.
+        return VerifiedPackageV2(
+            root,
+            {"id": TARGET},
+            {},
+            {
+                "buildId": JOB,
+                "files": {
+                    "encoded-bars.json": hashlib.sha256(
+                        json.dumps(BAR_EVIDENCE).encode()
+                    ).hexdigest()
+                },
+            },
+        )
+
+    monkeypatch.setattr(agent_module, "load_verified_package_v2", load)
+    agent = build_service()
+    agent.run_one(JOB)
+    for _ in CORE_STAGES[1:-1]:
+        agent.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+    transport.fail_bar_report = enabled
+    result = agent.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+    if not enabled:
+        assert result == "ready_to_import"
+        assert transport.transport_order == ["inspect"]
+        assert transport.bar_reports == []
+        return
+    assert result == "needs_action"
+    assert bar_port.calls == 1
+    assert transport.inspections == []
+    # A completed local stage cannot silently advance or re-execute. The report
+    # must be reconstructed from its retained, still-verified receipt.
+    path = (
+        agent.root
+        / "outputs"
+        / _job(agent)
+        / "package"
+        / "Builds"
+        / JOB
+        / "encoded-bars.json"
+    )
+    original = path.read_bytes()
+    path.unlink()
+    transport.fail_bar_report = False
+    restarted = build_service()
+    assert (
+        restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+        == "needs_action"
+    )
+    assert transport.inspections == []
+    path.write_bytes(original)
+    assert (
+        restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+        == "ready_to_import"
+    )
+    assert bar_port.calls == 1
+    assert transport.transport_order == ["bar-results", "bar-results", "inspect"]
+    assert transport.bar_reports == [
+        {
+            "changed": [
+                {
+                    "eventId": BAR_EVIDENCE["events"][0]["eventId"],
+                    "sourceId": TARGET,
+                    "zoom": 1.2,
+                }
+            ],
+            "skipped": [
+                {
+                    "eventId": BAR_EVIDENCE["events"][1]["eventId"],
+                    "sourceId": TARGET,
+                    "reason": "insufficient_evidence",
+                },
+                {
+                    "eventId": BAR_EVIDENCE["events"][2]["eventId"],
+                    "sourceId": TARGET,
+                    "reason": "analysis_failed",
+                },
+            ],
+        }
+    ]
+    assert (
+        restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+        == "ready_to_import"
+    )
+    assert len(transport.bar_reports) == 1
+
+
+def test_loopback_bar_results_uses_scoped_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = LoopbackBuildTransport(
+        "http://127.0.0.1:4500", AgentCredentials(PROJECT, "sttag_" + "A" * 43, 1)
+    )
+    calls: list[Any] = []
+
+    def call(method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append((method, path, payload))
+        return {"recorded": True}
+
+    monkeypatch.setattr(transport, "_call", call)
+    report = {"changed": [], "skipped": []}
+    transport.bar_results(JOB, 1, report)
+    assert calls == [
+        (
+            "POST",
+            f"/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/bar-results",
+            report,
+        )
+    ]

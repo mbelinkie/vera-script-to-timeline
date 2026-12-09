@@ -23,10 +23,10 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
   }
   return obj;
 }
-async function body(request: Request): Promise<unknown> {
+async function body(request: Request, maxBytes = MAX_BODY): Promise<unknown> {
   if (!/^application\/json(?:\s*;|\s*$)/iu.test(request.headers.get("content-type") ?? "")) return invalid();
   const length = request.headers.get("content-length");
-  if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_BODY)) return invalid();
+  if (length !== null && (!/^\d+$/u.test(length) || Number(length) > maxBytes)) return invalid();
   if (!request.body) return invalid();
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -36,7 +36,7 @@ async function body(request: Request): Promise<unknown> {
       const item = await reader.read();
       if (item.done) break;
       size += item.value.length;
-      if (size > MAX_BODY) { await reader.cancel().catch(() => undefined); return invalid(); }
+      if (size > maxBytes) { await reader.cancel().catch(() => undefined); return invalid(); }
       chunks.push(item.value);
     }
   } catch { return invalid(); }
@@ -74,7 +74,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect)$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
       if (musicWarnings || userList || userJob) {
         const principal = await deps.authorization.authenticateRequest(request, deps.identity);
         if (musicWarnings && request.method === "GET" && request.body === null) {
@@ -117,6 +117,10 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
             stageKey: fields.stageKey as string, receiptDigest: fields.receiptDigest as string | null,
             reasonCode: fields.reasonCode as string | null };
           return reply(202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
+        }
+        if (agentLease[4] === "bar-results" && request.method === "POST") {
+          await deps.status.reportBarResults(credential, agentLease[2]!, epoch, await body(request, 512 * 1024));
+          return reply(200, { recorded: true });
         }
         if (agentLease[4] === "inspect" && request.method === "POST") {
           // Agent may request inspection, but cannot choose an evidence kind or
