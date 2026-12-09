@@ -33,14 +33,15 @@
 
 /* A control that is not wired yet looks exactly as designed. Only on hover or
    keyboard focus does it say so. The note is a pseudo-element: nothing is added
-   to the row's elements, and nothing shows until then. It sits at the control's
-   own static position, below it, without repositioning the control itself. */
+   to the row's elements, and nothing shows until then. It keeps the control's
+   own left edge and drops just below the header (the positioned nav), so the
+   control itself is never repositioned. */
 #next-z11-row2 [data-z11-unwired]::after {
   content: "Not available yet";
   display: none;
   position: absolute;
   z-index: 90;
-  margin-top: 40px;
+  top: calc(100% + 4px);
   padding: 4px 8px;
   border: 1px solid #3a4048;
   border-radius: 6px;
