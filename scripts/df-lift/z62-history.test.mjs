@@ -84,6 +84,7 @@ test("invalid or inconsistent receipt, attribution or cursor never publishes par
     b => { b.revisions[0].revision = 3; },
     b => { b.revisions.shift(); },
     b => { b.revisions[0].digest = hash("d"); },
+    b => { b.revisions[0].restoreOrigin = null; b.revisions[0].digest = hash("d"); },
     b => { b.revisions[1].revision = 2; },
     b => { b.revisions[1].expectedRevision = 3; },
     b => { b.revisions[1].actorId = ""; },
