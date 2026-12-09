@@ -1,0 +1,445 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z23-music-face.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s16\"] [data-leftcell] > [data-bed-face-wrap]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-cmt-addrow]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-face=\"ccf492ae-4379-56c9-ac46-2cb70cb0fdc4\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-cmt-addrow=\"0dcf1b42-2100-5694-9307-f48ae9d60238\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "note": "The saved bed's face in its first row: note, saved title and r36's word-count estimate. s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    },
+    {
+      "id": "s03.dfz-z23-music-spine.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s16\"] [data-leftcell] > [data-bed-spine]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-cmt-addrow]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"spine\"][data-z23-bed=\"ccf492ae-4379-56c9-ac46-2cb70cb0fdc4\"][data-z23-row=\"b8530bf7-3422-576b-bd22-1bb9a25d801a\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-cmt-addrow=\"0dcf1b42-2100-5694-9307-f48ae9d60238\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "note": "The bed's spine in its first row, from the start cap to the cell bottom. s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    },
+    {
+      "id": "s03.dfz-z23-music-tick-start.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s16\"] [data-leftcell] > [data-bed-tick=\"start\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-cmt-addrow]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"tick-start\"][data-z23-bed=\"ccf492ae-4379-56c9-ac46-2cb70cb0fdc4\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-cmt-addrow=\"0dcf1b42-2100-5694-9307-f48ae9d60238\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "note": "The bed's start tick, beside its start cap. s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    },
+    {
+      "id": "s03.dfz-z23-music-cap-start.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s16\"] [data-prose] [data-bed-cap$=\"-s\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-cmt-addrow]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-prose] [data-z23-cap=\"s\"][data-z23-bed=\"ccf492ae-4379-56c9-ac46-2cb70cb0fdc4\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-cmt-addrow=\"0dcf1b42-2100-5694-9307-f48ae9d60238\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          },
+          {
+            "action": "press",
+            "key": "ArrowUp"
+          }
+        ]
+      },
+      "note": "The bed's start cap before its first covered word. s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    },
+    {
+      "id": "s03.dfz-z23-music-tick-end.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-leftcell] > [data-bed-tick=\"end\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-cmt-addrow]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"tick-end\"][data-z23-bed=\"ccf492ae-4379-56c9-ac46-2cb70cb0fdc4\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-cmt-addrow=\"5e5abeec-246c-5831-ad97-6d347dc09cb4\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          }
+        ]
+      },
+      "note": "The bed's end tick, beside its end cap (the seeded bed ends in its third row; r36's sample in its second). s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    },
+    {
+      "id": "s03.dfz-z23-music-cap-end.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-prose] [data-bed-cap$=\"-e\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s17\"] [data-cmt-addrow]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-prose] [data-z23-cap=\"e\"][data-z23-bed=\"ccf492ae-4379-56c9-ac46-2cb70cb0fdc4\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-cmt-addrow=\"5e5abeec-246c-5831-ad97-6d347dc09cb4\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          },
+          {
+            "action": "press",
+            "key": "ArrowDown"
+          }
+        ]
+      },
+      "note": "The bed's end cap after its last covered word. s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    }
+  ]
+}
