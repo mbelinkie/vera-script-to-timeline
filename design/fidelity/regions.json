@@ -3148,6 +3148,54 @@
       "note": "Whole saved prose with actual range endpoints; local seed cannot supply an authorized comment view or Viewer role."
     },
     {
+      "id": "s03.dfz-z22-open-cap.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z22-cap=\"start\"][data-z22-ordinal=\"1\"]"
+      },
+      "note": "First row's ⟦1 at the start of the row. The bracket alone, so the prose around it (Z21) is measured by its own region."
+    },
+    {
+      "id": "s03.dfz-z22-close-cap.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-z22-cap=\"end\"][data-z22-ordinal=\"1\"]"
+      },
+      "note": "First row's 1⟧, after its word's trailing space. The bracket alone, so the prose around it (Z21) is measured by its own region."
+    },
+    {
       "id": "s03.dfz-z34-overlay-open.default",
       "kind": "region",
       "status": "pending",
