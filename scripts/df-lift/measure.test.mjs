@@ -50,7 +50,13 @@ test("all current manifest states resolve through discovered region owners", asy
     assert.ok(plan, r.id);
     // Hooks only choose the query and verify the seeded state; the shared tool scrolls.
     assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore"].includes(key)), [], r.id);
-    if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
+    // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
+    const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
+    if (r.app.selector.includes("z11-row2-") && z11Hover) {
+      const hovered = [];
+      await plan.setup({ page: { locator: selector => ({ hover: async () => { hovered.push(selector); } }) } });
+      assert.deepEqual(hovered, [r.app.selector + " " + z11Hover], r.id);
+    } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
