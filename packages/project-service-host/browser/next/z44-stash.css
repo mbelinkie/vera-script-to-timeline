@@ -4,14 +4,18 @@
 [data-df-family="z44-stash"][data-df-variant] [data-sitem][data-df-node]:hover {
   background-color: #e4e7eb;
 }
-[data-df-family="z44-stash"][data-df-variant] [data-sechead][data-df-node]:hover {
-  background: #e4e7eb;
-  color: #16181c;
-}
+[data-df-family="z44-stash"][data-df-variant] [data-sechead][data-df-node]:hover,
 [data-df-family="z44-stash"][data-df-variant] [data-secnote][data-df-node]:hover,
 [data-df-family="z44-stash"][data-df-variant] [data-secclip][data-df-node]:hover {
   background: #e4e7eb;
+}
+/* The captured colours are set on every element, so r36's hover colour (and the
+   borders and outline that follow it) is set on the parts inside the control too. */
+[data-df-family="z44-stash"][data-df-variant] :is([data-sechead], [data-secnote], [data-secclip])[data-df-node]:hover,
+[data-df-family="z44-stash"][data-df-variant] :is([data-sechead], [data-secnote], [data-secclip])[data-df-node]:hover [data-df-node] {
   color: #16181c;
+  border-color: #16181c;
+  outline-color: #16181c;
 }
 [data-df-family="z44-stash"][data-df-variant] [data-secmorest][data-df-node]:hover,
 [data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:hover {
@@ -67,12 +71,12 @@
 
 /* Stash actions are not wired yet (DF-57). A control looks exactly as designed;
    only on hover or keyboard focus does it say so. The note is a pseudo-element on
-   the control (or, for a checkbox or slider, on its row or label), positioned only
-   while shown, so nothing moves at rest. */
+   the control (or, for a checkbox or slider, on its row or label) and is placed
+   against it with anchor positioning, so no element's own layout or style changes. */
 [data-df-family="z44-stash"] button[data-z44-unwired]:is(:hover, :focus-visible),
 [data-df-family="z44-stash"] [data-sitem]:has(> [data-done][data-z44-unwired]:is(:hover, :focus-visible)),
 [data-df-family="z44-stash"] label:has(> [data-z44-unwired]):is(:hover, :focus-within) {
-  position: relative;
+  anchor-name: --z44-unwired;
 }
 [data-df-family="z44-stash"] button[data-z44-unwired]::after,
 [data-df-family="z44-stash"] [data-sitem]::after,
@@ -80,9 +84,10 @@
   content: "Not available yet";
   display: none;
   position: absolute;
+  position-anchor: --z44-unwired;
   z-index: 90;
-  top: calc(100% + 4px);
-  left: 0;
+  top: calc(anchor(bottom) + 4px);
+  left: anchor(left);
   padding: 4px 8px;
   border: 1px solid #3a4048;
   border-radius: 6px;
@@ -98,7 +103,7 @@
 [data-df-family="z44-stash"] :is([data-more], [data-secmorest], [data-addnotemenu])[data-z44-unwired]::after,
 [data-df-family="z44-stash"] label:has(> [data-strel])::after {
   left: auto;
-  right: 0;
+  right: anchor(right);
 }
 [data-df-family="z44-stash"] button[data-z44-unwired]:is(:hover, :focus-visible)::after,
 [data-df-family="z44-stash"] [data-sitem]:has(> [data-done][data-z44-unwired]:is(:hover, :focus-visible))::after,
