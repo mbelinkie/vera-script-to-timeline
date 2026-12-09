@@ -4453,7 +4453,7 @@ def run_workflow_delivery_v2(
                 "direct native transitions cannot mix with whole-timeline OTIO import"
             )
         result["nativeOtioMotionRoute"] = native_otio
-        if existing_project is not None and native_otio and not wipe_plans:
+        if existing_project is not None and native_otio and not applied_wipes:
             raise WorkflowV2Error(
                 "whole-timeline native OTIO is unsafe inside an existing project"
             )
@@ -4488,7 +4488,9 @@ def run_workflow_delivery_v2(
             getattr(connected, "version", None),
             getattr(connected, "build", None),
         )
-        if wipe_plans and (
+        # Only an applied native effect needs the qualified route. Named Cuts
+        # remain in transition_plans for reopened inventory verification.
+        if applied_wipes and (
             connected_identity != ("21.2.0", "6")
             or getattr(connected, "edition", None) != "studio"
             or not getattr(connected, "scripting_available", False)
