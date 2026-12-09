@@ -1,4 +1,5 @@
 import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
+import { z20Blocks } from "./z20-model.js";
 import { savedConnectors } from "./z34-connector-data.js";
 import * as primary from "./z34-lane-primary.generated.js";
 import * as footage from "./z34-lane-footage.generated.js";
@@ -17,6 +18,16 @@ const byAttr = (root, attr, value) => exact(root.querySelectorAll("[" + attr + "
 const child = (root, attr, value) => exact(root.children, attr, value);
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
+// r36 opens every card's [data-anchor] slot with an empty zone (insZoneStyle):
+// 10px, or 6px with thumbnails off. Return chips (Z35) already draw their own.
+export const zoneHeight = params => params?.get?.("thumbs") === "0" ? 6 : 10;
+const ZONED = new Set(["z30", "z31", "z32", "z33"]);
+
+// r36 overlayMark aria, after stripAria names the row (cmRowName) instead of its number.
+export function overlayCapLabel(rowName, ordinal, edge, word) {
+  return "“" + rowName + "”, Graphic " + ordinal + (edge === "open" ? " starts on “" : " ends on “") + word + "”.";
+}
+
 // Use the full row and direct right-cell identity. Nested card controls and
 // foreign/duplicate occurrence ids are not endpoints. A first full card is
 // the target of the aggregate bracket, not a compact return chip.
@@ -31,13 +42,42 @@ export function connectorTargets(root, range) {
   const first = byAttr(prose, "data-w", range.startTokenId), last = byAttr(prose, "data-w", range.lastTokenId);
   if (!first || !last) return null;
   const card = fullCardTarget(right, range.occurrenceId, range.payloadId, range.start);
-  // Primary bracket owner may expose the cap id; if missing use the actual
-  // exact first word, not a fabricated cap or an approximate media time.
-  const cap = [...prose.querySelectorAll("[data-cap]")].filter(node =>
-    !node.hasAttribute("data-overlay-cap") &&
-    (node.getAttribute("id") === "cap-" + range.rowId + "-" + range.occurrenceId ||
-      node.getAttribute("data-z22-slot") === range.occurrenceId && node.getAttribute("data-z22-edge") === "open"));
-  return { left, right, first, last, card: cap.length > 1 ? null : card, anchor: cap.length === 1 ? cap[0] : first };
+  // r36 measures from the element with id cap-<slot>: the range's first open
+  // bracket (Z22) or overlay cap (this region). Never a word or an estimate.
+  const caps = [...prose.querySelectorAll(range.kind === "overlay" ? "[data-z34-cap]" : "[data-z22-cap]")]
+    .filter(node => range.kind === "overlay"
+      ? node.getAttribute("data-z34-cap") === range.occurrenceId && node.getAttribute("data-overlay-cap") === "open"
+      : node.getAttribute("data-z22-slot") === range.occurrenceId && node.getAttribute("data-z22-cap") === "start");
+  return { left, right, prose, first, last, card, anchor: caps[0] ?? null };
+}
+
+// r36 alignPass: each anchored card slot moves down to 14px above its cap, and
+// never closer than 6px below the previous anchored slot (18px more when it has
+// an in-row transition point). `items` are in card
+// order with zero offsets: `top` and `height` of the slot (zone plus card) and
+// `capTop`, all in screen pixels; `scale` is the script zoom. Returns offsets
+// in CSS pixels. Each offset also moves every later slot down.
+export function alignOffsets(items, scale = 1) {
+  let shift = 0, floor = null;
+  return items.map(item => {
+    const natural = item.top + shift;
+    // A card with an in-row transition point keeps 18px of room above it.
+    const room = floor === null ? null : floor + (item.transition ? 18 * scale : 0);
+    const target = room === null ? item.capTop - 14 * scale : Math.max(item.capTop - 14 * scale, room);
+    const offset = Math.max(0, Math.round((target - natural) / scale));
+    shift += offset * scale;
+    floor = natural + offset * scale + item.height + 6 * scale;
+    return offset;
+  });
+}
+
+// r36 pins: the pin is 3px below the cap's top and the port 14px below the
+// slot's top, both measured from the right cell's border box in CSS pixels.
+export function pinInputs({ capTop, slotTop, cardLeft, cell, scale = 1 }) {
+  const height = Math.round(cell.height / scale);
+  const pinTop = Math.max(0, Math.min(height - 18, Math.round((capTop - cell.top) / scale + 3)));
+  const port = Math.max(pinTop, Math.min(height - 6, Math.round((slotTop - cell.top) / scale + 14)));
+  return { pinTop, port, edge: Math.round((cardLeft - cell.left) / scale) };
 }
 
 // Orthogonal lane topology and rank/nudge rules from the locked S03 renderer.
@@ -65,23 +105,71 @@ export function laneGeometry(entries, rowHeight) {
 const px = (node, properties) => {
   for (const [key, value] of Object.entries(properties)) node.style[key] = value + "px";
 };
-function makeCap(document, range, viewport, template, edge) {
-  const ordinal = String(range.ordinal);
-  const values = { "0:data-cap": range.occurrenceId, "0:data-overlay-cap": edge,
-    "0:aria-label": "Graphic " + ordinal + (edge === "open" ? " starts" : " ends") + " (read only)",
-    "0.0.0:text": edge === "open" ? "│" + ordinal : ordinal + "│" };
-  if (edge === "open") values["0:id"] = "cap-" + range.rowId + "-" + range.occurrenceId;
-  const node = template.instantiate(document, viewport, values);
-  node.setAttribute("aria-disabled", "true");
+
+// r36 draws "word " then the close mark: it follows the word's trailing space,
+// which Z21 keeps as the word's own gap element (Z22 places its brackets so too).
+function trailingGap(outer) {
+  const gap = outer.nextElementSibling;
+  return gap && gap.getAttribute("data-w") == null && !gap.querySelectorAll("[data-w]").length &&
+    /^\s+$/u.test(gap.textContent) ? gap : null;
+}
+// A word Z22 wrapped in a comment highlight is placed as that wrapper.
+const outerWord = word => word.parentElement?.getAttribute("data-z22-highlight") != null ? word.parentElement : word;
+
+// The lifted cap is r36's button with its glyph span. In the read-only prose it
+// is an inert span, and the glyph is generated content, so the prose text still
+// equals the saved text (as Z22's brackets).
+function makeCap(document, range, viewport, template, edge, label) {
+  const glyph = edge === "open" ? "│" + range.ordinal : range.ordinal + "│";
+  const lifted = template.instantiate(document, viewport, {
+    "0:data-cap": range.occurrenceId, "0:data-overlay-cap": edge, "0:aria-label": label,
+    "0.0.0:text": "", ...(edge === "open" ? { "0:id": "cap-" + range.occurrenceId } : {}),
+  });
+  const node = document.createElement("span");
+  for (const attr of [...lifted.attributes]) if (attr.name !== "type") node.setAttribute(attr.name, attr.value);
+  for (const part of [...lifted.childNodes ?? lifted.children]) node.append(part);
+  node.firstElementChild?.setAttribute("data-z34-glyph", glyph);
   node.setAttribute("data-z34-cap", range.occurrenceId);
   node.setAttribute("data-z34-token", edge === "open" ? range.startTokenId : range.lastTokenId);
-  // Keep saved prose and its word nodes untouched. Place the independent
-  // overlay chrome at its measured word edge within the existing left cell.
-  node.style.position = "absolute";
   return node;
 }
+
+function placeCaps(root, ranges, templates, names, viewport) {
+  const document = root.ownerDocument;
+  const owned = [], undo = [];
+  const mark = (node, attr) => {
+    if (node.getAttribute(attr) != null) return;
+    node.setAttribute(attr, "");
+    undo.push(() => node.removeAttribute(attr));
+  };
+  for (const range of ranges) {
+    if (range.kind !== "overlay") continue;
+    const targets = connectorTargets(root, range);
+    if (!targets) continue;
+    for (const [index, edge] of ["open", "close"].entries()) {
+      const word = index ? targets.last : targets.first;
+      const after = (index ? range.endAffinity : range.startAffinity) === "after";
+      const node = makeCap(document, range, viewport, templates[index], edge,
+        overlayCapLabel(names.get(range.rowId), range.ordinal, edge, word.textContent));
+      const outer = outerWord(word);
+      if (!after) outer.before(node);
+      else if (trailingGap(outer)) trailingGap(outer).after(node);
+      else {
+        // r36 gives the row's last word a trailing space too (Z22 may already draw it).
+        if (word.getAttribute("data-z22-tail") == null) mark(word, "data-z34-tail");
+        outer.after(node);
+      }
+      owned.push(node);
+      undo.push(() => node.remove());
+      // r36 wrapStyle: a word that carries an overlay mark does not wrap inside it.
+      if (node.parentElement !== targets.prose) mark(node.parentElement, "data-z34-nowrap");
+    }
+  }
+  return { owned, undo };
+}
+
 function makeLane(document, range, viewport) {
-  const template = { primary, footage, overlay }[range.kind];
+  const template = { primary, footage, overlay }[range.lane ?? range.kind];
   const node = template.instantiate(document, viewport, {
     "0:data-lane": range.occurrenceId, "0.1.0.0:text": String(range.ordinal),
   });
@@ -103,51 +191,70 @@ function paint(node, g) {
   px(port, { left: g.track, top: g.nudge + 8 + g.elbow, width: Math.max(0, g.dot + 7 - g.track) });
   px(dot, { left: g.dot, top: g.nudge + 5 + g.elbow });
 }
+// r36 text-small zooms the script (k = 0.8). offsetWidth is a whole number, so
+// the ratio alone would skew every rounding; Chromium reports the zoom itself.
+export const cssZoom = (element, box) => typeof element.currentCSSZoom === "number" && element.currentCSSZoom > 0
+  ? element.currentCSSZoom : Math.round(box.width / element.offsetWidth * 100) / 100;
 const usable = box => [box.top, box.left, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0;
 
-export function mountConnectors(root, saved, viewport, role) {
-  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane]").length) throw Error("Invalid or populated Z34 root");
-  const ranges = savedConnectors(saved), templates = capTemplates(role);
+export function mountConnectors(root, saved, viewport, role, { zone = 10 } = {}) {
+  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-zone]").length) {
+    throw Error("Invalid or populated Z34 root");
+  }
+  const ranges = savedConnectors(saved);
+  const names = new Map(z20Blocks(saved).filter(item => item.kind === "row").map(item => [item.id, item.name]));
+  const caps = placeCaps(root, ranges, capTemplates(role), names, viewport);
   const owned = [];
   const clear = () => { for (const node of owned.splice(0)) node.remove(); };
+  const dispose = () => {
+    clear();
+    while (caps.undo.length) caps.undo.pop()();
+    caps.owned.length = 0;
+  };
   function render(size) {
     clear();
-    try {
-      const rows = new Map();
-      for (const range of ranges) {
-        const targets = connectorTargets(root, range);
-        if (!targets) continue;
-        const { left, right, first, last, card } = targets;
-        let anchor = targets.anchor;
-        const firstBox = first.getBoundingClientRect(), lastBox = last.getBoundingClientRect();
-        if (!usable(firstBox) || !usable(lastBox)) continue;
-        if (range.kind === "overlay") {
-          const leftBox = left.getBoundingClientRect();
-          if (!usable(leftBox)) continue;
-          const leftScale = left.offsetHeight > 0 ? leftBox.height / left.offsetHeight : 1;
-          for (const [i, edge] of ["open", "close"].entries()) {
-            const node = makeCap(root.ownerDocument, range, size, templates[i], edge);
-            owned.push(node);
-            left.append(node);
-            const word = i ? lastBox : firstBox, after = (i ? range.endAffinity : range.startAffinity) === "after";
-            const x = after ? word.left + word.width : word.left - node.getBoundingClientRect().width;
-            px(node, { left: Math.max(0, (x - leftBox.left) / leftScale), top: (word.top - leftBox.top) / leftScale });
-            if (!i) anchor = node;
-          }
-        }
-        if (!card) continue;
-        const cell = right.getBoundingClientRect(), box = card.getBoundingClientRect(), cap = anchor.getBoundingClientRect();
-        if (!usable(cell) || !usable(box) || !Number.isFinite(cap.top)) continue;
-        const scale = right.offsetHeight > 0 ? cell.height / right.offsetHeight : 1;
-        const edge = Math.round((box.left - cell.left) / scale);
-        if (!Number.isFinite(scale) || scale <= 0 || edge < 25) continue;
-        const rowHeight = cell.height / scale;
-        const pinTop = clamp(Math.round((cap.top - cell.top) / scale + 3), 0, Math.max(0, rowHeight - 18));
-        const entry = { range, ordinal: range.ordinal, pinTop, edge, port: Math.round((box.top - cell.top) / scale + 14) };
-        if (!rows.has(right)) rows.set(right, { rowHeight, entries: [] });
-        rows.get(right).entries.push(entry);
-      }
-      for (const [right, { rowHeight, entries }] of rows) for (const g of laneGeometry(entries, rowHeight)) {
+    for (const node of caps.owned) node.setAttribute("data-df-variant", size);
+    const rights = [...root.children].flatMap(block => [...block.children]
+      .filter(cell => cell.getAttribute("data-z20-mount") === "right"));
+    const slots = new Map();
+    for (const right of rights) for (const card of [...right.children]) {
+      if (!ZONED.has(card.getAttribute("data-next-card-owner"))) continue;
+      const spacer = root.ownerDocument.createElement("div");
+      spacer.setAttribute("data-z34-zone", card.getAttribute("data-next-card-slot") ?? "");
+      spacer.setAttribute("aria-hidden", "true");
+      spacer.style.height = zone + "px";
+      card.before(spacer);
+      owned.push(spacer);
+      slots.set(card, spacer);
+    }
+    const rows = new Map();
+    for (const range of ranges) {
+      const targets = connectorTargets(root, range);
+      if (!targets?.card || !targets.anchor || !slots.has(targets.card)) continue;
+      if (!rows.has(targets.right)) rows.set(targets.right, []);
+      rows.get(targets.right).push({ range, card: targets.card, spacer: slots.get(targets.card), cap: targets.anchor });
+    }
+    for (const [right, found] of rows) {
+      const cell = right.getBoundingClientRect();
+      if (!usable(cell) || !(right.offsetWidth > 0)) continue;
+      const scale = cssZoom(right, cell);
+      const order = [...right.children];
+      const items = found.sort((a, b) => order.indexOf(a.card) - order.indexOf(b.card));
+      const offsets = alignOffsets(items.map(item => {
+        const slot = item.spacer.getBoundingClientRect(), card = item.card.getBoundingClientRect();
+        return { top: slot.top, height: card.bottom - slot.top, capTop: item.cap.getBoundingClientRect().top,
+          transition: item.range.transition };
+      }), scale);
+      items.forEach((item, i) => { item.spacer.style.height = zone + offsets[i] + "px"; });
+      const box = right.getBoundingClientRect();
+      const entries = items.flatMap((item, i) => {
+        const card = item.card.getBoundingClientRect(), cap = item.cap.getBoundingClientRect();
+        if (!usable(card) || !Number.isFinite(cap.top)) return [];
+        const pin = pinInputs({ capTop: cap.top, slotTop: card.top - zone * scale, cardLeft: card.left, cell: box, scale });
+        return pin.edge < 25 ? [] : [{ range: item.range, ordinal: item.range.ordinal, offset: offsets[i], ...pin }];
+      });
+      if (!entries.length) continue;
+      for (const g of laneGeometry(entries, Math.round(box.height / scale))) {
         const node = makeLane(root.ownerDocument, g.range, size);
         paint(node, g);
         owned.push(node);
@@ -155,11 +262,18 @@ export function mountConnectors(root, saved, viewport, role) {
         // Keep that flow element last; lanes are absolute-positioned siblings.
         insertRightChrome(right, node);
       }
-    } catch (error) {
-      clear();
-      throw error;
     }
   }
-  render(viewport);
-  return { resize: render, dispose: clear };
+  try {
+    render(viewport);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return {
+    resize(size) {
+      try { render(size); } catch (error) { dispose(); throw error; }
+    },
+    dispose,
+  };
 }
