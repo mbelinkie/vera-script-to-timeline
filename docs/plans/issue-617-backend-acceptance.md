@@ -61,3 +61,41 @@ delta or explicit limitation. DF-71/DF-74 own the approved viewport/control
 checks on rebuilt front end; #692 owns integrated visual acceptance. #646/#658
 remain separate role/rate scope. No deferred browser Build/Delivery/Preview
 routes are required by this backend ticket.
+
+## Phase-three evidence (2026-12-09)
+
+- At candidate `897524a47d3a6dbb5a15dfe8b7f2a47742799991` (main
+  `35c46258f7868d1b3494ab64a32477a26862a9b8`), Node 24.19.0 /
+  npm 11.17.0, locked dependencies in a Linux-local disposable tracked-source
+  checkout: `npm -w @vera/contracts test -- test/compiler-v2.test.ts test/row-edits-v2.test.ts test/transition-menu-v2.test.ts -t '#617'`
+  passed all five selected tests, both before and after mutation restoration.
+  The combined compiler regression proves logical geometry, not native output.
+- Four isolated mutations in that disposable checkout were detected by the
+  added tests: changed binding identity admitted (source refusal assertion),
+  stale bracket revision ignored (wrong diagnostic, no-change instead of stale),
+  reversed anchor order accepted, stale menu order accepted. Each selected
+  test exited 1 with the expected assertion failure; source bytes restored
+  and compared with the retained branch. No mutant is committed.
+- Separate existing native readbacks (RK-41/RK-42): #574 reopened A5 source
+  [72,192) / record [24,144) over cut 72 with exact gain/fades; #586
+  reopened matched still and Music at [0,96), A5 source [24,120).
+  #769 reopened the section dissolve [60,84) at cut/marker 72 and
+  opening [0,24), on Studio 21.2.0 build 6 Local at 24 fps; #1034
+  qualified separate Edge Wipe seeded OTIO import. These are retained
+  observations, not tests rerun here. Combined native Music + Cross Dissolve
+  save/close/reopen is **not verified** in this Linux phase. No actual
+  applicable separate native operation approval was established, and no
+  Resolve writes were attempted. Smallest remaining native delta: on an
+  authorized sole-operator Mac, prepare a disposable two-picture + mono
+  PCM WAV script, exact 24 fps, explicit centered 24-frame dissolve and
+  A5 cue crossing the cut. Use the normal fresh-project build CLI with
+  verified inputs and explicit installed Studio app, compare reopened A5
+  source/record/gain/fades and exact transition, picture, narration and
+  marker geometry; preserve any admission refusal without bypass or retry.
+- Whole diff self-reviewed against saved-head/revision, source, anchor and
+  transition/menu requirements. No production or browser file changed.
+  The separate review CLI is unavailable in this Pipeline environment.
+  Both saved-project host regressions, full affected suites, mandatory
+  exact-SHA preflight and unchanged `validate:fast` remain queued for
+  Conductor, not passed here: the shared Linux validation slot was occupied.
+  Protected delivery must wait for their terminal green receipts.
