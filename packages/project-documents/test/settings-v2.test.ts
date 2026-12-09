@@ -199,6 +199,9 @@ describe("authorized per-setting storage", () => {
       { frameRate: "23.976", resolution: "3840x2160", audioSampleRateHz: 48000 },
       { frameRate: "29.97", resolution: "1920x1080", audioSampleRateHz: 48000 },
       { frameRate: "30", resolution: "1920x1080", audioSampleRateHz: 48000 },
+      { frameRate: "25", resolution: "3840x2160", audioSampleRateHz: 48000 },
+      { frameRate: "29.97", resolution: "3840x2160", audioSampleRateHz: 48000 },
+      { frameRate: "30", resolution: "3840x2160", audioSampleRateHz: 48000 },
     ]) {
       await expect(service.patchSetting(projectId, owner, patch(1, "videoFormat", format)))
         .rejects.toMatchObject({ code: "invalid_request", status: 400 });
