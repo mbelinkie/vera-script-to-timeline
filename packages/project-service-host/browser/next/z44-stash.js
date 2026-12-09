@@ -248,6 +248,7 @@ function renderEntry(document, viewport, entry) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
+  node.setAttribute("role", "treeitem"); // r36's role; the lift does not carry role attributes.
   node.setAttribute("data-z44-parent", entry.parentRowId ?? "");
   if (entry.hasChildren) node.setAttribute("aria-expanded", "true");
   else node.removeAttribute("aria-expanded");

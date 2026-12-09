@@ -104,6 +104,7 @@ test("sections and items carry r36's labels and text at both sizes", () => {
       "Clip: pier.mov", "Clip: night.mov",
     ]);
     assert.deepEqual(items.map(item => item.getAttribute("aria-level")), ["1", "1", "1", "2", "3", "2", "1"]);
+    assert.ok(items.every(item => item.getAttribute("role") === "treeitem"));
     assert.deepEqual(items.map(item => item.getAttribute("aria-expanded")), [null, null, "true", "true", null, null, null]);
     assert.deepEqual(items.map(item => item.one("[data-done]").getAttribute("aria-label")), [
       "Not completed: Watch the tide line.", "Not completed: Keep the gull call.",
