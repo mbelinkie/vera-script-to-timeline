@@ -17,12 +17,13 @@ IDs from user-controlled JSON/headers. Unknown input properties are rejected.
 
 | Method | Route | JSON input | JSON output |
 | --- | --- | --- | --- |
-| POST | `/v1/projects` | `{clientRequestId: UUID, projectId: UUID, title: string, document: ScriptDocumentV2, settings?: AuthoringProjectSettingsV1}` | `{project, documentRevision, documentDigest, duplicateDelivery}` (201 new, 200 replay) |
+| POST | `/v1/projects` | `{clientRequestId: UUID, projectId: UUID, title: string, document: ScriptDocumentV2, settings?: AuthoringProjectSettingsV1 or V2}` | `{project, documentRevision, documentDigest, duplicateDelivery}` (201 new, 200 replay) |
 | GET | `/v1/projects/{id}` | none | `{project}` |
 | PATCH | `/v1/projects/{id}` | `{expectedProjectVersion,clientMutationId:UUID,title}` | `{project,clientMutationId,duplicateDelivery}` |
 | GET | `/v1/projects/{id}/document` | none | `{projectId,revision,digest,document}` |
 | PUT | `/v1/projects/{id}/document` | `{expectedRevision,clientMutationId:UUID,document,writeSessionId?:UUID}` | `{projectId,clientMutationId,revision,digest,duplicateDelivery}` |
-| GET | `/v1/projects/{id}/settings` | none | `{projectId,settingsRevision,digest,settings}`; 404 if not configured |
+| GET | `/v1/projects/{id}/settings` | none | `{projectId,settingsRevision,digest,settings,effective}` (200 even when absent) |
+| PATCH | `/v1/projects/{id}/settings` | `{clientMutationId:UUID,baseSettingsRevision,setting,value}` | `{projectId,clientMutationId,settingsRevision,digest,setting,value,duplicateDelivery}` |
 | PUT | `/v1/projects/{id}/settings` | `{expectedSettingsRevision,clientMutationId:UUID,settings}` | `{projectId,clientMutationId,revision,digest,duplicateDelivery}` |
 
 `project` contains only `{projectId,title,projectVersion,linkedResearchProjectIds:[]}`.
@@ -36,8 +37,8 @@ Successful saves and idempotent replays are HTTP 200. Auth failures are 401
 revoked session), invalid JSON/schema/IDs/revision keys are 400, unknown
 resources after a membership check are 404, stale CAS or key reuse are 409,
 and database outages/exhausted serialization retries are 503. Conflict
-metadata includes only current revision/version and digest **after**
-authorization; error responses never leak SQL, provider details or media paths.
+metadata includes only current revision/version and digest (or the selected
+setting and its current value for PATCH) **after** authorization; error responses never leak SQL, provider details or media paths.
 Unauthorised requests to both unknown and existing project IDs are equally
 refused without exposing the document.
 
@@ -83,10 +84,10 @@ idempotency key and immutable audit history. `settings.id` is immutable once
 created. Optional settings start absent; first PUT with
 `expectedSettingsRevision:0` creates server settings revision 1. The typed
 `settings.version` and `settingsHash` remain as **supplied** and validated by
-the existing schema. The contract does not define a canonical settingsHash
-derivation, so this backend **does not recompute or assert** it represents
-the current settings bytes. Instead it separately computes `digest` over
-exact saved text; `settingsHash` cannot grant permissions or override that
+the existing schema for create and PUT, which do not recompute or assert that
+the supplied hash represents the current settings bytes. PATCH computes a new
+hash as described below. All writes separately compute `digest` over exact
+saved text; `settingsHash` cannot grant permissions or override that
 digest. This avoids falsely claiming a caller hash was independently verified.
 
 ## Acceptance evidence and boundaries
@@ -118,3 +119,41 @@ No local-agent/Resolve or media manipulation is a valid check for #380.
   overlapping Python test files (191 passed). These are baseline/environment
   failures, not evidence that #380 broke Python. The complete GitHub CI gate
   remains unverified until the PR is opened.
+
+## #1314 — Project settings v2 and per-setting saves
+
+GET requires `view_document`; PATCH and PUT require Producer `manage_settings`.
+GET returns revision 0, null digest and null settings for an unconfigured project.
+Otherwise `settings` is the saved document represented as v2, including old v1
+fields but not materialized defaults. Historical v1 rows are not rewritten.
+The separate `effective` object supplies the new defaults:
+
+- Narration pace: manual 150 words/minute; narrator voice: `inworld-arthur-tts-2-en-us-v1`.
+- Video format: 23.976 fps, 1920x1080, 48000 Hz; image background: black.
+- Still framing: Wide (100%, 0.5, 0.5), Tight (240%, 0.48, 0.27);
+  default crops acquire the saved still's content hash when a still exists.
+  Existing v1 optional fields retain their original absence semantics.
+
+PATCH accepts exactly the four body fields in the table. Its eight keys are
+`narrationPace`, `narratorVoice`, `videoFormat`, `imageBackground`,
+`presenterImage`, `visualOnlyStillDurationMs`, `imageMotionDefault`, and
+`hideEncodedBars`. Presenter image is one atomic value with `presenterStill`
+and optional `framingProfile`; null removes the whole selected setting.
+Null resets to the effective default (or absence for legacy optional fields).
+Comparisons use canonical **stored** values, not effective defaults: absence
+is null, and an explicit default is still a stored value. A stale base is
+accepted if that setting has not changed (including A→B→A). Otherwise HTTP 409
+returns exactly `{error:"setting_conflict",setting,currentValue,currentSettingsRevision}`.
+A future base is 400. Identical mutation IDs and request bodies from the same
+actor/project replay the original receipt, even after subsequent writes;
+a changed body with the same ID returns `idempotency_conflict`.
+
+PATCH merges into the locked current head, creates an immutable revision and
+sets document `version` to that revision and `settingsHash` to the canonical
+fingerprint of the document without `settingsHash`. The server digest is SHA-256
+of the saved JSON text. For a legacy read the returned digest still identifies
+the original stored v1 bytes, not the v2 read representation or the effective
+defaults. Treat digest and settingsHash as opaque pins; do not recompute the
+legacy digest from GET. Whole-document PUT/create still accept v1 or v2 and
+preserve supplied hash/version; PUT retains whole-document revision CAS.
+No build or screen behavior changes in this ticket.

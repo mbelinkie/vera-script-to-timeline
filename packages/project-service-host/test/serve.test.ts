@@ -94,6 +94,29 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
   return { request, authorized, sessionProof, projects, host };
 }
 
+it("reads the legacy visual hold from configured settings or the empty v2 GET view", async () => {
+  const projectId = randomUUID();
+  const origin = "http://127.0.0.1:38429";
+  const projects = vi.fn<(request: Request) => Promise<Response>>();
+  const { host, sessionProof } = await authoringRequests(projects);
+  const read = async () => await host.handle(new Request(
+    `${origin}/authoring/projects/${projectId}/visual-hold-default`, {
+      headers: { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", "X-VERA-Session": sessionProof },
+    })) as Response;
+  projects.mockResolvedValueOnce(Response.json({ settingsRevision: 0, settings: null }));
+  const empty = await read();
+  expect(empty.status).toBe(200);
+  expect(await empty.json()).toEqual({ milliseconds: 3000 });
+  projects.mockResolvedValueOnce(Response.json({ settingsRevision: 1, settings: { visualOnlyStillDurationMs: 4200 } }));
+  expect(await (await read()).json()).toEqual({ milliseconds: 4200 });
+  projects.mockResolvedValueOnce(Response.json({ settingsRevision: 2, settings: {} }));
+  expect(await (await read()).json()).toEqual({ milliseconds: 3000 });
+  projects.mockResolvedValueOnce(Response.json({ error: "forbidden" }, { status: 403 }));
+  expect((await read()).status).toBe(503);
+  expect(projects.mock.calls.map(([req]) => new URL(req.url).pathname)).toEqual(
+    Array<string>(4).fill(`/v1/projects/${projectId}/settings`));
+});
+
 it("serves the pinned EV24 Table schema and parser limits without project access", async () => {
   const origin = "http://127.0.0.1:38429";
   const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
