@@ -85,7 +85,8 @@ test("Z70 variants retain dark surfaces and require all caller-owned values with
 });
 
 import { firstSavedMusicPanel, savedMusicPanels } from "../../packages/project-service-host/browser/next/z70-dark-panel-model.js";
-import { createFloatingPanel, createSidePanel, mountZ70 } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
+import { createFloatingPanel, createSidePanel, mountZ70, requestedFloat } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
+import { createFloatingShell } from "../../packages/project-service-host/browser/next/z70-floating-shell.js";
 import descriptor from "../../packages/project-service-host/browser/next/96-z70-dark-panel.region.js";
 
 function fakeElement(tag) {
@@ -149,6 +150,10 @@ test("floating and reusable side base bind heading and inert close at both sizes
       assert.ok(elements(root).every(node => !Object.keys(node.attrs).some(key => key.startsWith("on"))));
     }
     assert.equal(createFloatingPanel(runtimeDocument, viewport, cue).attrs["data-z70-dark-panel"], cue.id);
+    const shell = createFloatingShell(runtimeDocument, viewport, "Shared title");
+    assert.equal(shell.attrs["data-z70-dark-panel"], undefined);
+    assert.equal(text(shell.querySelector("h3")), "Shared title");
+    assert.equal(shell.querySelector("button").attrs.disabled, "");
   }
 });
 
@@ -166,8 +171,8 @@ test("region mounts only an owned floating panel, resizes and disposes without d
   const disposals = [], resizes = [];
   let viewport = viewports[0];
   const ctx = {
-    frame, document: runtimeDocument, viewport: () => viewport,
-    savedProject: { head: { document: { rowAudioSpans: [
+    frame, document: runtimeDocument, viewport: () => viewport, params: new URLSearchParams("float=music"),
+    savedProject: { head: { document: { activeDraft: { blocks: [] }, rowAudioSpans: [
       { id: "actual", role: "music", source: { researchSelection: { title: "Actual track" } } },
     ] } } },
     requireSlot(name) { assert.equal(name, "sidePanel"); return panel; },
@@ -188,7 +193,36 @@ test("region mounts only an owned floating panel, resizes and disposes without d
   assert.equal(panel.children.length, 0);
   disposals[0]();
   assert.deepEqual(frame.children, [row]);
+  for (const query of ["", "float=unknown", "float=lower-third", "float=Music"]) {
+    ctx.params = new URLSearchParams(query);
+    mountZ70(ctx);
+    assert.deepEqual(frame.children, [row]);
+  }
+  ctx.params = new URLSearchParams("float=music");
   ctx.savedProject = { head: { document: { rowAudioSpans: [] } } };
   mountZ70(ctx);
   assert.deepEqual(frame.children, [row]);
+});
+
+test("only the two explicit float values are recognized", () => {
+  for (const [query, expected] of [["", null], ["float=", null], ["float=music", "music"],
+    ["float=lower-third", "lower-third"], ["float=unknown", null], ["z11-state=stash", null]]) {
+    assert.equal(requestedFloat(new URLSearchParams(query)), expected);
+  }
+});
+
+test("Z70 measure hook explicitly selects saved music on the shared shell", async () => {
+  const { stateHook, floatingRegionId } = await import("./z70-dark-panel.measure-state.mjs");
+  const selector = "[data-z70-dark-panel]";
+  const plan = stateHook.plan({ id: floatingRegionId, app: { selector } });
+  assert.deepEqual(plan.query, { float: "music" });
+  assert.equal(stateHook.plan({ id: "s17.dfz-z70-unreachable" }), null);
+  const attrs = { "data-df-lift": "z70-floating-shell", "data-df-variant": viewports[0], "data-z70-dark-panel": "saved-music" };
+  const page = { locator(key) {
+    assert.equal(key, selector);
+    return { count: async () => 1, getAttribute: async attr => attrs[attr] };
+  } };
+  await plan.verify({ page, viewport: viewports[0] });
+  delete attrs["data-z70-dark-panel"];
+  await assert.rejects(plan.verify({ page, viewport: viewports[0] }), /real saved music cue/);
 });

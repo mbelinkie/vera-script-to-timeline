@@ -7,7 +7,7 @@ export const stateHook = {
   plan(region) {
     if (region.id !== floatingRegionId) return null;
     return {
-      query: {},
+      query: { float: "music" },
       label: "live saved music base preview (read-only; not S17 fields feature)",
       async verify(args) {
         await verifyTemplate({ ...args, selector: region.app.selector, template: "z70-floating-shell" });

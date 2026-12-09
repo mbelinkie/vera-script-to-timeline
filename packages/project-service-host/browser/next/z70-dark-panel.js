@@ -1,30 +1,21 @@
-import { instantiate as floating } from "./z70-floating-shell.generated.js";
+import { createFloatingShell, inertClose } from "./z70-floating-shell.js";
+import { selectedLowerThird } from "./z72-lower-third-model.js";
+import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
+import { createLowerThirdPanel, lowerThirdTemplate, resizeLowerThirdPanel } from "./z72-lower-third.js";
 import { instantiate as side } from "./z70-side-shell.generated.js";
 import { instantiate as header } from "./z70-side-header.generated.js";
 import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
 
-function inertClose(root) {
-  const button = root.querySelector("button");
-  button.setAttribute("aria-disabled", "true");
-  button.setAttribute("tabindex", "-1");
-  button.setAttribute("disabled", "");
+export function createFloatingPanel(document, viewport, cue) {
+  const root = createFloatingShell(document, viewport, cue.title);
+  root.setAttribute("data-z70-dark-panel", cue.id);
+  return root;
 }
 
-export function createFloatingPanel(document, viewport, cue) {
-  const heading = "z70-floating-title";
-  const root = floating(document, viewport, {
-    "0:data-f": "float",
-    "0:aria-labelledby": heading,
-    "0.0.0.0:id": heading,
-    "0.0.0.0:data-f": "ftitle",
-    "0.0.0.0.0.0:text": cue.title,
-    "0.0.1:data-f": "fclose",
-    "0.0.1:aria-label": "Close",
-    "0.0.1.0:text": "✕",
-  });
-  root.setAttribute("data-z70-dark-panel", cue.id);
-  inertClose(root);
-  return root;
+// The only floating-layer selector. Unknown or absent requests mount nothing.
+export function requestedFloat(params) {
+  const value = params.get("float");
+  return value === "music" || value === "lower-third" ? value : null;
 }
 
 // A reusable S17 side shell, not a second Library column. The existing Z12
@@ -47,22 +38,36 @@ export function createSidePanel(document, viewport, title) {
   return root;
 }
 
-export function mountZ70(ctx) {
+export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
+  const request = requestedFloat(ctx.params);
+  if (!request) return;
+  const cue = request === "music" ? firstSavedMusicPanel(ctx.savedProject?.head?.document) : null;
+  const fields = request === "lower-third" ? selectedLowerThird(ctx.savedProject, pinned) : null;
+  // Revision mismatch is an inline Z72 alert, never a floating dialog.
+  if (!cue && (!fields || fields.schemaStatus === "revision-mismatch")) return;
+  ctx.requireSlot("sidePanel");
+  if (ctx.frame.querySelector('[data-f="float"]')) throw Error("Duplicate floating panel");
+
   let owned;
   const dispose = () => {
     owned?.remove();
     owned = undefined;
   };
   ctx.defer(dispose);
-  const render = () => {
+  const renderMusic = () => {
     dispose();
-    const cue = firstSavedMusicPanel(ctx.savedProject?.head?.document);
-    if (!cue) return;
-    // Validate that the composed shell exists, without replacing or filling it.
-    ctx.requireSlot("sidePanel");
     owned = createFloatingPanel(ctx.document, ctx.viewport(), cue);
     ctx.frame.append(owned);
   };
-  render();
-  ctx.onResize(render);
+  if (cue) {
+    renderMusic();
+    ctx.onResize(renderMusic);
+  } else {
+    const template = lowerThirdTemplate(fields);
+    owned = createLowerThirdPanel(ctx.document, fields, ctx.viewport(), template);
+    ctx.frame.append(owned);
+    ctx.onResize(() => {
+      if (owned) resizeLowerThirdPanel(owned, ctx.viewport(), template);
+    });
+  }
 }

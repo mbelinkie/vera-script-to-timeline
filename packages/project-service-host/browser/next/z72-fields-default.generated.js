@@ -6,15 +6,7 @@ export const variants = {
       "namespace": "http://www.w3.org/1999/xhtml",
       "supported": true,
       "path": "0",
-      "attrs": {
-        "data-f": {
-          "slot": "0:data-f"
-        },
-        "role": "dialog",
-        "aria-labelledby": {
-          "slot": "0:aria-labelledby"
-        }
-      },
+      "attrs": {},
       "children": [
         {
           "tag": "div",
@@ -24,57 +16,23 @@ export const variants = {
           "attrs": {},
           "children": [
             {
-              "tag": "div",
+              "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.0.0",
               "attrs": {},
               "children": [
                 {
-                  "tag": "h3",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.0",
-                  "attrs": {
-                    "id": {
-                      "slot": "0.0.0.0:id"
-                    },
-                    "data-f": {
-                      "slot": "0.0.0.0:data-f"
-                    },
-                    "tabindex": "-1"
-                  },
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.0.0.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.0.0.0.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
+                  "slot": "0.0.0.0:text"
                 }
               ]
             },
             {
-              "tag": "button",
+              "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.0.1",
-              "attrs": {
-                "data-f": {
-                  "slot": "0.0.1:data-f"
-                },
-                "aria-label": {
-                  "slot": "0.0.1:aria-label"
-                },
-                "type": "button"
-              },
+              "attrs": {},
               "children": [
                 {
                   "slot": "0.0.1.0:text"
@@ -91,217 +49,294 @@ export const variants = {
           "attrs": {},
           "children": [
             {
-              "tag": "div",
+              "tag": "label",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.1.0",
               "attrs": {},
               "children": [
                 {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.0.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.0.0.0:text"
-                    }
-                  ]
+                  "slot": "0.1.0.0:text"
                 },
                 {
-                  "tag": "span",
+                  "tag": "select",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
                   "path": "0.1.0.1",
-                  "attrs": {},
+                  "attrs": {
+                    "data-f": {
+                      "slot": "0.1.0.1:data-f"
+                    },
+                    "data-val": {
+                      "slot": "0.1.0.1:data-val"
+                    },
+                    "disabled": ""
+                  },
                   "children": [
                     {
-                      "slot": "0.1.0.1.0:text"
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.0",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.0:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.0.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.0.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.1",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.1:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.1.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.1.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.2",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.2:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.2.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.2.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.3",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.3:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.3.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.3.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.4",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.4:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.4.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.4.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.5",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.5:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.5.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.5.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
                     }
                   ]
                 }
               ]
             },
             {
-              "tag": "div",
+              "tag": "label",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.1.1",
               "attrs": {},
               "children": [
                 {
-                  "tag": "label",
+                  "slot": "0.1.1.0:text"
+                },
+                {
+                  "tag": "input",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.1.0",
+                  "path": "0.1.1.1",
+                  "attrs": {
+                    "data-f": {
+                      "slot": "0.1.1.1:data-f"
+                    },
+                    "aria-describedby": {
+                      "slot": "0.1.1.1:aria-describedby"
+                    },
+                    "value": {
+                      "slot": "0.1.1.1:value"
+                    },
+                    "disabled": ""
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "span",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.2",
+          "attrs": {
+            "id": {
+              "slot": "0.2:id"
+            }
+          },
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.2.0",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.2.0.0:text"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.3",
+          "attrs": {},
+          "children": [
+            {
+              "tag": "div",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.3.0",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.3.0.0",
                   "attrs": {},
                   "children": [
                     {
-                      "slot": "0.1.1.0.0:text"
-                    },
-                    {
-                      "tag": "select",
+                      "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.1.0.1",
-                      "attrs": {
-                        "data-f": {
-                          "slot": "0.1.1.0.1:data-f"
-                        },
-                        "data-val": {
-                          "slot": "0.1.1.0.1:data-val"
-                        },
-                        "disabled": ""
-                      },
+                      "path": "0.3.0.0.0",
+                      "attrs": {},
                       "children": [
                         {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.0",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.0:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.0.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.0.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
+                          "slot": "0.3.0.0.0.0:text"
+                        }
+                      ]
+                    },
+                    {
+                      "whitespace": " "
+                    },
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.3.0.0.2",
+                      "attrs": {},
+                      "children": [
                         {
-                          "tag": "option",
+                          "tag": "span",
                           "namespace": "http://www.w3.org/1999/xhtml",
                           "supported": true,
-                          "path": "0.1.1.0.1.1",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.1:value"
-                            }
-                          },
+                          "path": "0.3.0.0.2.0",
+                          "attrs": {},
                           "children": [
                             {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.1.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.1.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.2",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.2:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.2.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.2.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.3",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.3:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.3.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.3.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.4",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.4:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.4.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.4.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.5",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.5:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.5.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.5.0.0:text"
-                                }
-                              ]
+                              "slot": "0.3.0.0.2.0.0:text"
                             }
                           ]
                         }
@@ -313,350 +348,231 @@ export const variants = {
                   "tag": "label",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.1.1",
+                  "path": "0.3.0.1",
                   "attrs": {},
                   "children": [
-                    {
-                      "slot": "0.1.1.1.0:text"
-                    },
                     {
                       "tag": "input",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.1.1.1",
+                      "path": "0.3.0.1.0",
                       "attrs": {
                         "data-f": {
-                          "slot": "0.1.1.1.1:data-f"
-                        },
-                        "aria-describedby": {
-                          "slot": "0.1.1.1.1:aria-describedby"
-                        },
-                        "value": {
-                          "slot": "0.1.1.1.1:value"
+                          "slot": "0.3.0.1.0:data-f"
                         },
                         "disabled": ""
                       },
                       "children": []
+                    },
+                    {
+                      "slot": "0.3.0.1.1:text"
                     }
                   ]
                 }
               ]
             },
             {
-              "tag": "span",
+              "tag": "input",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
-              "path": "0.1.2",
-              "attrs": {
-                "id": {
-                  "slot": "0.1.2:id"
-                }
-              },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.2.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.2.0.0:text"
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              "tag": "div",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.1.3",
-              "attrs": {},
-              "children": [
-                {
-                  "tag": "div",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.3.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.3.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.3.0.0.0",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "slot": "0.1.3.0.0.0.0:text"
-                            }
-                          ]
-                        },
-                        {
-                          "whitespace": " "
-                        },
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.3.0.0.2",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.3.0.0.2.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.3.0.0.2.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "tag": "label",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.3.0.1",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "input",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.3.0.1.0",
-                          "attrs": {
-                            "data-f": {
-                              "slot": "0.1.3.0.1.0:data-f"
-                            },
-                            "disabled": ""
-                          },
-                          "children": []
-                        },
-                        {
-                          "slot": "0.1.3.0.1.1:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "input",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.3.1",
-                  "attrs": {
-                    "data-f": {
-                      "slot": "0.1.3.1:data-f"
-                    },
-                    "disabled": "",
-                    "aria-label": {
-                      "slot": "0.1.3.1:aria-label"
-                    },
-                    "value": {
-                      "slot": "0.1.3.1:value"
-                    }
-                  },
-                  "children": []
-                }
-              ]
-            },
-            {
-              "tag": "div",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.1.4",
-              "attrs": {},
-              "children": [
-                {
-                  "tag": "div",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.4.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.4.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.4.0.0.0",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "slot": "0.1.4.0.0.0.0:text"
-                            }
-                          ]
-                        },
-                        {
-                          "whitespace": " "
-                        },
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.4.0.0.2",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.4.0.0.2.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.4.0.0.2.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "tag": "label",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.4.0.1",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "input",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.4.0.1.0",
-                          "attrs": {
-                            "data-f": {
-                              "slot": "0.1.4.0.1.0:data-f"
-                            },
-                            "disabled": ""
-                          },
-                          "children": []
-                        },
-                        {
-                          "slot": "0.1.4.0.1.1:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "input",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.4.1",
-                  "attrs": {
-                    "data-f": {
-                      "slot": "0.1.4.1:data-f"
-                    },
-                    "disabled": "",
-                    "aria-label": {
-                      "slot": "0.1.4.1:aria-label"
-                    },
-                    "value": {
-                      "slot": "0.1.4.1:value"
-                    }
-                  },
-                  "children": []
-                }
-              ]
-            },
-            {
-              "tag": "span",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.1.5",
+              "path": "0.3.1",
               "attrs": {
                 "data-f": {
-                  "slot": "0.1.5:data-f"
+                  "slot": "0.3.1:data-f"
+                },
+                "disabled": "",
+                "aria-label": {
+                  "slot": "0.3.1:aria-label"
+                },
+                "value": {
+                  "slot": "0.3.1:value"
                 }
               },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.5.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.5.0.0:text"
-                    }
-                  ]
-                }
-              ]
-            },
+              "children": []
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.4",
+          "attrs": {},
+          "children": [
             {
               "tag": "div",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
-              "path": "0.1.6",
+              "path": "0.4.0",
               "attrs": {},
               "children": [
                 {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.6.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.6.0.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.6.1",
+                  "path": "0.4.0.0",
                   "attrs": {},
                   "children": [
                     {
                       "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.6.1.0",
+                      "path": "0.4.0.0.0",
                       "attrs": {},
                       "children": [
                         {
-                          "slot": "0.1.6.1.0.0:text"
+                          "slot": "0.4.0.0.0.0:text"
+                        }
+                      ]
+                    },
+                    {
+                      "whitespace": " "
+                    },
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.0.0.2",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.4.0.0.2.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.4.0.0.2.0.0:text"
+                            }
+                          ]
                         }
                       ]
                     }
                   ]
                 },
                 {
-                  "tag": "span",
+                  "tag": "label",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.6.2",
+                  "path": "0.4.0.1",
                   "attrs": {},
                   "children": [
                     {
-                      "slot": "0.1.6.2.0:text"
+                      "tag": "input",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.0.1.0",
+                      "attrs": {
+                        "data-f": {
+                          "slot": "0.4.0.1.0:data-f"
+                        },
+                        "disabled": ""
+                      },
+                      "children": []
+                    },
+                    {
+                      "slot": "0.4.0.1.1:text"
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "tag": "input",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.1",
+              "attrs": {
+                "data-f": {
+                  "slot": "0.4.1:data-f"
+                },
+                "disabled": "",
+                "aria-label": {
+                  "slot": "0.4.1:aria-label"
+                },
+                "value": {
+                  "slot": "0.4.1:value"
+                }
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "tag": "span",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.5",
+          "attrs": {
+            "data-f": {
+              "slot": "0.5:data-f"
+            }
+          },
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.5.0",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.5.0.0:text"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.6",
+          "attrs": {},
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.6.0",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.6.0.0:text"
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.6.1",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.6.1.0",
+                  "attrs": {},
+                  "children": [
+                    {
+                      "slot": "0.6.1.0.0:text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.6.2",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.6.2.0:text"
                 }
               ]
             }
@@ -666,252 +582,212 @@ export const variants = {
     },
     "slots": [
       {
-        "key": "0:data-f",
-        "kind": "data-f",
-        "semantic": "dialog"
-      },
-      {
-        "key": "0:aria-labelledby",
-        "kind": "aria-labelledby",
-        "semantic": "dialog"
-      },
-      {
-        "key": "0.0.0.0:id",
-        "kind": "id",
-        "semantic": "h3"
-      },
-      {
-        "key": "0.0.0.0:data-f",
-        "kind": "data-f",
-        "semantic": "h3"
-      },
-      {
-        "key": "0.0.0.0.0.0:text",
+        "key": "0.0.0.0:text",
         "kind": "text",
         "semantic": "span"
-      },
-      {
-        "key": "0.0.1:data-f",
-        "kind": "data-f",
-        "semantic": "button"
-      },
-      {
-        "key": "0.0.1:aria-label",
-        "kind": "aria-label",
-        "semantic": "button"
       },
       {
         "key": "0.0.1.0:text",
         "kind": "text",
-        "semantic": "button"
-      },
-      {
-        "key": "0.1.0.0.0:text",
-        "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.0.1.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.1.1.0.0:text",
+        "key": "0.1.0.0:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.1.0.1:data-f",
+        "key": "0.1.0.1:data-f",
         "kind": "data-f",
         "semantic": "select"
       },
       {
-        "key": "0.1.1.0.1:data-val",
+        "key": "0.1.0.1:data-val",
         "kind": "data-val",
         "semantic": "select"
       },
       {
-        "key": "0.1.1.0.1.0:value",
+        "key": "0.1.0.1.0:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.0.0.0:text",
+        "key": "0.1.0.1.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.1:value",
+        "key": "0.1.0.1.1:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.1.0.0:text",
+        "key": "0.1.0.1.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.2:value",
+        "key": "0.1.0.1.2:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.2.0.0:text",
+        "key": "0.1.0.1.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.3:value",
+        "key": "0.1.0.1.3:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.3.0.0:text",
+        "key": "0.1.0.1.3.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.4:value",
+        "key": "0.1.0.1.4:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.4.0.0:text",
+        "key": "0.1.0.1.4.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.5:value",
+        "key": "0.1.0.1.5:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.5.0.0:text",
+        "key": "0.1.0.1.5.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.1.0:text",
+        "key": "0.1.1.0:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.1.1.1:data-f",
+        "key": "0.1.1.1:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.1.1.1:aria-describedby",
+        "key": "0.1.1.1:aria-describedby",
         "kind": "aria-describedby",
         "semantic": "input"
       },
       {
-        "key": "0.1.1.1.1:value",
+        "key": "0.1.1.1:value",
         "kind": "value",
         "semantic": "input"
       },
       {
-        "key": "0.1.2:id",
+        "key": "0.2:id",
         "kind": "id",
         "semantic": "span"
       },
       {
-        "key": "0.1.2.0.0:text",
+        "key": "0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.3.0.0.0.0:text",
+        "key": "0.3.0.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.3.0.0.2.0.0:text",
+        "key": "0.3.0.0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.3.0.1.0:data-f",
+        "key": "0.3.0.1.0:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.3.0.1.1:text",
+        "key": "0.3.0.1.1:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.3.1:data-f",
+        "key": "0.3.1:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.3.1:aria-label",
+        "key": "0.3.1:aria-label",
         "kind": "aria-label",
         "semantic": "input"
       },
       {
-        "key": "0.1.3.1:value",
+        "key": "0.3.1:value",
         "kind": "value",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.0.0.0.0:text",
+        "key": "0.4.0.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.4.0.0.2.0.0:text",
+        "key": "0.4.0.0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.4.0.1.0:data-f",
+        "key": "0.4.0.1.0:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.0.1.1:text",
+        "key": "0.4.0.1.1:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.4.1:data-f",
+        "key": "0.4.1:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.1:aria-label",
+        "key": "0.4.1:aria-label",
         "kind": "aria-label",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.1:value",
+        "key": "0.4.1:value",
         "kind": "value",
         "semantic": "input"
       },
       {
-        "key": "0.1.5:data-f",
+        "key": "0.5:data-f",
         "kind": "data-f",
         "semantic": "span"
       },
       {
-        "key": "0.1.5.0.0:text",
+        "key": "0.5.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.6.0.0:text",
+        "key": "0.6.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.6.1.0.0:text",
+        "key": "0.6.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.6.2.0:text",
+        "key": "0.6.2.0:text",
         "kind": "text",
         "semantic": "span"
       }
@@ -928,15 +804,7 @@ export const variants = {
       "namespace": "http://www.w3.org/1999/xhtml",
       "supported": true,
       "path": "0",
-      "attrs": {
-        "data-f": {
-          "slot": "0:data-f"
-        },
-        "role": "dialog",
-        "aria-labelledby": {
-          "slot": "0:aria-labelledby"
-        }
-      },
+      "attrs": {},
       "children": [
         {
           "tag": "div",
@@ -946,57 +814,23 @@ export const variants = {
           "attrs": {},
           "children": [
             {
-              "tag": "div",
+              "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.0.0",
               "attrs": {},
               "children": [
                 {
-                  "tag": "h3",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.0.0.0",
-                  "attrs": {
-                    "id": {
-                      "slot": "0.0.0.0:id"
-                    },
-                    "data-f": {
-                      "slot": "0.0.0.0:data-f"
-                    },
-                    "tabindex": "-1"
-                  },
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.0.0.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "slot": "0.0.0.0.0.0:text"
-                        }
-                      ]
-                    }
-                  ]
+                  "slot": "0.0.0.0:text"
                 }
               ]
             },
             {
-              "tag": "button",
+              "tag": "span",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.0.1",
-              "attrs": {
-                "data-f": {
-                  "slot": "0.0.1:data-f"
-                },
-                "aria-label": {
-                  "slot": "0.0.1:aria-label"
-                },
-                "type": "button"
-              },
+              "attrs": {},
               "children": [
                 {
                   "slot": "0.0.1.0:text"
@@ -1013,217 +847,294 @@ export const variants = {
           "attrs": {},
           "children": [
             {
-              "tag": "div",
+              "tag": "label",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.1.0",
               "attrs": {},
               "children": [
                 {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.0.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.0.0.0:text"
-                    }
-                  ]
+                  "slot": "0.1.0.0:text"
                 },
                 {
-                  "tag": "span",
+                  "tag": "select",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
                   "path": "0.1.0.1",
-                  "attrs": {},
+                  "attrs": {
+                    "data-f": {
+                      "slot": "0.1.0.1:data-f"
+                    },
+                    "data-val": {
+                      "slot": "0.1.0.1:data-val"
+                    },
+                    "disabled": ""
+                  },
                   "children": [
                     {
-                      "slot": "0.1.0.1.0:text"
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.0",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.0:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.0.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.0.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.1",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.1:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.1.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.1.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.2",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.2:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.2.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.2.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.3",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.3:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.3.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.3.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.4",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.4:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.4.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.4.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "tag": "option",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.0.1.5",
+                      "attrs": {
+                        "value": {
+                          "slot": "0.1.0.1.5:value"
+                        }
+                      },
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.1.0.1.5.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.1.0.1.5.0.0:text"
+                            }
+                          ]
+                        }
+                      ]
                     }
                   ]
                 }
               ]
             },
             {
-              "tag": "div",
+              "tag": "label",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
               "path": "0.1.1",
               "attrs": {},
               "children": [
                 {
-                  "tag": "label",
+                  "slot": "0.1.1.0:text"
+                },
+                {
+                  "tag": "input",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.1.0",
+                  "path": "0.1.1.1",
+                  "attrs": {
+                    "data-f": {
+                      "slot": "0.1.1.1:data-f"
+                    },
+                    "aria-describedby": {
+                      "slot": "0.1.1.1:aria-describedby"
+                    },
+                    "value": {
+                      "slot": "0.1.1.1:value"
+                    },
+                    "disabled": ""
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "span",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.2",
+          "attrs": {
+            "id": {
+              "slot": "0.2:id"
+            }
+          },
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.2.0",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.2.0.0:text"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.3",
+          "attrs": {},
+          "children": [
+            {
+              "tag": "div",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.3.0",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.3.0.0",
                   "attrs": {},
                   "children": [
                     {
-                      "slot": "0.1.1.0.0:text"
-                    },
-                    {
-                      "tag": "select",
+                      "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.1.0.1",
-                      "attrs": {
-                        "data-f": {
-                          "slot": "0.1.1.0.1:data-f"
-                        },
-                        "data-val": {
-                          "slot": "0.1.1.0.1:data-val"
-                        },
-                        "disabled": ""
-                      },
+                      "path": "0.3.0.0.0",
+                      "attrs": {},
                       "children": [
                         {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.0",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.0:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.0.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.0.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
+                          "slot": "0.3.0.0.0.0:text"
+                        }
+                      ]
+                    },
+                    {
+                      "whitespace": " "
+                    },
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.3.0.0.2",
+                      "attrs": {},
+                      "children": [
                         {
-                          "tag": "option",
+                          "tag": "span",
                           "namespace": "http://www.w3.org/1999/xhtml",
                           "supported": true,
-                          "path": "0.1.1.0.1.1",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.1:value"
-                            }
-                          },
+                          "path": "0.3.0.0.2.0",
+                          "attrs": {},
                           "children": [
                             {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.1.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.1.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.2",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.2:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.2.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.2.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.3",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.3:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.3.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.3.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.4",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.4:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.4.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.4.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "tag": "option",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.1.0.1.5",
-                          "attrs": {
-                            "value": {
-                              "slot": "0.1.1.0.1.5:value"
-                            }
-                          },
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.1.0.1.5.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.1.0.1.5.0.0:text"
-                                }
-                              ]
+                              "slot": "0.3.0.0.2.0.0:text"
                             }
                           ]
                         }
@@ -1235,350 +1146,231 @@ export const variants = {
                   "tag": "label",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.1.1",
+                  "path": "0.3.0.1",
                   "attrs": {},
                   "children": [
-                    {
-                      "slot": "0.1.1.1.0:text"
-                    },
                     {
                       "tag": "input",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.1.1.1",
+                      "path": "0.3.0.1.0",
                       "attrs": {
                         "data-f": {
-                          "slot": "0.1.1.1.1:data-f"
-                        },
-                        "aria-describedby": {
-                          "slot": "0.1.1.1.1:aria-describedby"
-                        },
-                        "value": {
-                          "slot": "0.1.1.1.1:value"
+                          "slot": "0.3.0.1.0:data-f"
                         },
                         "disabled": ""
                       },
                       "children": []
+                    },
+                    {
+                      "slot": "0.3.0.1.1:text"
                     }
                   ]
                 }
               ]
             },
             {
-              "tag": "span",
+              "tag": "input",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
-              "path": "0.1.2",
-              "attrs": {
-                "id": {
-                  "slot": "0.1.2:id"
-                }
-              },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.2.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.2.0.0:text"
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              "tag": "div",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.1.3",
-              "attrs": {},
-              "children": [
-                {
-                  "tag": "div",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.3.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.3.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.3.0.0.0",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "slot": "0.1.3.0.0.0.0:text"
-                            }
-                          ]
-                        },
-                        {
-                          "whitespace": " "
-                        },
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.3.0.0.2",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.3.0.0.2.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.3.0.0.2.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "tag": "label",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.3.0.1",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "input",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.3.0.1.0",
-                          "attrs": {
-                            "data-f": {
-                              "slot": "0.1.3.0.1.0:data-f"
-                            },
-                            "disabled": ""
-                          },
-                          "children": []
-                        },
-                        {
-                          "slot": "0.1.3.0.1.1:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "input",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.3.1",
-                  "attrs": {
-                    "data-f": {
-                      "slot": "0.1.3.1:data-f"
-                    },
-                    "disabled": "",
-                    "aria-label": {
-                      "slot": "0.1.3.1:aria-label"
-                    },
-                    "value": {
-                      "slot": "0.1.3.1:value"
-                    }
-                  },
-                  "children": []
-                }
-              ]
-            },
-            {
-              "tag": "div",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.1.4",
-              "attrs": {},
-              "children": [
-                {
-                  "tag": "div",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.4.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "tag": "span",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.4.0.0",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.4.0.0.0",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "slot": "0.1.4.0.0.0.0:text"
-                            }
-                          ]
-                        },
-                        {
-                          "whitespace": " "
-                        },
-                        {
-                          "tag": "span",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.4.0.0.2",
-                          "attrs": {},
-                          "children": [
-                            {
-                              "tag": "span",
-                              "namespace": "http://www.w3.org/1999/xhtml",
-                              "supported": true,
-                              "path": "0.1.4.0.0.2.0",
-                              "attrs": {},
-                              "children": [
-                                {
-                                  "slot": "0.1.4.0.0.2.0.0:text"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "tag": "label",
-                      "namespace": "http://www.w3.org/1999/xhtml",
-                      "supported": true,
-                      "path": "0.1.4.0.1",
-                      "attrs": {},
-                      "children": [
-                        {
-                          "tag": "input",
-                          "namespace": "http://www.w3.org/1999/xhtml",
-                          "supported": true,
-                          "path": "0.1.4.0.1.0",
-                          "attrs": {
-                            "data-f": {
-                              "slot": "0.1.4.0.1.0:data-f"
-                            },
-                            "disabled": ""
-                          },
-                          "children": []
-                        },
-                        {
-                          "slot": "0.1.4.0.1.1:text"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "tag": "input",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.4.1",
-                  "attrs": {
-                    "data-f": {
-                      "slot": "0.1.4.1:data-f"
-                    },
-                    "disabled": "",
-                    "aria-label": {
-                      "slot": "0.1.4.1:aria-label"
-                    },
-                    "value": {
-                      "slot": "0.1.4.1:value"
-                    }
-                  },
-                  "children": []
-                }
-              ]
-            },
-            {
-              "tag": "span",
-              "namespace": "http://www.w3.org/1999/xhtml",
-              "supported": true,
-              "path": "0.1.5",
+              "path": "0.3.1",
               "attrs": {
                 "data-f": {
-                  "slot": "0.1.5:data-f"
+                  "slot": "0.3.1:data-f"
+                },
+                "disabled": "",
+                "aria-label": {
+                  "slot": "0.3.1:aria-label"
+                },
+                "value": {
+                  "slot": "0.3.1:value"
                 }
               },
-              "children": [
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.5.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.5.0.0:text"
-                    }
-                  ]
-                }
-              ]
-            },
+              "children": []
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.4",
+          "attrs": {},
+          "children": [
             {
               "tag": "div",
               "namespace": "http://www.w3.org/1999/xhtml",
               "supported": true,
-              "path": "0.1.6",
+              "path": "0.4.0",
               "attrs": {},
               "children": [
                 {
                   "tag": "span",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.6.0",
-                  "attrs": {},
-                  "children": [
-                    {
-                      "slot": "0.1.6.0.0:text"
-                    }
-                  ]
-                },
-                {
-                  "tag": "span",
-                  "namespace": "http://www.w3.org/1999/xhtml",
-                  "supported": true,
-                  "path": "0.1.6.1",
+                  "path": "0.4.0.0",
                   "attrs": {},
                   "children": [
                     {
                       "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.6.1.0",
+                      "path": "0.4.0.0.0",
                       "attrs": {},
                       "children": [
                         {
-                          "slot": "0.1.6.1.0.0:text"
+                          "slot": "0.4.0.0.0.0:text"
+                        }
+                      ]
+                    },
+                    {
+                      "whitespace": " "
+                    },
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.0.0.2",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "tag": "span",
+                          "namespace": "http://www.w3.org/1999/xhtml",
+                          "supported": true,
+                          "path": "0.4.0.0.2.0",
+                          "attrs": {},
+                          "children": [
+                            {
+                              "slot": "0.4.0.0.2.0.0:text"
+                            }
+                          ]
                         }
                       ]
                     }
                   ]
                 },
                 {
-                  "tag": "span",
+                  "tag": "label",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.6.2",
+                  "path": "0.4.0.1",
                   "attrs": {},
                   "children": [
                     {
-                      "slot": "0.1.6.2.0:text"
+                      "tag": "input",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.4.0.1.0",
+                      "attrs": {
+                        "data-f": {
+                          "slot": "0.4.0.1.0:data-f"
+                        },
+                        "disabled": ""
+                      },
+                      "children": []
+                    },
+                    {
+                      "slot": "0.4.0.1.1:text"
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "tag": "input",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.1",
+              "attrs": {
+                "data-f": {
+                  "slot": "0.4.1:data-f"
+                },
+                "disabled": "",
+                "aria-label": {
+                  "slot": "0.4.1:aria-label"
+                },
+                "value": {
+                  "slot": "0.4.1:value"
+                }
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "tag": "span",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.5",
+          "attrs": {
+            "data-f": {
+              "slot": "0.5:data-f"
+            }
+          },
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.5.0",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.5.0.0:text"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "div",
+          "namespace": "http://www.w3.org/1999/xhtml",
+          "supported": true,
+          "path": "0.6",
+          "attrs": {},
+          "children": [
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.6.0",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.6.0.0:text"
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.6.1",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.6.1.0",
+                  "attrs": {},
+                  "children": [
+                    {
+                      "slot": "0.6.1.0.0:text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.6.2",
+              "attrs": {},
+              "children": [
+                {
+                  "slot": "0.6.2.0:text"
                 }
               ]
             }
@@ -1588,252 +1380,212 @@ export const variants = {
     },
     "slots": [
       {
-        "key": "0:data-f",
-        "kind": "data-f",
-        "semantic": "dialog"
-      },
-      {
-        "key": "0:aria-labelledby",
-        "kind": "aria-labelledby",
-        "semantic": "dialog"
-      },
-      {
-        "key": "0.0.0.0:id",
-        "kind": "id",
-        "semantic": "h3"
-      },
-      {
-        "key": "0.0.0.0:data-f",
-        "kind": "data-f",
-        "semantic": "h3"
-      },
-      {
-        "key": "0.0.0.0.0.0:text",
+        "key": "0.0.0.0:text",
         "kind": "text",
         "semantic": "span"
-      },
-      {
-        "key": "0.0.1:data-f",
-        "kind": "data-f",
-        "semantic": "button"
-      },
-      {
-        "key": "0.0.1:aria-label",
-        "kind": "aria-label",
-        "semantic": "button"
       },
       {
         "key": "0.0.1.0:text",
         "kind": "text",
-        "semantic": "button"
-      },
-      {
-        "key": "0.1.0.0.0:text",
-        "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.0.1.0:text",
-        "kind": "text",
-        "semantic": "span"
-      },
-      {
-        "key": "0.1.1.0.0:text",
+        "key": "0.1.0.0:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.1.0.1:data-f",
+        "key": "0.1.0.1:data-f",
         "kind": "data-f",
         "semantic": "select"
       },
       {
-        "key": "0.1.1.0.1:data-val",
+        "key": "0.1.0.1:data-val",
         "kind": "data-val",
         "semantic": "select"
       },
       {
-        "key": "0.1.1.0.1.0:value",
+        "key": "0.1.0.1.0:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.0.0.0:text",
+        "key": "0.1.0.1.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.1:value",
+        "key": "0.1.0.1.1:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.1.0.0:text",
+        "key": "0.1.0.1.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.2:value",
+        "key": "0.1.0.1.2:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.2.0.0:text",
+        "key": "0.1.0.1.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.3:value",
+        "key": "0.1.0.1.3:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.3.0.0:text",
+        "key": "0.1.0.1.3.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.4:value",
+        "key": "0.1.0.1.4:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.4.0.0:text",
+        "key": "0.1.0.1.4.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.0.1.5:value",
+        "key": "0.1.0.1.5:value",
         "kind": "value",
         "semantic": "option"
       },
       {
-        "key": "0.1.1.0.1.5.0.0:text",
+        "key": "0.1.0.1.5.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.1.1.0:text",
+        "key": "0.1.1.0:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.1.1.1:data-f",
+        "key": "0.1.1.1:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.1.1.1:aria-describedby",
+        "key": "0.1.1.1:aria-describedby",
         "kind": "aria-describedby",
         "semantic": "input"
       },
       {
-        "key": "0.1.1.1.1:value",
+        "key": "0.1.1.1:value",
         "kind": "value",
         "semantic": "input"
       },
       {
-        "key": "0.1.2:id",
+        "key": "0.2:id",
         "kind": "id",
         "semantic": "span"
       },
       {
-        "key": "0.1.2.0.0:text",
+        "key": "0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.3.0.0.0.0:text",
+        "key": "0.3.0.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.3.0.0.2.0.0:text",
+        "key": "0.3.0.0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.3.0.1.0:data-f",
+        "key": "0.3.0.1.0:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.3.0.1.1:text",
+        "key": "0.3.0.1.1:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.3.1:data-f",
+        "key": "0.3.1:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.3.1:aria-label",
+        "key": "0.3.1:aria-label",
         "kind": "aria-label",
         "semantic": "input"
       },
       {
-        "key": "0.1.3.1:value",
+        "key": "0.3.1:value",
         "kind": "value",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.0.0.0.0:text",
+        "key": "0.4.0.0.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.4.0.0.2.0.0:text",
+        "key": "0.4.0.0.2.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.4.0.1.0:data-f",
+        "key": "0.4.0.1.0:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.0.1.1:text",
+        "key": "0.4.0.1.1:text",
         "kind": "text",
         "semantic": "label"
       },
       {
-        "key": "0.1.4.1:data-f",
+        "key": "0.4.1:data-f",
         "kind": "data-f",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.1:aria-label",
+        "key": "0.4.1:aria-label",
         "kind": "aria-label",
         "semantic": "input"
       },
       {
-        "key": "0.1.4.1:value",
+        "key": "0.4.1:value",
         "kind": "value",
         "semantic": "input"
       },
       {
-        "key": "0.1.5:data-f",
+        "key": "0.5:data-f",
         "kind": "data-f",
         "semantic": "span"
       },
       {
-        "key": "0.1.5.0.0:text",
+        "key": "0.5.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.6.0.0:text",
+        "key": "0.6.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.6.1.0.0:text",
+        "key": "0.6.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
       {
-        "key": "0.1.6.2.0:text",
+        "key": "0.6.2.0:text",
         "kind": "text",
         "semantic": "span"
       }
