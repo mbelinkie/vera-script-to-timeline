@@ -86,7 +86,7 @@ export function validateQuoteTemplateProfile(profile: QuoteTemplateProfile): voi
 export function projectQuoteBoxControls(use: QuoteBoxWords, fields: QuoteTemplateFieldMap): Readonly<Record<string, string | number>> {
   const mode = validateQuoteTemplateFields(fields);
   for (const word of [use.displayText, use.speakerName, use.speakerTitle, use.citationText]) {
-    if (typeof word !== "string" || !word.isWellFormed()) throw new Error("Quote text must be well-formed Unicode");
+    if (typeof word !== "string" || Buffer.from(word, "utf8").toString("utf8") !== word) throw new Error("Quote text must be well-formed Unicode");
   }
   const citation = use.citationText.trim();
   const span = use.italicSpan;
@@ -122,8 +122,9 @@ export function verifyQuoteInstallProof(profile: QuoteTemplateProfile, projectId
       proof.settingSha256 !== profile.settingSha256 || proof.profileDigest !== quoteProfileDigest(profile)) {
     throw new Error("Missing or mismatched validated quote installation proof");
   }
+  if (!Array.isArray(proof.verifiedControls) || !proof.verifiedControls.every(nativeId)) throw new Error("Invalid native quote control evidence");
   for (const control of [...Object.values(profile.fields), profile.fit.size, profile.fit.width, profile.fit.opacity]) {
-    if (!proof.verifiedControls.includes(control!)) throw new Error("Native quote control missing or not writable: " + control);
+    if (!proof.verifiedControls.includes(control)) throw new Error("Native quote control missing or not writable: " + control);
   }
   if (JSON.stringify(canonical(proof.graph)) !== JSON.stringify(canonical(profile.graph)) ||
       typeof proof.studioVersion !== "string" || !proof.studioVersion.trim() ||
