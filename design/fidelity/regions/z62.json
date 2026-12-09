@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z62-history.history",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {"design": "s03-r36", "entry": "default"},
+      "state": "s03.history",
+      "viewports": ["1280x800", "1024x768"],
+      "design": {"selector": "#r32-history"},
+      "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z62-history]"},
+      "note": "Whole light History dialog, populated only from the saved revision history read. Named checkpoints are not returned by that read; controls are inert."
+    }
+  ]
+}
