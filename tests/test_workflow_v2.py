@@ -3980,6 +3980,8 @@ def _issue769_opening(
 class _Issue769Adapter(_FakeAdapter):
     """Strict fake: a placement is accepted only for real, distinct endpoints."""
 
+    _v2_transition_plans: tuple[dict[str, Any], ...]
+
     def __init__(self, version: str, build: str, event_ids: tuple[str, ...]) -> None:
         super().__init__()
         self.identity = (version, build)
@@ -3989,6 +3991,14 @@ class _Issue769Adapter(_FakeAdapter):
     def connected_facts(self) -> Any:
         self._call("connected_facts")
         return _Connected(version=self.identity[0], build=self.identity[1])
+
+    def preflight_existing_project(
+        self, project: str, settings: Any, name: str
+    ) -> None:
+        assert project == "Review Project"
+        assert name.startswith("VERA Delivery ")
+        assert settings["timelineFrameRate"] == "24"
+        self._call("existing_preflight")
 
     def apply_v2_transition(self, plan: Any) -> None:
         self._call("apply_v2_transition")
@@ -4061,9 +4071,8 @@ def _issue769_run(
         allow_fractional_native=existing_project is None,
         qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE if qualified_route else None,
     )
-    if result["status"] != "verified":
-        # Saved intent (the signed package on disk) is untouched by a refusal.
-        assert _tree_digest(tmp_path / "package") == before
+    # The saved package is immutable on successful builds and refusals alike.
+    assert _tree_digest(tmp_path / "package") == before
     return result, adapter
 
 
@@ -4320,6 +4329,156 @@ def test_issue1034_conflicting_build_refuses_by_name_before_write(
         build_timeline_once._require_workflow_status(result, "verified")
     if conflict == "bar-removal":
         assert "black-bar removal" in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+def _issue1076_cut_wipe(boundary: int = 10) -> dict[str, Any]:
+    plan = {
+        **_issue1034_wipe(),
+        **_issue769_two_sided(boundary=boundary),
+    }
+    # The fixture has adjacent ten-frame visuals; the requested centered wipe
+    # is too long. The real endpoint IDs are bound by _issue769_run.
+    return {
+        **plan,
+        "startFrame": max(0, boundary - 12),
+        "disposition": "cut_insufficient_handles",
+        "reason": (
+            f"Edge Wipe cut-{boundary} on row-a to row-b: insufficient handles; Cut."
+        ),
+    }
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    ("identity", "options"),
+    [
+        pytest.param(("21.1.1", "10"), {}, id="older-supported-studio"),
+        pytest.param(
+            ("21.2.0", "6"),
+            {"existing_project": "Review Project"},
+            id="existing-project",
+        ),
+        pytest.param(
+            ("21.2.0", "6"),
+            {"external_scripting": "None", "qualified_route": False},
+            id="ordinary-non-cli-route",
+        ),
+    ],
+)
+def test_issue1076_named_cut_uses_ordinary_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    options: dict[str, Any],
+    action: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1076_cut_wipe()],
+        action=action,
+        **options,
+    )
+    assert result["status"] == ("verified" if action == "build" else "preflight_passed")
+    assert result["partialTargetRetained"] is False
+    assert "refusal" not in result
+    assert result["nativeOtioMotionRoute"] is False
+    assert "import_verified_otio" not in adapter.calls
+    assert "apply_v2_transition" not in adapter.calls
+    if options.get("existing_project"):
+        assert result["projectName"] == "Review Project"
+        assert adapter.calls[:3] == ["connected_facts", "probe", "existing_preflight"]
+        assert not {"create_project", "configure_project", "collision"} & set(
+            adapter.calls
+        )
+    if action == "preflight":
+        assert adapter.calls == [
+            "connected_facts",
+            "probe",
+            "existing_preflight" if options.get("existing_project") else "collision",
+        ]
+        assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    else:
+        assert result["verified"] is True
+        assert "rowTimelineMap" in result
+        assert adapter.calls.count("place_event") == 4
+        assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+        if options.get("existing_project"):
+            assert adapter.calls.index("existing_preflight") < adapter.calls.index(
+                "create_bin"
+            )
+        assert (
+            adapter._v2_transition_plans[0]["disposition"] == "cut_insufficient_handles"
+        )
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue1076_named_cut_does_not_bypass_existing_otio_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setattr(workflow_v2, "_requires_native_otio", lambda _: True)
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [_issue1076_cut_wipe()],
+        action=action,
+        existing_project="Review Project",
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["failureStage"] == "package validation"
+    assert (
+        result["refusal"]
+        == "whole-timeline native OTIO is unsafe inside an existing project"
+    )
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    ("identity", "options"),
+    [
+        (("21.1.1", "10"), {}),
+        (("21.2.0", "6"), {"existing_project": "Review Project"}),
+        (("21.2.0", "6"), {"qualified_route": False}),
+    ],
+)
+def test_issue1076_mixed_applied_and_cut_wipes_still_require_qualified_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    options: dict[str, Any],
+    action: str,
+) -> None:
+    applied = {**_issue1034_wipe(), **_issue769_two_sided(boundary=20)}
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1076_cut_wipe(), applied],
+        action=action,
+        **options,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["failureStage"] == "Resolve connection preflight"
+    assert "Edge Wipe is unavailable" in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue1076_named_cut_still_refuses_unsupported_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.0", "7"), [_issue1076_cut_wipe()], action=action
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["refusal"] == "unsupported connected Resolve edition or build"
     assert adapter.calls == ["connected_facts"]
 
 
