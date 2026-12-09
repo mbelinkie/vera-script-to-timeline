@@ -3,16 +3,16 @@
     ["--design","s03-r36","--state","s03.default","--selector","[data-product-nav=\"1\"]","--shell","--name","z10-header-shell"],
     {
       "family": "z10-header",
-      "args": ["--design","s03-r36","--selector","[data-topline1]"],
+      "args": ["--design","tl1104-shell-r2","--selector","[data-topline1]"],
       "states": [
-        {"name": "default", "args": ["--state","s03.default"]},
-        {"name": "role-producer", "args": ["--state","s03.role-producer"]},
-        {"name": "role-viewer", "args": ["--state","s03.role-viewer"]},
-        {"name": "sync-offline", "args": ["--state","s03.sync-offline"]},
-        {"name": "sync-hold", "args": ["--state","s03.sync-hold"]},
-        {"name": "presence-jonah", "args": ["--state","s03.presence-jonah"]},
-        {"name": "long-title", "args": ["--state","s03.long-title"]},
-        {"name": "made-viewer", "args": ["--state","s03.made-viewer"]}
+        {"name": "authoring-editor", "args": ["--state","tl1104.authoring-editor"]},
+        {"name": "authoring-producer", "args": ["--state","tl1104.authoring-producer"]},
+        {"name": "authoring-viewer", "args": ["--state","tl1104.authoring-viewer"]},
+        {"name": "authoring-researcher", "args": ["--state","tl1104.authoring-researcher"]},
+        {"name": "signin-unavailable-in-app", "args": ["--state","tl1104.signin-unavailable-in-app"]},
+        {"name": "signin-reconnect-checking", "args": ["--state","tl1104.signin-reconnect-checking"]},
+        {"name": "authoring-long-name", "args": ["--state","tl1104.authoring-long-name"]},
+        {"name": "other-demoted", "args": ["--state","tl1104.other-demoted"]}
       ]
     }
   ]

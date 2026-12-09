@@ -1,41 +1,62 @@
 /* global document */
 import { verifyTemplate } from "./measure-region.mjs";
 
-const states = new Set(["default", "role-producer", "role-viewer", "sync-offline",
-  "sync-hold", "presence-jonah", "long-title", "made-viewer"]);
+const prefix = "s03.dfz-z10.header-row1.";
+const bySuffix = Object.freeze({
+  default: "authoring-editor",
+  "role-producer": "authoring-producer",
+  "role-viewer": "authoring-viewer",
+  "sync-offline": "signin-unavailable-in-app",
+  "sync-hold": "signin-reconnect-checking",
+  "presence-jonah": "authoring-producer",
+  "long-title": "authoring-long-name",
+  "made-viewer": "other-demoted",
+});
+export const headerFixtureKeys = Object.freeze(Object.keys(bySuffix));
+export function headerFixtureFor(region) {
+  if (!region.id.startsWith(prefix)) return null;
+  const fixture = region.id.slice(prefix.length);
+  if (!Object.hasOwn(bySuffix, fixture)) return null;
+  const template = bySuffix[fixture];
+  if (region.state !== "tl1104." + template) return null;
+  return { fixture, template, live: fixture === "role-producer" };
+}
 
 // Test-only synthetic presentation, derived from the authorized saved receipt.
 export async function setupHeader({ page, viewport, state }) {
-  if (!states.has(state)) throw new Error("unsupported header state: " + state);
-  return page.evaluate(async ({ viewport, state }) => {
+  if (!Object.hasOwn(bySuffix, state)) throw new Error("unsupported header state: " + state);
+  const template = bySuffix[state];
+  return page.evaluate(async ({ viewport, state, template }) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
     const { headerTemplate, renderHeader } = await import("/next/z10-header.js");
     const { loadStateStyles } = await import("/next/region-runtime.js");
     const host = document.getElementById("next-z10-header");
     const actual = headerModel(currentProject());
-    const base = { ...actual, role: "editor", memberCount: null };
+    const base = { ...actual, role: "editor", memberCount: null, saveStatus: "Saved" };
     const cases = {
       default: base,
       "role-producer": actual,
       "role-viewer": { ...base, role: "viewer", saveStatus: "" },
-      "sync-offline": { ...base, saveStatus: "Offline" },
-      "sync-hold": base,
-      "presence-jonah": { ...base, presence: { label: "Synthetic participant activity", initials: "SP" } },
+      "sync-offline": { ...base, saveStatus: "Offline · changes kept here" },
+      "sync-hold": { ...base, saveStatus: "Checking before saving" },
+      "presence-jonah": { ...base, role: "producer", presence: { label: "Synthetic participant activity", initials: "SP" } },
       "long-title": { ...base, title: base.title.repeat(8) },
       "made-viewer": { ...base, role: "viewer", saveStatus: "" },
     };
     const model = cases[state];
-    // Producer is measured from the actual live mount. Other
-    // variants use the production renderer with synthetic inputs.
-    if (state !== "role-producer") {
-      // Only the live state's delta is loaded by the page; load the synthetic one before rendering it.
-      await loadStateStyles(document, headerTemplate(state));
-      host.replaceChildren(renderHeader(document, viewport, model, state));
+    // Producer is measured from the actual live mount. Other variants use
+    // the production renderer with synthetic presentation inputs only.
+    if (state === "role-producer") {
+      if (actual.role !== "producer") throw Error("live producer fixture requires a producer receipt");
+    } else {
+      await loadStateStyles(document, headerTemplate(template));
+      host.replaceChildren(renderHeader(document, viewport, model, template));
     }
-    return { title: model.title, role: headerLabels(model, viewport).role,
-      presence: model.presence?.label ?? null, saveStatus: model.saveStatus };
-  }, { viewport, state });
+    return { title: model.title, ...headerLabels(model), account: model.account,
+      accountInitials: model.accountInitials, presence: model.presence, saveStatus: model.saveStatus,
+      template };
+  }, { viewport, state, template });
 }
 
 export async function restoreHeader({ page, viewport }) {
@@ -52,18 +73,14 @@ export const stateHook = {
   matches: region => region.design.selector === "[data-topline1]"
     && region.app.selector === "#next-z10-header [data-topline1]",
   plan(region) {
-    // Since 2026-12-07 the Z10 regions measure against TL1104 r2 states; the
-    // draft's fixtures are still keyed by the r36 variant, which the region id keeps.
-    const prefix = "s03.dfz-z10.header-row1.";
-    const state = region.state.startsWith("tl1104.") && region.id.startsWith(prefix) ? region.id.slice(prefix.length)
-      : region.state.startsWith("s03.") ? region.state.slice(4) : "";
-    if (!states.has(state)) return null;
+    const entry = headerFixtureFor(region);
+    if (!entry) return null;
     return {
       query: {},
-      label: state === "role-producer" ? "live seeded producer" : "synthetic state on saved seed",
-      setup: args => setupHeader({ ...args, state }),
+      label: entry.live ? "live seeded producer" : "synthetic state on saved seed",
+      setup: args => setupHeader({ ...args, state: entry.fixture }),
       restore: restoreHeader,
-      verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: "z10-header-" + state }),
+      verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: "z10-header-" + entry.template }),
     };
   },
 };
