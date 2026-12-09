@@ -12,43 +12,56 @@ export default {
     const expanded = new Set();
     const clear = () => {
       for (const node of owned ?? []) node.remove();
+      owned = undefined;
       if (panel) {
         delete panel.dataset.z45CommentsPanel;
         if (originalLabel === null) panel.removeAttribute("aria-label");
         else panel.setAttribute("aria-label", originalLabel);
       }
     };
+    // Z12 rebuilds the side panel on a resize before this region renders again,
+    // so the reader's place is kept here, not read back from the old nodes.
+    let place = null;
+    const placeOf = node => [["data-cmt-item"], ["data-cmt-grp"], ["data-cmt-side-close"]]
+      .map(([name]) => [name, node.getAttribute?.(name)]).find(([, value]) => value != null) ?? null;
+    const focusPlace = () => {
+      if (place) panel.querySelector(`[${place[0]}="${CSS.escape(place[1])}"]`)?.focus();
+    };
+    const focusin = event => { place = placeOf(event.target); };
+    const focusout = event => {
+      if (event.relatedTarget && !owned?.some(node => node.contains(event.relatedTarget))) place = null;
+    };
+    const click = event => {
+      const button = event.target.closest?.("[data-cmt-grp]");
+      if (!button) return;
+      const key = button.getAttribute("data-cmt-grp");
+      if (expanded.has(key)) expanded.delete(key);
+      else expanded.add(key);
+      render();
+      place = ["data-cmt-grp", key];
+      focusPlace();
+    };
     const render = () => {
       clear();
       panel = ctx.requireSlot("sidePanel");
       originalLabel = panel.getAttribute("aria-label");
       owned = renderComments(ctx.document, ctx.viewport(), ctx.savedProject.commentPanelView, expanded);
+      for (const node of owned) {
+        node.addEventListener("click", click);
+        node.addEventListener("focusin", focusin);
+        node.addEventListener("focusout", focusout);
+      }
       panel.dataset.z45CommentsPanel = "1";
       panel.setAttribute("aria-label", "Comments");
       panel.append(...owned);
     };
-    const toggle = event => {
-      const button = event.target.closest?.("[data-cmt-grp]");
-      if (!button || !owned?.some(node => node.contains(button))) return;
-      const key = button.getAttribute("data-cmt-grp");
-      if (expanded.has(key)) expanded.delete(key);
-      else expanded.add(key);
-      render();
-      panel.querySelector(`[data-cmt-grp="${key}"]`)?.focus();
-    };
     render();
-    panel.addEventListener("click", toggle);
-    ctx.defer(() => {
-      panel?.removeEventListener("click", toggle);
-      clear();
-    });
+    ctx.defer(clear);
     ctx.onResize(() => {
-      const focused = ctx.document.activeElement;
-      const key = focused && owned?.some(node => node.contains(focused)) ?
-        [["data-cmt-item"], ["data-cmt-grp"], ["data-cmt-side-close"]].map(([name]) => [name, focused.getAttribute(name)])
-          .find(([, value]) => value !== null) : null;
+      const active = ctx.document.activeElement;
+      const lost = !active || active === ctx.document.body || owned?.some(node => node.contains(active));
       render();
-      if (key) panel.querySelector(`[${key[0]}="${CSS.escape(key[1])}"]`)?.focus();
+      if (lost) focusPlace();
     });
     // Opening the panel puts focus on its first thread or group, as r36's
     // cmToggleView does (`cmFocus("[data-cmt-item], [data-cmt-grp]")`).
