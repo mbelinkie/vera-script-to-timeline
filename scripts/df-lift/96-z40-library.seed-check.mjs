@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { stateHook } from "./z40-library.measure-state.mjs";
 
 const library = "#next-side-panel > [data-fpanel]";
-const controls = '[data-df-lift="z40-library-controls-default"]';
+const controls = '[data-df-family="z40-library-controls"]';
 const listSelectors = ['[data-df-lift="z40-library-quotes-list"]', '[data-df-lift="z40-library-footage-list"]'];
 const states = ["default", "library-quotes", "library-footage", "library-empty", "library-unavailable", "research-none"];
 
