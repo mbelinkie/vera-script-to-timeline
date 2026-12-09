@@ -180,6 +180,10 @@ describe("project Research Music", () => {
       await unchanged();
       expect((await submit({ ...command, expectedRowVersion: row.version + 1 })).status).toBe(409);
       await unchanged();
+      state.denyEdit = true;
+      expect((await submit(command)).status).toBe(403);
+      await unchanged();
+      state.denyEdit = false;
       item.version++;
       expect((await submit(command)).status).toBe(409);
       await unchanged();
@@ -212,21 +216,39 @@ describe("project Research Music", () => {
       expect(await duplicate.json()).toMatchObject({ ok: false, document: saved.document });
       expect((await save(original.document, original.revision)).status).toBe(409);
       expect(await read()).toEqual(saved);
+      const token = row.tokens[0]!;
+      const point = { kind: "word", anchor: { blockId: row.id, tokenId: token.id, quotedWord: token.value,
+        affinity: "after", anchorVersion: row.version } };
+      const move = { kind: "move_music_cue_endpoint", cueId: pin.id, endpoint: "timelineOut",
+        expectedRevision: saved.document.rowEditRevision, point };
+      const moved = await submit(move, saved.document);
+      expect(moved.status).toBe(200);
+      const bracket = await moved.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(bracket.ok, JSON.stringify(bracket)).toBe(true);
+      expect(bracket.document.rowAudioSpans).toEqual([{ ...pin, timing: { sourceInFrame: 0,
+        timelineIn: { kind: "row_edge", blockId: row.id, edge: "start" }, timelineOut: point } }]);
+      expect((await save(bracket.document, saved.revision)).status).toBe(200);
+      const pinned = await read();
+      expect(pinned.document).toEqual(bracket.document);
+      expect(pinned.revision).toBe(saved.revision + 1);
+      const staleMove = await submit(move, pinned.document);
+      expect(await staleMove.json()).toMatchObject({ ok: false, document: pinned.document });
       const noTiming = await submit({ kind: "set_music_cue_fade_out", cueId: pin.id,
-        expectedRevision: saved.document.rowEditRevision, fadeOutMs: 500 }, saved.document);
+        expectedRevision: pinned.document.rowEditRevision, fadeOutMs: 500 }, pinned.document);
       expect(noTiming.status).toBe(422);
-      expect(await read()).toEqual(saved);
-      const removed = await submit({ kind: "delete_row_audio_span", cueId: pin.id }, saved.document);
+      expect(await read()).toEqual(pinned);
+      const removed = await submit({ kind: "delete_row_audio_span", cueId: pin.id }, pinned.document);
       expect(removed.status).toBe(200);
       const deletion = await removed.json() as { ok: boolean; document: ScriptDocumentV2 };
       expect(deletion.ok).toBe(true);
       expect(deletion.document.rowAudioSpans).toBeUndefined();
       expect(deletion.document.activeDraft).toEqual(saved.document.activeDraft);
-      expect((await save(deletion.document, saved.revision)).status).toBe(200);
+      expect((await save(deletion.document, pinned.revision)).status).toBe(200);
       const final = await read();
       expect(final.document).toEqual(deletion.document);
-      expect(final.revision).toBe(saved.revision + 1);
+      expect(final.revision).toBe(pinned.revision + 1);
       expect(await h.service.getDocumentRevision(timelineId, h.owner, saved.revision)).toMatchObject(saved);
+      expect(await h.service.getDocumentRevision(timelineId, h.owner, pinned.revision)).toMatchObject(pinned);
     } finally {
       await h.db.close();
       await rm(scratch, { recursive: true, force: true });

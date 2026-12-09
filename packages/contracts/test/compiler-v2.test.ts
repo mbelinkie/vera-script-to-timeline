@@ -1010,13 +1010,13 @@ describe("#100 verified A5 music compilation", () => {
     const pinned = save(moved.document);
     expect(pinned.rowAudioSpans![0]!.timing).toEqual({ ...timing, sourceInFrame: 0 });
     const depth = session.undoDepth;
-    for (const invalid of [
-      { ...move, expectedRevision: session.revision, point: timing.timelineIn },
-      { ...move, expectedRevision: session.revision, point: { ...timing.timelineOut,
-        anchor: { ...timing.timelineOut.anchor, anchorVersion: timing.timelineOut.anchor.anchorVersion + 1 } } },
-      move,
-    ]) {
-      expect(session.apply(invalid).ok).toBe(false);
+    for (const [invalid, code] of [
+      [{ ...move, expectedRevision: session.revision, point: timing.timelineIn }, "MUSIC_CUE_SPAN_REVERSED"],
+      [{ ...move, expectedRevision: session.revision, point: { ...timing.timelineOut,
+        anchor: { ...timing.timelineOut.anchor, tokenId: id(99999) } } }, "MUSIC_CUE_ANCHOR_INVALID"],
+      [move, "ROW_REVISION_STALE"],
+    ] as const) {
+      expect(session.apply(invalid)).toMatchObject({ ok: false, diagnostics: [{ code }] });
       expect(session.document).toEqual(pinned);
       expect(session.undoDepth).toBe(depth);
     }
