@@ -25,6 +25,39 @@ test("manifest-driven selection of a novel region, rejecting invalid and duplica
   assert.throws(() => selectPairs([{ ...region, app: { state: "next-project" } }], VIEWPORTS), /missing selector/);
 });
 
+test("default selection includes every pending S03 and S17 next-project region only", () => {
+  const floating = { ...region, id: "s17.dfz-z70-floating-base.fields", state: "s17.1b" };
+  const future = { ...floating, id: "s17.dfz-future-panel.default" };
+  const unreachable = {
+    ...floating, id: "s17.dfz-future-panel.unavailable",
+    app: { ...floating.app, unreachable: "this synthetic state is not available in the seed" },
+  };
+  const other = { ...region, id: "s04.dfz-future.default" };
+  const nearMatch = { ...region, id: "s17.dfz.future" };
+  const lockedS03 = { ...region, id: "s03.dfz-locked.default", status: "locked" };
+  const lockedS17 = { ...floating, id: "s17.dfz-locked.default", status: "locked" };
+  const wrongAppS03 = {
+    ...region, id: "s03.dfz-wrong-app.default", app: { ...region.app, state: "other" },
+  };
+  const wrongAppS17 = {
+    ...floating, id: "s17.dfz-wrong-app.default", app: { ...floating.app, state: "other" },
+  };
+  const noApp = { ...floating, id: "s17.dfz-no-app.default", app: undefined };
+  const manifest = [
+    floating, other, region, lockedS17, nearMatch, future, wrongAppS17,
+    lockedS03, alternate, wrongAppS03, noApp, unreachable,
+  ];
+  const expected = [floating, region, future, alternate, unreachable];
+  assert.deepEqual(selectPairs(manifest, VIEWPORTS),
+    expected.flatMap(region => sizes.map(viewport => ({ region, viewport }))));
+  const reversed = [...sizes].reverse();
+  assert.deepEqual(selectPairs(manifest, VIEWPORTS, { viewports: reversed }),
+    expected.flatMap(region => reversed.map(viewport => ({ region, viewport }))));
+  assert.deepEqual(selectPairs(manifest, VIEWPORTS, {
+    regions: [other.id, future.id], viewports: [sizes[1]],
+  }), [other, future].map(region => ({ region, viewport: sizes[1] })));
+});
+
 test("owned default requires setup; unsupported and ambiguous owners never fall back", () => {
   const owned = { matches: r => r.app.selector === "#region", plan: () => ({ label: "synthetic", query: {} }) };
   assert.equal(resolveState(region, [owned]).label, "synthetic");
