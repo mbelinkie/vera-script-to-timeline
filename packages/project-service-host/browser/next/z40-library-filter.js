@@ -1,0 +1,84 @@
+// DF-40 (#1151): the Library's filters and search, as S03 r30 defines them
+// (carried in r36: r12Match, r30Vals and the r12/r13 footage panel).
+// Pure rules over the real catalog's cards; z40-library-filters.js applies them.
+
+export const KINDS = Object.freeze(["all", "footage", "quotes"]);
+export const USES = Object.freeze(["all", "unused", "used"]);
+export const SORTS = Object.freeze([["new", "Newest logged first"], ["old", "Oldest logged first"], ["title", "Title A–Z"]]);
+
+export const SORT_KEY = "vera.library.sort";
+export const SHORT_KEY = "vera.library.shortTranscripts";
+
+export function initialFilters(stored = {}) {
+  return {
+    kind: "all", query: "", use: "all",
+    sort: SORTS.some(([key]) => key === stored.sort) ? stored.sort : "new",
+    short: stored.short === "1",
+  };
+}
+
+// r12Match: every word of the query appears somewhere in the haystack.
+export function matchesQuery(fields, query) {
+  const words = String(query ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+  if (!words.length) return true;
+  const hay = fields.filter(field => typeof field === "string").join(" ").toLowerCase();
+  return words.every(word => hay.includes(word));
+}
+
+const usageAllows = (use, count) => use === "all" || (use === "used") === count > 0;
+
+// Footage: title and transcript (r12Hay). Quotes: text, speaker, citation and
+// source title (r30Vals). Usage counts only uses in the script, as r36 does.
+export function footageShown(card, filters) {
+  return filters.kind !== "quotes" && matchesQuery([card.title, card.transcript], filters.query) &&
+    usageAllows(filters.use, card.scriptCount);
+}
+
+export function quoteShown(quote, filters) {
+  return filters.kind !== "footage" && matchesQuery([quote.text, quote.speaker, quote.citation, quote.title], filters.query) &&
+    usageAllows(filters.use, quote.useCount);
+}
+
+const byTitle = (a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const byDate = (a, b) => (a.loggedAt ?? "") < (b.loggedAt ?? "") ? -1 : (a.loggedAt ?? "") > (b.loggedAt ?? "") ? 1 : 0;
+
+export function sortFootage(cards, sort) {
+  const compare = sort === "old" ? (a, b) => byDate(a, b) || byTitle(a, b)
+    : sort === "title" ? (a, b) => byTitle(a, b) || -byDate(a, b)
+      : (a, b) => -byDate(a, b) || byTitle(a, b);
+  return [...cards].sort(compare);
+}
+
+const plural = (count, one, many) => count + " " + (count === 1 ? one : many);
+
+// fpSummary and r30Vals' count line, from what is listed and what is shown.
+export function countLine(filters, footage, quotes) {
+  const shownClips = footage.filter(card => footageShown(card, filters));
+  const clipLine = (shownClips.length === footage.length ? footage.length + " clips" : shownClips.length + " of " + footage.length + " clips") +
+    " · " + footage.filter(card => card.scriptCount > 0).length + " used in the script. Click a clip to preview it.";
+  if (filters.kind === "footage") return clipLine;
+  const shownQuotes = quotes.filter(quote => quoteShown(quote, filters)).length;
+  const usedQuotes = quotes.filter(quote => quote.useCount > 0).length;
+  const quoteLine = plural(shownQuotes, "quote", "quotes") + (usedQuotes ? " · " + usedQuotes + " used" : "");
+  if (filters.kind === "quotes") {
+    return quoteLine + ". Drag a quote to a sentence boundary or the line between rows to insert it, or onto selected words to attach it.";
+  }
+  return quoteLine + " · " + clipLine;
+}
+
+// fpNone: the Library has items but nothing passes the filters.
+export function noneText(filters) {
+  const query = String(filters.query ?? "").trim();
+  return query ? "Nothing in the Library matches “" + query + "”. Search looks at clip titles and transcripts, quote text, speakers and source titles."
+    : "Nothing matches these filters.";
+}
+
+// Roving radio keys (q30KindKey, fpUseKey).
+export function radioKey(values, current, key) {
+  const index = values.indexOf(current), count = values.length;
+  if (key === "ArrowRight" || key === "ArrowDown") return values[(index + 1) % count];
+  if (key === "ArrowLeft" || key === "ArrowUp") return values[(index + count - 1) % count];
+  if (key === "Home") return values[0];
+  if (key === "End") return values[count - 1];
+  return null;
+}
