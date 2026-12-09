@@ -4,6 +4,7 @@ Approved by the Producer on 2026-12-09 (mbelinkie/vera-script-to-timeline#1278, 
 It is the source for three comment types in Authoring's comment rail and script (comment, citation, production note), for editing your own messages with earlier versions kept, and for deleting your own messages. Everything else about comments is as S03 Integrated Authoring r36 draws it.
 
 Rules settled with the Producer in r1 and r2:
+
 - The type is chosen in the composer before the first post and can't change afterwards. To change it, delete the comment and add it again. Replies have no type.
 - Citation: indigo `#56609a` (wash `#e6e7f0`), double underline, "Citation" pill, no reply box. Production note: the green "Approved" token (`#1f5a33` on `#eaf5ed`, open `#dcefe0`), dashed underline, "Production note" pill. Comments keep r36's yellow and solid underline. Colour is never the only cue.
 - Citations and production notes can be open, resolved or stale. A stale one still shows Reattach… to Editors and Producers.
