@@ -6,15 +6,12 @@ export const KINDS = Object.freeze(["all", "footage", "quotes"]);
 export const USES = Object.freeze(["all", "unused", "used"]);
 export const SORTS = Object.freeze([["new", "Newest logged first"], ["old", "Oldest logged first"], ["title", "Title A–Z"]]);
 
-export const SORT_KEY = "vera.library.sort";
-export const SHORT_KEY = "vera.library.shortTranscripts";
+// r36 keeps the footage sort in this browser (fpSortSet). Short transcripts
+// changes the cards' transcript display, which is DF-41's; it is not wired here.
+export const SORT_KEY = "vera.library.footageSort";
 
 export function initialFilters(stored = {}) {
-  return {
-    kind: "all", query: "", use: "all",
-    sort: SORTS.some(([key]) => key === stored.sort) ? stored.sort : "new",
-    short: stored.short === "1",
-  };
+  return { kind: "all", query: "", use: "all", sort: SORTS.some(([key]) => key === stored.sort) ? stored.sort : "new" };
 }
 
 // r12Match: every word of the query appears somewhere in the haystack.
@@ -64,6 +61,22 @@ export function countLine(filters, footage, quotes) {
     return quoteLine + ". Drag a quote to a sentence boundary or the line between rows to insert it, or onto selected words to attach it.";
   }
   return quoteLine + " · " + clipLine;
+}
+
+// One pass over what is listed. quotes is null while the quote catalog is not
+// (yet) readable: the count then never claims a number of quotes.
+export function planLibrary(filters, footage, quotes) {
+  const clips = sortFootage(footage, filters.sort);
+  const shownQuotes = (quotes ?? []).filter(quote => quoteShown(quote, filters));
+  return {
+    footageOrder: clips.map(card => card.id),
+    footageShown: new Set(clips.filter(card => footageShown(card, filters)).map(card => card.id)),
+    quotesShown: new Set(shownQuotes.map(quote => quote.id)),
+    quotesListOn: filters.kind !== "footage" && shownQuotes.length > 0,
+    count: quotes ? countLine(filters, footage, quotes)
+      : filters.kind === "quotes" ? "Quotes unavailable"
+        : countLine({ ...filters, kind: "footage" }, footage, []),
+  };
 }
 
 // fpNone: the Library has items but nothing passes the filters.

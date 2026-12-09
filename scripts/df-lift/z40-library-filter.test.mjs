@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  countLine, footageShown, initialFilters, matchesQuery, noneText, quoteShown, radioKey, sortFootage, KINDS, USES,
+  countLine, footageShown, initialFilters, matchesQuery, noneText, planLibrary, quoteShown, radioKey, sortFootage, KINDS, USES,
 } from "../../packages/project-service-host/browser/next/z40-library-filter.js";
 
 const clip = (id, title, transcript, loggedAt, scriptCount) => ({ id, title, transcript, loggedAt, scriptCount });
@@ -17,9 +17,9 @@ const quotes = [
 ];
 const filters = patch => ({ ...initialFilters(), ...patch });
 
-test("defaults: All, no query, All usage, newest first; stored sort and short transcripts are kept", () => {
-  assert.deepEqual(initialFilters(), { kind: "all", query: "", use: "all", sort: "new", short: false });
-  assert.deepEqual(initialFilters({ sort: "title", short: "1" }), { kind: "all", query: "", use: "all", sort: "title", short: true });
+test("defaults: All, no query, All usage, newest first; a stored sort is kept", () => {
+  assert.deepEqual(initialFilters(), { kind: "all", query: "", use: "all", sort: "new" });
+  assert.deepEqual(initialFilters({ sort: "title" }), { kind: "all", query: "", use: "all", sort: "title" });
   assert.equal(initialFilters({ sort: "sideways" }).sort, "new");
   assert.deepEqual([KINDS, USES], [["all", "footage", "quotes"], ["all", "unused", "used"]]);
 });
@@ -80,4 +80,25 @@ test("radio keys wrap and jump like q30KindKey and fpUseKey", () => {
   assert.equal(radioKey(USES, "unused", "Home"), "all");
   assert.equal(radioKey(USES, "all", "End"), "used");
   assert.equal(radioKey(USES, "all", "Enter"), null);
+});
+
+test("plan: order, shown cards, quote list visibility and count in one pass", () => {
+  const plan = planLibrary(filters({ use: "used", sort: "title" }), footage, quotes);
+  assert.deepEqual(plan.footageOrder, ["c", "b", "a"]);
+  assert.deepEqual([...plan.footageShown], ["c", "a"]);
+  assert.deepEqual([...plan.quotesShown], ["q1"]);
+  assert.equal(plan.quotesListOn, true);
+  assert.equal(plan.count, "1 quote · 1 used · 2 of 3 clips · 2 used in the script. Click a clip to preview it.");
+  const onlyFootage = planLibrary(filters({ kind: "footage" }), footage, quotes);
+  assert.equal(onlyFootage.quotesListOn, false);
+  assert.deepEqual([...onlyFootage.quotesShown], []);
+  assert.deepEqual([...planLibrary(filters({ kind: "quotes" }), footage, quotes).footageShown], []);
+  assert.equal(planLibrary(filters({ query: "bell" }), footage, quotes).quotesListOn, true);
+  assert.equal(planLibrary(filters({ query: "zebra" }), footage, quotes).quotesListOn, false);
+});
+
+test("plan: an unreadable quote catalog never yields a quote count", () => {
+  assert.equal(planLibrary(filters(), footage, null).count, "3 clips · 2 used in the script. Click a clip to preview it.");
+  assert.equal(planLibrary(filters({ kind: "quotes" }), footage, null).count, "Quotes unavailable");
+  assert.equal(planLibrary(filters(), footage, null).quotesListOn, false);
 });
