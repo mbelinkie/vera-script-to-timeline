@@ -76,3 +76,12 @@ export function spineGeometry(cells, startCap, endCap) {
     return { top, endY };
   });
 }
+
+// r36 r24RowLabel / r24FirstLast: a row named by its first three and last five words
+// (stage directions left out); a wordless row keeps the row frame's name.
+export function rowLabel(text, fallback) {
+  const words = String(text ?? "").replace(/\[[^\]]*\]/gu, " ").split(/\s+/u).filter(Boolean);
+  if (!words.length) return fallback;
+  return words.length <= 8 ? words.join(" ")
+    : words.slice(0, 3).join(" ").replace(/[,;:.]+$/u, "") + "… " + words.slice(-5).join(" ");
+}

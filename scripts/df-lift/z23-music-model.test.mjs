@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bedDuration, savedMusicBrackets, spineGeometry } from "../../packages/project-service-host/browser/next/z23-music-model.js";
+import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "../../packages/project-service-host/browser/next/z23-music-model.js";
 
 const token = (row, value, i, extra = {}) => ({ id: row + "-t" + i, value, ...extra });
 const narration = (id, text) => {
@@ -85,4 +85,11 @@ test("spine geometry follows r36's bedMeasure from the live boxes", () => {
   ]);
   // Row-edge style ends without caps: the start runs from the cell top, no end.
   assert.deepEqual(spineGeometry([{ top: 0, bottom: 10 }], null, null), [{ top: 0, endY: null }]);
+});
+
+test("rows are named as r36 names them in bed labels", () => {
+  assert.equal(rowLabel("The amber lantern was never the brightest object in the room, marker for a shared moment.", "x"),
+    "The amber lantern… marker for a shared moment.");
+  assert.equal(rowLabel("Short [pause] row here.", "x"), "Short row here.");
+  assert.equal(rowLabel("", "Visual-only row"), "Visual-only row");
 });

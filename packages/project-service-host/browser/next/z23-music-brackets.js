@@ -1,5 +1,5 @@
 import { z20Blocks } from "./z20-model.js";
-import { bedDuration, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
+import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
 import * as spineTemplate from "./z23-spine.generated.js";
 import * as tickStart from "./z23-tick-start.generated.js";
 import * as tickEnd from "./z23-tick-end.generated.js";
@@ -13,8 +13,9 @@ import * as capEnd from "./z23-cap-end.generated.js";
 const HIT = 5, LANE = 7;
 const quoted = text => "“" + text + "”";
 
-function where(rowName, word, edge) {
-  return word ? quoted(word) + " in " + quoted(rowName) : "the " + edge + " of " + quoted(rowName);
+// r36 bedPass `where`: a word in its row's label, or a wordless row's start or end.
+function where(row, word, edge) {
+  return word ? quoted(word) + " in " + quoted(rowLabel(row.text, row.name)) : "the " + edge + " of " + quoted(row.name);
 }
 
 // The glyph is display chrome, not narration text: it is drawn by CSS from
@@ -36,7 +37,8 @@ export function mountMusicBrackets(root, saved, size) {
   const view = document.defaultView;
   const savedDocument = saved.head.document;
   const beds = savedMusicBrackets(savedDocument);
-  const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
+  const texts = new Map((savedDocument.activeDraft?.blocks ?? []).map(row => [row?.id, row?.text]));
+  const names = new Map(z20Blocks(savedDocument).map(block => [block.id, { name: block.name, text: texts.get(block.id) }]));
   const tokens = new Map((savedDocument.activeDraft?.blocks ?? []).flatMap(row =>
     (row?.tokens ?? []).map(token => [token.id, token.value])));
   const owned = [], placed = [];
