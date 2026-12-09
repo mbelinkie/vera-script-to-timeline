@@ -1,0 +1,101 @@
+/* r36's hover and focus rules for the Stash panel (S03 Integrated Authoring r36.dc.html,
+   style-hover and style-focus on the cmVStash markup). The lifted templates hold the
+   resting look; these add only what r36 changes under the pointer or keyboard focus. */
+[data-df-family="z44-stash"][data-df-variant] [data-sitem][data-df-node]:hover {
+  background-color: #e4e7eb;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-sechead][data-df-node]:hover {
+  background: #e4e7eb;
+  color: #16181c;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-secnote][data-df-node]:hover,
+[data-df-family="z44-stash"][data-df-variant] [data-secclip][data-df-node]:hover {
+  background: #e4e7eb;
+  color: #16181c;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-secmorest][data-df-node]:hover,
+[data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:hover {
+  border-color: #c9cdd3;
+  background: #ffffff;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-addsec][data-df-node]:hover {
+  background: #f7f8f9;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-addnote][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-addnotemenu][data-df-node]:focus-visible {
+  outline: 2px solid #2b2f36;
+  outline-offset: 2px;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-addsec][data-df-node]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-sechead][data-df-node]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-secmorest][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-done][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-open][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-foottitle][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-clipopen][data-df-node]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* A clip whose picture the saved project cannot supply keeps r36's own empty
+   thumbnail (stVals `thumb` with no tile): the attached-footage button gets the
+   dashed box the "No thumbnail" clip shape already carries. */
+[data-df-family="z44-stash"][data-df-variant] [data-footthumb][data-z44-nothumb] {
+  box-sizing: border-box;
+  border: 1px dashed #8b929e;
+  border-radius: 3px;
+  background: #e4e7eb;
+  padding: 0;
+}
+
+/* Stash actions are not wired yet (DF-57). A control looks exactly as designed;
+   only on hover or keyboard focus does it say so. The note is a pseudo-element on
+   the control (or, for a checkbox or slider, on its row or label), positioned only
+   while shown, so nothing moves at rest. */
+[data-df-family="z44-stash"] button[data-z44-unwired]:is(:hover, :focus-visible),
+[data-df-family="z44-stash"] [data-sitem]:has(> [data-done][data-z44-unwired]:is(:hover, :focus-visible)),
+[data-df-family="z44-stash"] label:has(> [data-z44-unwired]):is(:hover, :focus-within) {
+  position: relative;
+}
+[data-df-family="z44-stash"] button[data-z44-unwired]::after,
+[data-df-family="z44-stash"] [data-sitem]::after,
+[data-df-family="z44-stash"] label:has(> [data-z44-unwired])::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  left: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Controls at the panel's right edge keep that edge. */
+[data-df-family="z44-stash"] :is([data-more], [data-secmorest], [data-addnotemenu])[data-z44-unwired]::after,
+[data-df-family="z44-stash"] label:has(> [data-strel])::after {
+  left: auto;
+  right: 0;
+}
+[data-df-family="z44-stash"] button[data-z44-unwired]:is(:hover, :focus-visible)::after,
+[data-df-family="z44-stash"] [data-sitem]:has(> [data-done][data-z44-unwired]:is(:hover, :focus-visible))::after,
+[data-df-family="z44-stash"] label:has(> [data-z44-unwired]):is(:hover, :focus-within)::after {
+  display: block;
+}
+/* One note at a time: a control inside an item wins over the item's checkbox note. */
+[data-df-family="z44-stash"] [data-sitem]:has(button[data-z44-unwired]:is(:hover, :focus-visible))::after {
+  display: none;
+}

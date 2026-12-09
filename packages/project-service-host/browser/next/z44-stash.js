@@ -1,7 +1,7 @@
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected } from "./z11-row2-data.js";
-import { projectZ44, stashBreakdown, clipPresentation } from "./z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
   if (!savedProject?.head?.document ||
@@ -32,6 +32,7 @@ const controlText = {
   "data-addsec": "Add section",
 };
 const sliderLabel = "Stash text size, 100 percent on top of the Authoring size";
+const sizeTitle = "Stash text size, on top of the Authoring size. Double-click resets.";
 
 // Static chrome is bound here. Each requested attribute/text slot must
 // be explicitly understood; unknown slots fail instead of using design data.
@@ -50,7 +51,7 @@ function chromeBindings(node, breakdown, shallow = false) {
       else if (key === "aria-haspopup" && marker === "data-addnotemenu") bound = "menu";
       else if (key === "aria-label" && marker === "data-strel") bound = sliderLabel;
       else if (key === "value" && marker === "data-strel") bound = "100";
-      else if (key === "title" && label === "size") bound = "Stash text size, on top of the Authoring size.";
+      else if (key === "title" && label === "size") bound = sizeTitle;
       else if (key === "aria-label" && marker === "data-tree") bound = "Stash items";
       else if (key === "role" && marker === "data-tree") bound = "tree";
       else throw Error("Unknown Stash chrome attribute: " + value.slot);
@@ -84,38 +85,54 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
   return template.instantiate(document, viewport, chromeBindings(part, breakdown, shallow), { path: part.path, shallow });
 }
 
+// Not wired yet (Stash actions are DF-57, #1164). Each control keeps r36's look,
+// semantics and focus order, says "Not available yet" on hover or keyboard focus
+// (z44-stash.css) and changes nothing: no toggle, no slide, no menu.
+const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
+const stop = event => event.preventDefault();
 export function z44Inert(root) {
-  for (const button of root.querySelectorAll("button")) {
-    button.setAttribute("type", "button");
-    button.setAttribute("aria-disabled", "true");
-    button.setAttribute("tabindex", "-1");
-    button.removeAttribute("aria-controls");
-    button.removeAttribute("aria-haspopup");
+  for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
+    control.removeAttribute("disabled");
+    control.setAttribute("data-z44-unwired", "");
+    if (control.localName === "button") control.setAttribute("type", "button");
+    control.addEventListener("click", stop);
+    if (control.localName === "input") {
+      control.addEventListener("keydown", keep);
+      control.addEventListener("pointerdown", stop);
+      control.addEventListener("mousedown", stop);
+    }
   }
   for (const input of root.querySelectorAll("input")) {
-    input.setAttribute("disabled", "");
-    input.setAttribute("tabindex", "-1");
-    if (input.hasAttribute("data-hidedone")) {
-      input.setAttribute("type", "checkbox");
-      input.checked = false;
-    } else if (input.hasAttribute("data-strel")) {
+    if (input.hasAttribute("data-strel")) {
       input.setAttribute("type", "range");
       input.setAttribute("min", "80");
       input.setAttribute("max", "200");
       input.setAttribute("step", "5");
       input.value = "100";
+    } else {
+      input.setAttribute("type", "checkbox");
+      if (input.hasAttribute("data-hidedone")) input.checked = false;
     }
   }
   return root;
 }
 
-// Paths are the reusable settled family shapes, not saved row indexes. Every
-// value below is static chrome or supplied from a saved entry.
+// The captured r36 shapes. Paths name a family shape (depth, children, kind),
+// never a saved item; every value bound below is static r36 chrome or comes
+// from a saved entry.
 const paths = {
   top: "0.1.0", section: "0.1.1", emptySection: "0.1.2",
-  header: "0.1.1.0", footer: "0.1.1.6", emptyMessage: "0.1.2.1",
-  note: "0.1.0.1", parent: "0.1.1.2", nestedLeaf: "0.1.1.3", rootClip: "0.1.1.5",
-  attached: "0.1.1.1", clip: "0.1.1.4",
+  header: "0.1.1.0", footer: "0.1.1.6", emptyFooter: "0.1.2.2", emptyMessage: "0.1.2.1",
+  // Item rows by depth (0, 1, 2+) and whether they hold children. r36 indents and
+  // draws guides by min(depth, 2), so deeper items look like depth 2.
+  row: { "0": "0.1.0.1", "0+": "0.1.1.1", "1": "0.1.1.4", "1+": "0.1.1.2", "2": "0.1.1.3", "2+": "0.1.1.3" },
+  clipRow: { "0": "0.1.1.5" },
+  chev: "0.1.1.1.0", noChev: "0.1.0.1.0", done: "0.1.0.1.1", more: "0.1.0.1.3",
+  box: "0.1.0.1.2", footBox: "0.1.1.1.2", clipBox: "0.1.1.5.2",
+  open: "0.1.0.1.2.0", openDone: "0.1.1.2.2.0", foot: "0.1.1.1.2.1",
+  // A clip without a picture: r36's "No thumbnail" shape. The saved receipt has
+  // no picture for a stashed clip, and no claim about the source's availability.
+  clip: "0.1.1.5.2.0",
 };
 const partAt = (viewport, path) => {
   const node = z44Elements(populated.variants[viewport].tree).find(node => node.path === path);
@@ -123,64 +140,93 @@ const partAt = (viewport, path) => {
   return node;
 };
 const markerOf = node => Object.keys(node.attrs ?? {}).find(key => key.startsWith("data-"));
-function part(document, viewport, path, bind, shallow = false) {
+function part(document, viewport, path, bind, { shallow = false, skip = () => false } = {}) {
   const node = partAt(viewport, path), values = {};
-  function visit(element, inherited) {
+  // A skipped part is built with empty slots and removed below, never filled.
+  function visit(element, inherited, skipped = false) {
     const marker = markerOf(element) ?? inherited;
     for (const [key, value] of Object.entries(element.attrs ?? {})) {
-      if (typeof value !== "string") values[value.slot] = String(bind(key, marker, element.path));
+      if (typeof value !== "string") values[value.slot] = skipped ? "" : String(bind(key, marker, element.path));
     }
     if (shallow && element === node) return;
     for (const child of element.children ?? []) {
-      if (child.tag) visit(child, marker);
-      else if (child.slot) values[child.slot] = String(bind("text", marker, child.slot.split(":")[0]));
+      if (child.tag) visit(child, marker, skipped || skip(child));
+      else if (child.slot) values[child.slot] = skipped ? "" : String(bind("text", marker, child.slot.split(":")[0]));
     }
   }
   visit(node);
-  return populated.instantiate(document, viewport, values, { path, shallow });
+  const built = populated.instantiate(document, viewport, values, { path, shallow });
+  for (const child of [...built.querySelectorAll("[data-df-node]")]) {
+    const captured = z44Elements(node).find(item => item.path === child.getAttribute("data-df-node"));
+    if (captured && skip(captured)) child.remove();
+  }
+  return built;
 }
 
-function sectionPart(document, viewport, path, section, shallow = false) {
+const quoted = text => "“" + text + "”";
+function sectionPart(document, viewport, path, section, options) {
   const id = section.id ?? "_top";
-  const count = section.entries.length + section.entries.filter(entry => entry.attachment).length +
-    section.research.length + section.entries.reduce((n, entry) => n + entry.research.length, 0);
   return part(document, viewport, path, (key, marker, nodePath) => {
     if (key.startsWith("data-")) return id;
     if (key === "aria-haspopup") return "menu";
-    if (key === "aria-label") return marker === "data-secmorest" ? "More section actions: " + section.title : section.title;
+    if (key === "aria-label") {
+      if (marker === "data-secmorest") return "Section actions for " + quoted(section.title) + ": Rename, Delete section";
+      if (marker === "data-sechead") return "Collapse section " + section.title + ", " + section.count + " items";
+      return section.id === null ? "Top of Stash" : "Section " + section.title;
+    }
     if (key === "text") {
-      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? "▾" : nodePath.endsWith(".0.2.0.0") ? count : section.title;
+      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? "▾" : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
       if (marker === "data-secmorest") return "⋯";
       if (marker === "data-secnote") return "+ Note";
       if (marker === "data-secclip") return "+ Clip";
-      if (path === paths.emptyMessage) return "No items in this section";
+      if (nodePath.startsWith(paths.emptyMessage)) return "No items yet. Drag items here, or use + Note.";
     }
     throw Error("Unknown Stash section binding: " + key + " " + marker + " " + nodePath);
-  }, shallow);
+  }, options);
 }
 
-function entryPart(document, viewport, path, entry, shallow = false) {
+// r36 stVals `item`: the labels of one saved Stash item.
+function itemLabels(entry) {
+  const name = stashName(entry, 80), foot = entry.attachment;
+  const what = entry.kind === "note" ? "note " : entry.kind === "clip" ? "clip " : "saved row ";
+  return {
+    aria: entry.kind === "note" ? "Note: " + name + (foot ? ". With footage " + foot.title : "") :
+      entry.kind === "clip" ? "Clip: " + clipPresentation(entry.row).title : "Saved row: " + name,
+    chev: "Collapse items under " + quoted(name),
+    done: (entry.completed ? "Completed: " : "Not completed: ") + stashName(entry, 50),
+    more: "Actions for " + what + quoted(stashName(entry, 40)),
+  };
+}
+
+function entryPart(document, viewport, path, entry, options) {
+  const labels = itemLabels(entry);
   const clip = entry.kind === "clip" ? clipPresentation(entry.row) : entry.attachment;
   return part(document, viewport, path, (key, marker, nodePath) => {
     if (key === "data-kind") return entry.kind;
     if (key.startsWith("data-")) return entry.rowId;
     if (key === "aria-level") return entry.depth + 1;
     if (key === "aria-haspopup") return "menu";
-    if (key === "title" || key === "aria-label") {
-      if (marker === "data-done") return (entry.completed ? "Mark incomplete: " : "Mark complete: ") + entry.label;
-      if (marker === "data-more") return "More actions: " + entry.label;
-      if (marker === "data-chev") return "Collapse: " + entry.label;
-      if (["data-foot", "data-footthumb", "data-foottitle"].includes(marker)) return clip?.label ?? "Saved clip";
-      return entry.label;
+    if (key === "title") {
+      if (marker === "data-open") return "Edit note";
+      if (marker === "data-foot") return "Attached footage. Open it to preview.";
+    }
+    if (key === "aria-label") {
+      if (marker === "data-sitem") return labels.aria;
+      if (marker === "data-done") return labels.done;
+      if (marker === "data-more") return labels.more;
+      if (marker === "data-chev") return labels.chev;
+      if (marker === "data-footthumb") return "Open the attached footage " + clip.title + " in the clip player";
+      if (marker === "data-clipopen") return "Open the clip " + clip.title + " in the clip player";
     }
     if (key === "text") {
       if (marker === "data-more") return "⋯";
       if (marker === "data-chev") return "▾";
-      if (marker === "data-open") return entry.label;
-      if (marker === "data-clipopen" || marker === "data-foottitle") return nodePath.endsWith(".1.0.0") ? clip?.duration ?? "" : clip?.label ?? "";
+      if (marker === "data-open") return entry.row.text ?? "";
+      if (nodePath === paths.clip + ".0.0.0") return "No thumbnail";
+      if (marker === "data-clipopen" || marker === "data-foottitle") return nodePath.endsWith(".1.1.0.0") ? clip.duration : clip.title;
     }
     throw Error("Unknown Stash entry binding: " + key + " " + marker + " " + nodePath);
-  }, shallow);
+  }, options);
 }
 
 function researchNode(document, saved) {
@@ -192,19 +238,16 @@ function researchNode(document, saved) {
   node.append(document.createTextNode([saved.type, saved.label, saved.detail].filter(Boolean).join(" · ")));
   return node;
 }
+
+// The saved receipt holds no adder or date for a Stash item, so r36's "@name date"
+// line (data-by) is left out rather than invented.
+const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by") ||
+  Object.hasOwn(node.attrs ?? {}, "data-unavail");
+
 function renderEntry(document, viewport, entry) {
-  // Root indentation and content/checklist appearance are independent.
-  // The locked states capture levels 1–3. Preserve deeper semantic levels,
-  // using the deepest captured spacing instead of inventing design values.
-  const rootShape = entry.depth >= 2 ? paths.nestedLeaf :
-    entry.depth === 1 ? paths.parent : entry.kind === "clip" ? paths.rootClip :
-    entry.attachment ? paths.attached : paths.note;
-  const contentShape = entry.kind === "clip" ? paths.clip :
-    entry.attachment ? paths.attached : entry.completed ? paths.parent : paths.note;
-  const node = entryPart(document, viewport, rootShape, entry, true);
-  node.setAttribute("role", "treeitem");
-  node.setAttribute("aria-level", String(entry.depth + 1));
-  node.setAttribute("aria-label", entry.label);
+  const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
+  const node = entryPart(document, viewport,
+    (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
   node.setAttribute("data-z44-parent", entry.parentRowId ?? "");
   if (entry.hasChildren) node.setAttribute("aria-expanded", "true");
   else node.removeAttribute("aria-expanded");
@@ -212,32 +255,30 @@ function renderEntry(document, viewport, entry) {
     node.setAttribute("data-z44-group-id", entry.groupId);
     node.setAttribute("data-z44-group-size", String(entry.groupSize));
   }
-  const shapeNode = partAt(viewport, contentShape);
-  const [, , box, more] = shapeNode.children.filter(child => child.tag);
-  const check = partAt(viewport, entry.kind !== "note" ? paths.clip : entry.completed ? paths.parent : paths.note)
-    .children.filter(child => child.tag)[1];
-  const actualChev = entry.hasChildren ? partAt(viewport, paths.parent).children.find(child => child.tag) :
-    partAt(viewport, paths.note).children.find(child => child.tag);
-  node.append(entryPart(document, viewport, actualChev.path, entry));
-  const checkbox = entryPart(document, viewport, check.path, entry);
-  checkbox.setAttribute("type", "checkbox");
+  node.append(entryPart(document, viewport, entry.hasChildren ? paths.chev : paths.noChev, entry));
+  const checkbox = entryPart(document, viewport, paths.done, entry);
   checkbox.checked = entry.completed;
-  if (entry.kind !== "note") checkbox.setAttribute("aria-hidden", "true");
   node.append(checkbox);
-  const content = entryPart(document, viewport, box.path, entry, true);
-  for (const child of box.children.filter(child => child.tag)) {
-    const marker = markerOf(child);
-    if (marker === "data-by") continue; // No proven display-name/date pair for the note in the receipt.
-    const path = marker === "data-open" && entry.completed
-      ? paths.parent + ".2.0" : child.path;
-    content.append(entryPart(document, viewport, path, entry));
+  let content;
+  if (entry.kind === "clip") {
+    content = entryPart(document, viewport, paths.clipBox, entry, { shallow: true });
+    content.append(entryPart(document, viewport, paths.clip, entry, { skip: noAttribution }));
+  } else {
+    content = entryPart(document, viewport, entry.attachment ? paths.footBox : paths.box, entry, { shallow: true });
+    if (entry.kind === "note") content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
+    if (entry.attachment) {
+      const foot = entryPart(document, viewport, paths.foot, entry);
+      foot.querySelectorAll("[data-footthumb]")[0].setAttribute("data-z44-nothumb", "");
+      content.append(foot);
+    }
   }
   if (entry.kind === "row") {
+    // r36 draws saved rows and groups (ROW badge) with no captured sample; keep the saved words plainly.
     content.setAttribute("data-z44-saved-row", "1");
-    content.append(document.createTextNode(entry.groupId ? "Saved group row" : "Saved row"));
+    content.append(document.createTextNode((entry.groupId ? "Saved group row · " : "Saved row · ") + entry.label));
   }
   for (const saved of entry.research) content.append(researchNode(document, saved));
-  node.append(content, entryPart(document, viewport, more.path, entry));
+  node.append(content, entryPart(document, viewport, paths.more, entry));
   return node;
 }
 
@@ -253,13 +294,14 @@ export function renderZ44Shell(document, viewport, savedProject, template) {
   tree.setAttribute("aria-label", "Stash items");
   root.append(tree);
   for (const [index, section] of projection.sections.entries()) {
+    // r36 shows the top block only when it holds items, and every section heading.
     if (section.id === null && !section.entries.length && !section.research.length) continue;
     const noItems = !section.entries.length && !section.research.length;
     const group = sectionPart(document, viewport, section.id === null ? paths.top :
-      noItems ? paths.emptySection : paths.section, section, true);
+      noItems ? paths.emptySection : paths.section, section, { shallow: true });
     group.setAttribute("data-z44-section-index", String(index));
-    group.setAttribute("role", "group");
     if (section.id !== null) group.append(sectionPart(document, viewport, paths.header, section));
+    if (noItems && section.id !== null) group.append(sectionPart(document, viewport, paths.emptyMessage, section));
     let groupNode, previousGroup;
     for (const entry of section.entries) {
       if (!entry.groupId) {
@@ -272,17 +314,13 @@ export function renderZ44Shell(document, viewport, savedProject, template) {
         groupNode.setAttribute("role", "group");
         groupNode.setAttribute("data-z44-group", entry.groupId);
         groupNode.setAttribute("aria-label", "Saved group · " + entry.groupSize + " rows");
-        groupNode.append(document.createTextNode("Saved group · " + entry.groupSize + " rows"));
         group.append(groupNode);
       }
       groupNode.append(renderEntry(document, viewport, entry));
       previousGroup = entry.groupId;
     }
     for (const saved of section.research) group.append(researchNode(document, saved));
-    if (section.id !== null) {
-      if (noItems) group.append(sectionPart(document, viewport, paths.emptyMessage, section));
-      group.append(sectionPart(document, viewport, paths.footer, section));
-    }
+    if (section.id !== null) group.append(sectionPart(document, viewport, noItems ? paths.emptyFooter : paths.footer, section));
     tree.append(group);
   }
   return z44Inert(root);

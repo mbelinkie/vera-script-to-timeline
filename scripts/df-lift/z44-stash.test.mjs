@@ -35,17 +35,17 @@ test("canonical order, depth, sections, completion, attachments and research own
   const [parent, child, footage, first, second] = model.sections[1].entries;
   assert.deepEqual([parent.depth, child.depth, footage.depth], [0, 1, 2]);
   assert.deepEqual([parent.hasChildren, child.hasChildren, footage.hasChildren], [true, true, false]);
-  assert.equal(parent.attachment.label, "Attached saved title");
-  assert.equal(parent.attachment.duration, "2.5 s");
+  assert.equal(parent.attachment.title, "Attached saved title");
+  assert.equal(parent.attachment.duration, "0:03 · logged 0:01–0:04");
   assert.equal(child.completed, true);
   assert.equal(child.research[0].label, "Saved quotation");
   assert.equal(model.sections[1].research[0].label, "Saved still");
   assert.equal(model.sections[0].research[0].label, "Saved music");
   assert.equal(footage.label, "Standalone saved title");
   assert.deepEqual([first.groupId, second.groupId, first.groupSize], ["g", "g", 2]);
-  assert.deepEqual(model.counts, { notes: 3, clips: 2, rows: 2, research: 3 });
+  assert.deepEqual(model.counts, { note: 3, clip: 2, row: 2, grp: 1, inGrp: 2, research: 3 });
   assert.equal(model.count, 10);
-  assert.equal(stashBreakdown(model), "10 items · 3 notes · 2 clips · 2 saved rows · 3 Research items");
+  assert.equal(stashBreakdown(model), "3 notes · 2 clips · 2 rows (2 in 1 group) · 3 Research items");
   assert.deepEqual(saved, before);
 });
 test("legacy order, actual empty headings, missing range and no invented availability", () => {

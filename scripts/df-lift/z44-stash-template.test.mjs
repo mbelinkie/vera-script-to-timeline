@@ -15,6 +15,8 @@ class Element {
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
   removeAttribute(name) { delete this.attrs[name]; }
+  get localName() { return this.tag; }
+  addEventListener() {}
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
   remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
@@ -65,21 +67,21 @@ test("shell binds actual count or true empty state, not prototype data; controls
     assert.equal(z44Template(saved, "stash"), populated);
     const root = renderZ44Shell(dom, viewport, saved, populated);
     assert.equal(root.getAttribute("data-df-variant"), viewport);
-    assert.equal(root.querySelectorAll("[data-breakdown]")[0].textContent, "2 items · 0 notes · 0 clips · 2 saved rows");
+    assert.equal(root.querySelectorAll("[data-breakdown]")[0].textContent, "2 rows");
     assert.equal(root.querySelectorAll("[data-empty]").length, 0);
     assert.deepEqual(root.querySelectorAll("[data-sitem]").map(node => node.getAttribute("data-sitem")), ["saved-first", "saved-second"]);
     assert.match(root.textContent, /First saved text/);
     assert.match(root.textContent, /Second saved text/);
     assert.equal(root.querySelectorAll("[data-tree]")[0].getAttribute("role"), "tree");
+    // Unwired as r36 draws them (z44-stash-r36.test.mjs covers the behaviour).
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.getAttribute("type"), "button");
-      assert.equal(button.getAttribute("aria-disabled"), "true");
-      assert.equal(button.getAttribute("tabindex"), "-1");
-      assert.equal(button.getAttribute("aria-haspopup"), null);
+      assert.equal(button.getAttribute("aria-disabled"), null);
+      assert.ok(button.hasAttribute("data-z44-unwired"));
     }
     for (const input of root.querySelectorAll("input")) {
-      assert.equal(input.getAttribute("disabled"), "");
-      assert.equal(input.getAttribute("tabindex"), "-1");
+      assert.equal(input.getAttribute("disabled"), null);
+      assert.ok(input.hasAttribute("data-z44-unwired"));
     }
     const slider = root.querySelectorAll("[data-strel]")[0];
     assert.equal(slider.getAttribute("type"), "range");
@@ -110,7 +112,7 @@ test("descriptor owns only its mounted root; resize follows sidePanel and cleanu
     viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
     onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
   assert.equal(region.styleOrder, 144);
-  assert.deepEqual(orderedStyles([region]), ["z44-stash-base.generated.css"]);
+  assert.deepEqual(orderedStyles([region]), ["z44-stash-base.generated.css", "z44-stash.css"]);
   assert.deepEqual(region.styleStates(ctx), [populated]);
   region.mount(ctx);
   const oldRoot = first.nodes[1];
@@ -161,7 +163,7 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     assert.deepEqual(items.map(node => node.getAttribute("data-sitem")), ["parent", "child", "clip", "first", "second"]);
     assert.deepEqual(items.map(node => node.getAttribute("aria-level")), ["1", "2", "3", "1", "1"]);
     assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0].checked), [false, true, false, false, false]);
-    assert.equal(root.querySelectorAll("[data-foottitle]")[0].textContent, "Actual attached clip2.0 s");
+    assert.equal(root.querySelectorAll("[data-foottitle]")[0].textContent, "Actual attached clip0:02 · logged 0:00–0:02");
     assert.match(root.querySelectorAll("[data-clipopen]")[0].textContent, /Actual standalone clip.*Logged range unavailable/);
     assert.equal(root.querySelectorAll("[data-unavail]").length, 0);
     assert.equal(root.querySelectorAll("[data-z44-group]").length, 1);
@@ -169,7 +171,7 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     assert.match(items[1].querySelectorAll("[data-z44-research-id]")[0].textContent, /Actual saved quote/);
     assert.deepEqual(root.querySelectorAll("[data-z44-section-index]").map(node => node.getAttribute("data-z44-section-index")), ["1", "2"]);
     assert.deepEqual(root.querySelectorAll("[data-sechead]").map(node => node.textContent), ["▾Actual section7", "▾Actual empty0"]);
-    assert.match(root.textContent, /No items in this section/);
+    assert.match(root.textContent, /No items yet\. Drag items here, or use \+ Note\./);
     assert.equal(JSON.stringify(saved), original);
   }
 });

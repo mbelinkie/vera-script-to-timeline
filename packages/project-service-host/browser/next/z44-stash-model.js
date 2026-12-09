@@ -4,16 +4,20 @@ import { savedStashCount } from "./z11-row2-data.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
 const text = (...values) => values.find(value => typeof value === "string" && value.length > 0);
+// r36 ST_FMT: whole seconds as m:ss.
+const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+// r36's clip lines (stVals `dur`): length, then the logged range. The title is
+// the saved snapshot's own; the snapshot does not certify current source or
+// thumbnail availability, so neither is claimed.
 export function clipPresentation(row) {
   const snapshot = row?.researchClip;
   const range = snapshot?.loggedSelection;
   const start = range?.exportStartMs, end = range?.exportEndMs;
   return {
-    label: text(snapshot?.video?.title, row?.payload?.displayName, row?.title) ?? "Saved clip",
+    title: text(snapshot?.video?.title, row?.payload?.displayName, row?.title) ?? "Saved clip",
     duration: Number.isFinite(start) && Number.isFinite(end) && end >= start
-      ? ((end - start) / 1000).toFixed(1) + " s" : "Logged range unavailable",
-    // The saved snapshot does not certify current source or thumbnail availability.
-    author: text(snapshot?.createdBy), date: text(snapshot?.createdAt),
+      ? clock(end - start) + " · logged " + clock(start) + "–" + clock(end) : "Logged range unavailable",
   };
 }
 
@@ -55,7 +59,7 @@ export function projectZ44(document) {
     rowId: row.id, kind: "row", sectionId: legacy.get(row.id) ?? null, parentRowId: null,
   }));
   const entries = new Map();
-  const counts = { notes: 0, clips: 0, rows: 0, research: 0 };
+  const counts = { note: 0, clip: 0, row: 0, grp: 0, inGrp: 0, research: 0 };
   const attachedIds = new Set();
   for (const item of outline) {
     const row = byId.get(item.rowId), section = sectionById.get(item.sectionId);
@@ -64,14 +68,14 @@ export function projectZ44(document) {
     if (attachment && (item.kind !== "note" || !validId(attachment.id) || byId.has(attachment.id) || attachedIds.has(attachment.id))) return null;
     if (attachment) attachedIds.add(attachment.id);
     const entry = { ...item, row, depth: 0, hasChildren: false, research: [],
-      label: item.kind === "clip" ? clipPresentation(row).label :
+      label: item.kind === "clip" ? clipPresentation(row).title :
         text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title) ?? "Saved row",
       completed: item.kind === "note" && row.stashChecklist?.completed === true,
-      attachment: attachment ? clipPresentation(attachment) : null };
+      attachment: attachment ? { row: attachment, ...clipPresentation(attachment) } : null };
     entries.set(item.rowId, entry);
     section.entries.push(entry);
-    counts[item.kind === "note" ? "notes" : item.kind === "clip" ? "clips" : "rows"]++;
-    if (attachment) counts.clips++;
+    counts[item.kind]++;
+    if (attachment) counts.clip++;
   }
   if (entries.size !== rows.length) return null;
   for (const entry of entries.values()) {
@@ -102,6 +106,8 @@ export function projectZ44(document) {
     if (members.some(member => !member || member.kind !== "row" ||
       member.sectionId !== members[0]?.sectionId || member.parentRowId !== members[0]?.parentRowId ||
       grouped.has(member.rowId)) || group.rowIds.some((id, index) => positions.get(id) !== positions.get(group.rowIds[0]) + index) || new Set(group.rowIds).size !== members.length) return null;
+    counts.grp++;
+    counts.inGrp += members.length;
     for (const member of members) {
       grouped.add(member.rowId);
       member.groupId = group.id;
@@ -121,17 +127,31 @@ export function projectZ44(document) {
     } else section.research.push(entry);
     counts.research++;
   }
-  const count = Object.values(counts).reduce((sum, value) => sum + value, 0);
+  const count = counts.note + counts.clip + counts.row + counts.research;
   if (count !== savedStashCount(document)) return null;
+  // r36 cntIn: a section's notes, clips (a note's footage counts) and rows.
+  for (const section of sections) {
+    section.count = section.research.length + section.entries.reduce((n, entry) =>
+      n + 1 + (entry.attachment ? 1 : 0) + entry.research.length, 0);
+  }
   return { sections, counts, count };
 }
 
+// r36 stBreak; VERA's saved Research items, which r36 does not draw, follow it.
 export function stashBreakdown(projection) {
-  const { count, counts } = projection;
-  if (!count) return "Nothing in Stash";
-  const quantity = (n, label) => n + " " + label + (n === 1 ? "" : "s");
-  return quantity(count, "item") + " · " + [
-    quantity(counts.notes, "note"), quantity(counts.clips, "clip"),
-    quantity(counts.rows, "saved row"), ...(counts.research ? [quantity(counts.research, "Research item")] : []),
-  ].join(" · ");
+  const { counts: c } = projection;
+  const p = (n, w) => n + " " + w + (n === 1 ? "" : "s"), parts = [];
+  if (c.note) parts.push(p(c.note, "note"));
+  if (c.clip) parts.push(p(c.clip, "clip"));
+  if (c.row) parts.push(p(c.row, "row") + (c.grp ? " (" + c.inGrp + " in " + p(c.grp, "group") + ")" : ""));
+  if (c.research) parts.push(p(c.research, "Research item"));
+  return parts.length ? parts.join(" · ") : "Nothing in Stash";
+}
+
+// r36 stName: a note by its words, cut to `max`; a clip as "Clip · title".
+export function stashName(entry, max = 60) {
+  const cut = value => value.length > max ? value.slice(0, max - 1).trimEnd() + "…" : value;
+  if (entry.kind === "note") return cut(String(entry.row?.text ?? "").replace(/\s+/gu, " ").trim() || "Blank note");
+  if (entry.kind === "clip") return "Clip · " + clipPresentation(entry.row).title;
+  return entry.label;
 }

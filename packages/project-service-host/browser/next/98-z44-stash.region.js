@@ -5,7 +5,7 @@ const selected = ctx => z44Template(ctx.savedProject, ctx.params.get("z11-state"
 export default {
   id: "z44-stash",
   styleOrder: 144,
-  styles: ["z44-stash-base.generated.css"],
+  styles: ["z44-stash-base.generated.css", "z44-stash.css"],
   styleStates(ctx) {
     const template = selected(ctx);
     return template ? [template] : [];
