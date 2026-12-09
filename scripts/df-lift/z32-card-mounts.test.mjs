@@ -7,10 +7,25 @@ import { z32Rows } from "../../packages/project-service-host/browser/next/z32-ca
 import { z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
 
 class Element {
-  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.attrs = {}; this.nodes = []; }
+  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.localName = tag; this.attrs = {}; this.nodes = []; }
   get children() { return this.nodes.filter(n => n instanceof Element); }
   setAttribute(key, value) { this.attrs[key] = value; }
   getAttribute(key) { return this.attrs[key] ?? null; }
+  removeAttribute(key) { delete this.attrs[key]; }
+  insertBefore(child, before) {
+    child.parent = this;
+    this.nodes.splice(before ? this.nodes.indexOf(before) : this.nodes.length, 0, child);
+  }
+  closest(selector) {
+    const name = /^\[([^\]]+)\]$/.exec(selector)[1];
+    for (let node = this; node instanceof Element; node = node.parent) if (node.hasAttribute(name)) return node;
+    return null;
+  }
+  addEventListener() {}
+  querySelectorAll(selector) {
+    const tags = selector.split(", ");
+    return this.children.flatMap(child => [...(tags.includes(child.tag) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
   append(...children) {
     for (const child of children) {
@@ -32,8 +47,12 @@ class Element {
     return null;
   }
 }
+const listeners = new Map();
 const document = { baseURI: "http://localhost/next/",
-  createElementNS: (_, tag) => new Element(document, tag), createTextNode: text => ({ text }) };
+  createElementNS: (_, tag) => new Element(document, tag), createTextNode: text => ({ text }),
+  addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+  removeEventListener: (type, listener) => listeners.set(type, (listeners.get(type) ?? []).filter(l => l !== listener)) };
+const fire = (type, target) => { for (const listener of listeners.get(type) ?? []) listener({ target }); };
 const still = payloadId => ({ kind: "visual", payloadId, pictureKind: "image",
   source: { kind: "media_reference", mediaReferenceId: "same-source" }, researchStill: { title: "Same still" } });
 const visual = (payloadId, pictureKind, source) => ({ kind: "visual", payloadId, pictureKind, source });
@@ -117,4 +136,45 @@ test("responsive template trees and slots agree, family delta selected only by a
       assert.deepEqual(t.variants["1280x800"].slots,t.variants["1024x768"].slots);
     }
   }
+});
+
+test("r36's Reselect range shows on the hovered or focused narrated Still card only, unwired", () => {
+  const f = fixture();
+  const words = "When the harbor lights came on";
+  f.saved.activeDraft.blocks[0].text = words;
+  const mounted = mountZ32Cards(f.root, f.saved, "1280x800", "producer");
+  const [s1, s2, capture] = cards(f.r1.children[1]);
+  const reselect = () => f.root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect"));
+  assert.equal(reselect().length, 0);
+  fire("pointerover", s1.children[0]);
+  assert.equal(reselect().length, 1);
+  const [button] = reselect();
+  // Between the header and the picture, as r36 draws it; r36's own words ("footage" included).
+  assert.equal(s1.children[1], button);
+  assert.equal(button.getAttribute("data-reselect"), "s1");
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers in “When the harbor lights came…”");
+  assert.equal(button.getAttribute("data-z32-unwired"), "");
+  assert.equal(button.getAttribute("data-df-lift"), "z32-reselect");
+  fire("pointerover", s1);
+  assert.equal(reselect().length, 1);
+  fire("focusin", s2);
+  assert.deepEqual(reselect().map(b => b.getAttribute("data-reselect")), ["s2"]);
+  assert.equal(s1.children.length, 2);
+  // r36 r19CanRe: never a Web Capture, a wordless row, a standalone card or a waiting one; elsewhere clears it.
+  for (const target of [capture, f.r1.children[0], cards(f.r2.children[1])[0]]) {
+    fire("pointerover", target);
+    assert.equal(reselect().length, 0);
+  }
+  fire("focusin", s2);
+  mounted.resize("1024x768");
+  assert.equal(reselect()[0].getAttribute("data-df-variant"), "1024x768");
+  mounted.dispose();
+  assert.equal(reselect().length, 0);
+  assert.ok([...listeners.values()].every(list => list.length === 0));
+  // Viewers never get it (r36 r32Edit).
+  const viewer = mountZ32Cards(f.root, f.saved, "1280x800", "viewer");
+  fire("focusin", cards(f.r1.children[1])[0]);
+  assert.equal(reselect().length, 0);
+  viewer.dispose();
 });

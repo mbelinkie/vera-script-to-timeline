@@ -32,7 +32,7 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
 const dom = { baseURI: "http://localhost/next/", createElementNS: (_, tag) => new Element(tag),
-  createTextNode: text => ({ text }) };
+  createTextNode: text => ({ text }), addEventListener() {}, removeEventListener() {} };
 
 function fixture() {
   const row = { type: "narration", state: "active", id: "row", text: "a b c d e f g h",
