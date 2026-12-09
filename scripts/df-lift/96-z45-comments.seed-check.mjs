@@ -1,4 +1,4 @@
-/* global document */
+/* global getComputedStyle */
 import assert from "node:assert/strict";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 const selector = "[data-z45-comments-panel]";
@@ -14,8 +14,14 @@ async function verify(next, viewport, saved) {
   const receipt=await next.evaluate(async()=> (await import("/next/app.js")).currentProject());
   assert.deepEqual(receipt.head,saved);
   assert.equal(receipt.commentPanelView,null);
+  assert.equal(await panel.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(251, 251, 250)");
   const button=panel.locator("[data-cmt-side-close]");
-  assert.equal(await button.getAttribute("aria-disabled"),"true");
+  assert.equal(await button.getAttribute("data-z45-unwired"),"");
+  assert.equal(await button.getAttribute("aria-disabled"),null);
+  assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").display),"none");
+  await button.focus();
+  assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").content),'"Not available yet"');
+  assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").display),"block","keyboard focus shows the note");
   await button.evaluate(el=>el.click());
   assert.equal(await panel.count(),1);
 }

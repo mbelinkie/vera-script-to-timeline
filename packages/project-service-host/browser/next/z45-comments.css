@@ -1,0 +1,69 @@
+/* DF-45 (#1156): the Comments panel, from S03 r29 as carried in r36
+   (S03 Integrated Authoring r36.dc.html, `cmSideStyle`, `cmVList`). */
+
+/* r36 paints the panel #fbfbfa in the Comments view; the shared shell carries
+   the Stash view's #f0f1f3. */
+#next-side-panel[data-z45-comments-panel] {
+  background-color: #fbfbfa;
+}
+
+/* r36's style-hover and style-focus. */
+#next-side-panel [data-cmt-side-close]:hover,
+#next-side-panel [data-cmt-item]:hover,
+#next-side-panel [data-cmt-grp]:hover {
+  background: #f1f2f4;
+}
+#next-side-panel [data-cmt-side-close]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#next-side-panel [data-cmt-item]:focus-visible,
+#next-side-panel [data-cmt-grp]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
+
+/* An orphaned or resolved thread's reason, after its target (r36 `it.status`). */
+#next-side-panel [data-z45-status] {
+  flex: 0 0 auto;
+  font: 500 11px/1.3 Inter, sans-serif;
+  color: #4b525d;
+  white-space: nowrap;
+}
+
+/* The empty list (r36 `cmListEmpty`), and the same words' style when this
+   session cannot read comments. */
+#next-side-panel [data-z45-note] {
+  padding: 4px 2px;
+  font: 500 12px/1.5 Inter, sans-serif;
+  color: #4b525d;
+  text-wrap: pretty;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so, in a pseudo-element below the control; the
+   control is positioned only then, and relative positioning never moves it. */
+#next-side-panel [data-z45-unwired]:hover,
+#next-side-panel [data-z45-unwired]:focus-visible {
+  position: relative;
+}
+#next-side-panel [data-z45-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  right: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#next-side-panel [data-z45-unwired]:hover::after,
+#next-side-panel [data-z45-unwired]:focus-visible::after {
+  display: block;
+}

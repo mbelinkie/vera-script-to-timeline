@@ -11,7 +11,7 @@ type LibraryFootage = { status: "unavailable"; projectId: null; cards: null } |
   { status: "available"; projectId: string; cards: LibraryFootageCard[] };
 type SavedProject = { project: ProjectView; head: DocumentView; libraryFootage?: LibraryFootage; libraryStatus?: "empty" | "media" | null };
 type CommentPanelView = { projectId: string; documentRevision: number; commentRevision: number;
-  groups: {key: string; title: string; count: number; items: {id: string; target: string; snippet: string; meta: string}[]}[] };
+  groups: {key: string; title: string; count: number; items: {id: string; target: string; status: string; snippet: string; meta: string; aria: string}[]}[] };
 
 export function readProject(projectId: string | null, sessionProof: string,
   request: typeof fetch | undefined, options: { includeHeaderContext: true; includeCommentContext: true; includeCommentPanel?: boolean; includeLibraryFootage?: boolean; includeLibraryStatus?: boolean }):
