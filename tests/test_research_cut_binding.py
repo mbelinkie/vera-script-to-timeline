@@ -85,7 +85,7 @@ def _commit_timing(
     """Producer-format fixture: hash the clock, then the separate offset claims."""
     manifest = folder / f"{CLIP_ID}.json"
     video = folder / f"{CLIP_ID}.mp4"
-    record = json.loads(manifest.read_text())
+    record = cast(Json, json.loads(manifest.read_text()))
     record["clipVersion"] = IDENTITY["clipVersion"]
     clock = {
         "schemaVersion": 1,
