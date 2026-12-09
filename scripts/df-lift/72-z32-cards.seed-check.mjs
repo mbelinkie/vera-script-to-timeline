@@ -47,8 +47,11 @@ async function assertCards(next, expected, viewport) {
         block.getAttribute("data-z20-block") === row && block.parentElement.id === "z20-script" &&
         [...right.children].filter(node => node.getAttribute("data-rowstrip") === row).length === 1,
       variant: el.getAttribute("data-df-variant"), slot: el.getAttribute("data-slot"),
-      inert: el.getAttribute("aria-disabled") === "true" &&
-        [...el.querySelectorAll("input,select")].every(node => node.disabled) &&
+      // Not wired yet: r36's semantics and focus order stay; every control is marked for the
+      // "Not available yet" note, and nothing is disabled, editable or linked.
+      inert: !el.hasAttribute("aria-disabled") && el.tabIndex === 0 &&
+        [...el.querySelectorAll("button,input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
+        [...el.querySelectorAll("input")].every(node => node.readOnly) &&
         [...el.querySelectorAll("button")].every(node => node.type === "button") &&
         !el.querySelector("[contenteditable],img,[href],[src]"),
       visible: el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0,
@@ -72,7 +75,7 @@ export default {
     console.log("Z32 real saved inventory:", JSON.stringify(expected));
     return { expected, regions };
   },
-  async afterLoad({ next, viewport, requests }, { expected }) {
+  async afterLoad({ next, viewport, requests, saved }, { expected }) {
     await assertCards(next, expected, viewport);
     const before = requests.length;
     await next.locator(selector).evaluateAll(elements => {
@@ -80,6 +83,30 @@ export default {
     });
     await assertCards(next, expected, viewport);
     assert.equal(requests.length, before, "inert card actions make no requests");
+    // "Not available yet" only on hover or keyboard focus; r36's Reselect range on the focused
+    // narrated still; keys change nothing.
+    const note = locator => locator.evaluate(el => {
+      const after = getComputedStyle(el, "::after");
+      return after.display === "none" ? null : after.content;
+    });
+    const card = next.locator(selector + '[data-z32-kind="still"][data-z32-placement="content"]').first();
+    const reselect = next.locator(selector + " [data-reselect]");
+    assert.equal(await note(card), null);
+    assert.equal(await reselect.count(), 0);
+    await card.hover();
+    assert.equal(await note(card), '"Not available yet"');
+    assert.equal(await reselect.count(), 1);
+    await next.mouse.move(0, 0);
+    assert.equal(await note(card), null);
+    await card.focus();
+    assert.equal(await note(card), '"Not available yet"');
+    assert.equal(await reselect.getAttribute("data-reselect"), await card.getAttribute("data-z32-occurrence"));
+    for (const key of ["Enter", " ", "Tab", "Enter", " ", "Tab", "Enter"]) await next.keyboard.press(key);
+    await next.evaluate(() => document.activeElement?.blur());
+    await next.mouse.move(0, 0);
+    await assertCards(next, expected, viewport);
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+    assert.equal(requests.length, before, "unwired keys make no requests");
   },
   async beforeResize({ next }) {
     return next.locator(selector).elementHandles();

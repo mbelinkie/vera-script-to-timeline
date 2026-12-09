@@ -13,6 +13,8 @@ export default {
     "z32-placeholder.generated.css",
     "z32-need-to-find.generated.css",
     "z32-undefined.generated.css",
+    // After the card sheets: inside a card, its equal-specificity node rules must win.
+    "z32-reselect.generated.css",
     "z32-cards.css",
   ],
   styleStates(ctx) {

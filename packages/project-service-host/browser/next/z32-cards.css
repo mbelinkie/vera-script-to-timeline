@@ -8,8 +8,9 @@
 #z20-script [data-z32-kind] [data-vmore]:focus-visible {
   opacity: 1;
 }
-/* Hovered or focused, the card takes its type's border (TYPE_THEME), and keyboard focus draws
-   r36's global :focus-visible ring. */
+/* Hovered or focused, the card takes its type's border (TYPE_THEME) on every side, its 2px accent
+   edge becomes 1px like the rest, and keyboard focus draws r36's global :focus-visible ring. */
+#z20-script [data-z32-kind]:is(:hover, :focus) { border-left-width: 1px; }
 #z20-script :is([data-z32-kind="still"], [data-z32-kind="web-capture"]):is(:hover, :focus) { border-color: #4f9aa3; }
 #z20-script :is([data-z32-kind="placeholder"], [data-z32-kind="need-to-find"]):is(:hover, :focus) { border-color: #8b929e; }
 #z20-script [data-z32-kind="undefined"]:is(:hover, :focus) { border-color: #c9cdd3; }
@@ -49,4 +50,22 @@
 }
 #z20-script [data-z32-kind]:is(:hover, :focus-visible, :has(:focus-visible))::after {
   display: block;
+}
+
+/* r36 clamps the title beside the picture to two lines (display: -webkit-box, which Chromium
+   reports as flow-root). The lift's property list has no line-clamp, so it is restated here. */
+#z20-script [data-z32-kind]:is([data-df-lift="z32-still-default"], [data-df-lift="z32-still-viewer"], [data-df-lift="z32-capture"],
+  [data-df-lift="z32-placeholder"], [data-df-lift="z32-need-to-find"]) [data-df-node="0.1.1.0"],
+#z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.1.0"],
+#z20-script [data-df-lift="z32-undefined"] [data-df-node="0.1.0.0"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* r36 centres the picture's words with translateY(-50%); the lift froze that as pixels for the
+   sample title's line count, so restate it for titles of any length. */
+#z20-script [data-z32-kind]:not([data-df-lift="z32-still-standalone"], [data-df-lift="z32-undefined"]) > [data-df-node="0.1"] > [data-df-node="0.1.0"] > [data-df-node="0.1.0.0"],
+#z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.0.0"] {
+  transform: translateY(-50%);
 }
