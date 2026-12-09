@@ -1,5 +1,6 @@
 import { savedOccurrences, compareSavedStarts } from "./z20-card-order.js";
-import { bracketEndpoints, commentRanges } from "./z22-data.js";
+import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
+import { z20Blocks } from "./z20-model.js";
 import * as open from "./z22-cap-open-default.generated.js";
 import * as close from "./z22-cap-close-default.generated.js";
 import * as clipOpen from "./z22-clip-cap-open-default.generated.js";
@@ -24,9 +25,13 @@ export function primaryOrdinals(row, savedDocument) {
   return new Map(sorted.flatMap((item, index) => item.primary ? [[item.id, index + 1]] : []));
 }
 
-function cap(document, template, size, bracket, ordinal, edge) {
+// r36's label: the row's name (as the row frame names it), then the saved word.
+export function capLabel(rowName, ordinal, edge, word) {
+  return "“" + rowName + "”, visual " + ordinal + (edge === "start" ? " starts on “" : " ends on “") + word + "”.";
+}
+
+function cap(document, template, size, bracket, ordinal, edge, label) {
   const glyph = edge === "start" ? "⟦" + ordinal : ordinal + "⟧";
-  const label = "Visual " + ordinal + (edge === "start" ? " starts" : " ends");
   // Use the captured shell/style, but an inert inline span instead of the
   // prototype's editable button. Generated content reserves real inline
   // space at the saved token boundary without contaminating prose textContent.
@@ -45,6 +50,14 @@ function cap(document, template, size, bracket, ordinal, edge) {
   return node;
 }
 
+// r36 draws "word " then the close bracket: the bracket follows the word's
+// trailing space (Z21 keeps that space as the word's own gap element).
+function trailingGap(anchor) {
+  const gap = anchor.nextElementSibling;
+  return gap && gap.dataset.w === undefined && !gap.querySelectorAll("[data-w]").length &&
+    /^\s+$/u.test(gap.textContent) ? gap : null;
+}
+
 export function mountAnnotations(root, saved, size) {
   const document = root.ownerDocument;
   const variants = capTemplates(saved.headerContext?.role);
@@ -54,6 +67,7 @@ export function mountAnnotations(root, saved, size) {
     owned.length = 0;
   };
   try {
+    const names = new Map(z20Blocks(saved.head.document).map(block => [block.id, block.name]));
     const proseNodes = [...root.querySelectorAll("[data-prose]")];
     const proseById = new Map(proseNodes.map(p => [p.dataset.prose, p]));
     if (proseById.size !== proseNodes.length || root.querySelectorAll("[data-z22-row]").length) {
@@ -69,7 +83,9 @@ export function mountAnnotations(root, saved, size) {
         throw new Error("Z22 saved token mismatch");
       }
       const byId = new Map(words.map(word => [word.dataset.w, word]));
+      const values = new Map(row.tokens.map(token => [token.id, token.value]));
       const brackets = bracketEndpoints(row);
+      const joined = joinedBracketSlots(row);
       const ranges = commentRanges(row, saved.commentView, saved.head);
       if (!brackets.length && !ranges.length) continue;
       prose.setAttribute("data-z22-row", "");
@@ -113,11 +129,27 @@ export function mountAnnotations(root, saved, size) {
         for (const [edge, token, index] of [["start", bracket.startTokenId, 0], ["end", bracket.lastTokenId, 1]]) {
           const anchor = anchors.get(token) ?? byId.get(token);
           if (!anchor || ordinal === undefined) throw new Error("Z22 unresolved cap identity");
-          const node = cap(document, variants[index + (isClip ? 2 : 0)], size, bracket, ordinal, edge);
+          const label = capLabel(names.get(row.id), ordinal, edge, values.get(token));
+          const node = cap(document, variants[index + (isClip ? 2 : 0)], size, bracket, ordinal, edge, label);
+          if (edge === "start" && joined.has(bracket.slotId)) node.dataset.z22Join = "";
           if (edge === "start") anchor.before(node);
-          else anchor.after(node);
+          else if (trailingGap(anchor)) trailingGap(anchor).after(node);
+          else {
+            // r36 gives every word a trailing space, even the row's last; saved
+            // text has none there, so the word draws it as generated content.
+            const word = byId.get(token);
+            word.dataset.z22Tail = "";
+            undo.push(() => word.removeAttribute("data-z22-tail"));
+            anchor.after(node);
+          }
           owned.push(node);
           undo.push(() => node.remove());
+          // r36 keeps a bracket on the line of its word (the word wrapper is nowrap).
+          const wrapper = node.parentElement;
+          if (wrapper !== prose && wrapper.dataset.z22Nowrap === undefined) {
+            wrapper.dataset.z22Nowrap = "";
+            undo.push(() => wrapper.removeAttribute("data-z22-nowrap"));
+          }
         }
       }
       if (prose.textContent !== row.text) throw new Error("Z22 altered saved text");
