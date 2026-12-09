@@ -569,6 +569,15 @@ def test_bar_results_report_before_free_terminal_inspection(
         == "needs_action"
     )
     assert transport.inspections == []
+    # A syntactically valid but changed report is not the attested evidence.
+    changed = json.loads(original)
+    changed["events"][0]["decision"]["zoom"] = 1.3
+    path.write_text(json.dumps(changed))
+    assert (
+        restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+        == "needs_action"
+    )
+    assert transport.inspections == []
     path.write_bytes(original)
     assert (
         restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
