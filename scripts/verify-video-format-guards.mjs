@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 
 const root = process.cwd();
+const planOnly = process.argv.includes("--plan");
 const rel = relative(tmpdir(), root);
-if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+if (!planOnly && (process.platform !== "linux" || !rel || rel.startsWith("..") || isAbsolute(rel))) {
   throw new Error("Mutation acceptance requires a disposable checkout under the temp directory");
 }
 function git(...args) {
@@ -79,7 +80,7 @@ for (const [name, file, changes] of cases) {
   mutated(readFileSync(resolve(root, file), "utf8"), changes);
   console.log("Mutation target verified:", name);
 }
-if (process.argv.includes("--plan")) process.exit(0);
+if (planOnly) process.exit(0);
 const commands = [...new Map(cases.map(row => [JSON.stringify(row[3]), row[3]])).values()];
 for (const command of commands) run(command);
 for (const [name, file, changes, command, failure] of cases) {
