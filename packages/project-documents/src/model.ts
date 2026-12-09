@@ -206,7 +206,7 @@ export class SettingConflictError extends ProjectDocumentError {
 }
 
 /** AJV treats optional undefined as absent; reject non-JSON direct-call values before hashing. */
-function requireJsonValue(value: unknown, ancestors = new Set<object>()): void {
+export function requireJsonValue(value: unknown, ancestors = new Set<object>()): void {
   if (value === null || typeof value === "string" || typeof value === "boolean" ||
       (typeof value === "number" && Number.isFinite(value))) return;
   if (typeof value !== "object" || ancestors.has(value) ||

@@ -1,0 +1,250 @@
+import { randomUUID } from "node:crypto";
+
+import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  effectiveSettings, fingerprint, PROJECT_SETTINGS_DEFAULTS, settingValue, sha256,
+  type ProjectSettingKey,
+} from "../src/model.js";
+import { ProjectDocumentService, type PatchSettingInput } from "../src/service.js";
+import { harness, initialProject, settingsFor } from "./helpers.js";
+
+vi.setConfig({ testTimeout: 90_000 });
+const cleanups: Array<() => Promise<void>> = [];
+async function setup() {
+  const h = await harness();
+  cleanups.push(async () => { await h.db.close(); });
+  const project = initialProject();
+  await h.service.createProject(h.owner, project);
+  return { ...h, projectId: project.projectId };
+}
+afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
+
+function patch(baseSettingsRevision: number, setting: ProjectSettingKey, value: unknown): PatchSettingInput {
+  return { baseSettingsRevision, setting, value, clientMutationId: randomUUID() };
+}
+function still() {
+  return {
+    mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+    contentHash: "sha256:" + "c".repeat(64), projectRelativeLocator: "media/still.png",
+    width: 1920, height: 1080, provenance: { origin: "local_import", originalFilename: "still.png" },
+  };
+}
+
+describe("authorized per-setting storage", () => {
+  it("persists and resets every setting, preserving immutable IDs, hashes and revision receipts", async () => {
+    const { service, db, projectId, owner } = await setup();
+    expect(await service.getSettings(projectId, owner)).toEqual({
+      projectId, settingsRevision: 0, digest: null, settings: null, effective: effectiveSettings(null),
+    });
+    const presenterStill = still();
+    const values: Array<[ProjectSettingKey, unknown]> = [
+      ["narrationPace", { source: "measured", manualWordsPerMinute: 150,
+        measured: { sampleMediaReferenceId: randomUUID(), spokenWords: 90, durationMs: 30000, wordsPerMinute: 180 } }],
+      ["narratorVoice", PROJECT_SETTINGS_DEFAULTS.narratorVoice],
+      ["videoFormat", PROJECT_SETTINGS_DEFAULTS.videoFormat],
+      ["imageBackground", { mode: "solid", color: "#123abc" }],
+      ["presenterImage", { presenterStill, framingProfile: {
+        ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash,
+      } }],
+      ["visualOnlyStillDurationMs", 3000], ["imageMotionDefault", { mode: "none" }], ["hideEncodedBars", false],
+    ];
+    let revision = 0;
+    let settingsId: string | undefined;
+    for (const [setting, value] of values) {
+      const input = patch(revision, setting, value);
+      const receipt = await service.patchSetting(projectId, owner, input);
+      revision++;
+      expect(receipt).toEqual({ projectId, settingsRevision: revision, setting, value,
+        clientMutationId: input.clientMutationId, duplicateDelivery: false, digest: receipt.digest });
+      expect(receipt.digest).toMatch(/^sha256:[a-f0-9]{64}$/u);
+      const view = await service.getSettings(projectId, owner);
+      const doc = view.settings!;
+      settingsId ??= doc.id;
+      expect(doc.id).toBe(settingsId);
+      expect(doc.version).toBe(revision);
+      expect(settingValue(doc, setting)).toEqual(value);
+      const { settingsHash, ...body } = doc;
+      expect(settingsHash).toBe(fingerprint(body));
+      expect(view.digest).toBe(sha256(JSON.stringify(doc)));
+      expect(await service.patchSetting(projectId, owner, input)).toEqual({ ...receipt, duplicateDelivery: true });
+    }
+    for (const [setting] of values) {
+      expect((await service.patchSetting(projectId, owner, patch(revision++, setting, null))).value).toBeNull();
+      expect(settingValue((await service.getSettings(projectId, owner)).settings, setting)).toBeNull();
+    }
+    expect((await service.getSettings(projectId, owner)).effective).toEqual(effectiveSettings(null));
+    const history = await db.query<{ settings_revision: number; expected_revision: number; settings_json: string; content_digest: string }>(
+      "SELECT settings_revision,expected_revision,settings_json,content_digest FROM stt_settings_revisions WHERE project_id=$1 ORDER BY settings_revision",
+      [projectId],
+    );
+    expect(history.rows).toHaveLength(16);
+    for (const [i, row] of history.rows.entries()) {
+      expect(Number(row.settings_revision)).toBe(i + 1);
+      expect(Number(row.expected_revision)).toBe(i);
+      expect(row.content_digest).toBe(sha256(row.settings_json));
+    }
+    await expect(db.query("DELETE FROM stt_settings_revisions WHERE project_id=$1", [projectId])).rejects.toThrow();
+  });
+
+  it("merges stale disjoint edits, rejects changed selected values, replays historical receipts and allows A-B-A", async () => {
+    const { service, db, auth, projectId, owner, editor } = await setup();
+    await auth.changeMembership(projectId, owner, editor.principalId, "producer");
+    const voice = patch(0, "narratorVoice", PROJECT_SETTINGS_DEFAULTS.narratorVoice);
+    const first = await service.patchSetting(projectId, editor, voice);
+    const pace = patch(0, "narrationPace", { source: "manual", manualWordsPerMinute: 175 });
+    const second = await service.patchSetting(projectId, owner, pace);
+    expect(second.settingsRevision).toBe(2);
+    expect((await service.getSettings(projectId, owner)).settings).toMatchObject({
+      narratorVoice: voice.value, narrationPace: pace.value,
+    });
+    await expect(service.patchSetting(projectId, owner, patch(0, "narratorVoice", null)))
+      .rejects.toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        setting: "narratorVoice", currentValue: voice.value, currentSettingsRevision: 2,
+      } });
+    await service.patchSetting(projectId, owner, patch(2, "narratorVoice", null));
+    const fourth = await service.patchSetting(projectId, owner, patch(0, "narratorVoice", voice.value));
+    expect(fourth.settingsRevision).toBe(4);
+    const changed = await service.patchSetting(projectId, owner, patch(4, "narrationPace", {
+      source: "manual", manualWordsPerMinute: 190,
+    }));
+    expect(changed.settingsRevision).toBe(5);
+    expect(await service.patchSetting(projectId, editor, voice)).toEqual({ ...first, duplicateDelivery: true });
+    expect(await service.patchSetting(projectId, owner, { ...pace, value: {
+      manualWordsPerMinute: 175, source: "manual",
+    } })).toEqual({ ...second, duplicateDelivery: true });
+    await expect(service.patchSetting(projectId, owner, { ...pace, value: null }))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(service.patchSetting(projectId, owner, patch(6, "hideEncodedBars", true)))
+      .rejects.toMatchObject({ status: 400 });
+    const rows = await db.query<{ expected_revision: number }>(
+      "SELECT expected_revision FROM stt_settings_revisions WHERE project_id=$1 ORDER BY settings_revision", [projectId]);
+    expect(rows.rows.map(row => Number(row.expected_revision))).toEqual([0, 0, 2, 0, 4]);
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    await expect(service.patchSetting(projectId, editor, voice)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("retains raw v1 bytes, caller version and hash; PUT keeps global CAS and v2 create works", async () => {
+    const { service, db, projectId, owner } = await setup();
+    const raw = { ...settingsFor(projectId), version: 7, hideEncodedBars: false };
+    const legacy = await service.putSettings(projectId, owner, {
+      expectedSettingsRevision: 0, clientMutationId: randomUUID(), settings: raw,
+    });
+    const view = await service.getSettings(projectId, owner);
+    expect(view).toMatchObject({ settings: { ...raw, schemaVersion: "authoring-project-settings/v2" },
+      digest: legacy.digest, settingsRevision: 1, effective: effectiveSettings(raw) });
+    await service.patchSetting(projectId, owner, patch(1, "imageBackground", { mode: "blurred_copy" }));
+    await expect(service.putSettings(projectId, owner, {
+      expectedSettingsRevision: 1, clientMutationId: randomUUID(), settings: raw,
+    })).rejects.toMatchObject({ code: "version_conflict" });
+    const current = (await service.getSettings(projectId, owner)).settings!;
+    await service.putSettings(projectId, owner, { expectedSettingsRevision: 2, clientMutationId: randomUUID(),
+      settings: { ...current, hideEncodedBars: true } });
+    await service.patchSetting(projectId, owner, patch(2, "narrationPace", PROJECT_SETTINGS_DEFAULTS.narrationPace));
+    expect((await service.getSettings(projectId, owner)).settings).toMatchObject({ hideEncodedBars: true,
+      imageBackground: { mode: "blurred_copy" } });
+    const history = await db.query<{ settings_json: string; content_digest: string }>(
+      "SELECT settings_json,content_digest FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=1", [projectId]);
+    expect(history.rows[0]).toEqual({ settings_json: JSON.stringify(raw), content_digest: legacy.digest });
+    const other = initialProject();
+    const settings = { ...settingsFor(other.projectId), schemaVersion: "authoring-project-settings/v2" as const,
+      imageBackground: { mode: "black" as const } };
+    await service.createProject(owner, { ...other, settings });
+    expect((await service.getSettings(other.projectId, owner)).settings).toEqual(settings);
+  });
+
+  it("denies non-producers and malformed values without changing storage, and clears crops on replacement", async () => {
+    const { service, auth, projectId, owner, editor, viewer } = await setup();
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
+    for (const actor of [editor, viewer]) {
+      await expect(service.patchSetting(projectId, actor, patch(0, "hideEncodedBars", false)))
+        .rejects.toMatchObject({ status: 403 });
+      expect((await service.getSettings(projectId, actor)).settingsRevision).toBe(0);
+    }
+    const presenterStill = still();
+    const framingProfile = { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash };
+    const invalid: Array<[ProjectSettingKey, unknown]> = [
+      ["narrationPace", { source: "manual", manualWordsPerMinute: 59 }],
+      ["narrationPace", { source: "manual", manualWordsPerMinute: 261 }],
+      ["narrationPace", { source: "measured", manualWordsPerMinute: 150,
+        measured: { sampleMediaReferenceId: randomUUID(), spokenWords: 90, durationMs: 30000, wordsPerMinute: 181 } }],
+      ["narratorVoice", { profileId: "unknown" }],
+      ["videoFormat", { ...PROJECT_SETTINGS_DEFAULTS.videoFormat, frameRate: "25" }],
+      ["imageBackground", { mode: "solid", color: "#XYZXYZ" }],
+      ["presenterImage", { framingProfile }],
+      ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, stillContentHash: "sha256:" + "d".repeat(64) } }],
+      ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, wide: { ...framingProfile.wide, zoomPercent: 301 } } }],
+      ["hideEncodedBars", undefined],
+    ];
+    for (const [key, value] of invalid) {
+      await expect(service.patchSetting(projectId, owner, patch(0, key, value))).rejects.toMatchObject({ status: 400 });
+    }
+    expect((await service.getSettings(projectId, owner)).settingsRevision).toBe(0);
+    await service.patchSetting(projectId, owner, patch(0, "presenterImage", { presenterStill, framingProfile }));
+    const replacement = { ...still(), contentHash: "sha256:" + "d".repeat(64) };
+    await service.patchSetting(projectId, owner, patch(1, "presenterImage", { presenterStill: replacement }));
+    const view = await service.getSettings(projectId, owner);
+    expect(view.settings).not.toHaveProperty("framingProfile");
+    expect(view.effective.framingProfile.stillContentHash).toBe(replacement.contentHash);
+  });
+
+  it("fails closed on damaged head or missing positive history", async () => {
+    const { service, db, projectId, owner } = await setup();
+    await service.patchSetting(projectId, owner, patch(0, "hideEncodedBars", false));
+    await service.patchSetting(projectId, owner, patch(1, "hideEncodedBars", true));
+    // Synthetic missing history via a read fault, not a weakened immutable trigger.
+    const pool: SqlPool = { connect: (): Promise<SqlClient> => Promise.resolve({
+      query: async <R>(sql: string, params?: readonly unknown[]) =>
+        sql.includes("FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2")
+          ? { rows: [] as R[] } : db.query<R>(sql, params ? [...params] : []),
+    }) };
+    const damaged = new ProjectDocumentService(pool, new ProjectAuthorizationService(pool));
+    await expect(damaged.patchSetting(projectId, owner, patch(1, "imageBackground", null)))
+      .rejects.toMatchObject({ status: 503 });
+    await db.query("UPDATE stt_project_settings SET settings_json='{}' WHERE project_id=$1", [projectId]);
+    await expect(service.getSettings(projectId, owner)).rejects.toMatchObject({ status: 503 });
+    await expect(service.patchSetting(projectId, owner, patch(2, "imageBackground", null)))
+      .rejects.toMatchObject({ status: 503 });
+  });
+
+  it("retries only the first head PK collision in a fresh authorized transaction", async () => {
+    const { service, db, projectId, owner } = await setup();
+    const winner = patch(0, "hideEncodedBars", false);
+    let constraint = "stt_project_settings_pkey";
+    let injections = 0;
+    let locks = 0;
+    let rollbacks = 0;
+    const pool: SqlPool = { connect: (): Promise<SqlClient> => Promise.resolve({
+      query: async <R>(sql: string, params?: readonly unknown[]) => {
+        if (sql.includes("FROM stt_project_settings WHERE project_id=$1 FOR UPDATE")) locks++;
+        if (sql.startsWith("INSERT INTO stt_project_settings(") && injections++ === 0) {
+          throw Object.assign(new Error("synthetic collision"), { code: "23505", constraint });
+        }
+        const result = await db.query<R>(sql, params ? [...params] : []);
+        if (sql === "ROLLBACK") {
+          rollbacks++;
+          if (constraint === "stt_project_settings_pkey") await service.patchSetting(projectId, owner, winner);
+        }
+        return result;
+      },
+    }) };
+    const racing = new ProjectDocumentService(pool, new ProjectAuthorizationService(pool));
+    expect((await racing.patchSetting(projectId, owner, patch(0, "imageBackground", { mode: "black" })))
+      .settingsRevision).toBe(2);
+    expect(locks).toBe(2);
+    expect(rollbacks).toBe(1);
+    expect((await service.getSettings(projectId, owner)).settings).toMatchObject({ hideEncodedBars: false,
+      imageBackground: { mode: "black" } });
+    const other = initialProject();
+    await service.createProject(owner, other);
+    constraint = "stt_project_settings_settings_id_key";
+    injections = 0;
+    locks = 0;
+    await expect(racing.patchSetting(other.projectId, owner, patch(0, "hideEncodedBars", false)))
+      .rejects.toMatchObject({ code: "already_exists" });
+    expect(locks).toBe(1);
+    expect((await service.getSettings(other.projectId, owner)).settingsRevision).toBe(0);
+  });
+});
