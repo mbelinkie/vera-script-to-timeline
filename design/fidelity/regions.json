@@ -4613,7 +4613,7 @@
     {
       "id": "s03.dfz-z23-music-tick-start.default",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
