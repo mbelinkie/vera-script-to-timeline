@@ -3536,14 +3536,14 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]" } }]
+        "setup": [{ "action": "click", "viewport": "1024x768", "target": { "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type [data-secmore]" } }, { "action": "focus", "target": { "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]" } }]
       },
       "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35. Standalone s03.default replay uses the same viewport controls, then focuses the whole Wide card to reveal it in the scroll pane for design self-capture."
     },
     {
       "id": "s03.dfz-z30-oc-tight.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",

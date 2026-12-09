@@ -6,6 +6,16 @@
 #z20-script [data-z30-card]:focus [data-vmore] {
   opacity: 1;
 }
+/* Hovered or focused, the card takes its theme border (hoverSlot), and keyboard focus draws
+   r36's global :focus-visible ring. */
+#z20-script [data-z30-card]:hover,
+#z20-script [data-z30-card]:focus {
+  border-color: #c9ab68;
+}
+#z20-script [data-z30-card]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
 #z20-script [data-z30-card] [data-vmore]:hover {
   border-color: #9aa1ab;
   color: #16181c;
