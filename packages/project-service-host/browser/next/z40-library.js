@@ -1,10 +1,9 @@
 import * as shell from "./z40-library-shell.generated.js";
-import * as header from "./z40-library-header.generated.js";
 import * as controls from "./z40-library-controls-default.generated.js";
 import * as quotes from "./z40-library-quotes-list.generated.js";
 import * as footage from "./z40-library-footage-list.generated.js";
 import { row2Selected } from "./z11-row2-data.js";
-import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
+import { renderLibraryControls, renderSidePanelHeader, renderLibraryList } from "./z40-library-controls.js";
 
 // The only authorized context here is the saved Script read by app.js, not
 // the Research catalog. Keep the Library chrome inert and the count unknown.
@@ -51,7 +50,7 @@ export function mountLibrary(ctx) {
       title?.remove();
       title = undefined;
     } else {
-      const nextTitle = renderLibraryHeader(ctx.document, viewport, header);
+      const nextTitle = renderSidePanelHeader(ctx.document, viewport, "Library");
       if (title) title.replaceWith(nextTitle);
       else panel.insertBefore(nextTitle, interior.parentNode === panel ? interior : null);
       title = nextTitle;

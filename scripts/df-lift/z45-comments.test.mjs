@@ -37,6 +37,8 @@ test("Z45 projects exact saved comment context, orders current targets, and keep
 
 function fakeNode(tag) {
   return {tag, attrs:{}, children:[], textContent:"", setAttribute(k,v){this.attrs[k]=v;}, append(...nodes){this.children.push(...nodes);},
+    set tabIndex(value){this.setAttribute("tabindex",String(value));},
+    get tabIndex(){return Number(this.attrs.tabindex);},
     querySelectorAll(tag){return this.children.flatMap(walk).filter(n=>n.tag===tag);}};
 }
 const walk = n => [n,...(n.children??[]).flatMap(walk)];
@@ -44,11 +46,20 @@ const doc = {createTextNode:text=>({textContent:text}),createElementNS:(_ns,tag)
 const all = roots => roots.flatMap(walk);
 const text = roots => all(roots).map(n=>n.textContent??"").join(" ");
 
-test("Z45 instantiates both lifts from real summary bindings and arbitrary counts, no active controls", () => {
+test("Z45 uses the Z40 header and real summary bindings and arbitrary counts, no active controls", () => {
   for (const viewport of ["1280x800","1024x768"]) {
     const view = commentPanelView(raw,head);
     const rendered = renderComments(doc,viewport,view);
+    assert.equal(rendered[0].attrs["data-df-lift"],"z40-library-header");
     assert.equal(rendered[0].attrs["data-df-variant"],viewport);
+    assert.equal(text([rendered[0].children[0]]).trim(),"Comments");
+    const closes = all(rendered).filter(n=>n.attrs?.["data-cmt-side-close"]);
+    assert.equal(closes.length,1);
+    assert.equal(closes[0],rendered[0].querySelectorAll("button")[0]);
+    assert.equal(closes[0].attrs.disabled,"");
+    assert.equal(closes[0].attrs["aria-label"],"Close the sidebar. Drafts are kept.");
+    assert.equal(closes[0].tabIndex,-1);
+    assert.equal(text(closes).trim(),"✕");
     assert.equal(rendered[1].attrs["data-df-variant"],viewport);
     assert.deepEqual(all(rendered).filter(n=>n.attrs?.["data-cmt-item"]).map(n=>n.attrs["data-cmt-item"]),["one","card","two"]);
     assert.match(text(rendered), /Saved message one/);

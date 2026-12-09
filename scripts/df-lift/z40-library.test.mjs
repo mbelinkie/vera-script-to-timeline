@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { familyMembers, generatedFiles, readManifests } from "./regenerate.mjs";
+import libraryRegion from "../../packages/project-service-host/browser/next/96-z40-library.region.js";
+import commentsRegion from "../../packages/project-service-host/browser/next/96-z45-comments.region.js";
+import stashRegion from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
+import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import * as controls from "../../packages/project-service-host/browser/next/z40-library-controls-default.generated.js";
-import * as header from "../../packages/project-service-host/browser/next/z40-library-header.generated.js";
 import * as quotes from "../../packages/project-service-host/browser/next/z40-library-quotes-list.generated.js";
 import * as footage from "../../packages/project-service-host/browser/next/z40-library-footage-list.generated.js";
-import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
+import { renderLibraryControls, renderSidePanelHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
 import { mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
 
@@ -76,16 +82,72 @@ test("Z40 both generated defaults bind only read-only static chrome", () => {
       assert.equal(root.querySelector("[" + key + "]").value, value);
     }
     assert.equal(content(root.querySelector("[data-fp-count]")), "Library count unavailable");
-    const title = renderLibraryHeader(document, viewport, header);
-    assert.match(content(title), /Library/);
-    assert.equal(title.querySelector("button").attrs["aria-disabled"], "true");
-    assert.equal(title.querySelector("button").attrs.disabled, "");
+    const title = renderSidePanelHeader(document, viewport, "Library");
+    assert.equal(content(title.children[0]), "Library");
     for (const [template, label] of [[quotes, "Quotes"], [footage, "Project footage"]]) {
       const list = renderLibraryList(document, viewport, template, label);
       assert.equal(list.attrs["aria-label"], label);
       assert.equal(list.children.length, 0);
     }
   }
+});
+
+test("Z40 owns one S03 header recipe and stylesheet", async () => {
+  const selector = "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])";
+  const manifests = await readManifests(fileURLToPath(new URL("./regions/", import.meta.url)));
+  const owners = [];
+  for (const { region, commands } of manifests) {
+    for (const command of commands) {
+      const members = Array.isArray(command) ? [command] : familyMembers(command).map(member => member.args);
+      for (const args of members) {
+        if (args.includes(selector)) owners.push([region, args[args.indexOf("--name") + 1]]);
+      }
+    }
+  }
+  assert.deepEqual(owners, [["z40", "z40-library-header"]]);
+
+  const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+  const files = await generatedFiles(fileURLToPath(base));
+  const canonicalFile = "z40-library-header.generated.css";
+  assert.ok(files.includes(canonicalFile));
+  assert.ok(!files.includes("z45-comments-header.generated.css"));
+  assert.ok(!files.includes("z45-comments-header.generated.js"));
+  // Normalize only the generated scope identity, not the captured declarations.
+  const normalize = css => css.replace(/data-df-lift="[^"]+"/gu, 'data-df-lift="HEADER"');
+  const canonical = normalize(await readFile(new URL(canonicalFile, base), "utf8"));
+  for (const file of files.filter(file => file.endsWith(".generated.css") &&
+    ![canonicalFile, "z70-side-header.generated.css"].includes(file))) {
+    assert.notEqual(normalize(await readFile(new URL(file, base), "utf8")), canonical, file);
+  }
+  assert.ok(libraryRegion.styles.includes(canonicalFile));
+  assert.ok(!commentsRegion.styles.includes(canonicalFile));
+  assert.ok(!stashRegion.styles.includes(canonicalFile));
+  assert.equal(orderedStyles([libraryRegion, stashRegion, commentsRegion])
+    .filter(file => file === canonicalFile).length, 1);
+});
+
+test("Z40 shared header binds all three titles and exactly one inert close at both viewports", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const title of ["Library", "Stash", "Comments"]) {
+      const root = renderSidePanelHeader(document, viewport, title);
+      assert.equal(root.attrs["data-df-lift"], "z40-library-header");
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(content(root.children[0]), title);
+      const buttons = root.querySelectorAll("button");
+      assert.equal(buttons.length, 1);
+      assert.deepEqual(root.querySelectorAll("[data-cmt-side-close]"), buttons);
+      const [close] = buttons;
+      assert.equal(close.attrs["data-cmt-side-close"], "1");
+      assert.equal(close.attrs.type, "button");
+      assert.equal(close.attrs["aria-label"], "Close the sidebar. Drafts are kept.");
+      assert.equal(content(close), "✕");
+      assert.equal(close.attrs["aria-disabled"], "true");
+      assert.equal(close.attrs.disabled, "");
+      assert.equal(close.tabIndex, -1);
+      assert.equal(close.onclick, undefined);
+    }
+  }
+  assert.throws(() => renderSidePanelHeader(document, "1280x800", "Other"), /Invalid sidebar title/);
 });
 
 test("Z40 preserves list mounts and foreign panel children across both breakpoints and cleanup", () => {
@@ -103,6 +165,8 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   const futureCard = element("article");
   quote.append(futureCard);
   assert.equal(panel.querySelectorAll("[data-cmt-side-close]").length, 1);
+  assert.equal(panel.children[1].attrs["data-df-lift"], "z40-library-header");
+  assert.equal(content(panel.children[1].children[0]), "Library");
   // A close inside a future list belongs to that list, not to the panel owner.
   futureCard.setAttribute("data-cmt-side-close", "1");
   const resize = size => {

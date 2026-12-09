@@ -1,4 +1,4 @@
-import { instantiate as header } from "./z45-comments-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { instantiate as list } from "./z45-comments-list.generated.js";
 
 function inert(button) {
@@ -7,10 +7,7 @@ function inert(button) {
 }
 
 export function renderComments(document, viewport, view) {
-  const title = header(document, viewport, {
-    "0.0.0.0:text": "Comments", "0.1:data-cmt-side-close": "1",
-    "0.1:aria-label": "Close the sidebar. Drafts are kept.", "0.1.0:text": "✕",
-  });
+  const title = renderSidePanelHeader(document, viewport, "Comments");
   const content = list(document, viewport, {"0:data-cmt-list": "1"}, {shallow: true});
   const status = text => {
     const element = document.createElement("p");
@@ -53,6 +50,6 @@ export function renderComments(document, viewport, view) {
       content.append(root);
     }
   }
-  for (const el of [title, content]) for (const button of el.querySelectorAll("button")) inert(button);
+  for (const button of content.querySelectorAll("button")) inert(button);
   return [title, content];
 }

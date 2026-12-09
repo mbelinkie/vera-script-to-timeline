@@ -4,7 +4,7 @@ import { renderComments } from "./z45-comments.js";
 export default {
   id: "z45-comments",
   styleOrder: 145,
-  styles: ["z45-comments-header.generated.css", "z45-comments-list.generated.css"],
+  styles: ["z45-comments-list.generated.css"],
   mount(ctx) {
     if (row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) !== "comments") return;
     let owned, panel, originalLabel;

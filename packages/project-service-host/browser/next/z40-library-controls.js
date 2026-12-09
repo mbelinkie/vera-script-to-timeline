@@ -1,5 +1,7 @@
 // Bind only approved static Library chrome. A saved Script's placements do not
 // establish the catalog, its count, loggers, labels, or access state.
+import * as sideHeader from "./z40-library-header.generated.js";
+
 const children = node => node.children?.filter(child => child.tag) ?? [];
 const walk = node => [node, ...children(node).flatMap(walk)];
 const marked = (root, marker) => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, marker));
@@ -148,15 +150,18 @@ export function renderLibraryControls(document, viewport, template) {
   return element;
 }
 
-export function renderLibraryHeader(document, viewport, template) {
-  const root = template.variants[viewport].tree;
+// The S03 sidebar has one lifted header, regardless of the selected body.
+// Counts remain in each body's own saved-data controls and list.
+export function renderSidePanelHeader(document, viewport, title) {
+  if (!["Library", "Stash", "Comments"].includes(title)) throw new Error("Invalid sidebar title");
+  const root = sideHeader.variants[viewport].tree;
   const values = {};
   const close = marker(values, root, "data-cmt-side-close");
   attr(values, close, "aria-label", "Close the sidebar. Drafts are kept.");
   text(values, close, "✕");
-  text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
-  const element = template.instantiate(document, viewport, values);
-  const button = element.querySelector("button");
+  text(values, one(children(root).filter(node => node.tag === "span"), "title"), title);
+  const element = sideHeader.instantiate(document, viewport, values);
+  const button = one([...element.querySelectorAll("button")], "header close");
   disableButton(button);
   return element;
 }
