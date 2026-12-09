@@ -1,0 +1,155 @@
+import { z20Blocks } from "./z20-model.js";
+import { bedDuration, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
+import * as spineTemplate from "./z23-spine.generated.js";
+import * as tickStart from "./z23-tick-start.generated.js";
+import * as tickEnd from "./z23-tick-end.generated.js";
+import * as faceTemplate from "./z23-face.generated.js";
+import * as capStart from "./z23-cap-start.generated.js";
+import * as capEnd from "./z23-cap-end.generated.js";
+
+// r36 bedPass: each covered row's left cell holds the bed's spine (and the start
+// and end ticks), the first row holds its face, and caps sit at the first and last
+// covered words. Read-only: nothing here edits, plays or opens the bed.
+const HIT = 5, LANE = 7;
+const quoted = text => "“" + text + "”";
+
+function where(rowName, word, edge) {
+  return word ? quoted(word) + " in " + quoted(rowName) : "the " + edge + " of " + quoted(rowName);
+}
+
+// The glyph is display chrome, not narration text: it is drawn by CSS from
+// data-z23-glyph, so the prose keeps exactly its saved textContent.
+function cap(document, template, size, bed, edge, label) {
+  const lifted = template.instantiate(document, size, {
+    "0:data-cap": "1", "0:data-bed-cap": bed.id + "-" + edge, "0:id": "z23-bed-" + bed.id + "-" + edge, "0:aria-label": label,
+  }, { shallow: true });
+  const node = document.createElement("span");
+  for (const attr of lifted.attributes) if (attr.name !== "type") node.setAttribute(attr.name, attr.value);
+  node.dataset.z23Cap = edge;
+  node.dataset.z23Bed = bed.id;
+  node.dataset.z23Glyph = edge === "s" ? "⌈♪⁠" : "⁠♪⌋";
+  return node;
+}
+
+export function mountMusicBrackets(root, saved, size) {
+  const document = root.ownerDocument;
+  const view = document.defaultView;
+  const savedDocument = saved.head.document;
+  const beds = savedMusicBrackets(savedDocument);
+  const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
+  const tokens = new Map((savedDocument.activeDraft?.blocks ?? []).flatMap(row =>
+    (row?.tokens ?? []).map(token => [token.id, token.value])));
+  const owned = [], placed = [];
+  const dispose = () => {
+    observer?.disconnect();
+    while (owned.length) owned.pop().remove();
+    placed.length = 0;
+  };
+  let observer = null;
+  const leftOf = id => {
+    const band = [...root.children].find(node => node.getAttribute("data-z20-block") === id);
+    const left = band && [...band.children].filter(cell => cell.getAttribute("data-z20-mount") === "left");
+    if (!left || left.length !== 1 || left[0].getAttribute("data-leftcell") !== id) throw new Error("Z23 missing row cell: " + id);
+    return left[0];
+  };
+  // r36 order in the left cell: comment marks, every bed's spines, the faces, then the prose.
+  const place = (left, node) => {
+    const prose = [...left.children].find(child => child.hasAttribute("data-prose"));
+    if (prose) prose.before(node); else left.append(node);
+    owned.push(node);
+    return node;
+  };
+  const word = (rowId, tokenId) => {
+    const prose = [...leftOf(rowId).children].find(child => child.getAttribute("data-prose") === rowId);
+    const found = prose ? [...prose.querySelectorAll("[data-w]")].filter(node => node.dataset.w === tokenId) : [];
+    if (found.length !== 1) throw new Error("Z23 missing saved word: " + tokenId);
+    // Keep annotation wrappers and caps (Z22) next to their own word; the bed's caps go outside them.
+    return found[0].parentElement?.hasAttribute("data-z22-highlight") ? found[0].parentElement : found[0];
+  };
+  try {
+    const lanes = new Map();
+    for (const bed of beds) {
+      const parts = bed.rows.map((rowId, i) => {
+        const left = leftOf(rowId);
+        const lane = lanes.get(rowId) ?? 0;
+        lanes.set(rowId, lane + 1);
+        const spine = place(left, spineTemplate.instantiate(document, size, { "0:data-bed-spine": bed.id }));
+        const start = i === 0 ? place(left, tickStart.instantiate(document, size, { "0:data-bed-tick": "start" })) : null;
+        const end = i === bed.rows.length - 1 && bed.endToken
+          ? place(left, tickEnd.instantiate(document, size, { "0:data-bed-tick": "end" })) : null;
+        for (const node of [spine, start, end]) if (node) { node.dataset.z23Bed = bed.id; node.dataset.z23Row = rowId; }
+        spine.dataset.z23Part = "spine";
+        if (start) start.dataset.z23Part = "tick-start";
+        if (end) end.dataset.z23Part = "tick-end";
+        return { left, lane, spine, start, end };
+      });
+      const first = bed.rows[0], last = bed.rows.at(-1);
+      const from = where(names.get(first), tokens.get(bed.startToken), "start");
+      const to = where(names.get(last), tokens.get(bed.endToken), "end");
+      let startCap = null, endCap = null;
+      if (bed.startToken) {
+        let anchor = word(first, bed.startToken);
+        while (anchor.previousElementSibling?.dataset.z22Cap === "start") anchor = anchor.previousElementSibling;
+        startCap = cap(document, capStart, size, bed, "s", "Audio bed " + bed.title + ", starts on " + from + ".");
+        anchor.before(startCap);
+        owned.push(startCap);
+      }
+      if (bed.endToken) {
+        let anchor = word(last, bed.endToken);
+        while (anchor.nextElementSibling?.dataset.z22Cap === "end") anchor = anchor.nextElementSibling;
+        endCap = cap(document, capEnd, size, bed, "e", "Audio bed " + bed.title + ", ends on " + to + ".");
+        anchor.after(endCap);
+        owned.push(endCap);
+      }
+      placed.push({ bed, parts, startCap, endCap, from, to });
+    }
+    // Faces come after every bed's spines, as in r36.
+    for (const { bed, from, to } of placed) {
+      const face = place(leftOf(bed.rows[0]), faceTemplate.instantiate(document, size, {
+        "0:data-bed-face-wrap": bed.id, "0.0:data-bed-face": bed.id,
+        "0.0:aria-label": "Audio bed " + bed.title + ", from " + from + " to " + to + ".",
+        "0.0.0.0:text": "♪", "0.0.2.0.0:text": bed.title, "0.0.3.0.0:text": bedDuration(bed.words),
+      }));
+      face.dataset.z23Face = bed.id;
+      face.firstElementChild.dataset.z23Unwired = "";
+    }
+  } catch (error) { dispose(); throw error; }
+
+  // Measured again whenever a covered cell or the script changes size (cards, fonts,
+  // resize). Spines and ticks are absolutely placed, so writing them never resizes a cell.
+  const measure = () => {
+    for (const { parts, startCap, endCap } of placed) {
+      const rect = node => node.getBoundingClientRect();
+      const geometry = spineGeometry(parts.map(part => rect(part.left)), startCap && rect(startCap), endCap && rect(endCap));
+      parts.forEach(({ spine, start, end, lane }, i) => {
+        const { top, endY } = geometry[i];
+        for (const node of [spine, start, end]) {
+          if (!node) continue;
+          node.style.removeProperty("right");
+          if (lane) node.style.right = parseFloat(view.getComputedStyle(node).right) + lane * LANE + "px";
+        }
+        spine.style.top = top + "px";
+        if (endY === null) { spine.style.removeProperty("height"); spine.style.bottom = "0px"; }
+        else { spine.style.bottom = "auto"; spine.style.height = Math.max(8, endY - top) + "px"; }
+        if (start) start.style.top = top - HIT + "px";
+        if (end) end.style.top = endY - 2 - HIT + "px";
+      });
+    }
+  };
+  measure();
+  if (placed.length && view.ResizeObserver) {
+    observer = new view.ResizeObserver(() => { if (owned.length) measure(); });
+    observer.observe(root);
+    for (const { parts } of placed) for (const { left } of parts) observer.observe(left);
+  }
+  const ready = (document.fonts?.ready ?? Promise.resolve()).then(() => { if (owned.length) measure(); });
+  return {
+    ready,
+    dispose,
+    resize(viewport) {
+      for (const node of owned) node.querySelectorAll?.("[data-df-variant]").forEach(child => { child.dataset.dfVariant = viewport; });
+      for (const node of owned) if (node.dataset.dfVariant) node.dataset.dfVariant = viewport;
+      if (owned.length) measure();
+    },
+  };
+}

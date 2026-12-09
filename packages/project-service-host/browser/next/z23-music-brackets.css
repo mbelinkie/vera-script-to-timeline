@@ -1,0 +1,27 @@
+/* The bed caps' glyphs are display chrome, not saved narration text (as Z22's caps). */
+[data-z23-cap]::after { content: attr(data-z23-glyph); }
+/* Spines, ticks and caps look as designed (cursors included) but are not wired: no drag, no menu. */
+[data-z23-cap][data-df-lift][data-df-variant][data-df-node],
+[data-z23-part][data-df-lift][data-df-variant][data-df-node] { pointer-events: none; user-select: none; }
+
+/* The face looks exactly as designed (r36 style-focus outline). It is not wired yet, so only
+   on hover or keyboard focus does it say so. The note is a pseudo-element at the face's own
+   static position (no positioning is added to the face), pushed below it. */
+[data-z23-face][data-df-lift] [data-z23-unwired][data-df-node]:focus-visible { outline: 2px solid #6e4b8f; outline-offset: 2px; }
+[data-z23-face][data-df-lift] [data-z23-unwired][data-df-node]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  margin-top: 46px;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-z23-face][data-df-lift] [data-z23-unwired][data-df-node]:hover::after,
+[data-z23-face][data-df-lift] [data-z23-unwired][data-df-node]:focus-visible::after { display: block; }
