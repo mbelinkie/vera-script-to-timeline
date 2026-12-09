@@ -2289,7 +2289,9 @@ describe("#617 mixed saved Music and picture transitions", () => {
     }]);
     const musicFree = structuredClone(roundTrip.document);
     delete musicFree.rowAudioSpans;
-    const withoutMusic = compileTimelineV2(musicFree, deps);
+    const withoutMusicDeps = structuredClone(deps);
+    delete withoutMusicDeps.musicBindings;
+    const withoutMusic = compileTimelineV2(musicFree, withoutMusicDeps);
     if (!withoutMusic.ok) throw new Error(JSON.stringify(withoutMusic.diagnostics));
     expect(withoutMusic.manifest.transitions).toEqual(built.manifest.transitions);
     expect(withoutMusic.manifest.events).toEqual(built.manifest.events.filter(event => event.kind !== "music"));
