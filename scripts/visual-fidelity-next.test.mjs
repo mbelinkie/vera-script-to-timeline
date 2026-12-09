@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { appHostsFor, captureRegionApp, nextProjectUrl, startSeededApp } from "./visual-fidelity-capture.mjs";
-import { blockingFailures } from "./visual-fidelity.mjs";
+import { appHostsFor, appHostsForWork, captureRegionApp, nextProjectUrl, nextStatePlan, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
@@ -45,7 +45,6 @@ test("the next-project state opens /next/ on the seeded project", () => {
 });
 
 test("a /next/ state comes from the df-lift state hooks, and an unreachable one says why", async () => {
-  const { nextStatePlan } = await import("./visual-fidelity-capture.mjs");
   const base = { id: "s03.dfz-frame.default", state: "s03.default", app: { state: "next-project" } };
   assert.deepEqual((await nextStatePlan(base, [])).plan.query, {});
   const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "z11-state": "comments" } }) };
@@ -115,4 +114,79 @@ test("the per-region capture preserves ordinary refusal, classic capture and mea
     assert.equal(plan, undefined);
     return { measured: true, pass: false };
   }, [{ matches: () => assert.fail("classic capture must not resolve next state") }]), { measured: true, pass: false });
+});
+
+test("shard planning preserves empty and routed groups and selects hosts from actual viewport work", () => {
+  const [wide, narrow] = Object.keys(VIEWPORTS);
+  const state = (id, viewports = [wide, narrow]) => ({ id, viewports });
+  const states = [state("empty"), state("classic"), state("wide-next", [wide]), state("design-only")];
+  const book = { states };
+  const regions = [
+    { id: "classic-region", state: "classic", app: { state: "home" }, viewports: [wide, narrow] },
+    { id: "next-region", state: "wide-next", app: { state: "next-project" }, viewports: [wide] },
+    { id: "design-region", state: "design-only", app: null, viewports: [wide, narrow] },
+    { id: "routed", state: "classic", app: { state: "next-project" }, routes: [{}], design: {}, viewports: [narrow] },
+    { id: "standalone", reference: {}, design: {}, app: null, viewports: [wide] },
+  ];
+  const plan = (options) => planRenderWork(states, regions, book, options);
+  const keys = work => work.map(({ viewportName, groups }) => [viewportName, groups.map(g => g.key)]);
+  const all = plan();
+  assert.deepEqual(keys(all), [
+    [wide, ["empty", "classic", "wide-next", "design-only", "standalone"]],
+    [narrow, ["empty", "classic", "design-only", "routed"]],
+  ]);
+  assert.deepEqual(all[0].groups[0].regions, []);
+  assert.deepEqual(all[1].groups[1].regions.map(r => r.id), ["classic-region"]);
+  assert.deepEqual(all[1].groups[3].regions.map(r => r.id), ["routed"]);
+  const shards = [1, 2, 3].map(index => plan({ shard: { index, count: 3 } }));
+  assert.deepEqual(keys(shards[0]), [[wide, ["empty", "design-only"]], [narrow, ["empty", "routed"]]]);
+  assert.deepEqual(keys(shards[1]), [[wide, ["classic", "standalone"]], [narrow, ["classic"]]]);
+  assert.deepEqual(keys(shards[2]), [[wide, ["wide-next"]], [narrow, ["design-only"]]]);
+  for (const [i, { groups }] of all.entries()) {
+    const combined = shards.flatMap(shard => shard[i].groups.map(group => group.key));
+    assert.deepEqual(combined.sort(), groups.map(group => group.key).sort(), "every group assigned exactly once");
+  }
+  assert.deepEqual(appHostsForWork(shards[0]), { classic: false, next: true }, "next needed only in narrow viewport");
+  assert.deepEqual(appHostsForWork(shards[1]), { classic: true, next: false }, "classic-only shard must not seed");
+  assert.deepEqual(appHostsForWork(shards[2]), { classic: false, next: true });
+  const wideOnly = plan({ onlyViewports: [wide], shard: { index: 1, count: 3 } });
+  assert.deepEqual(keys(wideOnly), [[wide, ["empty", "design-only"]]]);
+  assert.deepEqual(appHostsForWork(wideOnly), { classic: false, next: false }, "excluded narrow viewport must not seed");
+  assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
+  assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
+  assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+});
+
+test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
+  const { headerFixtureKeys, headerFixtureFor } = await import("./df-lift/z10-header.measure-state.mjs");
+  const { discoverStateHooks } = await import("./df-lift/measure-region.mjs");
+  const hooks = await discoverStateHooks();
+  const { regions } = await loadFidelityInputs();
+  const byId = new Map(regions.regions.map(region => [region.id, region]));
+  const fixtures = [
+    ...headerFixtureKeys.map(suffix => ["s03.dfz-z10.header-row1." + suffix, {}]),
+    ["s03.dfz-z20-section.default", {}],
+    ["s03.dfz-z20-row-frame.default", {}],
+    ["s03.dfz-z21-prose.default", {}],
+    ["s03.dfz-z21-prose.text-small", { text: "small" }],
+    ["s03.dfz-z21-prose.thumbs-off", { thumbs: "0" }],
+  ];
+  for (const [id, query] of fixtures) {
+    const region = byId.get(id);
+    assert.ok(region, id);
+    assert.equal(region.app.state, "next-project", id);
+    assert.deepEqual(region.viewports, Object.keys(VIEWPORTS), id);
+    if (id.startsWith("s03.dfz-z10.")) assert.ok(headerFixtureFor(region), id);
+    const resolved = await nextStatePlan(region, hooks);
+    if (id.endsWith(".role-viewer") || id.endsWith(".made-viewer")) {
+      assert.deepEqual(resolved, { plan: null,
+        reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
+    } else {
+      assert.ok(resolved.plan, id);
+      assert.deepEqual(resolved.plan.query, query, id);
+      if (id.startsWith("s03.dfz-z10.") || id.startsWith("s03.dfz-z21-")) {
+        assert.equal(typeof resolved.plan.verify, "function", id);
+      }
+    }
+  }
 });

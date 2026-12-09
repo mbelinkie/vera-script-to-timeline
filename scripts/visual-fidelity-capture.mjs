@@ -823,6 +823,20 @@ function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   return groups;
 }
 
+/** Preserve the per-viewport render group order, including empty state groups, for CI shards. */
+export function planRenderWork(selectedStates, selectedRegions, book, { onlyViewports, shard } = {}) {
+  return Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name))
+    .map((viewportName) => ({
+      viewportName,
+      groups: renderGroups(viewportName, selectedStates, selectedRegions, book)
+        .filter((_, index) => !shard || index % shard.count === shard.index - 1),
+    }));
+}
+
+export function appHostsForWork(work, skipApp = false) {
+  return appHostsFor(skipApp ? [] : work.flatMap(({ groups }) => groups.flatMap(({ regions }) => regions)));
+}
+
 export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewports, skipApp = false, shard,
   workers = Number(process.env.FIDELITY_WORKERS ?? 2) }) {
   const { references, states: book, regions, exceptions } = await loadFidelityInputs();
@@ -837,6 +851,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     !onlyRegions || selectedRegions.some((region) => region.state === state.id));
   invariant(selectedRegions.length + selectedStates.length > 0, "no region or state selected");
 
+  const work = planRenderWork(selectedStates, selectedRegions, book, { onlyViewports, shard });
   const staged = new Map();
   if (verification.pass) {
     await rm(STAGING_ROOT, { recursive: true, force: true });
@@ -858,7 +873,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   try {
     const font = await fontCheck(browser);
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
-    const hosts = skipApp ? { classic: false, next: false } : appHostsFor(selectedRegions);
+    const hosts = appHostsForWork(work, skipApp);
     if (verification.pass && hosts.classic) {
       app = await startAppHost();
       appContext = await newAppContext(browser, app);
@@ -867,13 +882,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       nextApp = await startSeededApp();
       nextContext = await newAppContext(browser, nextApp);
     }
-    const viewportNames = Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name));
-    for (const viewportName of viewportNames) {
+    for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
       const viewportPath = path.join(evidencePath, viewportName);
-      // A CI shard takes every n-th render group, so the shards split the work evenly.
-      const groups = renderGroups(viewportName, selectedStates, selectedRegions, book)
-        .filter((_, index) => !shard || index % shard.count === shard.index - 1);
       const grouped = await pool(groups, workers, (group) => runGroup(group, viewportName, viewportPath));
       const viewportResults = grouped.flatMap((outcome) => outcome.regions);
       stateResults.push(...grouped.flatMap((outcome) => outcome.state ? [outcome.state] : []));
