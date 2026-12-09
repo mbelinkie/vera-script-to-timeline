@@ -56,11 +56,12 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
         assert.equal(node.getAttribute("data-df-lift"), footageTemplate(card, role).name);
         assert.equal(node.getAttribute("data-slot"), card.placementId);
         assert.equal(node.getAttribute("data-z31-media"), "unavailable");
-        assert.equal(node.getAttribute("aria-disabled"), "true");
+        assert.equal(node.hasAttribute("aria-disabled"), false);
+        assert.equal(node.hasAttribute("data-z31-unwired"), true);
         assert.match(node.textContent, /<saved> & literal/u);
-        assert.match(node.textContent, /Selected: [59] frames/u);
+        assert.match(node.textContent, /Selected range unavailable/u);
         assert.equal(node.querySelectorAll("button").length, Number(role !== "viewer") + Number(card.commentCount > 0));
-        assert.ok(node.querySelectorAll("button").every(b => b.getAttribute("aria-disabled") === "true" && b.getAttribute("type") === "button"));
+        assert.ok(node.querySelectorAll("button").every(b => b.hasAttribute("data-z31-unwired") && !b.hasAttribute("aria-disabled") && b.getAttribute("type") === "button"));
         assert.equal(node.querySelector("[src]"), null);
         assert.equal(node.querySelector("[href]"), null);
       }
