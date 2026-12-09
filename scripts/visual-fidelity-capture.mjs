@@ -150,6 +150,51 @@ async function startAppHost() {
   };
 }
 
+/**
+ * DF-13 (#1137): the new front end, /next/, on the seeded Harbor Lights project. The seed
+ * (scripts/seed-design-script.mjs, as `npm run fidelity:seed` runs it) starts its own host; its
+ * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
+ * host open until stop().
+ */
+export async function startSeededApp(seedRun) {
+  const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let opened;
+  const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved }) => {
+    opened.resolve({ origin, projectId, revision: saved.revision, storageState: await page.context().storageState() });
+    await held;
+  })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+    (error) => opened.reject(error));
+  const app = await ready;
+  return { ...app, stop: async () => { release(); await finished; } };
+}
+
+/** Which app hosts the selected regions need: the classic app at / or the seeded /next/. */
+export function appHostsFor(regions) {
+  const states = regions.filter((region) => region.app).map((region) => region.app.state);
+  return { classic: states.some((state) => state !== "next-project"), next: states.includes("next-project") };
+}
+
+export function nextProjectUrl(app, query = {}) {
+  const url = new URL("/next/", app.origin);
+  url.searchParams.set("project", app.projectId);
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  return url.href;
+}
+
+/**
+ * How /next/ reaches a region's state: the same df-lift state hooks `node scripts/df-lift/measure.mjs`
+ * uses (scripts/df-lift/*.measure-state.mjs). Null when the seeded project cannot reach it, with the reason.
+ */
+export async function nextStatePlan(region, hooks) {
+  const { discoverStateHooks, resolveState, unreachableReason } = await import("./df-lift/measure-region.mjs");
+  const plan = resolveState(region, hooks ?? await discoverStateHooks());
+  return plan ? { plan } : { plan: null, reason: unreachableReason(region) ??
+    `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
+}
+
 /** Designs are served unmodified. Their React runtime comes from locked copies; nothing else leaves the machine. */
 async function routeDesignNetwork(context, references, log) {
   const runtime = new Map();
@@ -455,13 +500,13 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
-async function openApp(appContext, app, region, viewportName) {
+async function openApp(appContext, app, region, viewportName, plan) {
   const viewport = VIEWPORTS[viewportName];
   const page = await appContext.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
   try {
-    await openAppState(page, app, region, viewport, viewportName);
+    await openAppState(page, app, region, viewport, viewportName, plan);
   } catch (error) {
     await page.close().catch(() => undefined);
     throw error;
@@ -469,7 +514,7 @@ async function openApp(appContext, app, region, viewportName) {
   return { page, log };
 }
 
-async function openAppState(page, app, region, viewport, viewportName) {
+async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await installClock(page);
   if (region.app.state === "new-project") {
@@ -477,6 +522,14 @@ async function openAppState(page, app, region, viewport, viewportName) {
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
+  } else if (region.app.state === "next-project") {
+    await page.goto(nextProjectUrl(app, plan?.query), { waitUntil: "load" });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+    // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
+    // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
+    await page.waitForLoadState("networkidle", { timeout: 60_000 });
+    await plan?.setup?.({ page, viewport: viewportName });
+    await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
     await page.goto(app.origin, { waitUntil: "load" });
     await page.locator("#home-view").waitFor({ state: "visible", timeout: 30_000 });
@@ -487,11 +540,14 @@ async function openAppState(page, app, region, viewport, viewportName) {
 }
 
 async function newAppContext(browser, app) {
-  const context = await browser.newContext({ ...CONTEXT_OPTIONS, viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ ...CONTEXT_OPTIONS, viewport: { width: 1280, height: 800 },
+    ...(app.storageState ? { storageState: app.storageState } : {}) });
   await context.route(/^https?:\/\//, (route) => {
     const { hostname } = new URL(route.request().url());
     return hostname === "127.0.0.1" ? route.continue() : route.abort("blockedbyclient");
   });
+  // The seeded /next/ host enrolled this browser storage while seeding.
+  if (app.storageState) return context;
   const page = await context.newPage();
   await page.goto(`${app.origin}/#launch=${app.launchCode}`);
   await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64, null, { timeout: 60_000 });
@@ -786,15 +842,21 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appContext;
+  let nextApp;
+  let nextContext;
   const results = [];
   const stateResults = [];
   try {
     const font = await fontCheck(browser);
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
-    const wantsApp = !skipApp && selectedRegions.some((region) => region.app !== null);
-    if (verification.pass && wantsApp) {
+    const hosts = skipApp ? { classic: false, next: false } : appHostsFor(selectedRegions);
+    if (verification.pass && hosts.classic) {
       app = await startAppHost();
       appContext = await newAppContext(browser, app);
+    }
+    if (verification.pass && hosts.next) {
+      nextApp = await startSeededApp();
+      nextContext = await newAppContext(browser, nextApp);
     }
     const viewportNames = Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name));
     for (const viewportName of viewportNames) {
@@ -835,8 +897,10 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     return report.pass ? 0 : 1;
   } finally {
     await appContext?.close();
+    await nextContext?.close();
     await browser.close();
     await app?.stop();
+    await nextApp?.stop();
     await server.close();
   }
 
@@ -952,15 +1016,19 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         };
       }
 
+      const onNext = region.app?.state === "next-project";
+      let nextState = null;
+      const [regionApp, regionContext] = onNext ? [nextApp, nextContext] : [app, appContext];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
-      else if (!appContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
+      else if (!regionContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
       else if (!firstCapture?.base) appResult = { measured: false, reason: "the design side failed, so the app was not measured" };
+      else if (onNext && !(nextState = await nextStatePlan(region)).plan) appResult = { measured: false, reason: nextState.reason };
       else appResult = await captureAppSide(async () => {
         let opened;
         let appCapture;
         try {
-          opened = await openApp(appContext, app, region, viewportName);
+          opened = await openApp(regionContext, regionApp, region, viewportName, nextState?.plan);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
         } finally {
           await opened?.page.close().catch(() => undefined);

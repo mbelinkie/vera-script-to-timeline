@@ -15,7 +15,7 @@
     "roadmap": "node scripts/roadmap.mjs",
     "test:roadmap": "node --test scripts/issue-policy.test.mjs scripts/roadmap.test.mjs scripts/roadmap-rate-limit.test.mjs scripts/roadmap-lock.test.mjs scripts/roadmap-transport-154.test.mjs scripts/session-docs.test.mjs scripts/cleanup-worktrees.test.mjs",
     "test:agent-safety": "node --test scripts/agent-safety.test.mjs",
-    "test:visual-fidelity": "node --test scripts/visual-fidelity.test.mjs scripts/design-seed.test.mjs scripts/df-lift/seed-anchor.test.mjs scripts/df-lift/lift.test.mjs",
+    "test:visual-fidelity": "node --test scripts/visual-fidelity.test.mjs scripts/visual-fidelity-next.test.mjs scripts/design-seed.test.mjs scripts/df-lift/seed-anchor.test.mjs scripts/df-lift/lift.test.mjs",
     "df:gate-report": "node scripts/df-lift/gate-report.mjs",
     "df:next-acceptance": "node --test scripts/df-lift/next-seed.test.mjs",
     "df:next-acceptance:only": "node scripts/df-lift/next-acceptance-only.mjs",

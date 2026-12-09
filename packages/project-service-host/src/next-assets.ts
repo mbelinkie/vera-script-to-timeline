@@ -2,6 +2,7 @@ import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { INTER_FACES, ttcFace } from "./next-font.js";
 
 const nextDirectory = new URL("../browser/next/", import.meta.url);
 const inter = new URL("../../../design/fidelity/fonts/Inter.ttc", import.meta.url);
@@ -42,8 +43,11 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
     return new Response(null, { status: 308, headers: { ...headers, Location: "/next/" + new URL(request.url).search } });
   }
   try {
-    if (pathname === "/next/Inter.ttc") {
-      return new Response(new Uint8Array(await readFile(inter)), { headers: { ...headers, "Content-Type": "font/collection" } });
+    const font = /^\/next\/fonts\/([A-Za-z-]+)\.ttf$/u.exec(pathname);
+    if (font) {
+      const face = INTER_FACES.find((candidate) => candidate.name === font[1]);
+      if (!face) return notFound();
+      return new Response(ttcFace(new Uint8Array(await readFile(inter)), face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
     }
     const match = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
     if (pathname !== "/next/" && !match) return notFound();

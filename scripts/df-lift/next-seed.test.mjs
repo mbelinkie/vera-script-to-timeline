@@ -46,6 +46,10 @@ async function fixtureRequest(page, pathname, method = "GET", body) {
   return result.body;
 }
 
+// Every weight the lifted S03 styles use, and the bundled face that must supply it.
+const PROOF_FACES = { 400: "Inter-Regular", 500: "Inter-Medium", 600: "Inter-SemiBold", 700: "Inter-Bold", 800: "Inter-ExtraBold" };
+const PROOF_WEIGHTS = Object.keys(PROOF_FACES).map(Number);
+
 async function actualFonts(page) {
   // Use transient test-only text to ask
   // Chromium which platform fonts actually supplied glyphs, not fonts.check().
@@ -53,8 +57,8 @@ async function actualFonts(page) {
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   try {
-    await page.evaluate(async () => {
-      for (const weight of [400, 700]) {
+    await page.evaluate(async (weights) => {
+      for (const weight of weights) {
         const el = document.createElement("span");
         el.id = "font-proof-" + weight;
         el.style.fontWeight = String(weight);
@@ -62,10 +66,10 @@ async function actualFonts(page) {
         document.querySelector("#next-frame").append(el);
       }
       await document.fonts.ready;
-    });
-    const widths = await page.evaluate(() => {
+    }, PROOF_WEIGHTS);
+    const widths = await page.evaluate((weights) => {
       const ctx = document.createElement("canvas").getContext("2d");
-      return [400, 700].map((weight) => {
+      return weights.map((weight) => {
         const sample = "Harbor Lights 0123456789 Wwmm";
         const family = getComputedStyle(document.getElementById("font-proof-" + weight)).fontFamily;
         ctx.font = weight + " 40px " + family;
@@ -73,22 +77,25 @@ async function actualFonts(page) {
         ctx.font = weight + " 40px monospace";
         return { weight, inter, fallback: ctx.measureText(sample).width };
       });
-    });
+    }, PROOF_WEIGHTS);
     for (const width of widths) assert.notEqual(width.inter, width.fallback, "Inter metrics differ from fallback");
     const { root } = await cdp.send("DOM.getDocument");
     const result = [];
-    for (const weight of [400, 700]) {
+    for (const weight of PROOF_WEIGHTS) {
       const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#font-proof-" + weight });
       const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
       assert.ok(fonts.some((font) => /Inter/i.test(font.familyName) && font.glyphCount > 0), JSON.stringify(fonts));
       assert.ok(fonts.every((font) => /Inter/i.test(font.familyName)), "no fallback glyphs");
+      // DF-13 (#1137): the glyphs come from the bundled face /next/ serves, never an installed Inter.
+      assert.ok(fonts.every((font) => font.isCustomFont), "bundled Inter, not an installed one: " + JSON.stringify(fonts));
+      if (fonts[0].postScriptName) assert.equal(fonts[0].postScriptName, PROOF_FACES[weight]);
       result.push({ weight, fonts });
     }
     return { platformFonts: result, widths };
   } finally {
-    await page.evaluate(() => {
-      for (const weight of [400, 700]) document.getElementById("font-proof-" + weight)?.remove();
-    });
+    await page.evaluate((weights) => {
+      for (const weight of weights) document.getElementById("font-proof-" + weight)?.remove();
+    }, PROOF_WEIGHTS);
     await cdp.detach();
   }
 }
