@@ -2247,7 +2247,7 @@ describe("#617 mixed saved Music and picture transitions", () => {
     doc.activeDraft.blocks.splice(1, 0, { type: "section", id: id(201), title: "Act two", orderKey: "a05", version: 1 });
     const music = threeRowMusicFixture();
     const span = music.doc.rowAudioSpans![0]!;
-    deps.musicBindings = music.deps.musicBindings;
+    deps.musicBindings = music.deps.musicBindings!;
     deps.roles.musicTrackId = "music-a5";
     deps.tracks.push({ id: "music-a5", kind: "audio", index: 5, name: "A5 Music" });
     const session = createRowEditSessionV2(doc, undefined, [span.source], transitionSettingsFor(deps));
