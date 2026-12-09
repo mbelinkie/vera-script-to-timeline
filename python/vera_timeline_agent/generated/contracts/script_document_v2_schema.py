@@ -342,6 +342,11 @@ class RowGapV2(TypedDict):
     beforeRowId: EntityId | None
 
 
+class OriginalFollowingSection(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId
+
+
 class StashSectionV2(TypedDict):
     id: EntityId
     title: str
@@ -971,6 +976,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 
 type DraftBlock = (

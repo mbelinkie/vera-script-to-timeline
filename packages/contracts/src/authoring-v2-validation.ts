@@ -7,6 +7,7 @@ import type {
   MusicCueTimingV2,
   ReturnSlot,
   RowGapV2,
+  RowStashBundleV2,
   ScriptDocumentV2,
   StashOutlineEntryV2,
   SupportingItemV2,
@@ -55,6 +56,7 @@ export function validateScriptDocumentV2(
 function validateDocumentV2(
   input: unknown,
   parkedGap?: RowGapV2,
+  originalFollowingSection?: RowStashBundleV2["originalFollowingSection"],
 ): AuthoringValidationResultV2 {
   if (!validateStructure(input)) {
     return {
@@ -268,7 +270,7 @@ function validateDocumentV2(
           });
         }
       }
-      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap);
+      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap, originalFollowingSection);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
     });
   }
@@ -308,7 +310,7 @@ function validateDocumentV2(
         blockId: row.id,
       });
     });
-    const parked = validateDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } }, bundle.originalGap);
+    const parked = validateDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } }, bundle.originalGap, bundle.originalFollowingSection);
     diagnostics.push(...parked.diagnostics.filter((item) => !["ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "MUSIC_MATCH_INVALID"].includes(item.code)).map((item) => ({
       ...item,
       // Parked authoring may be unfinished, but corrupt row intent and wall
@@ -1245,6 +1247,7 @@ function validateTable(
   eventId: string,
   diagnostics: AuthoringDiagnosticV2[],
   parkedGap?: RowGapV2,
+  originalFollowingSection?: RowStashBundleV2["originalFollowingSection"],
 ): void {
   const { values } = table;
   const at = (jsonPath: string, code: string, message: string) => diagnostics.push({
@@ -1296,7 +1299,7 @@ function validateTable(
     const open = (found: Bound): Bound => (drifted && found !== "invalid" ? "unresolved" : found);
     if (point.kind === "between_blocks") {
       // Only the current gaps right next to this row resolve: the one before it is the row start, the one after it
-      // the row end. A gap elsewhere, a stale one, or any gap of a parked row cannot bound the range.
+      // the row end. A gap elsewhere or a stale one cannot bound the range.
       const blocks = document.activeDraft.blocks;
       const row = blocks.indexOf(block);
       if (row < 0) return "invalid";
@@ -1304,7 +1307,12 @@ function validateTable(
       // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
       // At the start of a section the gap's row before is null: the section heading is the block before the gap.
       const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId ?? parkedGap?.sectionId : undefined) ?? undefined;
-      const following = blocks[row + 1]?.id ?? (row === blocks.length - 1 ? parkedGap?.beforeRowId : undefined) ?? undefined;
+      // A section-end gap has no following row. Its historical heading can
+      // bound only the original tail row, never another row left after partial restore.
+      const historicalHeading = parkedGap?.beforeRowId === null && originalFollowingSection?.rowId === block.id
+        ? originalFollowingSection.sectionId : undefined;
+      const following = blocks[row + 1]?.id ?? (row === blocks.length - 1
+        ? parkedGap?.beforeRowId ?? historicalHeading : undefined) ?? undefined;
       if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return open({ at: 0, side: "before" });
       if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return open({ at: tokens.length - 1, side: "after" });
       return "invalid";

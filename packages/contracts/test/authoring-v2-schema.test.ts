@@ -1322,6 +1322,24 @@ describe("authoring v2 document and project-settings schemas", () => {
     expectSettingsInvalid(unknownSettingsField);
   });
 
+  it("accepts optional exact historical section-end evidence only on a Stash bundle", () => {
+    const document = documentWithBlock();
+    const bundle = {
+      id: "00000000-0000-4000-8000-000000009001",
+      rows: [narrationBlock()], supportingItems: [],
+      originalGap: { sectionId: null, afterRowId: null, beforeRowId: null },
+    };
+    const legacy = { ...document, stash: [bundle] };
+    expectDocumentValid(legacy);
+    const evidence = { rowId: ids.narration, sectionId: "00000000-0000-4000-8000-000000009002" };
+    expectDocumentValid({ ...document, stash: [{ ...bundle, originalFollowingSection: evidence }] });
+    for (const invalid of [null, {}, { rowId: evidence.rowId }, { sectionId: evidence.sectionId },
+      { ...evidence, rowId: "bad" }, { ...evidence, sectionId: null }, { ...evidence, extra: true }]) {
+      expectDocumentInvalid({ ...document, stash: [{ ...bundle, originalFollowingSection: invalid }] });
+    }
+    expectDocumentInvalid({ ...document, stash: [{ ...bundle, originalGap: { ...bundle.originalGap, originalFollowingSection: evidence } }] });
+  });
+
   it("accepts optional reference-only Stash groups and rejects malformed group shapes without a schema bump", () => {
     const legacy = documentWithBlock();
     expectDocumentValid(legacy);
