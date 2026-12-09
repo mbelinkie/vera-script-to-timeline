@@ -3,45 +3,60 @@ import * as producer from "./z11-row2-role-producer.generated.js";
 import * as viewer from "./z11-row2-role-viewer.generated.js";
 import * as stash from "./z11-row2-stash.generated.js";
 import * as comments from "./z11-row2-comments.generated.js";
-import { row2Bindings, row2State } from "./z11-row2-data.js";
+import { row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
   ["stash", stash], ["comments", comments],
 ]);
+const tabMarkers = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments" };
 
 // The live mount's template, so the region loads exactly the delta it will render.
 export function row2StyleStates(state) { return [templates.get(row2State(state))]; }
 
-export function renderRow2(document, viewport, state, savedDocument) {
+// Opening another sidebar tab is wired; every other control looks as designed
+// and says "Not available yet" on hover or focus (z11-row2.css), doing nothing.
+export function renderRow2(document, viewport, state, counts) {
   const selected = row2State(state);
-  const template = templates.get(selected);
-  const values = row2Bindings(selected, savedDocument);
-  const root = template.instantiate(document, viewport, values);
-  // Preserve the selected visual state, but do not advertise non-existent
-  // panel targets or enable any draft action (including keyboard activation).
+  const root = templates.get(selected).instantiate(document, viewport, row2Bindings(selected, counts));
+  for (const marker of row2OmittedBadges(counts)) {
+    for (const badge of root.querySelectorAll("[" + marker + "]")) badge.remove();
+  }
+  const open = row2Tab(selected);
   for (const button of root.querySelectorAll("button")) {
-    button.setAttribute("aria-disabled", "true");
-    button.removeAttribute("aria-controls");
-    button.removeAttribute("aria-haspopup");
-    button.setAttribute("tabindex", "-1");
+    const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
+    // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
+    if (tab && tabMarkers[tab] !== open && selected !== "role-viewer") button.setAttribute("data-z11-tab", tabMarkers[tab]);
+    else button.setAttribute("data-z11-unwired", "");
   }
   return root;
 }
 
-// One mount and one media-query listener; no network or mutation of the receipt.
-export function mountRow2(host, savedDocument, state, media) {
-  let renderedViewport;
-  const update = () => {
+// One row per breakpoint; counts may arrive later. A tab click asks the caller
+// to open that tab, an unwired control does nothing. No writes, no network.
+export function mountRow2(host, state, counts, media, openTab) {
+  let renderedViewport, current = counts;
+  const render = () => {
     const viewport = media.matches ? "1024x768" : "1280x800";
-    if (viewport === renderedViewport) return;
-    host.replaceChildren(renderRow2(host.ownerDocument, viewport, state, savedDocument));
+    host.replaceChildren(renderRow2(host.ownerDocument, viewport, state, current));
     renderedViewport = viewport;
   };
-  update();
-  media.addEventListener("change", update);
-  return () => {
-    media.removeEventListener("change", update);
-    host.replaceChildren();
+  const resize = () => {
+    if ((media.matches ? "1024x768" : "1280x800") !== renderedViewport) render();
+  };
+  const click = (event) => {
+    const tab = event.target.closest?.("button[data-z11-tab]");
+    if (tab && host.contains(tab)) openTab(tab.getAttribute("data-z11-tab"));
+  };
+  render();
+  media.addEventListener("change", resize);
+  host.addEventListener("click", click);
+  return {
+    update(next) { current = next; render(); },
+    stop() {
+      media.removeEventListener("change", resize);
+      host.removeEventListener("click", click);
+      host.replaceChildren();
+    },
   };
 }

@@ -2,3 +2,55 @@
 #next-z11-row2 {
   display: contents;
 }
+
+/* r36's style-hover and style-focus for row 2 (S03 Integrated Authoring r36.dc.html). */
+#next-z11-row2 [data-undo]:hover,
+#next-z11-row2 [data-otosort]:hover,
+#next-z11-row2 [data-cxbtn]:hover {
+  border-color: #5a616b;
+  background: #232833;
+}
+#next-z11-row2 [data-undomenu]:hover,
+#next-z11-row2 [data-r33side] > button:hover {
+  background: #232833;
+}
+#next-z11-row2 [data-topundo] > button:focus-visible,
+#next-z11-row2 [data-otosort]:focus-visible,
+#next-z11-row2 [data-cxbtn]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+/* History and Build have no style-focus: r36's page-wide :focus-visible applies. */
+#next-z11-row2 [data-r32hist-btn]:focus-visible,
+#next-z11-row2 [data-r32build-btn]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+#next-z11-row2 [data-r33side] > button:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: -2px;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so. The note is a pseudo-element: nothing is added
+   to the row's elements, and nothing shows until then. It sits at the control's
+   own static position, below it, without repositioning the control itself. */
+#next-z11-row2 [data-z11-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  margin-top: 40px;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#next-z11-row2 [data-z11-unwired]:hover::after,
+#next-z11-row2 [data-z11-unwired]:focus-visible::after {
+  display: block;
+}
