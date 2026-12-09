@@ -1,5 +1,6 @@
 import { insertCard } from "./z20-card-order.js";
-import { savedGraphics } from "./z33-graphics-data.js";
+import { cardLabel, savedGraphics } from "./z33-graphics-data.js";
+export { cardLabel };
 import * as defaultTemplate from "./z33-graphic-default.generated.js";
 import * as viewerTemplate from "./z33-graphic-viewer.generated.js";
 
@@ -8,12 +9,12 @@ export function graphicTemplate(receipt) {
   return receipt?.headerContext?.role === "viewer" ? viewerTemplate : defaultTemplate;
 }
 
+// The card (r36 opens its details) and its ⋯ look exactly as designed but are not wired yet.
+// Each says "Not available yet" on hover or keyboard focus (z33-graphics.css) and does nothing.
 export function createGraphicCard(document, graphic, viewport, template = defaultTemplate) {
-  const label = [graphic.rowText, "visual " + graphic.number, "Graphic", graphic.title]
-    .filter(Boolean).join(", ");
   const values = {
     "0:data-slot": graphic.id,
-    "0:aria-label": label + " (read-only draft)",
+    "0:aria-label": cardLabel(graphic),
     "0.0.0.0.0:text": String(graphic.number),
     "0.0.1.0.0:text": "Graphic",
     "0.1.0:aria-label": graphic.title,
@@ -23,13 +24,14 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   if (template === defaultTemplate) Object.assign(values, {
     "0.0.3:data-vmore": graphic.id,
     "0.0.3:aria-haspopup": "menu",
-    "0.0.3:aria-label": "Visual actions (read-only draft)",
+    "0.0.3:aria-label": "Visual actions: Trim, Change type, Stash, Comment, Delete",
     "0.0.3.0:text": "⋯",
   });
   const card = template.instantiate(document, viewport, values);
   card.setAttribute("data-z33-card", graphic.id);
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
+  for (const control of [card, ...card.querySelectorAll("[data-vmore]")]) control.setAttribute("data-z33-unwired", "");
   if (graphic.source?.kind === "graphic_revision") {
     card.setAttribute("data-z33-graphic", graphic.source.graphicId);
     card.setAttribute("data-z33-revision", graphic.source.revisionId);
