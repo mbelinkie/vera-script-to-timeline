@@ -107,6 +107,20 @@ describe("exact pinned trim overlap evidence", () => {
     expect(catalog.matchedCutTranscript).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("checks each saved media binding independently, invalid first=%s", async invalidFirst => {
+    const { research, catalog } = access();
+    const valid = row(919100);
+    const invalid = row(919200);
+    const otherMedia = researchId(929901);
+    invalid.frameBinding = { ...binding, mediaReferenceId: otherMedia };
+    invalid.payload.source = { kind: "media_reference", mediaReferenceId: otherMedia };
+    const doc = fixture(invalidFirst ? [invalid, valid] : [valid, invalid]);
+    const [result] = await calculate(doc, research);
+    expect(result?.script).toMatchObject({ count: null, confirmedUses: [{ rowId: valid.id }] });
+    expect(worker).toHaveBeenCalledTimes(1);
+    expect(catalog.matchedCutTranscript).toHaveBeenCalledTimes(1);
+  });
+
   it("does not reuse transcript confirmation for different segment claims", async () => {
     const { research, catalog } = access();
     const invalid = row(919200);
