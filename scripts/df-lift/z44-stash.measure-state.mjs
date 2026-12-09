@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { verifySidePanelHeader } from "./z40-library.measure-state.mjs";
 import { assertUnique, verifyTemplate } from "./measure-region.mjs";
 
 const root = '[data-df-lift="z44-stash-populated"]';
@@ -13,6 +15,9 @@ export const stateHook = {
       query: { "z11-state": "stash" },
       label: "seeded read-only Stash",
       async verify(args) {
+        await verifySidePanelHeader({ ...args, title: "Stash", bodySelector: "[data-cmt-stash]" });
+        assert.equal(await args.page.locator("#next-side-panel [data-breakdown]").innerText(), "8 items · 5 notes · 3 clips · 0 saved rows");
+        assert.equal(await args.page.locator("[data-stash-btn]").getAttribute("aria-label"), "Stash, 8 items (read-only draft)");
         await verifyTemplate({ ...args, selector: root, template: "z44-stash-populated" });
         await assertUnique(args.page, region.app.selector, "app");
       },

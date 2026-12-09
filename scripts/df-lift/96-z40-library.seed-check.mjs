@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { stateHook } from "./z40-library.measure-state.mjs";
+import { stateHook, verifySidePanelHeader } from "./z40-library.measure-state.mjs";
 
 const library = "#next-side-panel > [data-fpanel]";
 const controls = '[data-df-lift="z40-library-controls-default"]';
@@ -55,11 +55,8 @@ async function assertFrame(next, viewport) {
     assert.equal(await list.count(), 1);
     assert.equal(await list.getAttribute("data-df-variant"), viewport);
   }
-  const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] button');
-  if (await close.count()) {
-    assert.equal(await close.count(), 1);
-    assert.ok(await close.isDisabled());
-  }
+  await verifySidePanelHeader({ page: next, viewport, title: "Library", bodySelector: "[data-fpanel]" });
+  assert.equal(await next.locator("[data-foot-btn]").getAttribute("aria-label"), "Library, count unavailable (read-only draft)");
   // Saved placements are not proof of an authorized Library catalog.
   // Future independently owned lists may contain authorized data. The frame
   // itself must never invent cards or catalog state.
@@ -136,6 +133,7 @@ export default {
     assertReads(requests, origin);
   },
   async denied({ denied }) {
+    assert.equal(await denied.locator('[data-df-lift="z40-library-header"]').count(), 0);
     assert.equal(await denied.locator("[data-fpanel]").count(), 0);
     assert.equal(await denied.locator(controls).count(), 0);
     for (const selector of listSelectors) assert.equal(await denied.locator(selector).count(), 0);

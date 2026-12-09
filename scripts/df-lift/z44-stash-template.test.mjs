@@ -39,6 +39,9 @@ test("both settled family variants expose full reusable control, tree, section a
       assert.equal(template.family, "z44-stash");
       assert.equal(template.styleFiles.base, "z44-stash-base.generated.css");
       assert.equal(z44Part(template, viewport, "data-cmt-stash").path, "0");
+      assert.ok(z44Elements(template.variants[viewport].tree).every(node =>
+        !Object.hasOwn(node.attrs ?? {}, "data-cmt-side-close") &&
+        !Object.hasOwn(node.attrs ?? {}, "data-cmt-sidebar")));
       assert.ok(z44Part(template, viewport, "data-stashctl").path);
       assert.ok(z44Part(template, viewport, "data-tree").path);
       for (const marker of ["data-breakdown", "data-addnote", "data-addnotemenu", "data-addsec", "data-hidedone", "data-strel"]) {
@@ -100,31 +103,72 @@ test("shell binds actual count or true empty state, not prototype data; controls
   assert.equal(z44Template(receipt([{ id: "duplicate" }, { id: "duplicate" }]), "stash"), null);
 });
 
-test("descriptor owns only its mounted root; resize follows sidePanel and cleanup preserves siblings", async () => {
-  const first = new Element("aside");
-  const sibling = new Element("div");
-  first.append(sibling);
-  let slot = first, viewport = sizes[0], resize, cleanup;
-  const savedProject = receipt(rows);
-  const ctx = { document: dom, savedProject, params: new URLSearchParams("z11-state=stash"),
-    viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
-    onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
-  assert.equal(region.styleOrder, 144);
-  assert.deepEqual(orderedStyles([region]), ["z44-stash-base.generated.css"]);
-  assert.deepEqual(region.styleStates(ctx), [populated]);
-  region.mount(ctx);
-  const oldRoot = first.nodes[1];
-  assert.deepEqual(first.nodes, [sibling, oldRoot]);
-  slot = new Element("aside");
-  slot.append(...first.nodes.slice());
-  viewport = sizes[1];
-  resize();
-  assert.equal(slot.nodes[0], sibling);
-  assert.equal(slot.nodes.length, 2);
-  assert.notEqual(slot.nodes[1], oldRoot);
-  assert.equal(slot.nodes[1].getAttribute("data-df-variant"), viewport);
-  cleanup();
-  assert.deepEqual(slot.nodes, [sibling]);
+test("descriptor owns exactly the shared header and body; resize and cleanup preserve foreign siblings", async () => {
+  for (const [savedProject, template, count] of [
+    [receipt(rows), populated, "2 items · 0 notes · 0 clips · 2 saved rows"],
+    [receipt(), empty, "Nothing in Stash"],
+    [receipt(rows, "editor"), populated, "2 items · 0 notes · 0 clips · 2 saved rows"],
+  ]) {
+    const first = new Element("aside");
+    const sibling = new Element("div");
+    first.append(sibling);
+    let slot = first, viewport = sizes[0], resize, cleanup;
+    const ctx = { document: dom, savedProject, params: new URLSearchParams("z11-state=stash"),
+      viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
+      onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
+    assert.equal(region.styleOrder, 144);
+    assert.deepEqual(orderedStyles([region]), ["z44-stash-base.generated.css"]);
+    assert.deepEqual(region.styleStates(ctx), [template]);
+    const assertPair = () => {
+      assert.equal(slot.nodes.length, 3);
+      const [foreign, header, body] = slot.nodes;
+      assert.equal(foreign, sibling);
+      assert.equal(header.getAttribute("data-df-lift"), "z40-library-header");
+      assert.equal(header.getAttribute("data-df-variant"), viewport);
+      assert.equal(header.nodes[0].textContent, "Stash");
+      assert.equal(body.getAttribute("data-df-lift"), template === populated ? "z44-stash-populated" : "z44-stash-empty");
+      assert.equal(body.getAttribute("data-df-variant"), viewport);
+      assert.equal(body.getAttribute("data-cmt-stash"), "1");
+      assert.equal(body.querySelectorAll("[data-breakdown]")[0].textContent, count);
+      assert.equal(body.querySelectorAll("[data-cmt-side-close]").length, 0);
+      const closes = slot.querySelectorAll("[data-cmt-side-close]");
+      assert.equal(closes.length, 1);
+      assert.equal(closes[0].parent, header);
+      assert.equal(closes[0].getAttribute("aria-disabled"), "true");
+      assert.equal(closes[0].getAttribute("disabled"), "");
+      assert.equal(closes[0].tabIndex, -1);
+      return [header, body];
+    };
+    region.mount(ctx);
+    const [oldHeader, oldBody] = assertPair();
+    slot = new Element("aside");
+    slot.append(...first.nodes.slice()); // Z12 transfers every child.
+    viewport = sizes[1];
+    resize();
+    const [header, body] = assertPair();
+    assert.notEqual(header, oldHeader);
+    assert.notEqual(body, oldBody);
+    assert.equal(oldHeader.parent, undefined);
+    assert.equal(oldBody.parent, undefined);
+    assert.deepEqual(first.nodes, []);
+    cleanup();
+    cleanup();
+    assert.deepEqual(slot.nodes, [sibling]);
+  }
+  for (const [savedProject, state] of [
+    [receipt(rows, "viewer"), "stash"], [receipt(rows, null), "stash"],
+    [null, "stash"], [receipt([{ id: "same" }, { id: "same" }]), "stash"],
+    [receipt(rows), "default"], [receipt(rows), "comments"],
+  ]) {
+    const reject = () => assert.fail("refused Stash must not mount anything");
+    const ctx = { savedProject, params: new URLSearchParams("z11-state=" + state),
+      requireSlot: reject, defer: reject, onResize: reject, viewport: reject };
+    assert.deepEqual(region.styleStates(ctx), []);
+    region.mount(ctx);
+  }
+  const recipe = JSON.parse(await readFile(new URL("./regions/z44.lift.json", import.meta.url), "utf8"));
+  const args = recipe.commands[0].args;
+  assert.equal(args[args.indexOf("--selector") + 1], '[data-cmt-stash="1"]');
   const pending = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z44.json", import.meta.url), "utf8"));
   assert.equal(pending.schemaVersion, 1);
   assert.equal(pending.regions.length, 5);

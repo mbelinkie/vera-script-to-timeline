@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifySidePanelHeader } from "./z40-library.measure-state.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 
 const selector = "#next-side-panel > [data-cmt-stash]";
@@ -35,11 +36,21 @@ async function assertInert(root, page) {
   assert.equal(page.url(), url);
 }
 
+async function assertHeader(next, viewport, count) {
+  await verifySidePanelHeader({ page: next, viewport, title: "Stash", bodySelector: "[data-cmt-stash]" });
+  assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-label"), `Stash, ${count} items (read-only draft)`);
+  const url = next.url();
+  await next.locator('#next-side-panel > [data-df-lift="z40-library-header"] button').evaluate(button => button.click());
+  assert.equal(next.url(), url);
+  assert.equal(await next.locator(selector).count(), 1);
+}
+
 async function assertPopulated(next, saved, viewport) {
   const root = next.locator(selector);
   await next.locator(selector + '[data-df-variant="' + viewport + '"]').waitFor();
   assert.equal(await root.count(), 1);
   assert.equal(await root.getAttribute("data-df-lift"), "z44-stash-populated");
+  await assertHeader(next, viewport, 8);
   assert.equal(await root.locator("[data-stashctl]").count(), 1);
   assert.equal(await root.locator("[data-empty]").count(), 0);
   assert.equal(await root.locator("[data-tree]").getAttribute("role"), "tree");
@@ -121,6 +132,7 @@ export default {
       const root = next.locator(selector);
       assert.equal(await root.count(), 1);
       assert.equal(await root.getAttribute("data-df-lift"), "z44-stash-empty");
+      await assertHeader(next, viewport, 0);
       assert.equal(await root.getAttribute("data-df-variant"), viewport);
       assert.equal(await root.locator("[data-breakdown]").innerText(), "Nothing in Stash");
       assert.match(await root.locator("[data-empty]").innerText(), /Stash is empty/);
@@ -134,11 +146,13 @@ export default {
   },
   async denied({ denied }) {
     assert.equal(await denied.locator(selector).count(), 0);
+    assert.equal(await denied.locator('[data-df-lift="z40-library-header"]').count(), 0);
   },
   async deniedVariants({ denied, url, frame, assertDenied }) {
     await denied.goto(openStash(url));
     await denied.locator(frame + '[data-state="error"]').waitFor();
     await assertDenied(denied);
     assert.equal(await denied.locator(selector).count(), 0);
+    assert.equal(await denied.locator('[data-df-lift="z40-library-header"]').count(), 0);
   },
 };

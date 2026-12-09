@@ -1,5 +1,6 @@
 /* global document */
 import assert from "node:assert/strict";
+import { verifySidePanelHeader } from "./z40-library.measure-state.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 const selector = "[data-z45-comments-panel]";
 async function verify(next, viewport, saved) {
@@ -7,6 +8,8 @@ async function verify(next, viewport, saved) {
   await panel.waitFor();
   await panel.locator(`[data-cmt-list][data-df-variant="${viewport}"]`).waitFor();
   assert.equal(await panel.count(),1);
+  await verifySidePanelHeader({ page: next, viewport, title: "Comments", bodySelector: "[data-cmt-list]" });
+  assert.equal(await next.locator("[data-cmt-view-btn]").getAttribute("aria-label"), "Comments, count unavailable (read-only draft)");
   assert.equal(await panel.getAttribute("aria-label"),"Comments");
   assert.equal(await panel.locator("[data-cmt-list]").getAttribute("data-df-variant"),viewport);
   assert.equal(await panel.locator("[data-cmt-item]").count(),0,"local enrollment cannot read account comments");
