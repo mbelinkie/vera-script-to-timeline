@@ -15,7 +15,7 @@ export function createFloatingPanel(document, viewport, cue) {
 // The only floating-layer selector. Unknown or absent requests mount nothing.
 export function requestedFloat(params) {
   const value = params.get("float");
-  return value === "music" || value === "lower-third" ? value : null;
+  return value === "music" || value === "lower-third" || value === "history" ? value : null;
 }
 
 // A reusable S17 side shell, not a second Library column. The existing Z12
