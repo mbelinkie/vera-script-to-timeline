@@ -466,6 +466,55 @@ describe("#585 visuals-only ordered cards", () => {
       .toEqual([outside.id]);
   });
 
+  it.each([
+    { endpoint: "timelineIn", edge: "start", keepsOrigin: false },
+    { endpoint: "timelineOut", edge: "end", keepsOrigin: true },
+  ] as const)("#1376 offers a cue on the destination after moving $endpoint", ({ endpoint, edge, keepsOrigin }) => {
+    const { document } = fixture();
+    const row = document.activeDraft.blocks[0] as VisualOnlyBlockV2;
+    row.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+    const other: VisualOnlyBlockV2 = {
+      ...row, id: id(137601), orderKey: "z0",
+      payload: { ...row.payload, payloadId: id(137602) },
+    };
+    document.activeDraft.blocks.push(other);
+    const cue = musicCue(137610, row.id);
+    cue.timing = { sourceInFrame: 24, sourceOutFrame: 120,
+      [endpoint]: { kind: "row_edge", blockId: row.id, edge } };
+    document.rowAudioSpans = [cue];
+    const choice = { cueId: cue.id, ordinal: 1, durationFrames: 96 };
+    expect(projectVisualAudioMatchesV2(document).map((item) => item.rowId)).toEqual([row.id]);
+
+    const moved = createRowEditSessionV2(document).apply({
+      kind: "move_music_cue_endpoint", cueId: cue.id, endpoint,
+      expectedRevision: document.rowEditRevision ?? 0,
+      point: { kind: "row_edge", blockId: other.id, edge },
+    });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const reloaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(moved.document));
+    expect(reloaded).toEqual({ ok: true, document: moved.document });
+    if (!reloaded.ok) throw new Error("Expected the moved cue to reload");
+    expect(reloaded.document.rowAudioSpans?.[0]).toMatchObject({
+      startRowId: row.id, endRowId: row.id,
+      timing: { [endpoint]: { kind: "row_edge", blockId: other.id, edge } },
+    });
+    const projection = projectVisualAudioMatchesV2(reloaded.document);
+    expect(projection.find((item) => item.payloadId === row.payload.payloadId)?.choices)
+      .toEqual(keepsOrigin ? [choice] : undefined);
+    expect(projection.find((item) => item.payloadId === other.payload.payloadId)?.choices)
+      .toEqual([choice]);
+
+    if (endpoint === "timelineIn") {
+      const matched = createRowEditSessionV2(reloaded.document).apply({
+        kind: "set_visual_only_audio_match", rowId: other.id, payloadId: other.payload.payloadId, cueId: cue.id,
+      });
+      expect(matched.ok, JSON.stringify(matched.diagnostics)).toBe(true);
+      expect(matched.document.activeDraft.blocks[1]).toMatchObject({
+        visualOnlyTiming: { durationOverrideMs: 4000, matchAudioDuration: { cueId: cue.id } },
+      });
+    }
+  });
+
   it("stores an explicit selected music cue, keeps the fixed hold, and makes it read-only", () => {
     const { document } = sequence();
     const row = document.activeDraft.blocks[0] as VisualOnlyBlockV2;
