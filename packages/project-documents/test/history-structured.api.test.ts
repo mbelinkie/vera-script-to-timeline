@@ -107,7 +107,7 @@ it("compares saved checkpoints against the same head, with structured changes an
     expect(find(b.id)?.kinds).not.toContain("removed");
     expect(find(b.id)?.kinds).not.toContain("added");
     expect(find(b.id)).toMatchObject({ before: { area: "draft", parentId: null },
-      after: { area: "stash", parentId: bundleId } });
+      after: { area: "stash", parentId: null } });
     expect(find(c.id)).toMatchObject({ surface: "row", kinds: ["removed"], after: null });
     expect(find(addedId)).toMatchObject({ surface: "row", kinds: ["added"], before: null });
 
@@ -125,7 +125,7 @@ it("compares saved checkpoints against the same head, with structured changes an
     expect(returned?.kinds).toContain("moved");
     expect(returned?.kinds).not.toContain("removed");
     expect(returned?.kinds).not.toContain("added");
-    expect(returned).toMatchObject({ before: { area: "stash", parentId: bundleId },
+    expect(returned).toMatchObject({ before: { area: "stash", parentId: null },
       after: { area: "draft", parentId: null } });
     expect(await service.compareDocumentRevisions(projectId, viewer, 1, 2, "structured")).toEqual(secondToHead);
     expect(await compare(1, 2)).toEqual(secondToHead);
