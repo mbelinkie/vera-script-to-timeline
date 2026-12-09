@@ -16,9 +16,10 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
     const token = row.tokens[0];
     const service = new ProjectCommentService(h.pool, h.auth);
     let revision = 0;
-    const apply = async (operation: Record<string, unknown>) => {
+    type Operation = Parameters<ProjectCommentService["applyOperation"]>[2]["operation"];
+    const apply = async (operation: Operation) => {
       await service.applyOperation(h.projectId, h.actors.owner!, {
-        expectedCommentRevision: revision++, clientMutationId: randomUUID(), operation: operation as never });
+        expectedCommentRevision: revision++, clientMutationId: randomUUID(), operation });
     };
     const [text, whole, done] = [randomUUID(), randomUUID(), randomUUID()];
     await apply({ kind: "create", threadId: whole, messageId: randomUUID(), body: "Whole row note",
