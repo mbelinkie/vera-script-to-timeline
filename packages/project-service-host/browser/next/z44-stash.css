@@ -44,6 +44,16 @@
   outline-offset: 1px;
 }
 
+/* r36's accent colours. The lift's computed-style list has no accent-color, so the
+   checkboxes and the size slider would otherwise draw in the browser's blue. */
+[data-df-family="z44-stash"] [data-hidedone],
+[data-df-family="z44-stash"] [data-done] {
+  accent-color: #5b626c;
+}
+[data-df-family="z44-stash"] [data-strel] {
+  accent-color: #c49b50;
+}
+
 /* A clip whose picture the saved project cannot supply keeps r36's own empty
    thumbnail (stVals `thumb` with no tile): the attached-footage button gets the
    dashed box the "No thumbnail" clip shape already carries. */
