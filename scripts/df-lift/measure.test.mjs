@@ -89,6 +89,14 @@ test("all current manifest states resolve through discovered region owners", asy
       const hovered = [];
       await plan.setup({ page: { locator: selector => ({ hover: async () => { hovered.push(selector); } }) } });
       assert.deepEqual(hovered, [r.app.selector + " " + z11Hover], r.id);
+    } else if (r.id.startsWith("s03.dfz-z40-filters.") && ["s03.library-quotes", "s03.library-footage"].includes(r.state)) {
+      // Z40 Quotes and Footage are reached by clicking the Show kind, as the state book does.
+      const clicked = [];
+      const page = { locator: selector => ({ click: async () => { clicked.push(selector); } }) };
+      await plan.setup({ page });
+      await plan.restore({ page });
+      const kind = r.state.slice("s03.library-".length);
+      assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");

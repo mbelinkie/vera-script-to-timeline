@@ -36,17 +36,27 @@ export const stateHook = {
     if (!filterStates.has(region.state)) return null;
     const kind = kinds[region.state] ?? "all";
     const template = "z40-library-controls-" + (kind === "all" ? "default" : kind);
+    const loaded = async page => {
+      // Z42's authorized quote read settles after the frame is ready.
+      const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
+      if (list.waitFor) await list.waitFor({ state: "attached", timeout: 30_000 });
+    };
+    const verify = async args => {
+      await loaded(args.page);
+      await verifyTemplate({ ...args, selector: region.app.selector, template });
+    };
+    if (kind === "all") return { query: {}, label: "seeded Library filters, Show all", verify };
+    // Reached by clicking the kind, as the state book does; restore All after.
     return {
       query: {},
       label: "seeded Library filters, Show " + kind,
       async setup({ page }) {
-        await page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])')
-          .waitFor({ state: "attached", timeout: 30_000 });
-        if (kind !== "all") await page.locator('#next-side-panel [data-q30kind="' + kind + '"]').click();
+        await loaded(page);
+        await page.locator('#next-side-panel [data-q30kind="' + kind + '"]').click();
       },
-      verify: args => verifyTemplate({ ...args, selector: region.app.selector, template }),
+      verify,
       async restore({ page }) {
-        if (kind !== "all") await page.locator('#next-side-panel [data-q30kind="all"]').click();
+        await page.locator('#next-side-panel [data-q30kind="all"]').click();
       },
     };
   },

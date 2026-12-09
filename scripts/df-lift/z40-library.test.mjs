@@ -183,7 +183,7 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     const plan = stateHook.plan(region);
     assert.deepEqual(plan.query, {});
     const clicks = [];
-    const page = { locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => undefined }) };
+    const page = { locator: selector => ({ click: async () => clicks.push(selector) }) };
     await plan.setup?.({ page });
     await plan.restore?.({ page });
     const kind = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" }[region.state];
