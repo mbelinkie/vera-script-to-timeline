@@ -88,6 +88,13 @@ describe("Research project member names", () => {
     expect(await client(fake.request).members(PROJECT)).toEqual([]);
   });
 
+  it("bounds an optional member read even when the transport does not settle", async () => {
+    const fake = fakeService(() => new Promise<Response>(() => undefined));
+    await expect(client(fake.request).members(PROJECT)).rejects.toThrow("Research is unavailable");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.init?.signal?.aborted).toBe(true);
+  });
+
   it("keeps transport failures sanitized and never follows redirects", async () => {
     for (const handler of [
       () => serviceError(403), () => serviceError(404), () => serviceError(500),

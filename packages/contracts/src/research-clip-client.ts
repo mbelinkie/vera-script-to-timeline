@@ -544,9 +544,17 @@ export function createResearchClient(options: {
 
     async members(projectId: string): Promise<ResearchMemberName[]> {
       if (!validId(projectId)) throw new Error("Research project ID must be a UUID.");
-      return readResearchMemberNames(
-        await get(`/api/projects/${projectId.toLowerCase()}/members`), projectId,
-      );
+      // Enrichment is optional: do not delay an already-authorized catalog on a slow roster.
+      const deadline = AbortSignal.timeout(1_000);
+      const response = await send(`/api/projects/${projectId.toLowerCase()}/members`,
+        "application/json", undefined, 1_000, deadline);
+      let body: unknown;
+      try {
+        body = await abortable(response.json(), deadline);
+      } catch {
+        throw new Error("Research returned invalid or unavailable member JSON.");
+      }
+      return readResearchMemberNames(body, projectId);
     },
 
     async clips(projectId: string): Promise<ResearchLoggedCandidateInputV2[]> {
