@@ -84,6 +84,29 @@ function rangeSelection(root) {
   };
 }
 
+// Share the narration offset mapping with the read-only discussion layer.
+export function commentSelectionIn(root, row) {
+  if (!root || row?.type !== "narration" || root.textContent !== row.text) return null;
+  const selection = rangeSelection(root);
+  if (!selection) return null;
+  const tokens = row.tokens.filter(token => token.endOffset > selection.start && token.startOffset < selection.end);
+  if (!tokens.length || !tokens[0].id || !tokens.at(-1).id) return null;
+  return { kind: "text", blockId: row.id, startTokenId: tokens[0].id, endTokenId: tokens.at(-1).id };
+}
+
+export function commentDOMRange(root, row, anchor) {
+  if (!root || row?.type !== "narration" || root.textContent !== row.text) return null;
+  const start = row.tokens.findIndex(token => token.id === anchor.startTokenId);
+  const end = row.tokens.findIndex(token => token.id === anchor.endTokenId);
+  if (start < 0 || end < start) return null;
+  const from = pointAtTextOffset(root, row.tokens[start].startOffset);
+  const to = pointAtTextOffset(root, row.tokens[end].endOffset);
+  const range = root.ownerDocument.createRange();
+  range.setStart(from.node, from.offset);
+  range.setEnd(to.node, to.offset);
+  return range;
+}
+
 function setSelection(root, start, end, backward = false) {
   const selection = root.ownerDocument.getSelection();
   if (!selection) return;
@@ -1206,7 +1229,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const row = narrationRow(scriptDocument, root);
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
-    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText } =
+    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1287,7 +1310,11 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const stashButton = element(document, "button", "narration-editor__action", "Stash words");
   stashButton.type = "button";
   stashButton.hidden = true;
-  actions.append(visualButton, attachButton, stageButton, spokenButton, actionDivider, ...rowButtons, stashButton, visualMenu);
+  const commentButton = element(document, "button", "narration-editor__action", "Add comment");
+  commentButton.type = "button";
+  commentButton.hidden = true;
+  commentButton.dataset.commentSelection = "";
+  actions.append(visualButton, attachButton, commentButton, stageButton, spokenButton, actionDivider, ...rowButtons, stashButton, visualMenu);
   const surface = element(document, "div", "narration-editor__surface");
   surface.append(editor);
   root.replaceChildren(surface, actions, hint);
@@ -1340,7 +1367,10 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     const visual = !composing && selectedSpokenWords(localRow, savedSelection);
     const rowActions = selectionRowActions(localRow, savedSelection, scriptDocument);
     if (!visual) closeVisualMenu();
-    actions.hidden = !visual && !action && rowActions.length === 0;
+    const comment = !composing && typeof commentWords === "function" && savedSelection &&
+      localRow.tokens.some(token => token.endOffset > savedSelection.start && token.startOffset < savedSelection.end);
+    commentButton.hidden = !comment;
+    actions.hidden = !visual && !action && !comment && rowActions.length === 0;
     visualButton.hidden = !visual || Boolean(attaching);
     stashButton.hidden = !visual || Boolean(attaching) || typeof stashWords !== "function";
     attachButton.hidden = !visual || !attaching;
@@ -2096,6 +2126,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     if (editingBlocked || composing || !selectedSpokenWords(localRow, savedSelection)) return;
     stashWords?.(localRow.id, { ...savedSelection }, localRow.text);
   };
+  commentButton.addEventListener("mousedown", preserveActionSelection);
+  commentButton.addEventListener("click", () => {
+    if (composing || editingBlocked) return;
+    const selection = currentSelection();
+    if (selection) commentWords?.(localRow.id, localRow.text, { ...selection });
+  });
   stashButton.addEventListener("mousedown", preserveActionSelection);
   stashButton.addEventListener("click", onStashWords);
   stageButton.addEventListener("mousedown", preserveActionSelection);

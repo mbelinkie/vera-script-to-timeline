@@ -12,8 +12,8 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, type FootageReplacementSave,
-  SubtitleCopyService } from "@vera/project-documents";
+import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
+  type FootageReplacementSave, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -60,7 +60,48 @@ export interface QaHostInfrastructure {
   evidenceInspector?: IndependentEvidenceInspector;
   /** Optional, host-owned Research interface; never exposed as a proxy. */
   researchCatalog?: AuthoringResearchCatalog;
+  /** Independent per-principal Research read boundary, not the host catalog bearer. */
+  researchChoiceReadPort?: ResearchAuthorizedReadPort;
   researchMedia?: ResearchMediaConfig;
+}
+
+/**
+ * The production routing seam: `handleApi` flushes a pending live edit into a saved revision before
+ * document consumers read; `readSavedHead` is the plain authenticated read the Library count uses, so
+ * counting never creates a saved revision. Exported so tests exercise this exact wiring.
+ */
+export function createProjectApiWiring(
+  route: (request: Request) => Promise<Response>,
+  collaboration: Pick<ProjectCollaborationService, "hasPending" | "flush" | "isActive">,
+  live: Pick<CollaborationHub, "revalidate">,
+): { handleApi: (request: Request) => Promise<Response>; readSavedHead: (request: Request) => Promise<Response> } {
+  const handleApi = async (request: Request) => {
+    const { pathname } = new URL(request.url);
+    const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
+    // Comments use the accepted live head inside their own transaction. A
+    // discussion request does not materialize or revalidate the script.
+    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname)) return await route(request);
+    // Guarded writes must observe pending state inside their transaction.
+    // Document consumers retain flush-before-read. The authorization-only
+    // access probe (including the browser's per-edit check) has no saved
+    // document dependency and must not force a revision on every keystroke.
+    const accessProbe = request.method === "GET" &&
+      /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
+    if (!accessProbe && collaboration.hasPending(projectId)) {
+      const scoped = request.method !== "GET" &&
+        /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
+      const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
+      if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
+    }
+    const response = await route(request);
+    // A save or membership change made here reaches the people editing live.
+    if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
+      await live.revalidate(projectId).catch(() => undefined);
+      await collaboration.flush(projectId).catch(() => undefined);
+    }
+    return response;
+  };
+  return { handleApi, readSavedHead: route };
 }
 
 /** Fail before binding if credentials, migrations or database checks fail. */
@@ -137,7 +178,10 @@ export async function startQaServer(
     });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
+    const researchChoices = infrastructure.researchChoiceReadPort
+      ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
+      ...(researchChoices && { researchChoices }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
@@ -152,32 +196,7 @@ export async function startQaServer(
           /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$)/u.test(path)) return builds(request);
       return projects(request);
     };
-    const handleApi = async (request: Request) => {
-      const { pathname } = new URL(request.url);
-      const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
-      // Comments use the accepted live head inside their own transaction. A
-      // discussion request does not materialize or revalidate the script.
-      if (!projectId || PROJECT_COMMENTS_PATH.test(pathname)) return await route(request);
-      // Guarded writes must observe pending state inside their transaction.
-      // Document consumers retain flush-before-read. The authorization-only
-      // access probe (including the browser's per-edit check) has no saved
-      // document dependency and must not force a revision on every keystroke.
-      const accessProbe = request.method === "GET" &&
-        /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
-      if (!accessProbe && collaboration.hasPending(projectId)) {
-        const scoped = request.method !== "GET" &&
-          /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
-        const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
-        if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
-      }
-      const response = await route(request);
-      // A save or membership change made here reaches the people editing live.
-      if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
-        await live.revalidate(projectId).catch(() => undefined);
-        await collaboration.flush(projectId).catch(() => undefined);
-      }
-      return response;
-    };
+    const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live);
     const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document"): Promise<void> => {
       const request = new Request(origin, { headers: { authorization: authorization! } });
       const principal = await auth.authenticateRequest(request, identity);
@@ -195,9 +214,9 @@ export async function startQaServer(
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement);
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead);
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi,
+      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),

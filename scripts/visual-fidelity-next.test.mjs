@@ -1,0 +1,192 @@
+// DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { appHostsFor, appHostsForWork, captureRegionApp, nextProjectUrl, nextStatePlan, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
+const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
+
+test("seeds once and keeps the seeded host open until the gate stops it", async () => {
+  const events = [];
+  const seedRun = async (afterSeed) => {
+    events.push("seeding");
+    await afterSeed({ ...seeded, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
+    events.push("host closed");
+    return { projectId: seeded.projectId };
+  };
+  const app = await startSeededApp(seedRun);
+  assert.equal(app.origin, seeded.origin);
+  assert.equal(app.projectId, seeded.projectId);
+  assert.equal(app.revision, 119);
+  assert.deepEqual(app.storageState, { origins: [{ origin: seeded.origin, localStorage: [] }] });
+  await tick();
+  assert.deepEqual(events, ["seeding"], "the host stays up while the gate measures");
+  await app.stop();
+  assert.deepEqual(events, ["seeding", "host closed"]);
+});
+
+test("a seed that fails, or ends without reaching the project, fails the start", async () => {
+  await assert.rejects(startSeededApp(async () => { throw new Error("the fidelity host exited (1)"); }), /host exited/u);
+  await assert.rejects(startSeededApp(async () => ({})), /without opening the project/u);
+});
+
+test("the gate starts only the hosts its selected regions need", () => {
+  const region = (state) => ({ id: state ?? "none", app: state ? { state } : null });
+  assert.deepEqual(appHostsFor([region(null)]), { classic: false, next: false });
+  assert.deepEqual(appHostsFor([region("new-project"), region("home")]), { classic: true, next: false });
+  assert.deepEqual(appHostsFor([region("next-project")]), { classic: false, next: true });
+  assert.deepEqual(appHostsFor([region("next-project"), region("new-project")]), { classic: true, next: true });
+});
+
+test("the next-project state opens /next/ on the seeded project", () => {
+  assert.equal(nextProjectUrl(seeded), "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff");
+});
+
+test("a /next/ state comes from the df-lift state hooks, and an unreachable one says why", async () => {
+  const base = { id: "s03.dfz-frame.default", state: "s03.default", app: { state: "next-project" } };
+  assert.deepEqual((await nextStatePlan(base, [])).plan.query, {});
+  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "z11-state": "comments" } }) };
+  const comments = { ...base, id: "s03.dfz-z45.comments", state: "s03.comments" };
+  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "z11-state": "comments" });
+  assert.equal(nextProjectUrl(seeded, { "z11-state": "comments" }),
+    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&z11-state=comments");
+  const stash = await nextStatePlan({ ...base, id: "s03.dfz-z44.stash", state: "s03.stash" }, [hook]);
+  assert.equal(stash.plan, null);
+  assert.match(stash.reason, /cannot reach state s03.stash/u);
+  const declared = await nextStatePlan({ ...base, state: "s03.stash-empty",
+    app: { state: "next-project", unreachable: "The seeded project always has Stash items." } }, []);
+  assert.equal(declared.reason, "The seeded project always has Stash items.");
+});
+
+test("invalid next state plans fail only their region; a later region is measured", async () => {
+  const base = { id: "default", state: "s03.default", app: { state: "next-project" } };
+  const reason = "The seeded project always has Stash items.";
+  const hook = { matches: (region) => region.id === "conflict", plan: () => ({ query: {} }) };
+  const hooks = [hook, { ...hook }];
+  const cases = [
+    [{ ...base, id: "short", app: { ...base.app, unreachable: "no" } }, /app.unreachable needs a specific reason/u],
+    [{ ...base, id: "typed", app: { ...base.app, unreachable: true } }, /app.unreachable needs a specific reason/u],
+    [{ ...base, id: "conflict" }, /ambiguous state hook/u],
+    [{ ...base, id: "contradiction", app: { ...base.app, unreachable: reason } }, /declared unreachable but the seeded app reaches it/u],
+  ];
+  const calls = [];
+  const measure = async (plan) => {
+    calls.push(plan);
+    return { measured: true, pass: true };
+  };
+  const results = [];
+  for (const [region, diagnostic] of cases) {
+    const app = await captureRegionApp(region, measure, hooks);
+    assert.equal(app.measured, false);
+    assert.equal(app.pass, false);
+    assert.equal(app.captureFailed, true);
+    assert.match(app.reason, diagnostic);
+    assert.ok(app.reason.includes(region.id));
+    results.push({ region: region.id, viewport: "1280x800", status: "pending", selfCheck: { pass: true }, app });
+  }
+  assert.deepEqual(calls, [], "invalid plans never open the app");
+  assert.deepEqual(await captureRegionApp(base, measure, hooks), { measured: true, pass: true });
+  assert.deepEqual(calls, [{ query: {}, label: "live seeded default" }]);
+  assert.deepEqual(blockingFailures(results), [], "pending capture failures are report-only");
+  const locked = { ...results[0], status: "locked" };
+  const failures = blockingFailures([locked, ...results.slice(1)]);
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /short at 1280x800: locked region: .*app.unreachable needs a specific reason/u);
+});
+
+test("the per-region capture preserves ordinary refusal, classic capture and measurement failures", async () => {
+  const base = { id: "stash", state: "s03.stash", app: { state: "next-project" } };
+  const reason = "The seeded project always has Stash items.";
+  const neverMeasure = () => assert.fail("unreachable region must not be measured");
+  assert.deepEqual(await captureRegionApp({ ...base, app: { ...base.app, unreachable: reason } }, neverMeasure, []),
+    { measured: false, reason });
+  assert.deepEqual(await captureRegionApp(base, neverMeasure, []),
+    { measured: false, reason: "the seeded /next/ cannot reach state s03.stash yet (no df-lift state hook)" });
+  assert.deepEqual(await captureRegionApp({ ...base, id: "header.role-viewer" }, neverMeasure, []),
+    { measured: false, reason: "the seeded /next/ cannot reach state s03.stash yet (no df-lift state hook)" });
+  const next = { ...base, state: "s03.default" };
+  assert.deepEqual(await captureRegionApp(next, async () => { throw new Error("selector missing\nextra details"); }, []),
+    { measured: false, pass: false, captureFailed: true, reason: "app side could not be captured: selector missing" });
+  const classic = { ...base, app: { state: "home" } };
+  assert.deepEqual(await captureRegionApp(classic, async (plan) => {
+    assert.equal(plan, undefined);
+    return { measured: true, pass: false };
+  }, [{ matches: () => assert.fail("classic capture must not resolve next state") }]), { measured: true, pass: false });
+});
+
+test("shard planning preserves empty and routed groups and selects hosts from actual viewport work", () => {
+  const [wide, narrow] = Object.keys(VIEWPORTS);
+  const state = (id, viewports = [wide, narrow]) => ({ id, viewports });
+  const states = [state("empty"), state("classic"), state("wide-next", [wide]), state("design-only")];
+  const book = { states };
+  const regions = [
+    { id: "classic-region", state: "classic", app: { state: "home" }, viewports: [wide, narrow] },
+    { id: "next-region", state: "wide-next", app: { state: "next-project" }, viewports: [wide] },
+    { id: "design-region", state: "design-only", app: null, viewports: [wide, narrow] },
+    { id: "routed", state: "classic", app: { state: "next-project" }, routes: [{}], design: {}, viewports: [narrow] },
+    { id: "standalone", reference: {}, design: {}, app: null, viewports: [wide] },
+  ];
+  const plan = (options) => planRenderWork(states, regions, book, options);
+  const keys = work => work.map(({ viewportName, groups }) => [viewportName, groups.map(g => g.key)]);
+  const all = plan();
+  assert.deepEqual(keys(all), [
+    [wide, ["empty", "classic", "wide-next", "design-only", "standalone"]],
+    [narrow, ["empty", "classic", "design-only", "routed"]],
+  ]);
+  assert.deepEqual(all[0].groups[0].regions, []);
+  assert.deepEqual(all[1].groups[1].regions.map(r => r.id), ["classic-region"]);
+  assert.deepEqual(all[1].groups[3].regions.map(r => r.id), ["routed"]);
+  const shards = [1, 2, 3].map(index => plan({ shard: { index, count: 3 } }));
+  assert.deepEqual(keys(shards[0]), [[wide, ["empty", "design-only"]], [narrow, ["empty", "routed"]]]);
+  assert.deepEqual(keys(shards[1]), [[wide, ["classic", "standalone"]], [narrow, ["classic"]]]);
+  assert.deepEqual(keys(shards[2]), [[wide, ["wide-next"]], [narrow, ["design-only"]]]);
+  for (const [i, { groups }] of all.entries()) {
+    const combined = shards.flatMap(shard => shard[i].groups.map(group => group.key));
+    assert.deepEqual(combined.sort(), groups.map(group => group.key).sort(), "every group assigned exactly once");
+  }
+  assert.deepEqual(appHostsForWork(shards[0]), { classic: false, next: true }, "next needed only in narrow viewport");
+  assert.deepEqual(appHostsForWork(shards[1]), { classic: true, next: false }, "classic-only shard must not seed");
+  assert.deepEqual(appHostsForWork(shards[2]), { classic: false, next: true });
+  const wideOnly = plan({ onlyViewports: [wide], shard: { index: 1, count: 3 } });
+  assert.deepEqual(keys(wideOnly), [[wide, ["empty", "design-only"]]]);
+  assert.deepEqual(appHostsForWork(wideOnly), { classic: false, next: false }, "excluded narrow viewport must not seed");
+  assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
+  assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
+  assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+});
+
+test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
+  const { headerFixtureKeys, headerFixtureFor } = await import("./df-lift/z10-header.measure-state.mjs");
+  const { discoverStateHooks } = await import("./df-lift/measure-region.mjs");
+  const hooks = await discoverStateHooks();
+  const { regions } = await loadFidelityInputs();
+  const byId = new Map(regions.regions.map(region => [region.id, region]));
+  const fixtures = [
+    ...headerFixtureKeys.map(suffix => ["s03.dfz-z10.header-row1." + suffix, {}]),
+    ["s03.dfz-z20-section.default", {}],
+    ["s03.dfz-z20-row-frame.default", {}],
+    ["s03.dfz-z21-prose.default", {}],
+    ["s03.dfz-z21-prose.text-small", { text: "small" }],
+    ["s03.dfz-z21-prose.thumbs-off", { thumbs: "0" }],
+  ];
+  for (const [id, query] of fixtures) {
+    const region = byId.get(id);
+    assert.ok(region, id);
+    assert.equal(region.app.state, "next-project", id);
+    assert.deepEqual(region.viewports, Object.keys(VIEWPORTS), id);
+    if (id.startsWith("s03.dfz-z10.")) assert.ok(headerFixtureFor(region), id);
+    const resolved = await nextStatePlan(region, hooks);
+    if (id.endsWith(".role-viewer") || id.endsWith(".made-viewer")) {
+      assert.deepEqual(resolved, { plan: null,
+        reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
+    } else {
+      assert.ok(resolved.plan, id);
+      assert.deepEqual(resolved.plan.query, query, id);
+      if (id.startsWith("s03.dfz-z10.") || id.startsWith("s03.dfz-z21-")) {
+        assert.equal(typeof resolved.plan.verify, "function", id);
+      }
+    }
+  }
+});

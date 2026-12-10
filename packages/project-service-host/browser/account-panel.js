@@ -144,6 +144,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       const changed = membershipVersion !== undefined && membershipVersion !== access.membershipVersion;
       membershipVersion = access.membershipVersion;
       onAccess({ role, actorId, membershipVersion, changed });
+      return access;
     } catch (error) {
       if (refreshPending !== pending) return;
       // Keep the current editor and its buffer through an outage. The socket
@@ -159,7 +160,15 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
   const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 1000);
   timer.unref?.();
   window.addEventListener("focus", () => { void refresh(); });
-  return { connect, refresh, setProject: async (id) => {
+  return { connect, refresh,
+    // The socket may report a refused lease before the periodic access read
+    // observes the new membership version. Explicit discard must confirm
+    // current authority, not reuse a read started before the refusal.
+    refreshForDiscard: () => {
+      refreshPending = undefined;
+      return refresh();
+    },
+    setProject: async (id) => {
       if (projectId !== id) { membershipVersion = undefined; refreshPending = undefined; }
       projectId = id;
       await refresh();

@@ -5,15 +5,15 @@ import { ProjectDocumentError } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
-import { CollaborationClient } from "../src/client.js";
+import { CollaborationClient, type RetainedRestoreDraft } from "../src/client.js";
 import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
-import { encodeMessage } from "../src/protocol.js";
-import { sameJson, type JsonObject } from "../src/tree.js";
+import { decodeMessage, encodeMessage } from "../src/protocol.js";
+import { findDraftRowText, sameJson, type JsonObject } from "../src/tree.js";
 import { editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
 
 const clients: CollaborationClient[] = [];
-function client(): CollaborationClient {
-  const created = new CollaborationClient({ undoCaptureMs: 0 });
+function client(options: ConstructorParameters<typeof CollaborationClient>[0] = {}): CollaborationClient {
+  const created = new CollaborationClient({ undoCaptureMs: 0, ...options });
   clients.push(created);
   return created;
 }
@@ -231,10 +231,10 @@ describe("live collaboration", () => {
       const ownerLink = await link(h.hub, h.projectId, h.owner, owner);
       const editorLink = await link(h.hub, h.projectId, h.editor, editor);
       await settle(ownerLink, editorLink);
-      const state = await h.collaboration.encodeState(h.projectId);
+      const state = await h.collaboration.encodeSyncState(h.projectId);
       let release!: () => void;
-      const pending = new Promise<Uint8Array>((resolve) => { release = () => { resolve(state); }; });
-      const encode = vi.spyOn(h.collaboration, "encodeState").mockReturnValueOnce(pending);
+      const pending = new Promise<typeof state>((resolve) => { release = () => { resolve(state); }; });
+      const encode = vi.spyOn(h.collaboration, "encodeSyncState").mockReturnValueOnce(pending);
       const request = encodeMessage({ type: "stateVector", stateVector: Uint8Array.of(0) });
       try {
         editorLink.connection.receive(request);
@@ -977,7 +977,8 @@ describe("live collaboration", () => {
     forged.getMap("vera").set("forged", true);
     const session = await h.collaboration.open(h.projectId, h.editor);
     await expect(h.collaboration.applyUpdate(h.projectId, h.editor, session.writeSessionId!,
-      Y.encodeStateAsUpdate(forged, vector))).rejects.toMatchObject({ code: "client_identity_conflict" });
+      Y.encodeStateAsUpdate(forged, vector), session.status.restoreRevision ?? 0))
+      .rejects.toMatchObject({ code: "client_identity_conflict" });
     expect(a.read().forged).toBeUndefined();
   });
 
@@ -1007,13 +1008,170 @@ describe("live collaboration", () => {
     await expect(restore(saved.revision, saved.digest, oldSequence)).rejects.toMatchObject({
       status: 409, metadata: { liveHead: "conflict" },
     });
-    await expect(restore(saved.revision, saved.digest, a.status!.liveSequence)).resolves.toMatchObject({
-      revision: saved.revision + 1, digest: start.digest,
-    });
+    const staleEditor = await h.collaboration.open(h.projectId, h.editor);
+    const stale = new Y.Doc();
+    try {
+      Y.applyUpdate(stale, await h.collaboration.encodeState(h.projectId));
+      const basis = Y.encodeStateVector(stale);
+      findDraftRowText(stale, row)!.insert(0, "Unaccepted ");
+      await expect(restore(saved.revision, saved.digest, a.status!.liveSequence)).resolves.toMatchObject({
+        revision: saved.revision + 1, digest: start.digest,
+      });
+      // This update arrives before any flush or connection handshake has observed the Restore.
+      await expect(h.collaboration.applyUpdate(h.projectId, h.editor, staleEditor.writeSessionId!,
+        Y.encodeStateAsUpdate(stale, basis), staleEditor.status.restoreRevision ?? 0))
+        .rejects.toMatchObject({ code: "restore_epoch_mismatch" });
+    } finally { stale.destroy(); }
     await h.collaboration.flush(h.projectId);
     expect(rowText(a, row)).toBe("hello world");
     expect(a.undoManager.canUndo()).toBe(false);
     await h.hub.close();
+  });
+
+  it.each([false, true])("#1095 keeps offline edits across Restore (first storage write fails: %s)", async (failFirstWrite) => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const online = client();
+    const savedDrafts: RetainedRestoreDraft[] = [];
+    let storageUnavailable = failFirstWrite;
+    let finishWrite: (() => void) | undefined;
+    const store = { load: () => [...savedDrafts], save: async (draft: RetainedRestoreDraft) => {
+      if (storageUnavailable) throw new Error("Quota exceeded");
+      if (failFirstWrite) await new Promise<void>((resolve) => { finishWrite = resolve; });
+      savedDrafts.push(draft);
+    } };
+    const offline = client({ restoreDraftStore: store });
+    const messages = vi.spyOn(offline, "receive");
+    try {
+      const owner = await link(h.hub, h.projectId, h.owner, online);
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, editor);
+      const checkpointId = randomUUID();
+      await h.documents.createCheckpoint(h.projectId, h.owner, {
+        checkpointId, clientMutationId: randomUUID(), name: "Before later edits",
+        sourceRevision: online.status!.documentRevision,
+      });
+      editRow(online, row, () => "hello world with later edits");
+      await settle(owner, editor);
+      expect(rowText(offline, row)).toBe("hello world with later edits");
+      editor.drop();
+      editRow(offline, row, (text) => text.replace("hello", "goodbye"));
+      const draftRoot = offline.read();
+
+      const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
+      const restored = await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
+        expectedRevision: revision, clientMutationId: randomUUID(),
+      }, (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision, digest: digest!, liveSequence }));
+
+      const returning = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, returning);
+      expect(messages.mock.calls.map(([bytes]) => decodeMessage(bytes))).toContainEqual({
+        type: "refused", body: { code: "restore_epoch_mismatch", seq: 1 },
+      });
+      if (failFirstWrite) {
+        expect(offline.failure).toBe("restore_draft_storage_failed");
+        expect(offline.read()).toEqual(draftRoot);
+        expect(offline.retainedRestoreDrafts).toHaveLength(1);
+        offline.retry();
+        await settle(owner, returning);
+        expect(savedDrafts).toEqual([]);
+        storageUnavailable = false;
+        offline.retry();
+        expect(offline.hasPendingRestoreDraft).toBe(true);
+        expect(offline.read()).toEqual(draftRoot);
+        finishWrite!();
+        await settle(owner, returning);
+      }
+      expect(savedDrafts).toEqual([expect.objectContaining({
+        restoreRevision: 0, basis: { documentRevision: revision, liveSequence }, root: draftRoot,
+      })]);
+      expect(offline.hasUnsyncedChanges).toBe(false);
+      expect(await h.documents.getDocument(h.projectId, h.owner)).toMatchObject({
+        revision: restored.revision, digest: restored.digest,
+      });
+      expect(rowText(online, row)).toBe("hello world");
+      expect(online.hasAcknowledgedDocument).toBe(true);
+
+      const resumed = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, resumed);
+      offline.retry();
+      expect(rowText(offline, row)).toBe("hello world");
+      expect(offline.hasAcknowledgedDocument).toBe(true);
+      expect(offline.retainedRestoreDrafts).toEqual(savedDrafts);
+      resumed.drop();
+      const reloaded = client({ restoreDraftStore: store });
+      const reloadedLink = await link(h.hub, h.projectId, h.editor, reloaded);
+      await settle(owner, reloadedLink);
+      expect(reloaded.retainedRestoreDrafts).toEqual(savedDrafts);
+      expect(rowText(reloaded, row)).toBe("hello world");
+      expect(await h.documents.getDocument(h.projectId, h.owner)).toMatchObject({
+        revision: restored.revision, digest: restored.digest,
+      });
+
+      editRow(online, row, (text) => text + " after Restore");
+      await settle(owner, reloadedLink);
+      expect(rowText(reloaded, row)).toBe("hello world after Restore");
+      expect(online.hasAcknowledgedDocument).toBe(true);
+      expect(online.retainedRestoreDrafts).toEqual([]);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#1095 re-enables Try again after a retried draft save fails twice, then succeeds", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const online = client();
+    const savedDrafts: RetainedRestoreDraft[] = [];
+    let failures = 3; // the first save plus two retries
+    const store = { load: () => [...savedDrafts], save: (draft: RetainedRestoreDraft) => {
+      if (failures-- > 0) return Promise.reject(new Error("Quota exceeded"));
+      savedDrafts.push(draft);
+      return Promise.resolve();
+    } };
+    const offline = client({ restoreDraftStore: store });
+    try {
+      const owner = await link(h.hub, h.projectId, h.owner, online);
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, editor);
+      const checkpointId = randomUUID();
+      await h.documents.createCheckpoint(h.projectId, h.owner, {
+        checkpointId, clientMutationId: randomUUID(), name: "Before later edits",
+        sourceRevision: online.status!.documentRevision,
+      });
+      editRow(online, row, () => "hello world with later edits");
+      await settle(owner, editor);
+      editor.drop();
+      editRow(offline, row, (text) => text.replace("hello", "goodbye"));
+      const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
+      await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
+        expectedRevision: revision, clientMutationId: randomUUID(),
+      }, (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision, digest: digest!, liveSequence }));
+      const returning = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, returning);
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+
+      // The panel keeps Try again disabled after a click until it sees a render with no retry offered.
+      let retryPending = false, enabled = true;
+      const render = () => {
+        const canRetry = offline.state === "sync failed" && offline.failure === "restore_draft_storage_failed";
+        if (!canRetry) retryPending = false;
+        enabled = canRetry && !retryPending;
+      };
+      offline.onChange(render);
+      render();
+      const clickTryAgain = async () => {
+        expect(enabled).toBe(true);
+        retryPending = true; enabled = false;
+        offline.retry();
+        await settle(owner, returning);
+      };
+      await clickTryAgain();
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+      await clickTryAgain(); // fails again; the button must be usable again
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+      await clickTryAgain(); // storage has room now
+      expect(savedDrafts).toHaveLength(1);
+      expect(offline.hasPendingRestoreDraft).toBe(false);
+    } finally { await h.hub.close(); }
   });
 
   it("can delay writing saved revisions and still be current the moment something asks", async () => {

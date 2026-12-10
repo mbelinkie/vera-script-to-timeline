@@ -27,6 +27,7 @@ type RowSlot =
       surface: "stash";
       bundleId: string;
       bundleOriginalGap?: RowStashBundleV2["originalGap"];
+      bundleOriginalFollowingSection?: RowStashBundleV2["originalFollowingSection"];
       entry: StashOutlineEntryV2;
       afterSiblingRowId: string | null;
       beforeSiblingRowId: string | null;
@@ -161,6 +162,7 @@ function slotFor(document: ScriptDocumentV2, rowId: string): RowSlot | null {
     surface: "stash",
     bundleId: bundle.id,
     ...(bundle.originalGap ? { bundleOriginalGap: structuredClone(bundle.originalGap) } : {}),
+    ...(bundle.originalFollowingSection ? { bundleOriginalFollowingSection: structuredClone(bundle.originalFollowingSection) } : {}),
     entry: structuredClone(entry),
     afterSiblingRowId: siblings[siblingIndex - 1]?.rowId ?? null,
     beforeSiblingRowId: siblings[siblingIndex + 1]?.rowId ?? null,
@@ -525,6 +527,7 @@ function addRow(document: ScriptDocumentV2, row: Row, slot: RowSlot): boolean {
       rows: [structuredClone(row)],
       supportingItems: [],
       ...(slot.bundleOriginalGap ? { originalGap: structuredClone(slot.bundleOriginalGap) } : {}),
+      ...(slot.bundleOriginalFollowingSection ? { originalFollowingSection: structuredClone(slot.bundleOriginalFollowingSection) } : {}),
     });
   }
   Object.assign(document, working);
@@ -685,6 +688,7 @@ function restoreStashSiblingBatch(document: ScriptDocumentV2, rows: Map<string, 
         rows: [cleanRow],
         supportingItems: [],
         ...(slot.bundleOriginalGap ? { originalGap: structuredClone(slot.bundleOriginalGap) } : {}),
+        ...(slot.bundleOriginalFollowingSection ? { originalFollowingSection: structuredClone(slot.bundleOriginalFollowingSection) } : {}),
       });
     }
   }

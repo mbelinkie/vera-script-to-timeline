@@ -7,7 +7,13 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classifyPullRequest, nulDelimitedPaths, RUNTIME_MARKDOWN_PATHS } from "./ci-docs-only.mjs";
+import {
+  classifyPullRequest,
+  FIDELITY_REFERENCES_PATH,
+  lockedFidelityPaths,
+  nulDelimitedPaths,
+  RUNTIME_MARKDOWN_PATHS,
+} from "./ci-docs-only.mjs";
 
 function git(directory, ...args) {
   const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
@@ -165,4 +171,53 @@ test("mode changes, symlinks, non-Markdown paths and empty diffs fail closed to 
 test("invalid UTF-8 Git path output is recognized as unclassifiable", () => {
   assert.equal(nulDelimitedPaths(Buffer.from([0xff, 0])), null);
   assert.deepEqual(nulDelimitedPaths(Buffer.from("docs/notes.md\0")), ["docs/notes.md"]);
+});
+
+test("a hash-locked design file takes the full gate even when it is docs Markdown", (t) => {
+  const { root } = ciDiffFixture(t);
+  const lockedSpec = "docs/prototypes/r29/S03 spec.md";
+  const lockedReadme = "docs/prototypes/export/README.md";
+  for (const filePath of [lockedSpec, lockedReadme]) {
+    mkdirSync(path.join(root, path.dirname(filePath)), { recursive: true });
+    writeFileSync(path.join(root, filePath), "locked design source\n");
+  }
+  mkdirSync(path.join(root, "design", "fidelity"), { recursive: true });
+  const entry = { size: 1, sha256: "a".repeat(64) };
+  writeFileSync(path.join(root, FIDELITY_REFERENCES_PATH), JSON.stringify({
+    designs: [
+      { source: { kind: "repo-files", root: "docs/prototypes/export", files: { "README.md": entry } } },
+      { source: { kind: "repo-zip", path: "docs/prototypes/r29/r29.zip" }, companions: { root: "docs/prototypes/r29", files: { "S03 spec.md": entry } } },
+    ],
+  }));
+  const baseSha = commitGitFixture(root, "lock designs");
+
+  for (const filePath of [lockedSpec, lockedReadme]) {
+    git(root, "checkout", "-q", baseSha);
+    writeFileSync(path.join(root, filePath), "edited\n");
+    const headSha = commitGitFixture(root, `edit ${filePath}`);
+    assert.equal(classifyPullRequest({ eventName: "pull_request", baseSha, headSha, cwd: root }), "full", filePath);
+  }
+
+  git(root, "checkout", "-q", baseSha);
+  writeFileSync(path.join(root, "docs", "base.md"), "an unlocked note\n");
+  const unlockedHead = commitGitFixture(root, "edit an unlocked note");
+  assert.equal(classifyPullRequest({ eventName: "pull_request", baseSha, headSha: unlockedHead, cwd: root }), "docs");
+
+  git(root, "checkout", "-q", baseSha);
+  writeFileSync(path.join(root, FIDELITY_REFERENCES_PATH), "{ not json");
+  const brokenSha = commitGitFixture(root, "break the lock file");
+  writeFileSync(path.join(root, "docs", "base.md"), "an unlocked note\n");
+  const afterBroken = commitGitFixture(root, "docs after a broken lock");
+  assert.equal(classifyPullRequest({ eventName: "pull_request", baseSha: brokenSha, headSha: afterBroken, cwd: root }), "full");
+});
+
+test("the committed lock covers the Markdown design sources under docs/", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const locked = lockedFidelityPaths(root, "HEAD");
+  for (const filePath of [
+    "docs/prototypes/issue-125/r29/S03 spec.md",
+    "docs/prototypes/issue-125/r29/S03 design decisions.md",
+    "docs/prototypes/issue-1041/export/README.md",
+    "docs/prototypes/issue-1000/export/README.md",
+  ]) assert.ok(locked.has(filePath), filePath);
 });

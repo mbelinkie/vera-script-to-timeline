@@ -2,14 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shlex
 import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
-from vera_timeline_agent.media_preparation import MediaTools
+from vera_timeline_agent.media_preparation import MediaInspection, MediaTools
 from vera_timeline_agent.prep_media import failed_fetch_slate
 from vera_timeline_agent.research_cut_binding import (
     Json,
@@ -17,6 +26,9 @@ from vera_timeline_agent.research_cut_binding import (
     bind_research_cut,
     copy_cut,
     cut_identity,
+    read_cached_cut_clock,
+    research_clip_folder,
+    verified_transcript_clock,
     verify_cut,
 )
 
@@ -52,6 +64,208 @@ def _cut(path: Path) -> Path:
         json.dumps({**cut_identity(SNAPSHOT), "artifacts": artifacts})
     )
     return path
+
+
+IDENTITY: Json = {
+    "clipId": CLIP_ID,
+    "clipVersion": 7,
+    "researchProjectId": SNAPSHOT["researchProjectId"],
+}
+OFFSET = {"numerator": -1, "denominator": 5}
+
+
+def _commit_timing(
+    folder: Path,
+    *,
+    offset: Json | None,
+    frame_count: int = 8,
+    duration: Fraction = Fraction(1001, 24000),
+    wrong_order: bool = False,
+) -> Json:
+    """Producer-format fixture: hash the clock, then the separate offset claims."""
+    manifest = folder / f"{CLIP_ID}.json"
+    video = folder / f"{CLIP_ID}.mp4"
+    record = cast(Json, json.loads(manifest.read_text()))
+    record["clipVersion"] = IDENTITY["clipVersion"]
+    clock = {
+        "schemaVersion": 1,
+        "transcriptVersionId": "00000000-0000-4000-8000-000000000031",
+        "trackId": SNAPSHOT["loggedSelection"]["trackId"],
+        "trackVersion": 1,
+        "trackContentSha256": "a" * 64,
+        "alignmentFingerprint": "b" * 64,
+        "alignmentAudioSha256": "sha256:" + "c" * 64,
+        "firstFrame": {"numerator": 3, "denominator": 5},
+        "frameDuration": {
+            "numerator": duration.numerator,
+            "denominator": duration.denominator,
+        },
+        "frameCount": frame_count,
+    }
+
+    def digest(value: Json) -> bytes:
+        return hashlib.sha256(
+            json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+        ).digest()
+
+    clock_digest = digest(clock)
+    clock_box = bytes.fromhex("00000038757569648a4266a98b524776bd451c894db33d53")
+    clock_box += clock_digest
+    offset_box = b""
+    if offset is not None:
+        record["audioStartOffset"] = offset
+        claims = {
+            "audioStartOffset": offset,
+            "clipId": CLIP_ID,
+            "clipVersion": record["clipVersion"],
+            "exportEndMs": record["exportEndMs"],
+            "exportStartMs": record["exportStartMs"],
+            "projectId": record["projectId"],
+            "transcriptClockSha256": clock_digest.hex(),
+        }
+        offset_box = bytes.fromhex("0000003875756964c30e9fa558be458a9873487a4c1824c6")
+        offset_box += digest(claims)
+    with video.open("ab") as stream:
+        stream.write(clock_box + offset_box if wrong_order else offset_box + clock_box)
+    media_hash = hashlib.sha256(video.read_bytes()).hexdigest()
+    record["transcriptVersionId"] = clock["transcriptVersionId"]
+    record["transcriptClock"] = {**clock, "mediaSha256": media_hash}
+    next(a for a in record["artifacts"] if a["name"] == video.name).update(
+        byteSize=video.stat().st_size, sha256=media_hash
+    )
+    manifest.write_text(json.dumps(record))
+    return record
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "signed",
+        "zero",
+        "legacy",
+        "forged",
+        "missing-field",
+        "missing-box",
+        "wrong-order",
+        "bad-rational",
+        "wrong-project",
+        "wrong-revision",
+        "missing-revision",
+        "changed-bytes",
+        "wrong-folder",
+        "ambiguous",
+    ],
+)
+def test_exact_cached_cut_clock_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import vera_timeline_agent.research_cut_binding as binder
+
+    root = tmp_path / "Media"
+    source = _cut(tmp_path / "source")
+    offset = (
+        None
+        if case in {"legacy", "missing-box"}
+        else {"numerator": 0, "denominator": 1}
+        if case == "zero"
+        else OFFSET
+    )
+    record = _commit_timing(source, offset=offset, wrong_order=case == "wrong-order")
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    folder = copy_cut(
+        source, pin, research_clip_folder(root, pin), require_revision=True
+    )
+    manifest = folder / f"{CLIP_ID}.json"
+    if case == "forged":
+        record["audioStartOffset"] = {"numerator": 1, "denominator": 5}
+    elif case == "missing-field":
+        del record["audioStartOffset"]
+    elif case == "missing-box":
+        record["audioStartOffset"] = OFFSET
+    elif case == "bad-rational":
+        record["audioStartOffset"] = {"numerator": True, "denominator": 0}
+    elif case == "wrong-project":
+        record["projectId"] = "another-project"
+    elif case == "wrong-revision":
+        record["clipVersion"] = 8
+    elif case == "missing-revision":
+        del record["clipVersion"]
+    manifest.write_text(json.dumps(record))
+    if case == "changed-bytes":
+        with (folder / f"{CLIP_ID}.mp4").open("ab") as stream:
+            stream.write(b"changed")
+    if case == "wrong-folder":
+        folder.rename(folder.parent / ("0" * 64))
+    if case == "ambiguous":
+        (folder.parent / ("0" * 64)).mkdir()
+    digest = record["transcriptClock"]["mediaSha256"]
+    media = SimpleNamespace(
+        content_hash="sha256:" + digest,
+        video_frames=[None] * 8,
+        rate=Fraction(24000, 1001),
+    )
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: media)
+    if case in {
+        "wrong-project",
+        "wrong-revision",
+        "missing-revision",
+        "changed-bytes",
+        "wrong-folder",
+        "ambiguous",
+    }:
+        with pytest.raises(ValueError):
+            read_cached_cut_clock(root, IDENTITY, MediaTools())
+        if case == "missing-revision":
+            assert (
+                verified_transcript_clock(folder, pin, cast(MediaInspection, media))
+                == record["transcriptClock"]
+            )
+        return
+    result = read_cached_cut_clock(root, IDENTITY, MediaTools())
+    assert result["pin"] == pin
+    assert result["binding"] == {
+        "clipId": CLIP_ID,
+        "clipVersion": 7,
+        "mediaReferenceId": str(uuid.uuid5(uuid.UUID(CLIP_ID), f"7:sha256:{digest}")),
+        "loggedStartFrame": 0,
+        "loggedEndFrame": 8,
+    }
+    assert result["audioStartOffset"] == (
+        offset if case in {"signed", "zero"} else None
+    )
+    clock = None if case == "wrong-order" else record["transcriptClock"]
+    assert result["transcriptClock"] == clock
+    # Legacy captions are audio-relative and unaffected by bad or absent offset.
+    assert verified_transcript_clock(folder, pin, cast(MediaInspection, media)) == clock
+
+
+def test_exact_cached_cut_clock_rejects_media_changed_during_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vera_timeline_agent.research_cut_binding as binder
+
+    source = _cut(tmp_path / "source")
+    record = _commit_timing(source, offset=OFFSET)
+    root = tmp_path / "Media"
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    folder = copy_cut(
+        source, pin, research_clip_folder(root, pin), require_revision=True
+    )
+
+    def probe(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        path = folder / f"{CLIP_ID}.mp4"
+        data = path.read_bytes()
+        path.write_bytes(data + b"changed")
+        path.write_bytes(data)
+        return SimpleNamespace(
+            content_hash="sha256:" + record["transcriptClock"]["mediaSha256"],
+            video_frames=[None] * 8,
+            rate=Fraction(24000, 1001),
+        )
+
+    monkeypatch.setattr(binder, "inspect_media", probe)
+    with pytest.raises(ValueError, match="changed during inspection"):
+        read_cached_cut_clock(root, IDENTITY, MediaTools())
 
 
 def test_copy_verifies_selection_and_existing_bytes(tmp_path: Path) -> None:
@@ -141,7 +355,6 @@ def test_visual_resolve_prefers_revisioned_export_but_retains_legacy_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, materialize: bool
 ) -> None:
     from vera_timeline_agent import research_authoring_media as authoring
-    from vera_timeline_agent.research_cut_binding import research_clip_folder
 
     pin = {**SNAPSHOT, "clipVersion": 7}
     root = tmp_path / "Media"
@@ -180,6 +393,166 @@ def test_visual_resolve_prefers_revisioned_export_but_retains_legacy_cache(
     historical = copy_cut(legacy, pin, research_clip_folder(historical_root, pin))
     authoring.resolve(historical_root, export, request)
     assert seen[-1] == historical
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("action", ["resolve", "read_cut_clock"])
+def test_resolve_worker_sigterm_reaps_active_probe_and_allows_retry(
+    tmp_path: Path,
+    action: str,
+) -> None:
+    """Exercise the actual CLI entrypoint and a child blocked inside MediaTools."""
+    root = tmp_path.resolve()
+    media = root / "Media"
+    export = root / "exports"
+    export.mkdir()
+    cut = _cut(export / CLIP_ID)
+    pin = {**SNAPSHOT, "clipVersion": 7}
+    video = cut / f"{CLIP_ID}.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-t",
+            "0.5",
+            "-vf",
+            "setsar=1",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-c:a",
+            "aac",
+            str(video),
+        ],
+        check=True,
+        timeout=20,
+    )
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    artifact = next(a for a in record["artifacts"] if a["name"] == video.name)
+    artifact.update(
+        byteSize=video.stat().st_size,
+        sha256=hashlib.sha256(video.read_bytes()).hexdigest(),
+    )
+    manifest.write_text(json.dumps(record))
+    if action == "read_cut_clock":
+        record = _commit_timing(
+            cut, offset=OFFSET, frame_count=12, duration=Fraction(1, 24)
+        )
+        cut = copy_cut(
+            cut, pin, research_clip_folder(media, pin), require_revision=True
+        )
+    before = {p.name: p.read_bytes() for p in cut.iterdir()}
+    fake_bin = root / "bin"
+    fake_bin.mkdir()
+    marker = root / "probe-started"
+    probe = fake_bin / "ffprobe"
+    probe_script = (
+        "import os, signal\n"
+        "from pathlib import Path\n"
+        f"marker = Path({str(marker)!r})\n"
+        "signal.alarm(15)\n"
+        "staged = marker.with_suffix('.tmp')\n"
+        "staged.write_text(str(os.getpid()))\n"
+        "staged.replace(marker)\n"
+        "signal.pause()\n"
+    )
+    probe.write_text(
+        "#!/bin/sh\nexec "
+        + shlex.quote(sys.executable)
+        + " -c "
+        + shlex.quote(probe_script)
+        + "\n"
+    )
+    probe.chmod(0o700)
+    command = [
+        sys.executable,
+        "-m",
+        "vera_timeline_agent.research_authoring_media",
+        str(media),
+        str(export),
+    ]
+    request = (
+        json.dumps(
+            {
+                "action": "resolve",
+                "pin": pin,
+                "rowId": "row",
+                "payloadId": "payload",
+                "materialize": False,
+            }
+            if action == "resolve"
+            else {"action": "read_cut_clock", **IDENTITY}
+        ).encode()
+        + b"\n"
+    )
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]},
+    ) as worker:
+        probe_pid = None
+        try:
+            assert worker.stdin is not None
+            worker.stdin.write(request)
+            worker.stdin.flush()
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                assert worker.poll() is None, "worker exited before starting the probe"
+                assert time.monotonic() < deadline, "probe never started"
+                time.sleep(0.02)
+            probe_pid = int(marker.read_text())
+            worker.terminate()
+            stdout, stderr = worker.communicate(timeout=5)
+            assert worker.returncode == 4, stderr.decode(errors="replace")
+            assert stdout == b""
+            with pytest.raises(ProcessLookupError):
+                os.kill(probe_pid, 0)
+            probe_pid = None
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+            if probe_pid is not None:
+                with suppress(ProcessLookupError):
+                    os.kill(probe_pid, signal.SIGKILL)
+            worker.communicate(timeout=5)
+
+    assert media.exists() == (action == "read_cut_clock")
+    assert {p.name: p.read_bytes() for p in cut.iterdir()} == before
+    retry = subprocess.run(command, input=request, capture_output=True, timeout=20)
+    assert retry.returncode == 0, retry.stderr.decode(errors="replace")
+    result = json.loads(retry.stdout)
+    assert result["binding"]["loggedEndFrame"] == 12
+    if action == "read_cut_clock":
+        assert result["pin"] == pin
+        assert result["audioStartOffset"] == OFFSET
+        assert result["transcriptClock"] == record["transcriptClock"]
+    assert media.exists() == (action == "read_cut_clock")
+    assert {p.name: p.read_bytes() for p in cut.iterdir()} == before
 
 
 def test_failed_clip_uses_label_and_logged_duration_without_claiming_frames() -> None:
@@ -386,7 +759,6 @@ def test_cached_numbered_research_cut_reaches_delivery(
     from vera_timeline_agent.build_compiler_bridge import invoke_bridge
     from vera_timeline_agent.media_preparation import _prepare_media
     from vera_timeline_agent.prep_media import prepare_project
-    from vera_timeline_agent.research_cut_binding import research_clip_folder
     from vera_timeline_agent.v2_package import build_v2_package
 
     fixture_path = (

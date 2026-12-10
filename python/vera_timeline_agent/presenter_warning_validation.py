@@ -136,8 +136,8 @@ def _validate_music_diagnostic(
     )
 
 
-def _music_recovery_actions(diagnostics: list[Json], manifest: Json) -> list[Json]:
-    """Derive the small canonical recovery rows supported by music diagnostics."""
+def _diagnostic_recovery_actions(diagnostics: list[Json], manifest: Json) -> list[Json]:
+    """Derive canonical recovery rows for music and named transition cuts."""
     kinds: list[str] = []
     for diagnostic in sorted(
         diagnostics,
@@ -183,8 +183,8 @@ def validate_temporary_presenter_report(
     """Validate renderable v2 warnings against their authored owners and events.
 
     This stdlib-only check is shared by host packaging, cached admission replay,
-    and the installed native boundary. Music and speech warnings are admitted
-    independently; presenter warnings still require concrete still events and
+    and the installed native boundary. Music, transition and speech warnings
+    are admitted independently. Presenter warnings require concrete still events and
     matching recovery and manual-completion rows.
     """
     _require(
@@ -290,7 +290,7 @@ def validate_temporary_presenter_report(
     )
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
-    music_diagnostics: list[Json] = []
+    recovery_diagnostics: list[Json] = []
     for diagnostic in diagnostic_values:
         if (
             type(diagnostic) is dict
@@ -301,7 +301,38 @@ def validate_temporary_presenter_report(
                 diagnostic,
                 music_spans,
             )
-            music_diagnostics.append(diagnostic)
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and (
+            diagnostic.get("code") == "ROW_TRANSITION_CUT_SHORT_HANDLES"
+        ):
+            ident = _identity(diagnostic.get("entity", {}).get("id"))
+            path = f"rowTransitions/{ident}"
+            message = diagnostic.get("message")
+            code = "ROW_TRANSITION_CUT_SHORT_HANDLES"
+            _require(
+                type(message) is str
+                and any(
+                    plan.get("id") == ident
+                    and plan.get("disposition") == "cut_insufficient_handles"
+                    and plan.get("reason") == message
+                    for plan in manifest.get("transitions", [])
+                )
+                and diagnostic
+                == {
+                    "code": code,
+                    "id": _stable_compiler_id(
+                        f"{code}:row_transition:{ident}:{path}:{message}"
+                    ),
+                    "entity": {"kind": "row_transition", "id": ident, "path": path},
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical transition cut warning",
+            )
+            recovery_diagnostics.append(diagnostic)
             continue
         if (
             speech_cut_compiler
@@ -336,15 +367,15 @@ def validate_temporary_presenter_report(
         else:
             presenter_diagnostics.append(diagnostic)
     diagnostic_values = presenter_diagnostics
-    music_recovery_actions = _music_recovery_actions(music_diagnostics, manifest)
+    recovery_actions = _diagnostic_recovery_actions(recovery_diagnostics, manifest)
     if not diagnostic_values:
         _require(
             not events_by_temporary_slot,
             "temporary presenter event is missing its canonical warning",
         )
-        if music_diagnostics:
+        if recovery_diagnostics:
             _require(
-                report.get("recoveryActions") == music_recovery_actions,
+                report.get("recoveryActions") == recovery_actions,
                 "build report recovery actions are not canonical for music diagnostics",
             )
         else:
@@ -413,7 +444,7 @@ def validate_temporary_presenter_report(
             "slotId": first_slot,
         }
     ]
-    expected_recoveries = music_recovery_actions + expected_recoveries
+    expected_recoveries = recovery_actions + expected_recoveries
     _require(
         report.get("recoveryActions") == expected_recoveries,
         "presenter warning recovery action is not canonical",

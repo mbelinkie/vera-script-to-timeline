@@ -1,0 +1,415 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z41-footage-used-multiple.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"harbour-mouth-wide_0812.mov\"][data-z41-start-ms=\"2000\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-used-single.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"blink\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"blink\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"channel-light-dusk_0809.mov\"][data-z41-start-ms=\"8000\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-used-single-plain.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"k2\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"k2\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"workshop-recording_fixture.mov\"][data-z41-start-ms=\"0\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-unused.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"sensor\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"sensor\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"sensor-housing-cu_0812.mov\"][data-z41-start-ms=\"800\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-unlabeled.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"horizon\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"horizon\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"horizon-steady_0805.mov\"][data-z41-start-ms=\"400\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"ctk\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"ctk\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"caretaker-schedule_timed_fixture.mov\"][data-z41-start-ms=\"0\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-multiple-labels.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"ferry\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"ferry\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"channel-light-dusk_0809.mov\"][data-z41-start-ms=\"1200\"]"
+      },
+      "note": "Whole Library footage card from s03.default. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30kind=footage]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"harbour-mouth-wide_0812.mov\"][data-z41-start-ms=\"2000\"]",
+        "unreachable": "The read-only Z40 draft does not activate the Footage filter; the live seed stays in All."
+      },
+      "note": "Whole Library footage card from s03.library-footage. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    },
+    {
+      "id": "s03.dfz-z41-footage-unused.library-footage",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"sensor\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30kind=footage]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"sensor\"] [data-ftitle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z41-card][data-z41-title=\"sensor-housing-cu_0812.mov\"][data-z41-start-ms=\"800\"]",
+        "unreachable": "The read-only Z40 draft does not activate the Footage filter; the live seed stays in All."
+      },
+      "note": "Whole Library footage card from s03.library-footage. Standalone setup copies the locked viewport and state steps and focuses its title to reveal the complete card. The app selector uses the authorized catalog source title and export start (notes are not exposed), not a prototype key."
+    }
+  ]
+}

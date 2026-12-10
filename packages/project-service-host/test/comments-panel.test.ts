@@ -54,14 +54,15 @@ function fixture() {
   }));
   apply({ kind: "reply", id: "reply", actorId: viewer, threadId: "thread-1", messageId: "reply-1", body: "A reply", mentionActorIds: [] });
   apply({ kind: "resolve", id: "resolve", actorId: author, threadId: "thread-4" });
-  const view: CommentView = { projectId: document.projectId, documentRevision: 1, commentRevision: state.revision, threads: state.threads };
+  const viewThreads = () => state.threads.map(thread => ({ ...thread, history: [] }));
+  const view: CommentView = { projectId: document.projectId, documentRevision: 1, commentRevision: state.revision, threads: viewThreads() };
   const revised = structuredClone(state.document);
   revised.activeDraft.blocks.reverse();
   // Preserve a valid ordered draft while moving the rows apart.
   revised.activeDraft.blocks[0]!.orderKey = "a0";
   revised.activeDraft.blocks[1]!.orderKey = "b0";
   apply({ kind: "replace_document", id: "move", actorId: author, document: revised });
-  const stale: CommentView = { ...view, documentRevision: 2, commentRevision: state.revision, threads: state.threads };
+  const stale: CommentView = { ...view, documentRevision: 2, commentRevision: state.revision, threads: viewThreads() };
   expect(stale.threads[3]!.attachment.status).toBe("stale");
   return { document, view, stale, anchors, cardId, blockId: first.id };
 }

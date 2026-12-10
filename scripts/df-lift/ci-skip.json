@@ -1,0 +1,4 @@
+{
+  "reason": "These regions' checked-in bytes were generated on another platform. On Linux CI (Playwright Chromium 153 and the bundled Inter) they differ: text-derived transform-origin and widths, and z21 prose line wrappers. Regenerate them on CI-equivalent Linux in their own ticket, then remove them here.",
+  "regions": ["z10", "z11", "z12", "z21", "z22", "z31", "z41"]
+}

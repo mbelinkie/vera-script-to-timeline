@@ -175,6 +175,42 @@ describe("trusted contribution projection", () => {
       .toEqual([["A", "location", "current"], ["A", "word:n", "current"], ["B", "location", "current"]]);
   });
 
+  it("navigates an atomic reorder to the surviving row after its original representative moves to Stash", () => {
+    const a0 = script("row", null, 0);
+    const a1 = script("row", null, 1);
+    const b1 = script("row", null, 1);
+    const b0 = script("row", null, 0);
+    const swap = [
+      event(1, "Dana", "A", "reordered", { before: a0, after: a1 }),
+      event(1, "Dana", "B", "reordered", { before: b1, after: b0 },
+        { sourceCursor: { stream: "live", position: 1, ordinal: 1 } }),
+    ];
+    const original = project(swap, [target("A", a1), target("B", b0)]).visibleReferences[0]!;
+    expect(original).toMatchObject({ semanticId: "A", targetKind: "script",
+      referenceId: JSON.stringify(["live", 1]) + ":move" });
+    const records = [...swap, event(2, "me", "A", "moved",
+      { before: a1, after: stash() }, { targetKind: "stash" })];
+    const current = [
+      target("A", stash(), { label: "Stashed A" }),
+      target("B", b0, { label: "Surviving row B" }),
+    ];
+    for (const showRemoved of [true, false]) {
+      const result = project(records, current, { showRemoved, actorId: "Dana" });
+      expect(result).toMatchObject({ pendingCount: 1, rangeCount: 1,
+        contributors: [{ actorId: "Dana", count: 1 }] });
+      expect(result.visibleReferences).toHaveLength(1);
+      expect(result.visibleReferences[0]).toMatchObject({
+        ...swap[1], referenceId: original.referenceId, label: "Surviving row B", removed: false,
+        parts: [{ semanticId: "B", collection: "row", part: "location", state: "current", location: b0 }],
+        records: swap,
+      });
+      expect(result.visibleReferences[0]!.parts).toHaveLength(1);
+      expect(result.overwrittenSummaries).toEqual([
+        expect.objectContaining({ referenceId: original.referenceId, actorId: "Dana", records: swap }),
+      ]);
+    }
+  });
+
   it("pages removed and overwritten summaries with the references while global counts and the cutoff stay frozen", () => {
     const big: ContributionCutoff = { liveSequence: 600, documentRevision: 0, commentRevision: 0 };
     const records = Array.from({ length: 501 }, (_, index) =>
@@ -219,7 +255,8 @@ describe("trusted contribution projection", () => {
     let cursor: string | undefined;
     do {
       const result = project(records, current, cursor === undefined ? { limit: 1 } : { limit: 1, afterReferenceId: cursor });
-      expect(result.pendingCount).toBe(4);
+      expect(result).toMatchObject({ pendingCount: 4, rangeCount: 4, cutoff, boundaryToken: "frozen",
+        contributors: [{ actorId: "Dana", count: 0 }, { actorId: "Jonah", count: 1 }] });
       pages.push([result.overwrittenSummaries.map(summary => summary.actorId + summary.referenceId),
         result.visibleReferences.map(ref => ref.actorId + ref.referenceId)]);
       cursor = result.nextReferenceId ?? undefined;
@@ -230,7 +267,14 @@ describe("trusted contribution projection", () => {
     expect(new Set(pages.flatMap(([, refs]) => refs)).size).toBe(1);
     // A single large page returns all of them once.
     const all = project(records, current, { limit: 500 });
+    expect(all).toMatchObject({ pendingCount: 4, rangeCount: 4, cutoff, boundaryToken: "frozen",
+      contributors: [{ actorId: "Dana", count: 0 }, { actorId: "Jonah", count: 1 }] });
     expect([all.overwrittenSummaries.length, all.visibleReferences.length, all.nextReferenceId]).toEqual([3, 1, null]);
+    for (const actorId of ["Dana", "Jonah"]) {
+      const filtered = project(records, current, { actorId, showRemoved: false, limit: 1 });
+      expect(filtered.contributors).toEqual(all.contributors);
+      expect(filtered).toMatchObject({ pendingCount: 4, rangeCount: 4, cutoff, boundaryToken: "frozen" });
+    }
   });
 
   it("links a saved-revision token removal to a live insertion only when the save's live basis covers it", () => {
@@ -548,6 +592,11 @@ describe("trusted contribution projection", () => {
       target("card", visual, { contentId: "new" })], { window: { includeSelf: true } });
     expect(result.pendingCount).toBe(4);
     expect(result.rangeCount).toBe(5);
+    expect(result.contributors).toEqual([
+      { actorId: "Dana", count: 2, displayName: "Dana" },
+      { actorId: "Jonah", count: 1, displayName: "Jonah" },
+      { actorId: "me", count: 1, displayName: "me" },
+    ]);
     expect(result.visibleReferences[0]).toMatchObject({ semanticId: "row", records: [{ semanticId: "card" }, { semanticId: "row" }] });
     expect(result.visibleReferences.find(ref => ref.sourceCursor.position === 4)?.parts.map(part => part.part)).toEqual(["payload"]);
     expect(result.visibleReferences.find(ref => ref.sourceCursor.position === 5)?.parts.map(part => part.part)).toEqual(["field:payload.framing"]);
@@ -555,7 +604,7 @@ describe("trusted contribution projection", () => {
     expect(result.visibleReferences.some(ref => ref.sourceCursor.position === 3)).toBe(false);
   });
 
-  it("keeps an overwritten pending word until reviewed, and never restores the old word", () => {
+  it("keeps a zero-count actor and overwritten pending word until reviewed, and never restores the old word", () => {
     const old = words(["a", "Hello"]);
     const middle = words(["a", "Hello"], ["b", "wet"]);
     const last = words(["a", "Hello"], ["c", "dry"]);
@@ -564,11 +613,23 @@ describe("trusted contribution projection", () => {
       event(2, "me", "row", "modified", { fields: ["text"], beforeText: middle, afterText: last }),
     ];
     const current = [target("row", script(), { text: last })];
-    const result = project(records, current, { actorId: "Dana", showRemoved: false });
-    expect(result).toMatchObject({ pendingCount: 1, rangeCount: 1, boundaryToken: "frozen",
-      visibleReferences: [], overwrittenSummaries: [{ actorId: "Dana" }] });
-    expect(project(records, current, { reviewed: { ...start, liveSequence: 1 },
-      window: { after: { ...start, liveSequence: 1 }, includeSelf: false } }).overwrittenSummaries).toEqual([]);
+    const displayNames = { Dana: "Dana Example" };
+    for (const showRemoved of [true, false]) {
+      const result = project(records, current, { actorId: "Dana", showRemoved, displayNames, limit: 1 });
+      expect(result).toMatchObject({ pendingCount: 1, rangeCount: 1, boundaryToken: "frozen", cutoff,
+        contributors: [{ actorId: "Dana", count: 0, displayName: "Dana Example" }],
+        visibleReferences: [], removedSummaries: [], nextReferenceId: null,
+        overwrittenSummaries: [{ actorId: "Dana", referenceId: JSON.stringify(["live", 1, 0]), records: [records[0]] }] });
+      expect(project(records, current, { showRemoved, displayNames }).contributors).toEqual(result.contributors);
+    }
+    const reviewed = { ...start, liveSequence: 1 };
+    expect(project(records, current, { reviewed, window: { after: reviewed, includeSelf: false } }))
+      .toMatchObject({ pendingCount: 0, rangeCount: 0, cutoff, boundaryToken: "frozen",
+        contributors: [], visibleReferences: [], overwrittenSummaries: [] });
+    expect(project(records, current, { reviewed, displayNames }))
+      .toMatchObject({ pendingCount: 0, rangeCount: 1, cutoff, boundaryToken: "frozen",
+        contributors: [{ actorId: "Dana", count: 0, displayName: "Dana Example" }],
+        visibleReferences: [], overwrittenSummaries: [] });
   });
 
   it("coalesces atomic Stash moves and deletion, and filters by actor and Show removed one control at a time without shrinking global acknowledgment", () => {
@@ -583,13 +644,16 @@ describe("trusted contribution projection", () => {
     ];
     const current = [target("row", stash()), target("card", stash("visual", "row")), target("card3", script("visual"))];
     const all = project(records, current);
-    expect(all.pendingCount).toBe(3);
+    expect(all).toMatchObject({ pendingCount: 3, rangeCount: 3,
+      contributors: [{ actorId: "Dana", count: 1 }, { actorId: "Jonah", count: 2 }] });
     expect(all.visibleReferences.map(ref => [ref.actorId, ref.removed, ref.records.length]))
       .toEqual([["Dana", false, 2], ["Jonah", true, 2], ["Jonah", false, 1]]);
     expect(all.removedSummaries.map(summary => summary.actorId)).toEqual(["Jonah"]);
     const visible = (options: Partial<ContributionProjectionRequest>) => {
       const result = project(records, current, options);
       expect(result.pendingCount).toBe(all.pendingCount);
+      expect(result.rangeCount).toBe(all.rangeCount);
+      expect(result.contributors).toEqual(all.contributors);
       expect(result.cutoff).toEqual(all.cutoff);
       expect(result.boundaryToken).toBe(all.boundaryToken);
       return [result.visibleReferences.map(ref => [ref.actorId, ref.removed]), result.removedSummaries.map(summary => summary.actorId)];
@@ -657,7 +721,8 @@ describe("trusted contribution projection", () => {
     ];
     const result = project(records, [target("card", script("visual"))]);
     expect(result.coverage).toBe("partial");
-    expect(result.pendingCount).toBe(3);
+    expect(result).toMatchObject({ pendingCount: 3, rangeCount: 3,
+      contributors: [{ actorId: "Dana", count: 2 }, { actorId: "Jonah", count: 1 }] });
     expect(result.visibleReferences.flatMap(ref => ref.parts).map(part => [part.state, part.location]))
       .toEqual([["unknown", null], ["unknown", null], ["unknown", null]]);
     expect(project([], [], { pages: [page([], { coverage: "unavailable", gaps: [{ stream: "live", position: 1, reason: "missing_history" }] })] }))
@@ -823,6 +888,28 @@ describe("narrow rule (Producer 2026-12-02): credit only what the record proves,
     const go = text("go now", "a", "b");
     const wide = text("go  now", "a", "b");
     const edit = modify;
+
+    it("reports a saved spacing change with regenerated IDs unknown after a live reversal", () => {
+      const rekeyed = text("go  now", "x", "y");
+      const restored = text("go now", "x", "y");
+      const result = project([edit(1, "Dana", go, rekeyed, saved(1)), edit(2, "Jonah", rekeyed, restored)],
+        [target("row", script(), { text: restored })]);
+      expect(result.visibleReferences.filter(ref => ref.actorId === "Dana").flatMap(ref => ref.parts)).toEqual([
+        { semanticId: "row", collection: "row", part: "field:text", state: "unknown", location: null, interval: null },
+      ]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"]]]);
+      expect(result.overwrittenSummaries).toEqual([]);
+      expect(result.coverage).toBe("partial");
+    });
+
+    it("still reports a saved spacing change overwritten after a live reversal with stable IDs", () => {
+      const result = project([edit(1, "Dana", go, wide, saved(1)), edit(2, "Jonah", wide, go)],
+        [target("row", script(), { text: go })]);
+      expect(states(result, "Dana")).toEqual([]);
+      expect(result.overwrittenSummaries.map(summary => summary.actorId)).toEqual(["Dana"]);
+      expect(states(result, "Jonah")).toEqual([[["field:text", "current"]]]);
+      expect(result.coverage).toBe("complete");
+    });
 
     it("never credits a recreated gap to the earlier author, and a competing unordered writer makes both unknown", () => {
       const result = project([edit(1, "Dana", go, wide), edit(2, "Jonah", wide, go, saved(2)), edit(3, "Eli", go, wide, saved(3))],

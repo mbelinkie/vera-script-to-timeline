@@ -8,6 +8,8 @@ import { runResearchMediaWorker, type ResearchMediaConfig } from "./research-med
 export interface PreparedResearchMusic {
   source: RowAudioSourceV2;
   durationSamples: number;
+  /** Set by resolveResearchAudioSource: the saved Library item has no role (#1100). */
+  roleLess?: boolean;
 }
 
 /** Resolve a picker candidate inside the authorized cue command. Only this result is trusted. */
@@ -115,5 +117,5 @@ export async function resolveResearchAudioSource(
       prepared.durationSamples !== (selection.endMs - selection.startMs) * 48) {
     throw new ResearchReadError(422, "The prepared audio did not match the saved selection.");
   }
-  return prepared;
+  return { ...prepared, roleLess: current.role === undefined };
 }

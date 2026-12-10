@@ -13,7 +13,8 @@
     "test:fast": "vitest run --maxWorkers=1 --exclude test/postgres.integration.test.ts --exclude test/authoring.browser.test.ts",
     "serve:qa": "tsx src/serve.ts",
     "export:script": "tsx src/export-authoring.ts",
-    "smoke:qa": "tsx src/qa-smoke.ts"
+    "smoke:qa": "tsx src/qa-smoke.ts",
+    "smoke:research-range": "tsx test/research-range-runtime-check.ts"
   },
   "dependencies": {
     "@vera/contracts": "0.0.0",

@@ -1,0 +1,6 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-frame=\"1\"]","--name","s03-frame-structure","--mode","structure"],
+    ["--design","table-card","--entry","Paste","--state","table-card.paste","--selector","#dc-root > .sc-host > *","--name","table-paste-structure","--mode","structure"]
+  ]
+}

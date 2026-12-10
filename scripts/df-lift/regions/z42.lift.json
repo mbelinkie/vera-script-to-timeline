@@ -1,0 +1,101 @@
+{
+  "commands": [
+    {
+      "family": "z42-quote",
+      "args": [
+        "--design",
+        "s03-r36"
+      ],
+      "states": [
+        {
+          "name": "article",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0031\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "article-shared",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0032\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0032\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "book",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0033\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0033\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "interview",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0034\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0034\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "article-used",
+          "args": [
+            "--state",
+            "s03.quote-gazette",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0031\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "article-shared-used",
+          "args": [
+            "--state",
+            "s03.quote-gazette",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0032\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0032\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "article-unavailable",
+          "args": [
+            "--state",
+            "s03.library-unavailable",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0031\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0031\\\"] [data-q30place]\"}}]"
+          ]
+        },
+        {
+          "name": "book-unavailable",
+          "args": [
+            "--state",
+            "s03.library-unavailable",
+            "--selector",
+            "[data-q30list][role=\"list\"][aria-label=\"Quotes\"] > [role=\"listitem\"][data-q30card=\"Q-0033\"]",
+            "--setup",
+            "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-q30list][role=\\\"list\\\"][aria-label=\\\"Quotes\\\"] > [role=\\\"listitem\\\"][data-q30card=\\\"Q-0033\\\"] [data-q30place]\"}}]"
+          ]
+        }
+      ]
+    }
+  ]
+}

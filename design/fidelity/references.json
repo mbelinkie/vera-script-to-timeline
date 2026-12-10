@@ -1,0 +1,925 @@
+{
+  "schemaVersion": 1,
+  "lockedOn": "2026-12-04",
+  "rule": "Design beats code. A locked file is never edited; a revision is a new reference.",
+  "archive": {
+    "name": "VERA design feedback.zip",
+    "size": 576814228,
+    "sha256": "8c297e7f678397734c225233f8a2e542499356e79a29ebe0c018da04bd20c668",
+    "locations": [
+      "Producer's Google Drive",
+      "~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip"
+    ]
+  },
+  "runtime": {
+    "https://unpkg.com/react@18.3.1/umd/react.production.min.js": {
+      "path": "docs/prototypes/issue-1041/export/_runtime/react.js",
+      "size": 10751,
+      "sha256": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd"
+    },
+    "https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js": {
+      "path": "docs/prototypes/issue-1041/export/_runtime/react-dom.js",
+      "size": 131835,
+      "sha256": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d"
+    },
+    "https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js": {
+      "path": "docs/prototypes/issue-1041/export/_runtime/react.js",
+      "size": 10751,
+      "sha256": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd"
+    },
+    "https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js": {
+      "path": "docs/prototypes/issue-1041/export/_runtime/react-dom.js",
+      "size": 131835,
+      "sha256": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d"
+    }
+  },
+  "blockedRequests": {
+    "fonts.googleapis.com": "Google Fonts are never fetched: Inter is the bundled file (plan C11, F1). Oswald (Table preview) is not bundled yet, so it falls back; see design/fidelity/README.md.",
+    "fonts.gstatic.com": "Google Fonts are never fetched (plan C11, F1)."
+  },
+  "font": {
+    "family": "Inter",
+    "version": "4.001;git-9221beed3",
+    "path": "design/fidelity/fonts/Inter.ttc",
+    "size": 13172948,
+    "sha256": "ea4e3d9970b9b6b566110a1b0e13635fe235280b83dd2443dcb3faca1e2456ef",
+    "license": "design/fidelity/fonts/OFL.txt"
+  },
+  "designs": [
+    {
+      "id": "s03-r36",
+      "title": "S03 Integrated Authoring r36 (S07-S11)",
+      "role": "core",
+      "carries": [
+        "s03-r29",
+        "s03-r30"
+      ],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/59#issuecomment-7083616680",
+        "quote": "Check it, and if you like it let's close it."
+      },
+      "authority": [
+        "Authoring header row 2 (row 1 moved to tl1104-shell-r2 on 2026-12-07)",
+        "Roles (Viewer / Editor / Producer)",
+        "Collaboration and sync states",
+        "History",
+        "Stash/Extras decisions",
+        "Build states",
+        "Footer estimate",
+        "+ Visual",
+        "Project and View settings",
+        "Narrow-header reveal"
+      ],
+      "background": [
+        "Script rows, cards, Library, Stash and comments are r29/r30 authority carried unchanged"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-59/r36/issue-59-r36-handoff.zip",
+        "size": 15707272,
+        "sha256": "ba77cbe66de9e19941164d5105b6c6a292a0eb9eff9bc6e000df0e7528d11127",
+        "members": {
+          "issue-59-r36-handoff/source/S03 Integrated Authoring r36.dc.html": {
+            "size": 5018552,
+            "sha256": "e9325b315e35c285a2c7ca3355572f52f0f7fe01f4bd4c1a9d893ead444c489f"
+          },
+          "issue-59-r36-handoff/source/S03 r36 Header alignment proposal.dc.html": {
+            "size": 22573,
+            "sha256": "5493e29c78f39b4949ab8bc171f2120eb213a432a9744510cf035365041a10ac"
+          },
+          "issue-59-r36-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "issue-59-r36-handoff/source/assets/scratch_article_capture.png": {
+            "size": 92241,
+            "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+          },
+          "issue-59-r36-handoff/source/r30-checks.js": {
+            "size": 37554,
+            "sha256": "33d6a1e2d90f086fc56cbfd6390327fdb384f3b4d3b86f3803ef783c71b76bc6"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-59-r36-handoff/source/S03 Integrated Authoring r36.dc.html",
+        "header-proposal": "issue-59-r36-handoff/source/S03 r36 Header alignment proposal.dc.html"
+      }
+    },
+    {
+      "id": "s03-r30",
+      "title": "S03 Integrated Authoring r30",
+      "role": "core",
+      "carries": [
+        "s03-r29"
+      ],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-21",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/642#issuecomment-7067078091"
+      },
+      "authority": [
+        "Library panel (All / Footage / Quotes)",
+        "Quote cards",
+        "Quote placement cues (labeled caret and range outline)",
+        "Quote box editing"
+      ],
+      "background": [
+        "Everything else (r29 authority)"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-125/r30/S03 Integrated Authoring r30.zip",
+        "size": 9789154,
+        "sha256": "06b05090540b94b5911c1c55cd7dd44e28484a32bf60bf99fb9e32f07cae81a2",
+        "members": {
+          "exports/issue-642-r30-integrated/source/S03 Integrated Authoring r30.dc.html": {
+            "size": 4884443,
+            "sha256": "dfde928aab79fbbd7e0ab881e212c43a28cbf3014dd7acb35eed5d8121861abb"
+          },
+          "exports/issue-642-r30-integrated/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "exports/issue-642-r30-integrated/source/assets/scratch_article_capture.png": {
+            "size": 92241,
+            "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+          },
+          "exports/issue-642-r30-integrated/source/r30-checks.js": {
+            "size": 37554,
+            "sha256": "33d6a1e2d90f086fc56cbfd6390327fdb384f3b4d3b86f3803ef783c71b76bc6"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/issue-642-r30-integrated/source/S03 Integrated Authoring r30.dc.html"
+      }
+    },
+    {
+      "id": "s03-r29",
+      "title": "S03 Integrated Authoring r29",
+      "role": "core",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-16",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/125#issuecomment-6905736398"
+      },
+      "authority": [
+        "Script page: section headings, narration, range brackets, On Camera, visual cards, connectors, row menus",
+        "Clip player",
+        "Stash",
+        "Sorting",
+        "Comments",
+        "Show contributions",
+        "Music brackets"
+      ],
+      "background": [],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-125/r29/S03 Integrated Authoring r29.zip",
+        "size": 12408536,
+        "sha256": "a210e6495f788ff47a485787ee724056d3cae2bf4226c827489fe084f6b48a2a",
+        "members": {
+          "exports/issue-125-r29/S03 Integrated Authoring r29.dc.html": {
+            "size": 4820817,
+            "sha256": "836efdea1d83002c70359ed99b30528dab4f53069803b436aa3ff1a769595e09"
+          },
+          "exports/issue-125-r29/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "companions": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-125/r29",
+        "files": {
+          "S03 spec.md": {
+            "size": 58465,
+            "sha256": "e4094122c69bdadbd0152c0780cd4d7e96739d4b52983ab8d0ec6053abf0dbd0"
+          },
+          "S03 design decisions.md": {
+            "size": 124048,
+            "sha256": "935ad848992234d5fadb311189015d7ca310bc7f32e448c28540c1731d18bc05"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/issue-125-r29/S03 Integrated Authoring r29.dc.html"
+      }
+    },
+    {
+      "id": "tl1104-shell-r2",
+      "title": "TL1104 VERA shell r2 (header row 1, Research row 2, account menu, dark panels)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-07",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1104#issuecomment-7488878094",
+        "quote": "Approved by the Producer, 2026-12-07: TL1104 VERA shell r2."
+      },
+      "authority": [
+        "Shared header row 1 in Research and Authoring (lifted once; the same generated piece ships in both apps)",
+        "Research header row 2 (Sources | Library)",
+        "Account menu",
+        "Project settings, New project and account panels (dark)"
+      ],
+      "background": [
+        "S03 r36 keeps Authoring header row 2 and everything below the header",
+        "Home, sign-in, onboarding and members screens are drawn here but stay on their held tickets"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1104/tl1104-shell-r2-approved.zip",
+        "size": 650518,
+        "sha256": "dc9c39fb59f7f8e78c1eb3ec92a476f49cbe0d076802b3ea4bbc818afe6e7483",
+        "members": {
+          "exports/TL1104-ticket/source/TL1104 VERA shell r2.dc.html": {
+            "size": 154471,
+            "sha256": "acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11"
+          },
+          "exports/TL1104-ticket/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/TL1104-ticket/source/TL1104 VERA shell r2.dc.html"
+      }
+    },
+    {
+      "id": "f19-compare-r3",
+      "title": "F19 Compare pilot r3 (S12-S14)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/60#issuecomment-7084069824"
+      },
+      "authority": [
+        "Compare dialog for a changed Research range",
+        "'Update available' flag on a clip card",
+        "Keep/use range"
+      ],
+      "background": [
+        "The S03 frame around it"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-60/r3/issue-60-r3-handoff.zip",
+        "size": 2655841,
+        "sha256": "8502ac6dd0a36fa31a982414370c954cf5d796f76f926e2c1d187289d93330ef",
+        "members": {
+          "issue-60-r3/source/S03 60 F19 Compare pilot r3.dc.html": {
+            "size": 34569,
+            "sha256": "70cb87574fe691eac2a0e2d02f2cbff539ee24364f630f312a1831b6b0d1e706"
+          },
+          "issue-60-r3/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "issue-60-r3/source/assets/60-f19-sample.webm": {
+            "size": 1349441,
+            "sha256": "813217a781fd14677c949bb27a085fa810c200b461d9616388248e6eff60b5ff"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-60-r3/source/S03 60 F19 Compare pilot r3.dc.html"
+      }
+    },
+    {
+      "id": "s15-r3",
+      "title": "S15 Visual Acquisition r3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849"
+      },
+      "authority": [
+        "Add-a-page flow",
+        "Capturing states",
+        "Capture revisions and group review",
+        "Choose capture for a placement",
+        "Refusal and missing-file states"
+      ],
+      "background": [
+        "App frame and script rows"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-61/final/issue-61-final-handoff.zip",
+        "size": 8754638,
+        "sha256": "499633b026e64a24cd17e4460c24f6317379d9f82b473d2dc1cddb24a19bef3e",
+        "members": {
+          "issue-61-final-handoff/source/S15 Visual Acquisition - issue 61 r3.dc.html": {
+            "size": 103096,
+            "sha256": "0ec721b24ad360689543f31e8765ab5ddc72cc16a3e2ef099a9bf5d6d39fbcc9"
+          },
+          "issue-61-final-handoff/source/S15 Capture Picture.dc.html": {
+            "size": 9216,
+            "sha256": "748a9daf8226862ccb2049a556b4fd38857209c594610ea12010fa71ba79d66e"
+          },
+          "issue-61-final-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-61-final-handoff/source/S15 Visual Acquisition - issue 61 r3.dc.html"
+      }
+    },
+    {
+      "id": "s16-r6",
+      "title": "S16 Spotlight in Authoring r6",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849",
+        "note": "Repo README: approval includes Spotlight Authoring r6"
+      },
+      "authority": [
+        "Cue menu",
+        "Cue markers (the diamond style)",
+        "Page placement card cue states"
+      ],
+      "background": [
+        "App frame, rows"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-61/final/issue-61-final-handoff.zip",
+        "size": 8754638,
+        "sha256": "499633b026e64a24cd17e4460c24f6317379d9f82b473d2dc1cddb24a19bef3e",
+        "members": {
+          "issue-61-final-handoff/source/S16 Spotlight Cues - issue 61 final r6.dc.html": {
+            "size": 68570,
+            "sha256": "5e1d240a4a2002516bbe162cc18c75eccc1ce6e342ca2b25a45beb2a9d55acfb"
+          },
+          "issue-61-final-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-61-final-handoff/source/S16 Spotlight Cues - issue 61 final r6.dc.html"
+      }
+    },
+    {
+      "id": "s16-youtube-r2",
+      "title": "S16 YouTube composite (r1 interactive plus r2 capture extent)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849",
+        "note": "Repo README: the taller YouTube capture and End framing in r2"
+      },
+      "authority": [
+        "The composite card",
+        "Capture extent",
+        "End framing"
+      ],
+      "background": [
+        "App frame"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-61/final/issue-61-final-handoff.zip",
+        "size": 8754638,
+        "sha256": "499633b026e64a24cd17e4460c24f6317379d9f82b473d2dc1cddb24a19bef3e",
+        "members": {
+          "issue-61-final-handoff/source/S16 YouTube composite capture extent - issue 61 r2.dc.html": {
+            "size": 6950,
+            "sha256": "014bd123ffd7823203b76e152870a95ddd0e6a9f8515c3599d24580520c298be"
+          },
+          "issue-61-final-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "companions": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-61/r1",
+        "files": {
+          "S16 YouTube Composite - issue 61 r1.dc.html": {
+            "size": 4856949,
+            "sha256": "d6160876c145229c2ce12d3e44fd35c00faa312dcc6ff22108f9dcbbd0d3cfb7"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-61-final-handoff/source/S16 YouTube composite capture extent - issue 61 r2.dc.html"
+      }
+    },
+    {
+      "id": "s17-r10",
+      "title": "S17 Supplied Graphics and Audio Cues r10",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849"
+      },
+      "authority": [
+        "Audio cue placement by role",
+        "Trim and timing",
+        "Fades and level",
+        "Supplied graphics (Lower third) panels",
+        "The dark panel style later designs reuse"
+      ],
+      "background": [
+        "App frame, rows"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-61/final/issue-61-final-handoff.zip",
+        "size": 8754638,
+        "sha256": "499633b026e64a24cd17e4460c24f6317379d9f82b473d2dc1cddb24a19bef3e",
+        "members": {
+          "issue-61-final-handoff/source/S17 Supplied Graphics and Audio Cues - issue 61 r10.dc.html": {
+            "size": 188783,
+            "sha256": "2b2aeb06275144822799277af1497a47a25d177089503ee6ef4a87e37c8b2dc5"
+          },
+          "issue-61-final-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-61-final-handoff/source/S17 Supplied Graphics and Audio Cues - issue 61 r10.dc.html"
+      }
+    },
+    {
+      "id": "s18-r2",
+      "title": "S18 Verified Transitions r2",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-24",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849",
+        "note": "Design sign-off 2026-11-24, restated 2026-12-03"
+      },
+      "authority": [
+        "Transition menu",
+        "Defaults",
+        "Per-occurrence edits",
+        "Removal"
+      ],
+      "background": [
+        "App frame, rows"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-61/final/issue-61-final-handoff.zip",
+        "size": 8754638,
+        "sha256": "499633b026e64a24cd17e4460c24f6317379d9f82b473d2dc1cddb24a19bef3e",
+        "members": {
+          "issue-61-final-handoff/source/S18 Verified Transitions - issue 61 r2.dc.html": {
+            "size": 72008,
+            "sha256": "df6165003e63947022db8f9639d6cf2cc1bac9b7538c85ed885278ac57a02cd6"
+          },
+          "issue-61-final-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-61-final-handoff/source/S18 Verified Transitions - issue 61 r2.dc.html"
+      }
+    },
+    {
+      "id": "table-card",
+      "title": "Table card mockups (9 screens)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1041",
+        "note": "TL#1041 'Approved mockups (Producer, 2026-12-03)', 3:35 pm. Claude Design version 1796333393-1dac."
+      },
+      "authority": [
+        "Graphic submenu split into Transparent and Opaque",
+        "Table card",
+        "Table panel",
+        "Highlights outside the frame",
+        "Expand view",
+        "Set highlight word"
+      ],
+      "background": [
+        "App frame (26 px strip, 50 px header, 44 px toolbar: r36 governs, C1)",
+        "Role label (C2)",
+        "Script rows and Footage cards (C3)",
+        "The add-visual menu apart from the Graphic submenu (C4)"
+      ],
+      "viewports": [
+        "1280x800"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-1041/export",
+        "files": {
+          "Edit.dc.html": {
+            "size": 31284,
+            "sha256": "7364ed116f03e7493201b2a167559dff0d698300cf22fd810ff86d73cbc388c7"
+          },
+          "Expanded.dc.html": {
+            "size": 29321,
+            "sha256": "06df3552327889eda2c699b7bf1006d6fe1fe4059034199ae133daa98e697395"
+          },
+          "Groups.dc.html": {
+            "size": 42373,
+            "sha256": "7c2ade70538a5541464ccebd65795e9f873ea7a86261fcb6998ac9e0f5f34e6a"
+          },
+          "Main.dc.html": {
+            "size": 15245,
+            "sha256": "9a0675d5aa325bc7834352f689c2441dbfc95a560237fc083a1281c8224c1938"
+          },
+          "Paste.dc.html": {
+            "size": 29771,
+            "sha256": "4ac3d3f5f36c3be96ca89723d99d1a9f04b92bbc0c43538470259ba1aeee8932"
+          },
+          "Pick.dc.html": {
+            "size": 31839,
+            "sha256": "dfa3ca375c88d9f313faa5aca034458e141a2c43ff8936c85f70bb095cfa9e52"
+          },
+          "README.md": {
+            "size": 905,
+            "sha256": "a23c57cae1d4f23e34c803803c9ee93cd0291cc6b110f5f50458a213060fa3a1"
+          },
+          "Refuse.dc.html": {
+            "size": 10362,
+            "sha256": "9bdeaa7a07dd0cca17b1c3dc1559ad8761ad2e1bcbbdd0336f7b92222b47c6cc"
+          },
+          "Saved.dc.html": {
+            "size": 8253,
+            "sha256": "6b0d8656b01473ec30be82e9857b17716c114caf9660f7e1007534d849a4d893"
+          },
+          "Unticked.dc.html": {
+            "size": 30864,
+            "sha256": "52f0e6e5c1294a07d359981f247bf662bd5afa8f1a209b49d14a31df66207bed"
+          },
+          "canvas.json": {
+            "size": 1819,
+            "sha256": "bbdf1e24cb484c7c5132ac4b7c3137d26c49adff23f03510953153f41872e272"
+          },
+          "_runtime/react.js": {
+            "size": 10751,
+            "sha256": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd"
+          },
+          "_runtime/react-dom.js": {
+            "size": 131835,
+            "sha256": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d"
+          },
+          "_runtime/support.js": {
+            "size": 79899,
+            "sha256": "a7ac02b4c1ce0b48018ad93d703ce6e406f6f8f48700e9d87cda31edbaa60e1a"
+          }
+        }
+      },
+      "entries": {
+        "Main": "Main.dc.html",
+        "Paste": "Paste.dc.html",
+        "Saved": "Saved.dc.html",
+        "Edit": "Edit.dc.html",
+        "Groups": "Groups.dc.html",
+        "Refuse": "Refuse.dc.html",
+        "Expanded": "Expanded.dc.html",
+        "Pick": "Pick.dc.html",
+        "Unticked": "Unticked.dc.html"
+      }
+    },
+    {
+      "id": "research-r14",
+      "title": "Research r14 final review",
+      "role": "feature",
+      "carries": [],
+      "repository": "vera-research-video-clips",
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-20",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/75#issuecomment-7051072032",
+        "quote": "I approve Research r14 for #75!"
+      },
+      "authority": [
+        "The Research app, Desktop and Web"
+      ],
+      "background": [],
+      "source": {
+        "kind": "archive",
+        "members": {
+          "VERA Research r14 - Final review.dc.html": {
+            "size": 27994,
+            "sha256": "e5d0da032f3ac2abe35144a5fb2a396fb0e40bcb84fa6141d12238d939361ca6"
+          },
+          "Research App r14.dc.html": {
+            "size": 143535,
+            "sha256": "410307abbb23d53e49cb16f76a87e1e3ed9da170539efa8a01436de2636ef7e8"
+          },
+          "Capture Frame r13.dc.html": {
+            "size": 75522,
+            "sha256": "e1f0a32671b2086358736cc95179109bcd1501da502c504c5fed384a485da8ab"
+          }
+        }
+      },
+      "note": "Belongs in the Research repo (plan 2.4); not committed here."
+    },
+    {
+      "id": "research-pages-r5",
+      "title": "Research Pages and Spotlight r5",
+      "role": "feature",
+      "carries": [],
+      "repository": "vera-research-video-clips",
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849"
+      },
+      "authority": [
+        "Pages in Research: page picture, grouping workspace, Spotlight preview, comment unread state"
+      ],
+      "background": [
+        "The rest of the Research app (r14 authority)"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-61/final/issue-61-final-handoff.zip",
+        "size": 8754638,
+        "sha256": "499633b026e64a24cd17e4460c24f6317379d9f82b473d2dc1cddb24a19bef3e",
+        "members": {
+          "issue-61-final-handoff/source/Pages Spotlight Research App r5.dc.html": {
+            "size": 155392,
+            "sha256": "654185a4bd8acc7d4f3710f6349fff06e33d7ac5ce3f3f2e7cac83c8c81d2ab7"
+          },
+          "issue-61-final-handoff/source/Pages Spotlight Page workspace r5.dc.html": {
+            "size": 129706,
+            "sha256": "eaf15546b73d32872741f744318de6b4c950146fc62be7f5ea352ae3add78d8c"
+          },
+          "issue-61-final-handoff/source/Capture Frame r13.dc.html": {
+            "size": 75522,
+            "sha256": "e1f0a32671b2086358736cc95179109bcd1501da502c504c5fed384a485da8ab"
+          },
+          "issue-61-final-handoff/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "issue-61-final-handoff/source/Pages Spotlight Research App r5.dc.html",
+        "page-workspace": "issue-61-final-handoff/source/Pages Spotlight Page workspace r5.dc.html"
+      }
+    },
+    {
+      "id": "s04-s05-prompter",
+      "title": "S04 Prompter and S05 outbound review",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-09-13",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/58#issuecomment-5651250562",
+        "quote": "Accepted — update and close #58"
+      },
+      "authority": [
+        "S04: the prompter-preparation flow",
+        "S05: outbound Resolve review (after Q200)"
+      ],
+      "background": [
+        "The older v2 look of the authoring screen (C13)"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-58",
+        "files": {
+          "Script to Timeline - Prompter Runtime and Suite Navigation S04-S06.dc.html": {
+            "size": 178566,
+            "sha256": "45122c66e7c012e2dc24201575fff4485d1bc422a5551f93b2bfc1d773ecfb5f"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "Script to Timeline - Prompter Runtime and Suite Navigation S04-S06.dc.html"
+      }
+    },
+    {
+      "id": "footage-jump-695",
+      "title": "Footage card jump (#695)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-24",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/695",
+        "note": "Inferred: design issue closed and delivered in #703; no separate artifact"
+      },
+      "authority": [
+        "'1 of 3 / Next use / Back to use 1' on a script Footage card"
+      ],
+      "background": [],
+      "source": {
+        "kind": "covered-by",
+        "designs": [
+          "s03-r30",
+          "s03-r36"
+        ]
+      }
+    },
+    {
+      "id": "inbound-123-r2",
+      "title": "Inbound reconciliation (#123) r2",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-09-27",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/123",
+        "quote": "Accept #123"
+      },
+      "authority": [
+        "Inbound review grammar (after Q200)"
+      ],
+      "background": [
+        "An older private S03 renderer"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-123",
+        "files": {
+          "Compact Mixed-Change Reconciliation Pilot - issue 123 export r2.dc.html": {
+            "size": 6546977,
+            "sha256": "b4fae31553a72925315c213260e515f32bc97b289d244905daf815402289fa03"
+          }
+        }
+      },
+      "entries": {
+        "default": "Compact Mixed-Change Reconciliation Pilot - issue 123 export r2.dc.html"
+      }
+    },
+    {
+      "id": "research-producer-controls",
+      "title": "Research Producer Controls",
+      "role": "feature",
+      "carries": [],
+      "repository": "vera-research-video-clips",
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-21",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/107#issuecomment-7058193615"
+      },
+      "authority": [
+        "Local-only Mac control surface"
+      ],
+      "background": [],
+      "source": {
+        "kind": "unlocated",
+        "note": "Plan 2.2: the design file was not located. Spec is specs/active/research-107-producer-controls.md in the Research repo."
+      }
+    },
+    {
+      "id": "clip-breaker",
+      "title": "Clip Breaker mockups (5 screens)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-02",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1000",
+        "note": "ENGINEERING-SYSTEM 3.22. Claude Design version 1796270320-9758. Scheduled after Q200."
+      },
+      "authority": [
+        "The game overlay",
+        "The 'timeline ready' card"
+      ],
+      "background": [
+        "The build screen behind it"
+      ],
+      "viewports": [
+        "1280x800"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-1000/export",
+        "files": {
+          "Main.dc.html": {
+            "size": 4750,
+            "sha256": "19b18e9344cc69558ea84b1824892a06e16274aa2d2f7019bcfe24fa863efacb"
+          },
+          "Play-long-script.dc.html": {
+            "size": 7246,
+            "sha256": "2b77e1cb1b6e56576b4fb2cf35956901b5aebc2e24908037bd5f851cce9df864"
+          },
+          "Play-short-script.dc.html": {
+            "size": 7236,
+            "sha256": "8801033de3262f126932b26bd559336875adfbdbf62a81771f24e31b6d40a6d7"
+          },
+          "Play-empty-script.dc.html": {
+            "size": 6524,
+            "sha256": "7a4f741f58055f306d57350a80f185ecfb4988bc6599917ee570fdeca01691a4"
+          },
+          "Timeline-ready.dc.html": {
+            "size": 8802,
+            "sha256": "3a243b54f4a1760514e9ed1b6e68ba1248292b0e6fa2b9bd03bf6739634075de"
+          },
+          "canvas.json": {
+            "size": 2149,
+            "sha256": "5c247f268d727d16502aa231a12c5db8ddab8557ade4a8bba85ade0703625596"
+          },
+          "README.md": {
+            "size": 868,
+            "sha256": "beb10736789cd24a593b05753b2c5b855cd0f15b975ca1d8f828b9675060dc80"
+          },
+          "_runtime/react.js": {
+            "size": 10751,
+            "sha256": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd"
+          },
+          "_runtime/react-dom.js": {
+            "size": 131835,
+            "sha256": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d"
+          },
+          "_runtime/support.js": {
+            "size": 79899,
+            "sha256": "a7ac02b4c1ce0b48018ad93d703ce6e406f6f8f48700e9d87cda31edbaa60e1a"
+          }
+        }
+      },
+      "entries": {
+        "Main": "Main.dc.html",
+        "Play-long-script": "Play-long-script.dc.html",
+        "Play-short-script": "Play-short-script.dc.html",
+        "Play-empty-script": "Play-empty-script.dc.html",
+        "Timeline-ready": "Timeline-ready.dc.html"
+      }
+    },
+    {
+      "id": "s01-s03-v3",
+      "title": "S01-S03 v3 (the #122 reference)",
+      "role": "inherited",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-10-28",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/117",
+        "note": "Inherited through r29 to r36; not measured separately (plan 2.2)"
+      },
+      "authority": [],
+      "background": [],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-122/source",
+        "files": {
+          "Script to Timeline - Two-Column Authoring S01-S03 v3.dc.html": {
+            "size": 185818,
+            "sha256": "8340d0d8c25db4546ae9a07298c6c919a72ff35c32d8d3e3c08200c3515e7e60"
+          },
+          "assets/sensor-housing-waterline.png": {
+            "size": 375832,
+            "sha256": "3326cd822a1c726b85154470a1ec00297114bc5967395fc68c046dc8caac036f"
+          },
+          "issue32-shared-system-v1.0.0.css": {
+            "size": 12886,
+            "sha256": "7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248"
+          },
+          "issue32-shared-system-v1.0.0.manifest.json": {
+            "size": 97676,
+            "sha256": "0f33457dd0141440b566fcb8641b59689948049c96fae0bfbd2f5797c6c4787a"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "Script to Timeline - Two-Column Authoring S01-S03 v3.dc.html"
+      }
+    }
+  ]
+}

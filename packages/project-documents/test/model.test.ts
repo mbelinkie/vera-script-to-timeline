@@ -1,11 +1,21 @@
 import { randomUUID } from "node:crypto";
 
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
 import {
   checkedDocument,
   checkedSettings,
+  checkedStoredSettings,
+  effectiveSettings,
+  mergedSettings,
+  PROJECT_SETTING_KEYS,
+  PROJECT_SETTINGS_DEFAULTS,
+  requireSettingKey,
+  sameSettingValue,
+  SettingConflictError,
+  settingValue,
+  upgradeSettingsV1,
   fingerprint,
   requireRevision,
   requireUuid,
@@ -140,5 +150,201 @@ describe("project storage typed boundary", () => {
     expect(fingerprint({ a: 2, z: { b: 1, a: 2 } }))
       .toBe(fingerprint({ z: { a: 2, b: 1 }, a: 2 }));
     expect(fingerprint({ a: 1 })).not.toBe(fingerprint({ a: 2 }));
+  });
+});
+
+function legacySettings(): AuthoringProjectSettingsV1 {
+  return {
+    schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId: randomUUID(),
+    version: 7, settingsHash: "sha256:" + "b".repeat(64),
+    presenterStill: {
+      mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+      contentHash: "sha256:" + "c".repeat(64), projectRelativeLocator: "media/still.png",
+      width: 1920, height: 1080, provenance: { origin: "local_import", originalFilename: "still.png" },
+    },
+    visualOnlyStillDurationMs: 3000, imageMotionDefault: { mode: "none" }, hideEncodedBars: false,
+  };
+}
+
+describe("per-setting project settings model", () => {
+  it("upgrades legacy data immutably without materializing defaults or altering opaque hashes", () => {
+    const old = legacySettings();
+    const original = structuredClone(old);
+    const checked = checkedSettings(old, old.projectId, old.id);
+    expect(checked.settingsJson).toBe(JSON.stringify(original));
+    expect(checked.digest).toBe(sha256(JSON.stringify(original)));
+    const upgraded = upgradeSettingsV1(old);
+    expect(upgraded).toEqual({ ...original, schemaVersion: "authoring-project-settings/v2" });
+    expect(checkedSettings(upgraded, old.projectId, old.id).settings).toEqual(upgraded);
+    expect(effectiveSettings(null)).toEqual(PROJECT_SETTINGS_DEFAULTS);
+    expect(effectiveSettings(old)).toEqual({
+      ...PROJECT_SETTINGS_DEFAULTS,
+      framingProfile: { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: old.presenterStill!.contentHash },
+    });
+    expect(effectiveSettings(old)).not.toHaveProperty("hideEncodedBars");
+    upgraded.presenterStill!.width = 640;
+    const effective = effectiveSettings(old);
+    effective.framingProfile.tight.zoomPercent = 101;
+    expect(old).toEqual(original);
+    expect(effectiveSettings(old).framingProfile.tight.zoomPercent).toBe(240);
+    expect(PROJECT_SETTINGS_DEFAULTS.narrationPace).toEqual({ source: "manual", manualWordsPerMinute: 150 });
+    expect(PROJECT_SETTINGS_DEFAULTS.videoFormat).toEqual({
+      frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000,
+    });
+    expect(PROJECT_SETTINGS_DEFAULTS.narratorVoice).toEqual({ profileId: "inworld-arthur-tts-2-en-us-v1" });
+    expect(PROJECT_SETTINGS_DEFAULTS.imageBackground).toEqual({ mode: "black" });
+  });
+
+  it("checks measured arithmetic, host qualification and still hash, including historical reads", () => {
+    const doc = upgradeSettingsV1(legacySettings());
+    const measured = { sampleMediaReferenceId: randomUUID(), spokenWords: 301, durationMs: 120000, wordsPerMinute: 151 };
+    const profile = { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: doc.presenterStill!.contentHash };
+    const valid: AuthoringProjectSettingsV2 = {
+      ...doc, narrationPace: { source: "measured", manualWordsPerMinute: 150, measured },
+      narratorVoice: PROJECT_SETTINGS_DEFAULTS.narratorVoice, videoFormat: PROJECT_SETTINGS_DEFAULTS.videoFormat,
+      imageBackground: { mode: "solid", color: "#aa33bb" }, framingProfile: profile,
+    };
+    expect(checkedSettings(valid, doc.projectId).settings).toEqual(valid);
+    expect(effectiveSettings(valid)).toMatchObject({
+      narrationPace: valid.narrationPace, framingProfile: profile, imageBackground: valid.imageBackground,
+    });
+    const invalid = [
+      { ...valid, narrationPace: { ...valid.narrationPace, measured: { ...measured, wordsPerMinute: 150 } } },
+      { ...valid, narrationPace: { source: "manual", manualWordsPerMinute: 150, measured: { ...measured, wordsPerMinute: 150 } } },
+      { ...valid, narrationPace: { source: "measured", manualWordsPerMinute: 150 } },
+      { ...valid, narrationPace: { source: "manual", manualWordsPerMinute: 59 } },
+      { ...valid, narrationPace: { source: "manual", manualWordsPerMinute: 261 } },
+      { ...valid, framingProfile: { ...profile, stillContentHash: doc.settingsHash } },
+      { ...valid, presenterStill: undefined },
+      { ...valid, framingProfile: { ...profile, tight: { ...profile.tight, zoomPercent: 301 } } },
+      { ...valid, framingProfile: { ...profile, wide: { ...profile.wide, zoomPercent: 99 } } },
+      { ...valid, imageBackground: { mode: "solid", color: "#AA33BB" } },
+      { ...valid, imageBackground: { mode: "black", color: undefined } },
+      { ...valid, extra: true },
+    ];
+    for (const input of invalid) {
+      expect(() => checkedSettings(input, doc.projectId)).toThrow();
+      expect(() => checkedStoredSettings(input, doc.projectId)).toThrow();
+    }
+    const previouslyQualified = [
+      { ...valid, narratorVoice: { profileId: "other-voice" } },
+      { ...valid, videoFormat: { ...valid.videoFormat, frameRate: "25" } },
+      { ...valid, videoFormat: { ...valid.videoFormat, resolution: "3840x2160" } },
+    ];
+    for (const input of previouslyQualified) {
+      expect(() => checkedSettings(input, doc.projectId)).toThrow();
+      expect(checkedStoredSettings(input, doc.projectId).settings).toEqual(input);
+    }
+    expect(() => checkedSettings(valid, randomUUID())).toThrow();
+    expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
+  });
+
+  it("merges and resets each of exactly eight keys, preserving unrelated settings", () => {
+    const old = legacySettings();
+    const values = {
+      narrationPace: { source: "manual", manualWordsPerMinute: 180 },
+      narratorVoice: PROJECT_SETTINGS_DEFAULTS.narratorVoice,
+      videoFormat: PROJECT_SETTINGS_DEFAULTS.videoFormat,
+      imageBackground: { mode: "blurred_copy" },
+      presenterImage: {
+        presenterStill: old.presenterStill!,
+        framingProfile: { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: old.presenterStill!.contentHash },
+      },
+      visualOnlyStillDurationMs: 5000,
+      imageMotionDefault: { mode: "none" },
+      hideEncodedBars: false,
+    };
+    expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
+    let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;
+    for (const key of PROJECT_SETTING_KEYS) {
+      const before = structuredClone(head);
+      const result = mergedSettings(head, old.projectId, old.id, head.version + 1, key, values[key]);
+      const { settingsHash, ...unsigned } = result.settings;
+      expect(settingsHash).toBe(fingerprint(unsigned));
+      expect(result.digest).toBe(sha256(result.settingsJson));
+      expect(result.settingsJson).toBe(JSON.stringify(result.settings));
+      expect(result.settings.version).toBe(head.version + 1);
+      expect(settingValue(result.settings, key)).toEqual(values[key]);
+      expect(head).toEqual(before);
+      for (const other of PROJECT_SETTING_KEYS.filter(k => k !== key)) {
+        expect(sameSettingValue(head, result.settings, other)).toBe(true);
+      }
+      head = result.settings;
+    }
+    for (const key of PROJECT_SETTING_KEYS) {
+      const reset = mergedSettings(head, old.projectId, old.id, head.version + 1, key, null).settings;
+      expect(settingValue(reset, key)).toBeNull();
+      if (key === "presenterImage") {
+        expect(reset).not.toHaveProperty("presenterStill");
+        expect(reset).not.toHaveProperty("framingProfile");
+      } else expect(reset).not.toHaveProperty(key);
+      head = reset;
+    }
+    expect(effectiveSettings(head)).toEqual(PROJECT_SETTINGS_DEFAULTS);
+    const first = mergedSettings(null, old.projectId, old.id, 1, "hideEncodedBars", false);
+    expect(first.settings).toMatchObject({ id: old.id, projectId: old.projectId, version: 1, hideEncodedBars: false });
+    expect(sameSettingValue(null, first.settings, "hideEncodedBars")).toBe(false);
+  });
+
+  it("treats the presenter still and its crop as one exact stored setting and clears stale crops", () => {
+    const old = legacySettings();
+    const group = {
+      presenterStill: old.presenterStill!,
+      framingProfile: { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: old.presenterStill!.contentHash },
+    };
+    const head = mergedSettings(old, old.projectId, old.id, 8, "presenterImage", group).settings;
+    expect(sameSettingValue(old, head, "presenterImage")).toBe(false);
+    const nextStill = { ...group.presenterStill, contentHash: "sha256:" + "d".repeat(64) };
+    const next = mergedSettings(head, old.projectId, old.id, 9, "presenterImage", { presenterStill: nextStill }).settings;
+    expect(next).not.toHaveProperty("framingProfile");
+    expect(effectiveSettings(next).framingProfile).toEqual({
+      ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: nextStill.contentHash,
+    });
+    expect(head.framingProfile).toEqual(group.framingProfile);
+    nextStill.width = 2;
+    expect(next.presenterStill!.width).toBe(1920);
+    expect(settingValue(next, "presenterImage")).toEqual({ presenterStill: next.presenterStill });
+    for (const invalid of [
+      { framingProfile: group.framingProfile }, { ...group, extra: 1 },
+      { presenterStill: group.presenterStill, framingProfile: undefined },
+      { presenterStill: nextStill, framingProfile: group.framingProfile },
+    ]) expect(() => mergedSettings(head, old.projectId, old.id, 9, "presenterImage", invalid)).toThrow();
+  });
+
+  it("compares stored canonical values, not revision, default, or unrelated fields", () => {
+    const old = legacySettings();
+    const a = upgradeSettingsV1(old);
+    const b = mergedSettings(a, old.projectId, old.id, 8, "narrationPace", {
+      source: "manual", manualWordsPerMinute: 150,
+    }).settings;
+    const reordered = { ...b, narrationPace: { manualWordsPerMinute: 150, source: "manual" as const } };
+    expect(sameSettingValue(b, reordered, "narrationPace")).toBe(true);
+    expect(sameSettingValue(a, b, "narrationPace")).toBe(false);
+    expect(effectiveSettings(a).narrationPace).toEqual(effectiveSettings(b).narrationPace);
+    expect(sameSettingValue(a, b, "presenterImage")).toBe(true);
+    expect(sameSettingValue(old, a, "hideEncodedBars")).toBe(true);
+    const restored = mergedSettings(b, old.projectId, old.id, 9, "narrationPace", null).settings;
+    expect(sameSettingValue(a, restored, "narrationPace")).toBe(true);
+    expect(sameSettingValue(null, restored, "narrationPace")).toBe(true);
+    expect(new SettingConflictError("narrationPace", settingValue(b, "narrationPace"), 8))
+      .toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        setting: "narrationPace", currentValue: b.narrationPace, currentSettingsRevision: 8,
+      } });
+    expect(new SettingConflictError("hideEncodedBars", false, 9).metadata?.currentValue).toBe(false);
+    expect(new SettingConflictError("presenterImage", null, 9).metadata?.currentValue).toBeNull();
+  });
+
+  it("rejects unknown keys and non-JSON or unqualified direct merge values", () => {
+    const old = legacySettings();
+    for (const key of ["presenterStill", "framingProfile", "__proto__", "version", null, 3]) {
+      expect(() => requireSettingKey(key)).toThrow();
+    }
+    for (const value of [undefined, NaN, Infinity, {}, [], { mode: "solid", color: undefined }, { mode: "black", extra: true }]) {
+      expect(() => mergedSettings(old, old.projectId, old.id, 8, "imageBackground", value)).toThrow();
+    }
+    expect(() => mergedSettings(old, old.projectId, old.id, 8, "narratorVoice", { profileId: "unknown" })).toThrow();
+    expect(() => mergedSettings(old, old.projectId, old.id, 8, "videoFormat", { ...PROJECT_SETTINGS_DEFAULTS.videoFormat, frameRate: "30" })).toThrow();
+    expect(() => mergedSettings(old, old.projectId, old.id, -1, "hideEncodedBars", false)).toThrow();
+    expect(() => mergedSettings(old, old.projectId, randomUUID(), 8, "hideEncodedBars", false)).toThrow();
   });
 });

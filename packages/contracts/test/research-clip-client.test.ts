@@ -213,6 +213,28 @@ describe("Research GET-only transport", () => {
       .toBe(true);
   });
 
+  it("reads transcript clips for counting and marks a player-marked clip unsupported alone (#919)", async () => {
+    const valid = researchCandidate();
+    const player = { ...valid, id: researchId(710030), version: 4, selection: { selectionType: "player_time_range",
+      sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000, exportEndMs: 2000, origin: "manual_player",
+      speechStatus: "no_speech" } };
+    const api = client(fakeService(() => Response.json([valid, player])).request);
+    expect(await api.countCandidates(PROJECT)).toEqual([
+      { kind: "transcript", candidate: valid }, { kind: "unsupported", clipId: player.id, clipVersion: 4 },
+    ]);
+    // The ordinary clip list still refuses what it cannot read.
+    await expect(api.clips(PROJECT)).rejects.toThrow("Research returned an invalid logged clip.");
+    for (const bad of [{ ...player, projectId: researchId(710031) }, { ...player, id: "nope" }, { ...player, version: 0 },
+      { ...valid, selection: { selectionType: "other" } }, null]) {
+      await expect(client(fakeService(() => Response.json([bad])).request).countCandidates(PROJECT)).rejects.toThrow();
+    }
+    await expect(client(fakeService(() => Response.json([{ ...valid, projectId: researchId(710032) }])).request)
+      .countCandidates(PROJECT)).rejects.toThrow("Research returned a clip from another project.");
+    await expect(client(fakeService(() => Response.json({})).request).countCandidates(PROJECT))
+      .rejects.toThrow("Research returned an invalid clip list.");
+    await expect(api.countCandidates("../x")).rejects.toThrow("Research project ID must be a UUID");
+  });
+
   it("refuses invalid IDs before sending a request", async () => {
     const fake = fakeService(() => Response.json([]));
     const api = client(fake.request);
@@ -384,6 +406,39 @@ describe("digest-bound Research cut transcript", () => {
       ],
     });
   });
+  it("aborts a stalled fetch without exposing the caller's abort reason", async () => {
+    const controller = new AbortController();
+    const service = fakeService(() => new Promise<Response>(() => {}));
+    const pending = client(service.request).matchedCutTranscript(pin, clock, controller.signal);
+    controller.abort(new Error(SECRET));
+    await expect(pending).rejects.toThrow("Research is unavailable");
+    expect(service.calls[0]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it("cancels a stalled response body even when an injected fetch ignores its signal", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const stream = new ReadableStream<Uint8Array>({
+      pull() { started(); return new Promise<void>(() => {}); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const service = fakeService(() => new Response(stream));
+    const pending = client(service.request).matchedCutTranscript(pin, clock, controller.signal);
+    await reading;
+    controller.abort();
+    expect(await pending).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(service.calls[0]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it.each([401, 403])("preserves transcript access refusal %s under a live signal", async status => {
+    const service = fakeService(() => serviceError(status));
+    await expect(client(service.request).matchedCutTranscript(pin, clock, new AbortController().signal))
+      .rejects.toMatchObject({ status });
+  });
+
   it("falls back to verified cues for unaligned words or full text for a mismatched identity", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";

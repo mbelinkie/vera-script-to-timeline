@@ -1,0 +1,21 @@
+import { capTemplates, mountAnnotations } from "./z22-annotations.js";
+
+export default {
+  id: "z22-annotations",
+  styleOrder: 60,
+  styles: [
+    "z22-cap-open-base.generated.css",
+    "z22-cap-close-base.generated.css",
+    "z22-clip-cap-open-base.generated.css",
+    "z22-clip-cap-close-base.generated.css",
+    "z22-highlight-head.generated.css",
+    "z22-highlight-continuation.generated.css",
+    "z22-annotations.css",
+  ],
+  styleStates: ctx => capTemplates(ctx.savedProject.headerContext?.role),
+  mount(ctx) {
+    const mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
+    ctx.defer(mounted.dispose);
+    ctx.onResize(() => mounted.resize(ctx.viewport()));
+  },
+};

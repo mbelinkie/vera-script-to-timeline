@@ -374,6 +374,16 @@
       "properties": {
         "presenterStillOverride": {
           "$ref": "#/$defs/PresenterStillReference"
+        },
+        "transitionMenu": {
+          "description": "Ordered project chooser identities, not applied transition policy. Absence uses the legacy menu; an empty array offers only Cut.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^resolve/native/simple/[a-z0-9]+(?:-[a-z0-9]+)*$"
+          }
         }
       }
     },
@@ -1858,6 +1868,53 @@
         "values": { "$ref": "#/$defs/LowerThirdValuesV2" }
       }
     },
+    "TableV2": {
+      "description": "An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templateRevision", "values"],
+      "properties": {
+        "templateRevision": {
+          "description": "The accepted EV24 Table .setting hash (#1040).",
+          "const": "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+        },
+        "values": { "$ref": "#/$defs/TableValuesV2" }
+      }
+    },
+    "TableValuesV2": {
+      "description": "Template column and row limits depend on the layout and are checked by semantic validation, which reports what does not fit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "tableData", "layout", "highlightRows", "tableTextSize", "shrinkToFit"],
+      "properties": {
+        "title": { "type": "string" },
+        "tableData": {
+          "description": "The pasted rectangle: header row first, every cell plain text, blank cells kept as empty strings.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        },
+        "layout": { "type": "string", "enum": ["auto", "single", "two_groups"] },
+        "highlightRows": {
+          "description": "One-based data row numbers; the header row cannot be highlighted.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "tableTextSize": { "type": "number", "exclusiveMinimum": 0 },
+        "shrinkToFit": { "type": "boolean" },
+        "columnWidths": {
+          "description": "Optional, one positive width per column.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "exclusiveMinimum": 0 }
+        },
+        "highlightWord": {
+          "description": "A word token inside the overlay's own range, anchored by token id like a visual cue.",
+          "$ref": "#/$defs/WordInpointAnchor"
+        }
+      }
+    },
     "QuoteBoxV2": {
       "type": "object",
       "additionalProperties": false,
@@ -2394,6 +2451,9 @@
         "lowerThird": {
           "$ref": "#/$defs/LowerThirdV2"
         },
+        "table": {
+          "$ref": "#/$defs/TableV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
@@ -2403,11 +2463,18 @@
           "if": {
             "anyOf": [
               { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
-              { "properties": { "lowerThird": {} }, "required": ["lowerThird"] }
+              { "properties": { "lowerThird": {} }, "required": ["lowerThird"] },
+              { "properties": { "table": {} }, "required": ["table"] }
             ]
           },
           "then": {
-            "not": { "properties": { "quoteBox": {}, "lowerThird": {} }, "required": ["quoteBox", "lowerThird"] },
+            "not": {
+              "anyOf": [
+                { "properties": { "quoteBox": {}, "lowerThird": {} }, "required": ["quoteBox", "lowerThird"] },
+                { "properties": { "quoteBox": {}, "table": {} }, "required": ["quoteBox", "table"] },
+                { "properties": { "lowerThird": {}, "table": {} }, "required": ["lowerThird", "table"] }
+              ]
+            },
             "properties": {
               "payload": {
                 "type": "object",
@@ -3337,6 +3404,16 @@
         },
         "originalGap": {
           "$ref": "#/$defs/RowGapV2"
+        },
+        "originalFollowingSection": {
+          "description": "Historical next section heading immediately after the original last parked row.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rowId", "sectionId"],
+          "properties": {
+            "rowId": { "$ref": "#/$defs/EntityId" },
+            "sectionId": { "$ref": "#/$defs/EntityId" }
+          }
         }
       }
     },
@@ -3717,7 +3794,7 @@
       "type": "object",
       "additionalProperties": false,
       "if": { "required": ["role"], "properties": { "role": { "const": "dialogue" } } },
-      "then": { "required": ["timing"], "properties": { "timing": { "type": "object", "minProperties": 4 } } },
+      "then": { "required": ["timing"], "properties": { "timing": { "type": "object" } } },
       "else": { "properties": { "timing": { "type": "object", "maxProperties": 3 } } },
       "required": [
         "id",
@@ -3742,12 +3819,20 @@
         "role": { "$ref": "#/$defs/RowAudioRoleV2" },
         "settings": {
           "type": "object",
-          "description": "Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
+          "description": "Per-cue Full gain, optional Low choice and independent fade durations. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
           "properties": {
             "gainDb": {
               "type": "number",
               "minimum": -60,
               "maximum": 0
+            },
+            "level": {
+              "description": "Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.",
+              "const": "low"
+            },
+            "fadeInMs": {
+              "description": "Explicit fade-in in milliseconds, including zero. Omit for the legacy short fade.",
+              "$ref": "#/$defs/NonNegativeSafeInteger"
             },
             "fadeOutMs": {
               "description": "Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.",
@@ -3766,7 +3851,7 @@
     },
     "MusicCueTimingV2": {
       "type": "object",
-      "description": "Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.",
+      "description": "Fix three points at normal playback speed. Legacy Dialogue can retain all four. Source points are frame boundaries on the build's timeline rate.",
       "additionalProperties": false,
       "minProperties": 3,
       "maxProperties": 4,

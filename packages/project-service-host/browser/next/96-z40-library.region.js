@@ -1,0 +1,18 @@
+import * as controls from "./z40-library-controls-default.generated.js";
+import { mountLibrary, shouldMountLibrary } from "./z40-library.js";
+
+export default {
+  id: "z40-library",
+  styleOrder: 140,
+  styles: [
+    "z40-library-shell.generated.css",
+    "z40-library-header.generated.css",
+    "z40-library-controls-base.generated.css",
+    "z40-library-quotes-list.generated.css",
+    "z40-library-footage-list.generated.css",
+  ],
+  styleStates: ctx => shouldMountLibrary(ctx) ? [controls] : [],
+  mount(ctx) {
+    if (shouldMountLibrary(ctx)) mountLibrary(ctx);
+  },
+};
