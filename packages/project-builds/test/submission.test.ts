@@ -14,6 +14,7 @@ import {
 } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as settingsModel from "../../project-documents/src/model.js";
 import { ProjectAgentAuthenticationService } from "../src/agent-auth.js";
 import { applyProjectBuildsMigration } from "../src/migration.js";
 import { AGENT_PROTOCOL_VERSION, ProjectAgentPairingService } from "../src/pairing.js";
@@ -397,6 +398,79 @@ describe("transactionally frozen submission from #380 and #379", () => {
     expect(JSON.stringify(readback)).not.toContain("documentJson");
     expect(readback.events.map((e) => e.status)).toEqual(["queued"]);
     expect(readback.leaseEpoch).toBe(0);
+  });
+
+  it("keeps each build's frozen video format and refuses a queued claim after a format PATCH", async () => {
+    const h = await buildHarness();
+    const defaultFormat = { frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 } as const;
+    const alternate = { frameRate: "25", resolution: "1920x1080", audioSampleRateHz: 48000 } as const;
+    const a = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const frozenA = await loadFrozen(h.db, h.projectId, a.jobId);
+    expect(await h.status().get(h.projectId, h.viewer, a.jobId)).toMatchObject({
+      appliedSettings: { videoFormat: defaultFormat }, settingsRevision: 1,
+      settingsDigest: frozenA.row.settings_digest, status: "queued",
+    });
+    const patch = { baseSettingsRevision: 1, setting: "videoFormat" as const,
+      value: alternate, clientMutationId: randomUUID() };
+    // Production must still refuse the alternate until real native evidence exists.
+    await expect(h.documents.patchSetting(h.projectId, h.producer, patch))
+      .rejects.toMatchObject({ code: "invalid_request", status: 400 });
+    // Emulate only future qualification at the merge boundary. The actual PATCH
+    // transaction, revision history, submission, claim and status paths are real.
+    const merge = settingsModel.mergedSettings;
+    const qualify = vi.spyOn(settingsModel, "mergedSettings").mockImplementation((...args) => {
+      const [current, projectId, settingsId, revision, key, value] = args;
+      if (key !== "videoFormat" || settingsModel.fingerprint(value) !== settingsModel.fingerprint(alternate)) {
+        return merge(...args);
+      }
+      const merged = merge(current, projectId, settingsId, revision, key, defaultFormat);
+      const { settingsHash: previousHash, ...body } = { ...merged.settings, videoFormat: alternate };
+      const nextHash = settingsModel.fingerprint(body);
+      expect(nextHash).not.toBe(previousHash);
+      const checked = settingsModel.checkedStoredSettings({ ...body,
+        settingsHash: nextHash }, projectId, settingsId);
+      if (checked.settings.schemaVersion !== "authoring-project-settings/v2") throw new Error("expected v2");
+      return { ...checked, settings: checked.settings };
+    });
+    try {
+      expect(await h.documents.patchSetting(h.projectId, h.producer, patch)).toMatchObject({
+        settingsRevision: 2, value: alternate, duplicateDelivery: false,
+      });
+      expect(qualify).toHaveBeenCalledOnce();
+    } finally {
+      qualify.mockRestore();
+    }
+    const b = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const frozenB = await loadFrozen(h.db, h.projectId, b.jobId);
+    expect(b.status).toBe("queued");
+    expect(b.jobId).not.toBe(a.jobId);
+    expect(frozenB.row.document_digest).toBe(frozenA.row.document_digest);
+    expect(frozenB.row.settings_json).not.toBe(frozenA.row.settings_json);
+    expect(frozenB.row.settings_digest).not.toBe(frozenA.row.settings_digest);
+    expect(frozenB.row.settings_digest).toBe(d(frozenB.row.settings_json));
+    expect(frozenB.row.snapshot_digest).not.toBe(frozenA.row.snapshot_digest);
+    const agent = await h.pair();
+    await expect(h.status().claim(agent, a.jobId)).rejects.toMatchObject({ code: "stale_snapshot", status: 409 });
+    const lease = await h.status().claim(agent, b.jobId);
+    const manifest = await h.status().frozenForAgent(agent, b.jobId, lease.leaseEpoch);
+    expect(manifest.settingsJson).toBe(frozenB.row.settings_json);
+    const restarted = new ProjectBuildStatusService(h.pool, h.auth, h.agents, h.sources, h.now);
+    const old = await restarted.get(h.projectId, h.viewer, a.jobId);
+    const next = await restarted.get(h.projectId, h.viewer, b.jobId);
+    expect(old).toMatchObject({ appliedSettings: { videoFormat: defaultFormat }, settingsRevision: 1,
+      settingsDigest: frozenA.row.settings_digest, snapshotDigest: frozenA.row.snapshot_digest,
+      status: "stale_snapshot", reasonCode: "stale_snapshot", leaseEpoch: 0 });
+    expect(old.events.map(event => event.status)).toEqual(["queued", "stale_snapshot"]);
+    expect(next).toMatchObject({ appliedSettings: { videoFormat: alternate }, settingsRevision: 2,
+      settingsDigest: frozenB.row.settings_digest, snapshotDigest: frozenB.row.snapshot_digest, status: "leased" });
+    expect(await loadFrozen(h.db, h.projectId, a.jobId)).toEqual(frozenA);
+    expect(await loadFrozen(h.db, h.projectId, b.jobId)).toEqual(frozenB);
+    for (const result of [old, next]) {
+      expect(result).not.toHaveProperty("settingsJson");
+      expect(result).not.toHaveProperty("settings_json");
+      expect(JSON.stringify(result)).not.toContain("settingsHash");
+      await expect(restarted.get(h.projectId, h.outsider, result.jobId)).rejects.toMatchObject({ status: 403 });
+    }
   });
 
   it("replays exact intent after live head change without duplicate job, rejects 409 reuse", async () => {

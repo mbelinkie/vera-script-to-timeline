@@ -12,6 +12,7 @@ export const RUNTIME_MARKDOWN_PATHS = Object.freeze([
   "docs/presenter-takes.md",
   "docs/row-audio-single-cue.md",
   "docs/slice-0.3-resolve-free-trial.md",
+  "docs/verification/issue-209/STUDIO_SMOKE.md",
 ]);
 const runtimeMarkdownPaths = new Set(RUNTIME_MARKDOWN_PATHS);
 const decoder = new TextDecoder("utf-8", { fatal: true });

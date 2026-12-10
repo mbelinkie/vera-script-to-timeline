@@ -47,7 +47,11 @@ const CONTEXT_OPTIONS = {
 // came out a colour level or two different between two renders of the same state
 // (DF-02, #1110). --disable-partial-raster: redraw a changed tile whole, so
 // the edge of a redrawn patch never cuts across a rounded box.
-export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"];
+// --disable-smooth-scrolling: a setup's key press (ArrowUp) scrolls at once, not as an
+// animation that can stall mid-way and settle as "stable" with the part still under the
+// sticky header (#1144: the z23 spine at 1024 after DF-34 made its row taller).
+export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb",
+  "--font-render-hinting=none", "--disable-smooth-scrolling"];
 export const STAGING_ROOT = path.join(REPOSITORY_ROOT, "out", "fidelity-staged");
 const APP_HOST = "packages/project-service-host/test/fidelity-app-host.ts";
 
@@ -509,18 +513,19 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
-async function openApp(appContext, app, region, viewportName, plan) {
+async function openApp(browser, appStorage, app, region, viewportName, plan) {
   const viewport = VIEWPORTS[viewportName];
-  const page = await appContext.newPage();
+  const context = await newAppPageContext(browser, appStorage);
+  const page = await context.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
   try {
     await openAppState(page, app, region, viewport, viewportName, plan);
   } catch (error) {
-    await page.close().catch(() => undefined);
+    await context.close().catch(() => undefined);
     throw error;
   }
-  return { page, log };
+  return { context, page, log };
 }
 
 // #1384: /next/ publishes ready only after Z41, Z42 and Z43 run their Research reads one after
@@ -554,20 +559,35 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
   for (const step of region.app.setup ?? []) await runStep(page, step, "app", viewportName);
 }
 
-async function newAppContext(browser, app) {
+/**
+ * One app page's own browser context. Playwright's page.clock belongs to the context, not the
+ * page: on a shared context one worker's install, pauseAt and runFor reach every other worker's
+ * open page, so a page settled 20 s ahead made the next pauseAt fail ("Cannot fast-forward to
+ * the past") and a page still loading had its timers paused under it.
+ */
+export async function newAppPageContext(browser, storageState) {
   const context = await browser.newContext({ ...CONTEXT_OPTIONS, viewport: { width: 1280, height: 800 },
-    ...(app.storageState ? { storageState: app.storageState } : {}) });
+    ...(storageState ? { storageState } : {}) });
   await context.route(/^https?:\/\//, (route) => {
     const { hostname } = new URL(route.request().url());
     return hostname === "127.0.0.1" ? route.continue() : route.abort("blockedbyclient");
   });
-  // The seeded /next/ host enrolled this browser storage while seeding.
-  if (app.storageState) return context;
-  const page = await context.newPage();
-  await page.goto(`${app.origin}/#launch=${app.launchCode}`);
-  await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64, null, { timeout: 60_000 });
-  await page.close();
   return context;
+}
+
+/** The browser storage an app page starts from: enrolled once, then copied into each page's context. */
+async function enrollAppStorage(browser, app) {
+  // The seeded /next/ host enrolled this browser storage while seeding.
+  if (app.storageState) return app.storageState;
+  const context = await newAppPageContext(browser, null);
+  try {
+    const page = await context.newPage();
+    await page.goto(`${app.origin}/#launch=${app.launchCode}`);
+    await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64, null, { timeout: 60_000 });
+    return await context.storageState();
+  } finally {
+    await context.close();
+  }
 }
 
 function blankPng(width, height, color) {
@@ -871,9 +891,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   const server = await startStaticServer(REPOSITORY_ROOT);
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
-  let appContext;
+  let appStorage;
   let nextApp;
-  let nextContext;
+  let nextStorage;
   const results = [];
   const stateResults = [];
   try {
@@ -882,11 +902,11 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     const hosts = appHostsForWork(work, skipApp);
     if (verification.pass && hosts.classic) {
       app = await startAppHost();
-      appContext = await newAppContext(browser, app);
+      appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
       nextApp = await startSeededApp();
-      nextContext = await newAppContext(browser, nextApp);
+      nextStorage = await enrollAppStorage(browser, nextApp);
     }
     for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
@@ -922,8 +942,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     process.stdout.write(summaryMarkdown(report));
     return report.pass ? 0 : 1;
   } finally {
-    await appContext?.close();
-    await nextContext?.close();
     await browser.close();
     await app?.stop();
     await nextApp?.stop();
@@ -1043,19 +1061,19 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      const [regionApp, regionContext] = onNext ? [nextApp, nextContext] : [app, appContext];
+      const [regionApp, regionStorage] = onNext ? [nextApp, nextStorage] : [app, appStorage];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
-      else if (!regionContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
+      else if (!regionStorage) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
       else if (!firstCapture?.base) appResult = { measured: false, reason: "the design side failed, so the app was not measured" };
       else appResult = await captureRegionApp(region, async (plan) => {
         let opened;
         let appCapture;
         try {
-          opened = await openApp(regionContext, regionApp, region, viewportName, plan);
+          opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
         } finally {
-          await opened?.page.close().catch(() => undefined);
+          await opened?.context.close().catch(() => undefined);
         }
         const comparison = compareCaptures(firstCapture, appCapture, allowed);
         await writeFile(path.join(regionPath, "app.png"), appCapture.base.bytes);

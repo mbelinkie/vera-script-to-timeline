@@ -922,6 +922,45 @@
       }
     },
     {
+      "id": "tl1107-extras-r4",
+      "title": "TL1107 Extras view r4 (Stash views: Notes, From the script, All; restore and Sorting with extras)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1107#issuecomment-7506847582",
+        "quote": "Producer acceptance — TL1107 Extras r4. The attached ZIP is the frozen design reference for #1171."
+      },
+      "authority": [
+        "The Extras view: Stash's From the script view (view picker, breakdown, Original section filter, items grouped by the section they came from, Restore)"
+      ],
+      "background": [
+        "S03 r36 keeps the script column, Sorting and the rest of the Stash panel; the script column here is a static stand-in for r36 (TL1107 r4 changelog)",
+        "TL1104 r2 keeps the header",
+        "Two implementation acceptance criteria on #1107 (Discard leaves Stash notes unchanged; every restore path requires a stale-source choice)"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1107/tl1107-extras-r4-approved.zip",
+        "size": 113820,
+        "sha256": "a2548d626ff892321eef2a787be81bf548eb82d58a8d835c1db47907752e2337",
+        "members": {
+          "source/TL1107 Extras r4.dc.html": {
+            "size": 247705,
+            "sha256": "6373d151c60975acb408bcc8ad6857eac3ca2f18d29297ecba3db5458f19a945"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/TL1107 Extras r4.dc.html"
+      }
+    },
+    {
       "id": "s01-s03-v3",
       "title": "S01-S03 v3 (the #122 reference)",
       "role": "inherited",

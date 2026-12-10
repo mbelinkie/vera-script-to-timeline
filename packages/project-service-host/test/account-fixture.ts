@@ -17,6 +17,7 @@ import type { QaPgPool } from "../src/pg-pool.js";
 import type { AccountMode } from "../src/account-session.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
+import type { ProblemReportConfig } from "../src/problem-reports.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /** Only the disposable runtime proof uses the legacy QA authoring mount. */
@@ -27,7 +28,8 @@ interface QaAuthoringFixture {
 
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
-  researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture) {
+  researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
+  problemReports?: ProblemReportConfig) {
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -88,6 +90,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(researchMedia && { researchMedia }),
       ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
       ...(researchChoiceReadPort && { researchChoiceReadPort }),
+      ...(problemReports && { problemReports }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];

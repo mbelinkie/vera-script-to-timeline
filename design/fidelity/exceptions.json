@@ -1,4 +1,248 @@
 {
   "schemaVersion": 1,
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "z30-wide-card-subpixel-1280",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1280x800",
+      "difference": "Text, ⋯ and rounded-corner antialiasing, 93 px, with 0 structure differences: the Wide card lands on a different sub-pixel row.",
+      "reason": "Chromium centres the focused Wide card in the script pane, so its fractional position depends on the rows above it, which belong to other regions. PR #1362, named exception wide-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1145#issuecomment-7573107496"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 288,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 241,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 246,
+            "y": 17,
+            "width": 4,
+            "height": 5
+          },
+          {
+            "x": 250,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 0,
+            "y": 96,
+            "width": 8,
+            "height": 9
+          },
+          {
+            "x": 289,
+            "y": 97,
+            "width": 8,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
+      "id": "z30-wide-card-subpixel-1024",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1024x768",
+      "difference": "Text, ⋯ and rounded-corner antialiasing, 436 px, with 0 structure differences: the Wide card lands on a different sub-pixel row.",
+      "reason": "Chromium centres the focused Wide card in the script pane, so its fractional position depends on the rows above it, which belong to other regions. PR #1362, named exception wide-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1145#issuecomment-7573107496"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 217,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 170,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 175,
+            "y": 17,
+            "width": 4,
+            "height": 5
+          },
+          {
+            "x": 179,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 30,
+            "y": 69,
+            "width": 32,
+            "height": 11
+          },
+          {
+            "x": 73,
+            "y": 69,
+            "width": 20,
+            "height": 11
+          },
+          {
+            "x": 93,
+            "y": 69,
+            "width": 17,
+            "height": 8
+          },
+          {
+            "x": 18,
+            "y": 70,
+            "width": 11,
+            "height": 10
+          },
+          {
+            "x": 93,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 98,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 103,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 85,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 218,
+            "y": 86,
+            "width": 8,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
+      "id": "z35-presenter-name-1280",
+      "region": "s03.dfz-z35-return.default",
+      "viewport": "1280x800",
+      "difference": "The presenter picture's aria-label: r36 \"Configured presenter Wren Alvarez, Tight framing\", app \"Configured presenter, Tight framing\". 1 structure difference, no pixels.",
+      "reason": "The saved project stores no presenter name, so the label stays generic until it does (Producer, 2026-12-09). PR #1379, named exception z35-presenter-name.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:1 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z35-hidden-rail-origin-1280",
+      "region": "s03.dfz-z35-return.default",
+      "viewport": "1280x800",
+      "difference": "The hidden accent rail (display: none) has no box, so the gate records it at minus the chip's page position: box.x and box.y differ. 2 structure differences, no pixels.",
+      "reason": "A hidden element's recorded position depends on the rows and cards above the chip, which belong to other regions. PR #1379, named exception z35-hidden-rail-origin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 box.x",
+          "div>div:1>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z35-presenter-name-1024",
+      "region": "s03.dfz-z35-return.default",
+      "viewport": "1024x768",
+      "difference": "The presenter picture's aria-label: r36 \"Configured presenter Wren Alvarez, Tight framing\", app \"Configured presenter, Tight framing\". 1 structure difference, no pixels.",
+      "reason": "The saved project stores no presenter name, so the label stays generic until it does (Producer, 2026-12-09). PR #1379, named exception z35-presenter-name.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:1 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z35-hidden-rail-origin-1024",
+      "region": "s03.dfz-z35-return.default",
+      "viewport": "1024x768",
+      "difference": "The hidden accent rail (display: none) has no box, so the gate records it at minus the chip's page position: box.x and box.y differ. 2 structure differences, no pixels.",
+      "reason": "A hidden element's recorded position depends on the rows and cards above the chip, which belong to other regions. PR #1379, named exception z35-hidden-rail-origin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 box.x",
+          "div>div:1>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z35-subpixel-row-1024",
+      "region": "s03.dfz-z35-return.default",
+      "viewport": "1024x768",
+      "difference": "Edge and glyph antialiasing across the chip, 1937 px, with every visible element box matching r36: the chip sits at page y 927.37 in r36 and on a different fraction in the app.",
+      "reason": "The chip's fractional position comes from the footage card and rows above it (other regions). PR #1379, named exception z35-subpixel-row. At 1280x800 the chip is 0 px, so no mask there.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 9,
+            "width": 226,
+            "height": 53
+          }
+        ]
+      }
+    }
+  ]
 }
