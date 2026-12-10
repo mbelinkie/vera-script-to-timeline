@@ -166,20 +166,24 @@ it("#792 keeps a returning peer's pre-restore offline draft out of the restored 
     const receipt = await response.json() as MutationReceipt;
     await expect.poll(() => head(owner), wait).toMatchObject({ revision: receipt.revision, digest: source.digest });
     await editor.context().setOffline(false);
-    // A real reconnect must occur. The peer must still retain its unsent
-    // draft, rather than silently sending that pre-restore Yjs update.
-    // Wait beyond the initial syncing state: a transient unsent queue is
-    // not proof that reconciliation is required.
-    await expect.poll(() => editor.evaluate<boolean>(`import('/app.js').then(app => {
-      const live = app.currentLiveAuthoring().read();
-      return live.state === "synced" || live.state === "sync failed" || live.held;
-    })`), wait).toBe(true);
+    // #1095: the service refuses the pre-Restore Yjs update by restore epoch.
+    // The returning peer shows the restored head and keeps its offline text
+    // only as a retained draft for deliberate reconciliation.
+    const drafts = () => editor.evaluate<string[]>(`import('/app.js').then(app =>
+      app.currentLiveAuthoring().read().retainedRestoreDrafts.map(draft => JSON.stringify(draft.root)))`);
+    await expect.poll(async () => (await drafts()).length, wait).toBe(1);
+    expect((await drafts())[0]).toContain("Retain my offline draft.");
+    await expect.poll(() => first(editor).innerText(), wait).toBe(original);
+    await expect.poll(() => head(editor), wait).toMatchObject({ revision: receipt.revision, digest: source.digest });
     expect(await editor.evaluate<boolean>(
-      "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)")).toBe(true);
-    await expect.poll(() => first(editor).innerText(), wait).toContain("Retain my offline draft.");
+      "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)")).toBe(false);
+    // Reconnect settles without a further saved revision from the old draft.
+    await ready(editor);
     const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
     expect(current).toMatchObject({ revision: receipt.revision, digest: source.digest, document: source.document });
     expect(await first(owner).innerText()).toBe(original);
+    const revisions = await h.documents.listDocumentRevisions(h.projectId, h.actors.owner!);
+    expect(revisions.revisions[0]!.revision).toBe(receipt.revision);
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
 
