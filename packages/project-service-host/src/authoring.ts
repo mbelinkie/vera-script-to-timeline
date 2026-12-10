@@ -35,6 +35,7 @@ import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAud
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
+import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -903,8 +904,9 @@ export function createAuthoringHandler(
       } });
     }
     if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
-    if (!url.pathname.startsWith("/authoring/")) return undefined;
-    const path = url.pathname.slice("/authoring".length);
+    const reportsProblem = url.pathname === PROBLEM_REPORT_BROWSER_PATH;
+    if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return undefined;
+    const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
       return Response.json({ mode: "local" }, { status: 404 });
     }
@@ -951,12 +953,13 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
-    if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
+    if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||

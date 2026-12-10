@@ -5358,6 +5358,82 @@
       "name": "5. Build finished: timeline ready",
       "governing": "clip-breaker",
       "setup": []
+    },
+    {
+      "id": "tl1107.few",
+      "design": "tl1107-extras-r4",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1107-extras-r4",
+      "screen": "TL1107 Extras view",
+      "name": "From the script, a few extras from different sections",
+      "setup": [
+        {
+          "action": "select",
+          "value": "few",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1107.empty",
+      "design": "tl1107-extras-r4",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1107-extras-r4",
+      "screen": "TL1107 Extras view",
+      "name": "From the script, nothing from the script in Stash",
+      "setup": [
+        {
+          "action": "select",
+          "value": "empty",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
     }
   ]
 }
