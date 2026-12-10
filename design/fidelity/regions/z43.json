@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z43-library.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [data-q30state=\"empty\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"empty\"]",
+        "unreachable": "Harbor Lights' authorized Research catalog has clips and quotes, so the seed never shows an empty Library; 98-z43-library-states.seed-check.mjs renders this card from an empty catalog response."
+      },
+      "note": "Library-wide status card from the authorized Research catalog (#1221). Not reachable in the populated seed."
+    },
+    {
+      "id": "s03.dfz-z43-library.media",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-unavailable",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [data-q30state=\"media\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"media\"]",
+        "unreachable": "The seeded Research service serves quote pictures, so the seed has no picture outage; 98-z43-library-states.seed-check.mjs renders this card from a 503 picture response."
+      },
+      "note": "Library-wide status card from the authorized Research catalog (#1221). Not reachable in the populated seed."
+    }
+  ]
+}

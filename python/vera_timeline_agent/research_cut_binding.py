@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import uuid
 from fractions import Fraction
@@ -35,7 +36,11 @@ def cut_identity(snapshot: Json) -> Json:
 
 
 def read_cut_manifest(folder: Path, snapshot: Json) -> Json:
-    manifest = folder / f"{cut_identity(snapshot)['clipId']}.json"
+    return _read_manifest(folder, cut_identity(snapshot)["clipId"])
+
+
+def _read_manifest(folder: Path, clip_id: str) -> Json:
+    manifest = folder / f"{clip_id}.json"
     if not manifest.is_file():
         raise ValueError("Research cut manifest is missing")
     hash_file(manifest)
@@ -124,6 +129,19 @@ def verified_transcript_clock(
     video_path = folder / f"{cut_identity(snapshot)['clipId']}.mp4"
     initial = _file_identity(video_path.stat(follow_symlinks=False))
     video, digest, record = _verified_cut(folder, snapshot)
+    evidence = _verified_clock_evidence(video, digest, record, media, initial)
+    return evidence[0] if evidence else None
+
+
+def _verified_clock_evidence(
+    video: Path,
+    digest: str,
+    record: Json,
+    media: MediaInspection,
+    initial: tuple[int, int, int, int, int],
+    *,
+    verify_offset: bool = False,
+) -> tuple[Json, Json | None] | None:
     clock = record.get("transcriptClock")
     if not isinstance(clock, dict) or set(clock) != {
         "schemaVersion",
@@ -186,21 +204,49 @@ def verified_transcript_clock(
         + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
         + hashlib.sha256(canonical).digest()
     )
+    offset = record.get("audioStartOffset")
+    offset_box = None
+    if (
+        verify_offset
+        and isinstance(offset, dict)
+        and set(offset) == {"numerator", "denominator"}
+        and all(type(value) is int and abs(value) < 2**53 for value in offset.values())
+        and offset["denominator"] > 0
+    ):
+        claims = {
+            "audioStartOffset": offset,
+            "clipId": record["clipId"],
+            "clipVersion": record["clipVersion"],
+            "exportEndMs": record["exportEndMs"],
+            "exportStartMs": record["exportStartMs"],
+            "projectId": record["projectId"],
+            "transcriptClockSha256": hashlib.sha256(canonical).hexdigest(),
+        }
+        offset_box = (
+            (56).to_bytes(4, "big")
+            + b"uuid"
+            + bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
+            + hashlib.sha256(
+                json.dumps(claims, sort_keys=True, separators=(",", ":")).encode()
+            ).digest()
+        )
     try:
         with os.fdopen(
             os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
         ) as stream:
-            if _file_identity(os.fstat(stream.fileno())) != initial:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
                 return None
-            stream.seek(-len(expected), os.SEEK_END)
+            stream.seek(-min(info.st_size, 112), os.SEEK_END)
+            tail = stream.read(112)
             if (
-                stream.read(len(expected)) != expected
+                not tail.endswith(expected)
                 or _file_identity(os.fstat(stream.fileno())) != initial
             ):
                 return None
     except OSError:
         return None
-    return clock
+    return clock, offset if offset_box and tail == offset_box + expected else None
 
 
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
@@ -271,6 +317,112 @@ def find_cached_research_cut(directory: Path, snapshot: Json) -> Path | None:
     return cut
 
 
+def read_cached_cut_clock(root: Path, identity: Json, tools: MediaTools) -> Json:
+    """Read an exact project-local revision, independent of occurrence claims."""
+    tools.check_cancel()
+    clip_id = identity.get("clipId")
+    project_id = identity.get("researchProjectId")
+    version = identity.get("clipVersion")
+    if (
+        not isinstance(clip_id, str)
+        or str(uuid.UUID(clip_id)) != clip_id
+        or not isinstance(project_id, str)
+        or not project_id
+        or type(version) is not int
+        or not 0 < version < 2**53
+    ):
+        raise ValueError("Invalid Research cut identity")
+    directory = research_clip_folder(root, identity)
+    candidates = sorted(
+        path for path in directory.iterdir() if not path.name.startswith(".")
+    )
+    if not candidates:
+        raise FileNotFoundError("Verified project cut is missing")
+    if len(candidates) != 1:
+        raise ValueError("Several copies claim the same Research clip revision")
+    cut = candidates[0]
+    if (
+        cut.is_symlink()
+        or not cut.is_dir()
+        or not re.fullmatch(r"[a-f0-9]{64}", cut.name)
+    ):
+        raise ValueError("Invalid Research cache content identity")
+    record = _read_manifest(cut, clip_id)
+    if (
+        record.get("clipId") != clip_id
+        or record.get("projectId") != project_id
+        or not revision_matches(record, identity)
+        or type(record.get("schemaVersion")) is not int
+        or record["schemaVersion"] != 1
+        or any(
+            not isinstance(record.get(key), str) or not record[key]
+            for key in ("catalogVideoId", "sourceVideoId", "selectionTrackId")
+        )
+        or any(
+            type(record.get(key)) is not int or not 0 <= record[key] < 2**53
+            for key in ("selectionTrackVersion", "exportStartMs", "exportEndMs")
+        )
+        or record["selectionTrackVersion"] < 1
+        or record["exportStartMs"] >= record["exportEndMs"]
+    ):
+        raise ValueError("Research manifest does not match exact cut identity")
+    pin = {
+        "clipId": clip_id,
+        "researchProjectId": project_id,
+        "clipVersion": version,
+        "catalogVideoId": record["catalogVideoId"],
+        "video": {"youtubeVideoId": record["sourceVideoId"]},
+        "loggedSelection": {
+            "trackId": record["selectionTrackId"],
+            "transcriptVersion": record["selectionTrackVersion"],
+            "exportStartMs": record["exportStartMs"],
+            "exportEndMs": record["exportEndMs"],
+        },
+    }
+    initial = _file_identity((cut / f"{clip_id}.mp4").stat(follow_symlinks=False))
+    video, digest, verified = _verified_cut(cut, pin, require_revision=True)
+    if verified != record or cut.name != digest.removeprefix("sha256:"):
+        raise ValueError("Research cut content identity changed")
+    tools.check_cancel()
+    media = inspect_media(
+        video, video_stream_index=0, audio_stream_index=1, tools=tools
+    )
+    tools.check_cancel()
+    _, final_digest, final_record = _verified_cut(cut, pin, require_revision=True)
+    if (
+        final_record != record
+        or final_digest != digest
+        or media.content_hash != digest
+        or _file_identity(video.stat(follow_symlinks=False)) != initial
+    ):
+        raise ValueError("Research cut changed during inspection")
+    evidence = _verified_clock_evidence(
+        video, digest, record, media, initial, verify_offset=True
+    )
+    tools.check_cancel()
+    clock, offset = evidence if evidence else (None, None)
+    return {
+        "pin": pin,
+        "binding": _frame_binding(pin, digest, len(media.video_frames)),
+        "transcriptClock": clock,
+        "audioStartOffset": offset,
+    }
+
+
+def _frame_binding(snapshot: Json, digest: str, frame_count: int) -> Json:
+    return {
+        "clipId": snapshot["clipId"],
+        "clipVersion": snapshot["clipVersion"],
+        "mediaReferenceId": str(
+            uuid.uuid5(
+                uuid.UUID(snapshot["clipId"]), f"{snapshot['clipVersion']}:{digest}"
+            )
+        ),
+        "loggedStartFrame": 0,
+        "loggedEndFrame": frame_count,
+    }
+
+
 def bind_research_cut(
     row: Json, folder: Path, tools: MediaTools
 ) -> tuple[Path, MediaInspection, Json]:
@@ -284,16 +436,8 @@ def bind_research_cut(
     if media.content_hash != digest:
         raise ValueError("Research cut changed during inspection")
     frame_count = len(media.video_frames)
-    media_id = str(
-        uuid.uuid5(uuid.UUID(snapshot["clipId"]), f"{snapshot['clipVersion']}:{digest}")
-    )
-    binding = {
-        "clipId": snapshot["clipId"],
-        "clipVersion": snapshot["clipVersion"],
-        "mediaReferenceId": media_id,
-        "loggedStartFrame": 0,
-        "loggedEndFrame": frame_count,
-    }
+    binding = _frame_binding(snapshot, digest, frame_count)
+    media_id = binding["mediaReferenceId"]
     prior = row.get("frameBinding")
     if prior is not None and prior != binding:
         raise ValueError(

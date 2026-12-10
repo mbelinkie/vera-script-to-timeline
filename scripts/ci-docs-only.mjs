@@ -10,6 +10,7 @@ export const RUNTIME_MARKDOWN_PATHS = Object.freeze([
   "docs/investigations/issue-300-normalization.md",
   "docs/plans/issue-37-prompter-export.md",
   "docs/presenter-takes.md",
+  "docs/row-audio-single-cue.md",
   "docs/slice-0.3-resolve-free-trial.md",
 ]);
 const runtimeMarkdownPaths = new Set(RUNTIME_MARKDOWN_PATHS);
@@ -49,6 +50,37 @@ function treeEntry(cwd, treeSha, filePath) {
   return { mode, type };
 }
 
+export const FIDELITY_REFERENCES_PATH = "design/fidelity/references.json";
+
+/**
+ * Every path design/fidelity/references.json locks by SHA-256 in one commit.
+ * Some locked design sources are Markdown under docs/, so a change to one must
+ * take the full route, where `fidelity:verify` runs (#1109). Returns null when
+ * the file exists but cannot be read, so the caller falls back to "full".
+ */
+export function lockedFidelityPaths(cwd, treeSha) {
+  if (!treeEntry(cwd, treeSha, FIDELITY_REFERENCES_PATH)) return new Set();
+  let references;
+  try {
+    references = JSON.parse(decoder.decode(gitBuffer(cwd, ["cat-file", "blob", `${treeSha}:${FIDELITY_REFERENCES_PATH}`])));
+  } catch {
+    return null;
+  }
+  const locked = new Set();
+  const addFiles = (source) => {
+    if (typeof source?.root !== "string") return;
+    for (const name of Object.keys(source.files ?? {})) locked.add(path.posix.join(source.root, name));
+  };
+  for (const entry of Object.values(references?.runtime ?? {})) if (typeof entry?.path === "string") locked.add(entry.path);
+  for (const key of ["path", "license"]) if (typeof references?.font?.[key] === "string") locked.add(references.font[key]);
+  for (const design of references?.designs ?? []) {
+    if (typeof design?.source?.path === "string") locked.add(design.source.path);
+    addFiles(design?.source);
+    addFiles(design?.companions);
+  }
+  return locked;
+}
+
 function isAllowedMarkdown(filePath) {
   return ALLOWED_ROOT_MARKDOWN.has(filePath) || /^docs\/[\s\S]+\.md$/.test(filePath);
 }
@@ -70,6 +102,13 @@ export function classifyPullRequest({ eventName, baseSha, headSha, cwd = process
     changedPaths.some((filePath) => !isAllowedMarkdown(filePath) || runtimeMarkdownPaths.has(filePath))
   ) {
     return "full";
+  }
+
+  // Read the lock from every commit involved, so a PR cannot drop a file from
+  // the lock and edit it in the same docs-only change.
+  for (const treeSha of new Set([mergeBase, baseSha, headSha])) {
+    const locked = lockedFidelityPaths(cwd, treeSha);
+    if (!locked || changedPaths.some((filePath) => locked.has(filePath))) return "full";
   }
 
   for (const filePath of changedPaths) {

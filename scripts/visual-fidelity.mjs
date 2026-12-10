@@ -1,0 +1,767 @@
+#!/usr/bin/env node
+
+// Design-fidelity gate (DF-01, #1109), revived from the #122 pilot (efe0059).
+// The protocol is design/fidelity/README.md. This file holds the pure checks
+// (reference hashes, region map, exceptions, comparisons) and the command line.
+// Browser work lives in visual-fidelity-capture.mjs.
+
+import { Buffer } from "node:buffer";
+import { execFile as execFileCallback } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+
+const execFile = promisify(execFileCallback);
+const SHA256 = /^[0-9a-f]{64}$/;
+export const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const FIDELITY_DIRECTORY = "design/fidelity";
+export const VIEWPORTS = {
+  "1280x800": { width: 1280, height: 800, label: "1280 × 800" },
+  "1024x768": { width: 1024, height: 768, label: "1024 × 768" },
+};
+const UNZIP_BUFFER = 64 * 1024 * 1024;
+
+function invariant(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function isSafeArchivePath(name) {
+  if (!name || name.includes("\\") || name.includes("\0") || path.posix.isAbsolute(name)) return false;
+  const parts = name.replace(/\/$/, "").split("/");
+  return parts.every((part) => part && part !== "." && part !== "..");
+}
+
+export function validateArchiveEntries(names, attributes) {
+  const seen = new Set();
+  for (const name of names) {
+    invariant(isSafeArchivePath(name), `unsafe archive path: ${name}`);
+    invariant(!seen.has(name), `duplicate archive member: ${name}`);
+    invariant(attributes.get(name) !== "l", `link archive member: ${name}`);
+    seen.add(name);
+  }
+}
+
+function validateHashEntry(label, entry) {
+  invariant(entry && typeof entry === "object", `${label} needs a size and SHA-256`);
+  invariant(Number.isSafeInteger(entry.size) && entry.size > 0, `${label} must have a positive size`);
+  invariant(SHA256.test(entry.sha256), `${label} SHA-256 must be 64 lowercase hex characters`);
+}
+
+export function validateSourceLock(lock) {
+  invariant(lock && typeof lock === "object", "source lock must be an object");
+  invariant(lock.archive && typeof lock.archive.name === "string", "source lock needs an archive name");
+  invariant(Number.isSafeInteger(lock.archive.size) && lock.archive.size > 0, "archive must have a positive size");
+  invariant(SHA256.test(lock.archive.sha256), "archive SHA-256 must be 64 lowercase hex characters");
+  invariant(lock.members && typeof lock.members === "object", "source lock needs members");
+  invariant(Object.keys(lock.members).length > 0, "source lock needs at least one member");
+  for (const [name, member] of Object.entries(lock.members)) {
+    invariant(isSafeArchivePath(name), `unsafe locked member path: ${name}`);
+    invariant(Number.isSafeInteger(member.size) && member.size > 0, `${name} must have a positive size`);
+    invariant(SHA256.test(member.sha256), `${name} SHA-256 must be 64 lowercase hex characters`);
+  }
+}
+
+export function compareRgba(source, candidate) {
+  if (source.width !== candidate.width || source.height !== candidate.height) {
+    return {
+      geometryMatch: false,
+      source: { width: source.width, height: source.height },
+      candidate: { width: candidate.width, height: candidate.height },
+      pixelIdentical: false,
+    };
+  }
+
+  const pixels = source.width * source.height;
+  let changedPixels = 0;
+  let channelDelta = 0;
+  let maxChannelDelta = 0;
+  for (let pixel = 0; pixel < pixels; pixel += 1) {
+    let changed = false;
+    for (let channel = 0; channel < 3; channel += 1) {
+      const offset = pixel * 4 + channel;
+      const delta = Math.abs(source.data[offset] - candidate.data[offset]);
+      channelDelta += delta;
+      maxChannelDelta = Math.max(maxChannelDelta, delta);
+      changed ||= delta !== 0;
+    }
+    if (changed) changedPixels += 1;
+  }
+
+  const round = (value) => Number(value.toFixed(6));
+  return {
+    geometryMatch: true,
+    width: source.width,
+    height: source.height,
+    pixels,
+    changedPixels,
+    changedPercent: round((changedPixels / pixels) * 100),
+    meanAbsoluteChannelDelta: round(channelDelta / (pixels * 3)),
+    maxChannelDelta,
+    pixelIdentical: changedPixels === 0,
+  };
+}
+
+/** Paint declared media rectangles one flat colour in both images (plan 5.1: the only masks allowed). */
+export function maskRectangles(image, rectangles) {
+  const masked = { width: image.width, height: image.height, data: Uint8Array.from(image.data) };
+  for (const { x, y, width, height } of rectangles) {
+    for (let row = Math.max(0, y); row < Math.min(image.height, y + height); row += 1) {
+      for (let column = Math.max(0, x); column < Math.min(image.width, x + width); column += 1) {
+        masked.data.set([255, 0, 255, 255], (row * image.width + column) * 4);
+      }
+    }
+  }
+  return masked;
+}
+
+/**
+ * Level 1: structure and values. Each side is the ordered list of elements in
+ * the region (tag, role, aria attributes, own text, box and computed styles).
+ */
+export function compareStructure(design, app, { ignoreProperties = [], limit = 40 } = {}) {
+  const ignored = new Set(ignoreProperties);
+  const differences = [];
+  let count = 0;
+  const note = (difference) => {
+    count += 1;
+    if (differences.length < limit) differences.push(difference);
+  };
+  if (design.length !== app.length) {
+    note({ index: -1, property: "element count", design: design.length, app: app.length });
+  }
+  const length = Math.min(design.length, app.length);
+  for (let index = 0; index < length; index += 1) {
+    const left = design[index];
+    const right = app[index];
+    for (const key of ["tag", "role", "text"]) {
+      if (!ignored.has(key) && left[key] !== right[key]) {
+        note({ index, path: left.path, property: key, design: left[key], app: right[key] });
+      }
+    }
+    for (const group of ["aria", "box", "style"]) {
+      const keys = new Set([...Object.keys(left[group] ?? {}), ...Object.keys(right[group] ?? {})]);
+      for (const key of [...keys].sort()) {
+        const property = `${group}.${key}`;
+        if (ignored.has(property)) continue;
+        const designValue = left[group]?.[key];
+        const appValue = right[group]?.[key];
+        if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
+      }
+    }
+  }
+  return { match: count === 0, elements: { design: design.length, app: app.length }, differenceCount: count, differences };
+}
+
+// ---------------------------------------------------------------------------
+// Locked references
+
+export function validateReferences(references) {
+  invariant(references?.schemaVersion === 1, "references.json must have schemaVersion 1");
+  validateHashEntry("archive", references.archive);
+  invariant(Array.isArray(references.archive.locations) && references.archive.locations.length > 0,
+    "the archive must name where it is kept");
+  for (const [url, entry] of Object.entries(references.runtime ?? {})) {
+    invariant(/^https:\/\//.test(url), `runtime mapping must be an https URL: ${url}`);
+    invariant(typeof entry.path === "string" && isSafeArchivePath(entry.path), `runtime path is unsafe: ${url}`);
+    validateHashEntry(`runtime ${url}`, entry);
+  }
+  validateHashEntry("font", references.font);
+  const ids = new Set();
+  for (const design of references.designs ?? []) {
+    invariant(typeof design.id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(design.id), `bad design id: ${design.id}`);
+    invariant(!ids.has(design.id), `duplicate design id: ${design.id}`);
+    ids.add(design.id);
+    invariant(["core", "feature", "inherited"].includes(design.role), `${design.id}: role must be core, feature or inherited`);
+    invariant(design.accepted?.by === "Producer" && /^https:\/\/github\.com\//.test(design.accepted?.link ?? ""),
+      `${design.id}: acceptance needs the Producer and a GitHub link`);
+    invariant(Array.isArray(design.carries), `${design.id}: carries must be a list`);
+    if (design.role !== "core") invariant(design.carries.length === 0, `${design.id}: only a core S03 design can carry another design`);
+    const source = design.source;
+    switch (source?.kind) {
+      case "repo-files":
+        invariant(isSafeArchivePath(source.root), `${design.id}: unsafe root`);
+        invariant(Object.keys(source.files ?? {}).length > 0, `${design.id}: no files`);
+        for (const [name, entry] of Object.entries(source.files)) {
+          invariant(isSafeArchivePath(name), `${design.id}: unsafe file ${name}`);
+          validateHashEntry(`${design.id} ${name}`, entry);
+        }
+        break;
+      case "repo-zip":
+        invariant(isSafeArchivePath(source.path), `${design.id}: unsafe zip path`);
+        validateHashEntry(`${design.id} zip`, source);
+        // falls through: the members are checked like archive members
+      case "archive":
+        invariant(Object.keys(source.members ?? {}).length > 0, `${design.id}: no members`);
+        for (const [name, entry] of Object.entries(source.members)) {
+          invariant(isSafeArchivePath(name), `${design.id}: unsafe member ${name}`);
+          validateHashEntry(`${design.id} ${name}`, entry);
+        }
+        break;
+      case "covered-by":
+      case "unlocated":
+        break;
+      default:
+        throw new Error(`${design.id}: unknown source kind ${source?.kind}`);
+    }
+    for (const [name, entry] of Object.entries(design.entries ?? {})) {
+      const files = source.files ?? source.members ?? {};
+      invariant(Object.hasOwn(files, entry), `${design.id}: entry ${name} is not a locked file`);
+    }
+  }
+  for (const design of references.designs) {
+    for (const carried of design.carries) invariant(ids.has(carried), `${design.id} carries unknown design ${carried}`);
+    if (design.source.kind === "covered-by") {
+      for (const id of design.source.designs) invariant(ids.has(id), `${design.id} is covered by unknown design ${id}`);
+    }
+  }
+  return references;
+}
+
+async function sha256File(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+function sha256Buffer(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+async function readZipMember(zipPath, member, expectedSize) {
+  const { stdout } = await execFile("unzip", ["-p", zipPath, member], {
+    encoding: "buffer",
+    maxBuffer: Math.max(UNZIP_BUFFER, expectedSize + 1024),
+  });
+  invariant(Buffer.isBuffer(stdout), `failed to read ${member} as bytes`);
+  return stdout;
+}
+
+async function checkFile(problems, label, file, expected) {
+  let info;
+  try {
+    info = await stat(file);
+  } catch {
+    problems.push(`${label}: missing (${file})`);
+    return;
+  }
+  if (!info.isFile()) problems.push(`${label}: not a regular file`);
+  else if (info.size !== expected.size) problems.push(`${label}: size drift, expected ${expected.size}, found ${info.size}`);
+  else {
+    const sha256 = await sha256File(file);
+    if (sha256 !== expected.sha256) problems.push(`${label}: SHA-256 drift, expected ${expected.sha256}, found ${sha256}`);
+  }
+}
+
+async function checkZipMembers(problems, label, zipPath, members) {
+  const { stdout } = await execFile("unzip", ["-Z1", zipPath], { encoding: "utf8", maxBuffer: UNZIP_BUFFER });
+  const inventory = new Set(stdout.split(/\r?\n/).filter(Boolean));
+  for (const [name, expected] of Object.entries(members)) {
+    if (!inventory.has(name)) {
+      problems.push(`${label} ${name}: missing from the zip`);
+      continue;
+    }
+    const bytes = await readZipMember(zipPath, name, expected.size);
+    const sha256 = sha256Buffer(bytes);
+    if (bytes.length !== expected.size || sha256 !== expected.sha256) {
+      problems.push(`${label} ${name}: SHA-256 drift, expected ${expected.sha256}, found ${sha256}`);
+    }
+  }
+}
+
+/**
+ * Check every locked byte the repository holds. Archive-only designs are
+ * checked only when the archive itself is supplied (it is not in GitHub).
+ */
+export async function verifyReferences(references, { root = REPOSITORY_ROOT, archivePath } = {}) {
+  validateReferences(references);
+  const problems = [];
+  const checked = [];
+  const skipped = [];
+  for (const [url, entry] of Object.entries(references.runtime ?? {})) {
+    await checkFile(problems, `runtime ${url}`, path.join(root, entry.path), entry);
+  }
+  await checkFile(problems, "font", path.join(root, references.font.path), references.font);
+  let archiveVerified = false;
+  if (archivePath) {
+    await checkFile(problems, "archive", archivePath, references.archive);
+    archiveVerified = true;
+  }
+  for (const design of references.designs) {
+    const { source } = design;
+    if (source.kind === "repo-files") {
+      for (const [name, entry] of Object.entries(source.files)) {
+        await checkFile(problems, `${design.id} ${name}`, path.join(root, source.root, name), entry);
+      }
+    } else if (source.kind === "repo-zip") {
+      const zipPath = path.join(root, source.path);
+      const before = problems.length;
+      await checkFile(problems, `${design.id} zip`, zipPath, source);
+      if (problems.length === before) await checkZipMembers(problems, design.id, zipPath, source.members);
+    } else if (source.kind === "archive") {
+      if (!archiveVerified) {
+        skipped.push(`${design.id}: archive-only; pass --archive to check its ${Object.keys(source.members).length} members`);
+        continue;
+      }
+      await checkZipMembers(problems, design.id, archivePath, source.members);
+    } else {
+      skipped.push(`${design.id}: ${source.kind}${source.note ? ` (${source.note})` : ""}`);
+      continue;
+    }
+    for (const [kind, files] of [["companion", design.companions?.files ?? {}]]) {
+      for (const [name, entry] of Object.entries(files)) {
+        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, design.companions.root, name), entry);
+      }
+    }
+    checked.push(design.id);
+  }
+  return { pass: problems.length === 0, checked, skipped, problems };
+}
+
+async function writeLockedFile(destination, bytes) {
+  await mkdir(path.dirname(destination), { recursive: true });
+  try {
+    await access(destination);
+    const current = await readFile(destination);
+    invariant(current.equals(bytes), `refusing to overwrite changed staged file: ${destination}`);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    await writeFile(destination, bytes, { flag: "wx" });
+  }
+}
+
+/**
+ * Give a renderable copy of a design: committed files are served where they
+ * are; zipped ones are unpacked byte for byte (hash-checked) under `stagingRoot`.
+ * Returns the directory that holds the design's paths.
+ */
+export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot }) {
+  const { source } = design;
+  if (source.kind === "repo-files") return path.join(root, source.root);
+  invariant(source.kind === "repo-zip", `${design.id}: only committed designs can be rendered (${source.kind})`);
+  const target = path.join(stagingRoot, design.id);
+  const zipPath = path.join(root, source.path);
+  for (const [name, expected] of Object.entries(source.members)) {
+    const bytes = await readZipMember(zipPath, name, expected.size);
+    invariant(sha256Buffer(bytes) === expected.sha256, `${design.id} ${name}: SHA-256 drift while staging`);
+    await writeLockedFile(path.join(target, name), bytes);
+  }
+  return target;
+}
+
+// ---------------------------------------------------------------------------
+// Region map and exception list (plan 5.1)
+
+const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
+
+function validateTarget(label, target) {
+  invariant(target && typeof target === "object", `${label}: target must be an object`);
+  invariant(typeof target.selector === "string" || (typeof target.role === "string" && typeof target.name === "string"),
+    `${label}: target needs a selector, or a role and a name`);
+}
+
+/**
+ * The scope-of-authority rule (plan 2.2): a region is measured only against
+ * the design that owns it. The rendering reference is that design or a core
+ * S03 revision that carries it unchanged. Feature designs carry nothing, so a
+ * feature design can never be the reference for S03 regions.
+ */
+export function validateRegionMap(map, references, book = { states: [] }) {
+  invariant(map?.schemaVersion === 1, "regions.json must have schemaVersion 1");
+  const states = new Map(book.states.map((state) => [state.id, state]));
+  invariant(Array.isArray(map.regions), "regions.json needs a regions list");
+  const designs = new Map(references.designs.map((design) => [design.id, design]));
+  const ids = new Set();
+  for (const region of map.regions) {
+    const label = `region ${region.id}`;
+    invariant(typeof region.id === "string" && /^[a-z0-9][a-z0-9.-]*$/.test(region.id), `bad region id: ${region.id}`);
+    invariant(!ids.has(region.id), `duplicate region id: ${region.id}`);
+    ids.add(region.id);
+    invariant(["region", "overview"].includes(region.kind), `${label}: kind must be region or overview`);
+    invariant(["pending", "locked"].includes(region.status), `${label}: status must be pending or locked`);
+    const authority = designs.get(region.authority);
+    invariant(authority && authority.role !== "inherited", `${label}: authority ${region.authority} is not an accepted design`);
+    const reference = designs.get(region.reference?.design);
+    invariant(reference, `${label}: unknown reference design ${region.reference?.design}`);
+    invariant(reference.id === authority.id || reference.carries.includes(authority.id),
+      `${label}: scope of authority: ${reference.id} does not own or carry ${authority.id}`);
+    invariant(Object.hasOwn(reference.entries ?? {}, region.reference.entry),
+      `${label}: ${reference.id} has no renderable entry ${region.reference.entry}`);
+    if (region.kind === "overview") {
+      invariant(region.status === "pending", `${label}: an overview spans several authorities and can never be locked`);
+      invariant(reference.id === authority.id, `${label}: an overview is labelled with the design it shows`);
+    }
+    invariant(Array.isArray(region.viewports) && region.viewports.length > 0, `${label}: needs viewports`);
+    for (const viewport of region.viewports) {
+      invariant(Object.hasOwn(VIEWPORTS, viewport), `${label}: unknown viewport ${viewport}`);
+      const allowed = reference.viewports ?? Object.keys(VIEWPORTS);
+      invariant(allowed.includes(viewport), `${label}: ${reference.id} was not designed at ${viewport}`);
+    }
+    invariant(region.design && typeof region.design === "object", `${label}: needs a design side`);
+    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step);
+    if (region.state !== undefined) {
+      const state = states.get(region.state);
+      invariant(state, `${label}: unknown state ${region.state}`);
+      invariant(state.design === reference.id && state.entry === region.reference.entry,
+        `${label}: its state ${state.id} renders ${state.design}/${state.entry}, not ${reference.id}/${region.reference.entry}`);
+      invariant(!region.design.setup?.length && region.design.window === undefined,
+        `${label}: a region in a state takes its window and setup from the state`);
+      for (const viewport of region.viewports) {
+        invariant(state.viewports.includes(viewport), `${label}: state ${state.id} is not reached at ${viewport}`);
+      }
+    }
+    if (region.app !== null) {
+      invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+    }
+    if (region.status === "locked") {
+      invariant(region.app !== null, `${label}: a locked region must have an app side`);
+      const allowed = reference.viewports ?? Object.keys(VIEWPORTS);
+      invariant(allowed.every((viewport) => region.viewports.includes(viewport)),
+        `${label}: a locked region must cover every viewport its design has`);
+    }
+    for (const route of region.routes ?? []) {
+      invariant(typeof route.name === "string" && Array.isArray(route.steps) && route.steps.length > 0,
+        `${label}: a route needs a name and steps`);
+      for (const step of route.steps) validateStep(`${label} route ${route.name}`, step);
+    }
+  }
+  return map;
+}
+
+function validateStep(label, step) {
+  invariant(ROUTE_ACTIONS.has(step?.action), `${label}: unknown action ${step?.action}`);
+  if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
+  if (step.action === "press") invariant(typeof step.key === "string", `${label}: press needs a key`);
+  if (step.action === "select") invariant(typeof step.value === "string" && step.value.length > 0, `${label}: select needs the option value`);
+  if (step.design !== undefined) validateTarget(`${label} design`, step.design);
+  if (step.app !== undefined && step.app !== null) validateTarget(`${label} app`, step.app);
+  if (step.target !== undefined) validateTarget(label, step.target);
+}
+
+const APPROVAL_LINK = /^https:\/\/github\.com\/mbelinkie\/[\w.-]+\/(issues|pull)\/\d+#(issuecomment|discussion_r|pullrequestreview)-?\d+$/;
+
+/** Every accepted difference needs the Producer's recorded approval, linked. */
+export function validateExceptions(list, map) {
+  invariant(list?.schemaVersion === 1, "exceptions.json must have schemaVersion 1");
+  invariant(Array.isArray(list.exceptions), "exceptions.json needs an exceptions list");
+  const regions = new Set(map.regions.map((region) => region.id));
+  const ids = new Set();
+  for (const exception of list.exceptions) {
+    const label = `exception ${exception.id}`;
+    invariant(typeof exception.id === "string" && !ids.has(exception.id), `${label}: needs a unique id`);
+    ids.add(exception.id);
+    invariant(regions.has(exception.region), `${label}: unknown region ${exception.region}`);
+    // An exception with no viewport applies at every size; a mistyped one would silently apply nowhere.
+    if (exception.viewport !== undefined) {
+      invariant(Object.hasOwn(VIEWPORTS, exception.viewport),
+        `${label} (region ${exception.region}): viewport ${JSON.stringify(exception.viewport)} is not an allowed size (${Object.keys(VIEWPORTS).join(", ")})`);
+    }
+    invariant(typeof exception.difference === "string" && exception.difference.length > 0, `${label}: say exactly what differs`);
+    invariant(typeof exception.reason === "string" && exception.reason.length > 0, `${label}: needs a reason`);
+    invariant(exception.approval?.by === "Producer", `${label}: needs the Producer's approval`);
+    invariant(APPROVAL_LINK.test(exception.approval?.link ?? ""), `${label}: the approval needs a link to the Producer's comment`);
+    for (const rectangle of exception.pixels?.rectangles ?? []) {
+      invariant(["x", "y", "width", "height"].every((key) => Number.isSafeInteger(rectangle[key]) && rectangle[key] >= 0),
+        `${label}: rectangles need whole-pixel x, y, width and height`);
+    }
+    for (const property of exception.structure?.ignoreProperties ?? []) {
+      invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
+    }
+  }
+  return list;
+}
+
+export function exceptionsFor(list, regionId, viewport) {
+  const matching = list.exceptions.filter((exception) => exception.region === regionId &&
+    (!exception.viewport || exception.viewport === viewport));
+  return {
+    rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
+    ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
+    ids: matching.map((exception) => exception.id),
+  };
+}
+
+/**
+ * Which failures block a merge (plan 5.3). Pending regions only report; a
+ * locked region must match at every level; design-versus-itself must be exact
+ * everywhere, or the measurement itself cannot be trusted.
+ */
+/**
+ * Runs the app side of one region. A failure to reach or capture it (a renamed
+ * selector, a crashed page) is reported in the result rather than thrown, so
+ * a pending region stays report-only; blockingFailures still fails a locked one.
+ */
+export async function captureAppSide(measure) {
+  try {
+    return await measure();
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+    return { measured: false, pass: false, captureFailed: true, reason: `app side could not be captured: ${message}` };
+  }
+}
+
+export function blockingFailures(results) {
+  const failures = [];
+  for (const result of results) {
+    const where = `${result.region} at ${result.viewport}`;
+    if (!result.selfCheck.pass) failures.push(`${where}: the design does not render the same twice (${result.selfCheck.summary})`);
+    if (result.status === "locked" && !result.app?.pass) {
+      failures.push(result.app?.captureFailed ? `${where}: locked region: ${result.app.reason}` :
+        `${where}: locked region no longer matches its design`);
+    }
+  }
+  return failures;
+}
+
+export async function loadJson(file) {
+  return JSON.parse(await readFile(file, "utf8"));
+}
+
+/** regions.json plus every regions/*.json (one per draft ticket, so parallel tickets never edit the same file). */
+export async function loadRegionMap(directory) {
+  const map = await loadJson(path.join(directory, "regions.json"));
+  invariant(Array.isArray(map.regions), "regions.json needs a regions list");
+  const names = await readdir(path.join(directory, "regions")).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names.filter((entry) => entry.endsWith(".json")).sort()) {
+    invariant(/^z\d+(?:-[a-z0-9]+)*\.json$/.test(name), `regions/${name}: name it zNN.json or zNN-word.json`);
+    const extra = await loadJson(path.join(directory, "regions", name));
+    invariant(extra?.schemaVersion === 1 && Array.isArray(extra.regions), `regions/${name} needs schemaVersion 1 and a regions list`);
+    map.regions.push(...extra.regions);
+  }
+  return map;
+}
+
+export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
+  const directory = path.join(root, FIDELITY_DIRECTORY);
+  const references = validateReferences(await loadJson(path.join(directory, "references.json")));
+  const states = validateStateBook(await loadJson(path.join(directory, "states.json")), references);
+  const regions = validateRegionMap(await loadRegionMap(directory), references, states);
+  const exceptions = validateExceptions(await loadJson(path.join(directory, "exceptions.json")), regions);
+  return { references, states, regions, exceptions };
+}
+
+// ---------------------------------------------------------------------------
+// State book (DF-02, #1110; plan 5.1)
+
+/**
+ * The state book: every named state of every locked design, and how to reach
+ * it with the design's own controls (its URL options, harness buttons, clicks
+ * and keys). The design file itself is never edited. A region names the state
+ * it is measured in; the gate renders each state twice and crops every region
+ * from the same render.
+ */
+export function validateStateBook(book, references) {
+  invariant(book?.schemaVersion === 1, "states.json must have schemaVersion 1");
+  invariant(Array.isArray(book.states) && book.states.length > 0, "states.json needs a states list");
+  const designs = new Map(references.designs.map((design) => [design.id, design]));
+  const ids = new Set();
+  for (const state of book.states) {
+    const label = `state ${state?.id}`;
+    invariant(typeof state.id === "string" && /^[a-z0-9][a-z0-9.-]*$/.test(state.id), `bad state id: ${state.id}`);
+    invariant(!ids.has(state.id), `duplicate state id: ${state.id}`);
+    ids.add(state.id);
+    const design = designs.get(state.design);
+    invariant(design && design.role !== "inherited", `${label}: ${state.design} is not an accepted design`);
+    invariant(Object.hasOwn(design.entries ?? {}, state.entry), `${label}: ${design.id} has no renderable entry ${state.entry}`);
+    const governing = designs.get(state.governing);
+    invariant(governing && governing.role !== "inherited", `${label}: governing design ${state.governing} is not an accepted design`);
+    invariant(governing.id === design.id || design.carries.includes(governing.id),
+      `${label}: scope of authority: ${design.id} does not own or carry ${governing.id}`);
+    invariant(state.frame === null || (typeof state.frame === "string" && state.frame.length > 0),
+      `${label}: frame must be the selector of the design's screen, or null for the whole window`);
+    invariant(typeof state.screen === "string" && state.screen.length > 0, `${label}: needs the screen it belongs to`);
+    invariant(typeof state.name === "string" && state.name.length > 0, `${label}: needs a plain name`);
+    if (state.query !== undefined) {
+      invariant(typeof state.query === "string" && /^[?#][\w=&%.-]*$/.test(state.query),
+        `${label}: query must be the design's own URL options, like ?seed=clean`);
+    }
+    if (state.window !== undefined) {
+      invariant(Number.isSafeInteger(state.window?.width) && Number.isSafeInteger(state.window?.height),
+        `${label}: window needs a whole width and height`);
+    }
+    invariant(Array.isArray(state.viewports) && state.viewports.length > 0, `${label}: needs viewports`);
+    const allowed = design.viewports ?? Object.keys(VIEWPORTS);
+    for (const viewport of state.viewports) {
+      invariant(Object.hasOwn(VIEWPORTS, viewport), `${label}: unknown viewport ${viewport}`);
+      invariant(allowed.includes(viewport), `${label}: ${design.id} was not designed at ${viewport}`);
+    }
+    for (const [viewport, steps] of Object.entries(state.viewportSetup ?? {})) {
+      invariant(Object.hasOwn(VIEWPORTS, viewport), `${label}: viewportSetup names unknown viewport ${viewport}`);
+      invariant(Array.isArray(steps), `${label}: viewportSetup ${viewport} must be a list of steps`);
+      for (const step of steps) validateStep(`${label} viewportSetup`, step);
+    }
+    invariant(Array.isArray(state.setup ?? []), `${label}: setup must be a list of steps`);
+    for (const step of state.setup ?? []) validateStep(`${label} setup`, step);
+  }
+  return book;
+}
+
+/** The design side of a region: its own fields, or those of the state it names. */
+export function designSideOf(region, book) {
+  if (!region.state) {
+    return {
+      key: `${region.id}`,
+      design: region.reference.design,
+      entry: region.reference.entry,
+      query: "",
+      window: region.design.window,
+      viewportSetup: {},
+      setup: region.design.setup ?? [],
+    };
+  }
+  const state = book.states.find((candidate) => candidate.id === region.state);
+  return {
+    key: state.id,
+    design: state.design,
+    entry: state.entry,
+    query: state.query ?? "",
+    window: state.window,
+    viewportSetup: state.viewportSetup ?? {},
+    setup: state.setup ?? [],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// #122 ingest, kept for archive members
+
+function archiveAttributes(longListing) {
+  const attributes = new Map();
+  for (const line of longListing.split(/\r?\n/)) {
+    const match = /^([dl-])\S*\s+.*?\s+\d{2}-[A-Za-z]{3}-\d{2}\s+\d{2}:\d{2}\s+(.*)$/.exec(line);
+    if (match) attributes.set(match[2], match[1]);
+  }
+  return attributes;
+}
+
+async function ingest({ packagePath, lockPath, outputPath }) {
+  const lock = JSON.parse(await readFile(lockPath, "utf8"));
+  validateSourceLock(lock);
+
+  const packageInfo = await stat(packagePath);
+  invariant(packageInfo.isFile(), `package is not a regular file: ${packagePath}`);
+  invariant(packageInfo.size === lock.archive.size, `package size drift: expected ${lock.archive.size}, received ${packageInfo.size}`);
+  const packageSha = await sha256File(packagePath);
+  invariant(packageSha === lock.archive.sha256, `package SHA-256 drift: expected ${lock.archive.sha256}, received ${packageSha}`);
+
+  const [{ stdout: namesOutput }, { stdout: longOutput }] = await Promise.all([
+    execFile("unzip", ["-Z1", packagePath], { encoding: "utf8", maxBuffer: UNZIP_BUFFER }),
+    execFile("unzip", ["-Z", "-l", packagePath], { encoding: "utf8", maxBuffer: UNZIP_BUFFER }),
+  ]);
+  const names = namesOutput.split(/\r?\n/).filter(Boolean);
+  validateArchiveEntries(names, archiveAttributes(longOutput));
+  const inventory = new Set(names);
+
+  const extracted = {};
+  for (const [name, expected] of Object.entries(lock.members)) {
+    invariant(inventory.has(name), `missing locked archive member: ${name}`);
+    const bytes = await readZipMember(packagePath, name, expected.size);
+    invariant(bytes.length === expected.size, `${name} size drift: expected ${expected.size}, received ${bytes.length}`);
+    const sha256 = sha256Buffer(bytes);
+    invariant(sha256 === expected.sha256, `${name} SHA-256 drift: expected ${expected.sha256}, received ${sha256}`);
+    await writeLockedFile(path.join(outputPath, name), bytes);
+    extracted[name] = { size: bytes.length, sha256 };
+  }
+
+  const receipt = { schemaVersion: 1, command: "visual-fidelity ingest", package: { ...lock.archive }, extracted };
+  await writeLockedFile(path.join(outputPath, "ingest-receipt.json"), Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`));
+  process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
+}
+
+// ---------------------------------------------------------------------------
+// Command line
+
+function parseArgs(argv) {
+  const command = argv[0];
+  const values = {};
+  for (let index = 1; index < argv.length; index += 1) {
+    const key = argv[index];
+    invariant(key?.startsWith("--"), `invalid argument near ${key || "end of command"}`);
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith("--")) values[key.slice(2)] = true;
+    else {
+      values[key.slice(2)] = next;
+      index += 1;
+    }
+  }
+  return { command, values };
+}
+
+async function verifyCommand(values) {
+  const references = await loadJson(path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "references.json"));
+  const result = await verifyReferences(references, { archivePath: values.archive ? path.resolve(values.archive) : undefined });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  invariant(result.pass, `locked design references failed their hash check:\n${result.problems.join("\n")}`);
+}
+
+async function main() {
+  const { command, values } = parseArgs(process.argv.slice(2));
+  const parseShard = (text) => {
+    const match = /^(\d+)\/(\d+)$/.exec(text);
+    invariant(match && Number(match[1]) >= 1 && Number(match[1]) <= Number(match[2]), `--shard must be k/n, like 2/3: ${text}`);
+    return { index: Number(match[1]), count: Number(match[2]) };
+  };
+  if (command === "ingest") {
+    invariant(values.package && values.lock && values.output, "ingest requires --package, --lock, and --output");
+    await ingest({
+      packagePath: path.resolve(values.package),
+      lockPath: path.resolve(values.lock),
+      outputPath: path.resolve(values.output),
+    });
+    return;
+  }
+  if (command === "verify") {
+    await verifyCommand(values);
+    return;
+  }
+  if (command === "gate") {
+    const { runGate } = await import("./visual-fidelity-capture.mjs");
+    const exitCode = await runGate({
+      evidencePath: path.resolve(values.evidence ?? "out/fidelity"),
+      onlyRegions: typeof values.region === "string" ? values.region.split(",") : undefined,
+      onlyStates: typeof values.state === "string" ? values.state.split(",") : undefined,
+      workers: typeof values.workers === "string" ? Number(values.workers) : undefined,
+      onlyViewports: typeof values.viewport === "string" ? values.viewport.split(",") : undefined,
+      skipApp: values["no-app"] === true,
+      shard: typeof values.shard === "string" ? parseShard(values.shard) : undefined,
+    });
+    process.exitCode = exitCode;
+    return;
+  }
+  if (command === "compare-revisions") {
+    const { runRevisionComparison } = await import("./visual-fidelity-revisions.mjs");
+    await runRevisionComparison({
+      evidencePath: path.resolve(values.evidence ?? "out/fidelity-r30-r36"),
+      onlyViewports: typeof values.viewport === "string" ? values.viewport.split(",") : undefined,
+      workers: typeof values.workers === "string" ? Number(values.workers) : undefined,
+    });
+    return;
+  }
+  if (command === "c0") {
+    const { writeC0Sheet } = await import("./visual-fidelity-c0.mjs");
+    const reports = typeof values.reports === "string" ? values.reports.split(",") : ["out/fidelity"];
+    const { gaps } = await writeC0Sheet({
+      reportDirectories: reports.map((directory) => path.resolve(directory)),
+      comparisonDirectory: typeof values.comparison === "string" ? path.resolve(values.comparison) : undefined,
+      outputPath: path.resolve(values.output ?? "out/c0"),
+    });
+    if (gaps.length) {
+      console.error(`C0 sheet is incomplete: ${gaps.length} state render(s) missing from the reports: ${gaps.map((gap) => `${gap.state} (${gap.viewport})`).join(", ")}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  throw new Error("usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--state ids] [--viewport ids] [--workers n] [--shard k/n] [--no-app] | compare-revisions [--evidence dir] [--viewport ids] | c0 [--reports dirs] [--comparison dir] [--output dir] | ingest ...>");
+}
+
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });
+}

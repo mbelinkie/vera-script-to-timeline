@@ -134,7 +134,7 @@ class MusicEventV2(TypedDict):
     endRowId: compiler_dependencies_v2_schema.EntityId
     audioHash: ContentHash
     gainDb: float
-    fadeInFrames: int
+    fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
 

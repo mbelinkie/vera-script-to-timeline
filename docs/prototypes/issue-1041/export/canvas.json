@@ -1,0 +1,90 @@
+{
+  "artboards": [
+    {
+      "file": "Main.dc.html",
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "1 · Add a Table on selected words"
+    },
+    {
+      "file": "Paste.dc.html",
+      "x": 1360,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "2 · Paste from Google Sheets, set title and highlights"
+    },
+    {
+      "file": "Saved.dc.html",
+      "x": 2720,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "3 · Saved Table card in the script"
+    },
+    {
+      "file": "Edit.dc.html",
+      "x": 0,
+      "y": 920,
+      "w": 1280,
+      "h": 800,
+      "title": "4 · Edit an existing Table, with Undo"
+    },
+    {
+      "file": "Groups.dc.html",
+      "x": 1360,
+      "y": 920,
+      "w": 1280,
+      "h": 800,
+      "title": "5 · Long list: Two Groups and a fit warning"
+    },
+    {
+      "file": "Refuse.dc.html",
+      "x": 2720,
+      "y": 920,
+      "w": 1280,
+      "h": 800,
+      "title": "6 · Too big: refused before saving"
+    },
+    {
+      "file": "Expanded.dc.html",
+      "x": 0,
+      "y": 1840,
+      "w": 1280,
+      "h": 800,
+      "title": "7 · Expand the preview to read the table"
+    },
+    {
+      "file": "Pick.dc.html",
+      "x": 1360,
+      "y": 1840,
+      "w": 1280,
+      "h": 800,
+      "title": "8 · Set highlight word: pick a word in the range"
+    },
+    {
+      "file": "Unticked.dc.html",
+      "x": 2720,
+      "y": 1840,
+      "w": 1280,
+      "h": 800,
+      "title": "9 · All rows unticked: button off, word kept, marker gone"
+    }
+  ],
+  "annotations": [
+    {
+      "id": "title",
+      "x": 0,
+      "y": -300,
+      "w": 240,
+      "maxW": 4000,
+      "text": "Table graphic in the browser editor: mockups for approval",
+      "kind": "title1"
+    }
+  ],
+  "launch": {
+    "view": "canvas"
+  }
+}

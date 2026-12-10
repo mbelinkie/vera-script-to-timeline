@@ -3,7 +3,7 @@ import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
-import { mountVisualCardMenus, renderRows } from "./view.js";
+import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
   normalizedTextEdit, setNarrationSelection } from "./narration-editor.js";
@@ -17,6 +17,7 @@ import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlaceme
 import { sortingConflict } from "./sorting-rebase.js";
 import { mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
+import { mountHistoryCompare } from "./history-compare.js";
 import { mountHistoryRestore } from "./history-restore.js";
 
 const element = (id) => document.getElementById(id);
@@ -40,7 +41,7 @@ const visualCommandKinds = new Set([
   "set_visual_range", "set_on_camera_framing", "set_research_still_credit",
   "move_visual_to_row", "attach_visual_to_words",
 ]);
-const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row",
+const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
   "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
@@ -381,13 +382,16 @@ function liveHeadReady() {
 function observeLiveAuthoring(binding) {
   if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
   const live = binding.read();
-  if (live.document && (!liveReadReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
-    liveReadReady = true;
+  const wasReady = liveReadReady;
+  liveReadReady = Boolean(live.documentReady && live.document);
+  if (liveReadReady && (!wasReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
     scriptDocument = live.document;
     lastSplit = null;
     clearPreparedPrompter("Save your script before exporting.");
     void refreshProjection(scriptDocument, true, visualProjection);
     scheduleRender(true);
+  } else if (wasReady && !liveReadReady) {
+    renderEditor();
   }
   const status = live.status;
   // Status carries the saved revision and its digest from the same transaction.
@@ -877,7 +881,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function renderEditor() {
-  if (liveAuthoring && !sortingTrial && composingRows.size) {
+  if (liveAuthoring && liveReadReady && !sortingTrial && composingRows.size) {
     scheduleRender(true);
     return;
   }
@@ -948,6 +952,7 @@ function renderEditor() {
     projection: editorProjection(), visualCommand: queueVisualCommand, reselect: beginReselect,
     attach: beginAttach, attaching: activeAttach,
     addWordless: addWordlessVisual, projectVisualHoldMs, allowStash: true,
+    wallCopyEdit: editWallCopy, wallCopyScope: sortingTrial ?? accountGeneration,
     matchAudio: sortingTrial ? undefined : matchVisualAudio,
     lowerThird: { pinned: pinnedLowerThird, edit: sortingTrial ? undefined : editLowerThird },
     quoteBoxEdit: sortingTrial ? undefined : queueResearchQuoteBoxEdit,
@@ -1133,14 +1138,33 @@ function addWordlessVisual(rowId, visualType) {
   const payloadId = crypto.randomUUID();
   const slotId = crypto.randomUUID();
   void queueCommand((latest) => {
-    if (projectId !== activeProjectId) throw new Error("The project changed before adding the picture.");
+    if (projectId !== activeProjectId || latest.projectId !== projectId) throw new Error("The project changed before adding the picture.");
     const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (visualType === "wall_of_text" && !canAddWallOfText(row, latest.rowTransitions)) {
+      throw new Error("Add Wall of Text only to an empty row without a transition.");
+    }
     if (row?.type !== "visual_only" &&
         !(row?.type === "narration" && row.text === "" && row.tokens.length === 0 && !row.plainDirection)) {
       throw new Error("Add pictures only to rows without narration.");
     }
     return { kind: "add_visual_to_wordless_row", rowId, payloadId, slotId, visualType };
   }, "Add visual", { structural: true });
+}
+
+function editWallCopy({ rowId, payloadId, previousText, text }) {
+  if (text === previousText) return Promise.resolve(false);
+  const projectId = activeProjectId;
+  return queueCommand((latest) => {
+    if (activeProjectId !== projectId || latest.projectId !== projectId) {
+      throw new Error("The project changed before saving the Wall of Text.");
+    }
+    const row = latest.activeDraft.blocks.find((item) => item.id === rowId);
+    if (row?.type !== "visual_only" || !isWallOfText(row.payload) ||
+        row.payload.payloadId !== payloadId || row.payload.source.text !== previousText) {
+      throw new Error("The Wall of Text changed. Open the current copy before editing again.");
+    }
+    return { kind: "set_wall_of_text_copy", rowId, payloadId, text };
+  }, "Edit Wall of Text copy", { structural: true });
 }
 
 function matchVisualAudio(rowId, payloadId, cueId, previousCueId) {
@@ -1240,7 +1264,8 @@ function mountVisualCardDragging(root) {
     const card = event.target.closest("[data-visual-drag]");
     const rowId = card?.closest("[data-row-id]")?.dataset.rowId;
     const row = rowFor(rowId);
-    if (!card || !event.dataTransfer || !row || row.type !== "narration" && row.type !== "visual_only") return;
+    if (!card || !event.dataTransfer || !row || isWallOfText(row.payload) ||
+        row.type !== "narration" && row.type !== "visual_only") return;
     const slotId = card.dataset.slotId;
     const payloadId = card.dataset.payloadId;
     const content = row.type === "narration" && (row.primaryVisualSequence?.slots.some((slot) =>
@@ -1265,7 +1290,7 @@ function mountVisualCardDragging(root) {
     const id = row?.dataset.rowId;
     const model = rowFor(id);
     return dragging && id && (id !== dragging.rowId || dragging.sourceType === "visual_only") &&
-      (model?.type === "narration" || model?.type === "visual_only") ? row : null;
+      (model?.type === "narration" || model?.type === "visual_only" && !isWallOfText(model.payload)) ? row : null;
   };
   const reorderBefore = (event, row) => {
     const card = event.target.closest(".visual-card[data-payload-id]");
@@ -1314,7 +1339,7 @@ function mountVisualCardDragging(root) {
       void queueCommand((latest) => {
         if (activeProjectId !== projectId) throw new Error("The project changed during the reorder.");
         const source = rowFor(from.rowId, latest);
-        const plan = planVisualOnlyReorder(source, from.payloadId, before);
+        const plan = !isWallOfText(source?.payload) && planVisualOnlyReorder(source, from.payloadId, before);
         if (!plan) throw new Error("The visual order was unchanged or is no longer available.");
         return plan;
       }, "Reorder visuals", { structural: true });
@@ -1326,7 +1351,7 @@ function mountVisualCardDragging(root) {
       if (activeProjectId !== from.projectId) throw new Error("The script changed while dragging the visual.");
       const source = rowFor(from.rowId, latest);
       const dest = rowFor(destinationId, latest);
-      if (source?.type !== from.sourceType || !dest ||
+      if (source?.type !== from.sourceType || !dest || isWallOfText(source.payload) || isWallOfText(dest.payload) ||
           dest.type !== "narration" && dest.type !== "visual_only") {
         throw new Error("The source or destination row changed during the drag.");
       }
@@ -2008,8 +2033,9 @@ async function queueResearchAudioInsert(item, placement) {
     clearAudioTarget();
     return false;
   }
-  const role = item.role ? libraryAudioRole(item.role) :
-    await chooseAudioRole();
+  // A role-less file is placed at once as Music (row-audio-single-cue.md,
+  // package 1): no role chooser on Place.
+  const role = item.role ? libraryAudioRole(item.role) : "music";
   clearAudioTarget();
   if (!role || activeProjectId !== projectId) return false;
   if (placement.pointOnly && (role === "ambience" || role === "dialogue")) {
@@ -3957,7 +3983,7 @@ function rebaseNarrationEdit(row, command, basis, authoredEdit) {
 }
 
 function queueCommand(command, label, options = {}) {
-  if (!canEditAccount()) return Promise.resolve(false);
+  if (!canEditAccount() || liveAuthoring && !liveReadReady) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
   if (pendingExtras || historyRestore?.busy || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
@@ -4310,7 +4336,7 @@ function updateUndo() {
   const action = actions.at(-1);
   const label = action ? `Undo ${action.label}` : "Undo";
   button.disabled = Boolean(pendingExtras) || !action ||
-    Boolean(liveAuthoring && (!canEditAccount() || commandsPending || editRefused || conflicted));
+    Boolean(liveAuthoring && (!liveReadReady || !canEditAccount() || commandsPending || editRefused || conflicted));
   button.textContent = `↶ ${label}`;
   button.setAttribute("aria-label", label);
   button.title = action ? button.textContent : "Nothing to undo in this session";
@@ -4328,7 +4354,7 @@ function updateUndo() {
 }
 
 function runLiveHistory(direction) {
-  if (!liveAuthoring || !canEditAccount() || pendingExtras || historyRestore?.busy || sortingTrial ||
+  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || historyRestore?.busy || sortingTrial ||
       prompterDialog.open || composingRows.size || editRefused || conflicted) return;
   const action = liveAuthoring.history(direction).at(-1);
   if (!action) return;
@@ -4424,6 +4450,10 @@ document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]") || pendingExtras || historyRestore?.busy) return;
   // Sidebar inputs own native text undo, never script or Sorting history.
   if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
+  // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
+  // not the script's history. The toolbar Undo still reverses a saved copy.
+  if (event.target?.matches?.("[data-wall-copy-input]") &&
+      (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") return;
   if (sortingTrial) {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
         event.key.toLowerCase() === "z" && !event.defaultPrevented) {
@@ -4948,6 +4978,7 @@ function closeHistory(returnFocus = true) {
   const sidebar = element("history-sidebar"), toggle = element("open-history");
   if (sidebar.hidden) return;
   sidebar.hidden = true;
+  historyControls?.clearComparison();
   toggle.setAttribute("aria-expanded", "false");
   if (returnFocus && !toggle.hidden) toggle.focus();
 }
@@ -5000,7 +5031,16 @@ historyControls = mountHistoryPanel({
     createCheckpoint: (id, input) => historyRequest(id, "checkpoints", "POST", input),
     approveCheckpoint: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/approve", "POST", input),
   },
-  // #777 supplies comparison. Restore never reads or adopts /document.
+  onCompare: ({ mount, checkpoint, checkpoints, toRevision }) => {
+    const child = mountHistoryCompare({
+      root: mount, projectId: checkpoint.projectId, checkpoint, checkpoints, savedHead: toRevision,
+      getRevision: (id, revision) => historyRequest(id, "history/" + revision),
+      compareRevisions: (id, fromRevision, toRevision) => historyRequest(id, "history/compare?" +
+        new URLSearchParams({ fromRevision, toRevision })),
+    });
+    mount.querySelector("select")?.focus();
+    return child;
+  },
   onRestore: selection => { void historyRestore.restore(selection); },
 });
 const restoreStatus = document.createElement("div");

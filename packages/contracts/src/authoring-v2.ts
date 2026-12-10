@@ -471,6 +471,7 @@ export {
   indexResearchClipUsageV2,
   deriveResearchClipOverlapUsageV2,
   savedResearchTrimEvidenceKeyV2,
+  savedResearchOccurrenceRangeKindV2,
   type ResearchSourceSecondsV2,
   type ResearchSourceIntervalV2,
   type VerifiedResearchTrimIntervalsV2,
@@ -537,6 +538,7 @@ export {
 } from "./authoring-v2-stash-groups.js";
 export {
   applyRowEditV2,
+  roleLessRowAudioRoleV2,
   selectRowRangeV2,
   createRowEditSessionV2,
   serializeAuthoringDocumentV2,
@@ -544,6 +546,12 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type TableHighlightCommandV2,
+  validTableHighlightCommandV2,
+  transitionUseSnapshotsV2,
+  type TransitionMenuCommandV2,
+  type TransitionChoiceV2,
+  type TrustedTransitionMenuV2,
   type TrustedTransitionSettingsV2,
   type DraftSupportingItemCommandV2,
   type PlaceRowAudioV2,

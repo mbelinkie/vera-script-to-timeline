@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { resolveState, unreachableReason } from "./measure-region.mjs";
+import { libraryStatus, quotePage, readLibraryStatus } from "../../packages/project-service-host/browser/next/z43-library-state-data.js";
+import { mountLibraryStatus, renderLibraryStatus } from "../../packages/project-service-host/browser/next/z43-library-states.js";
+import descriptor from "../../packages/project-service-host/browser/next/98-z43-library-states.region.js";
+import { readProject } from "../../packages/project-service-host/browser/next/read-project.js";
+
+const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+const viewports = ["1280x800", "1024x768"];
+const t = "00000000-0000-4000-8000-000000000005";
+const r = "00000000-0000-4000-8000-000000000001";
+const q = "00000000-0000-4000-8000-000000000003";
+const s = "00000000-0000-4000-8000-000000000004";
+const states = {
+  empty: { state: "s03.library-empty", copy: ["Nothing in the Library yet",
+    "Clips and quotes appear here once they are logged in VERA Research. Log one there, then place it from here.",
+    "Open in VERA Research"] },
+  media: { state: "s03.library-unavailable", copy: ["Pictures can’t be loaded right now",
+    "Quote text and citations still work. A quote placed now gets a Need to Find background you can replace later."] },
+};
+const quote = { itemId: q, researchProjectId: r, sourceId: s, itemVersion: 2, text: "A quote" };
+const clip = { id: "00000000-0000-4000-8000-000000000006", projectId: r, version: 1, video: { title: "Clip" },
+  englishText: "Words", selection: { exportStartMs: 0, exportEndMs: 1000 }, createdAt: "2026-12-01T00:00:00Z" };
+const footage = cards => ({ status: "available", projectId: r, cards });
+
+// A minimal DOM: enough for the generated instantiate() and the mount.
+class Element {
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.parentNode = null; this.ownerDocument = fakeDocument; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; }
+  #adopt(child) { child.remove?.(); child.parentNode = this; return child; }
+  append(...nodes) { for (const n of nodes) this.children.push(this.#adopt(n)); }
+  prepend(...nodes) { this.children.unshift(...nodes.map(n => this.#adopt(n))); }
+  remove() { if (this.parentNode) { const p = this.parentNode; p.children.splice(p.children.indexOf(this), 1); this.parentNode = null; } }
+  replaceWith(node) { const p = this.parentNode, i = p.children.indexOf(this); this.remove(); node.remove?.(); node.parentNode = p; p.children.splice(i, 0, node); }
+}
+const fakeDocument = { createElementNS: (_ns, tag) => new Element(tag), createTextNode: text => ({ text, remove() {} }) };
+const walk = node => [node, ...(node.children ?? []).flatMap(walk)];
+const text = node => node.tag ? node.children.map(text).join("") : node.text;
+
+test("only positive catalog evidence makes a status; unknown is never empty", () => {
+  const page = (quotes, nextOffset = null) => ({ quotes, nextOffset });
+  assert.equal(libraryStatus({ footage: footage([]), quotes: page([]) }), "empty");
+  assert.equal(libraryStatus({ footage: footage([{}]), quotes: page([quote]), pictureStatus: 503 }), "media");
+  assert.equal(libraryStatus({ footage: footage([]), quotes: page([quote]), pictureStatus: 503 }), "media");
+  for (const evidence of [
+    undefined, {}, { footage: footage([]) },
+    { footage: { status: "unavailable", projectId: null, cards: null }, quotes: page([]) },
+    { footage: footage([]), quotes: null },
+    { footage: footage([]), quotes: page([], 50) },
+    { footage: footage([{}]), quotes: page([]) },
+    { footage: footage([]), quotes: page([quote]) },
+    { footage: footage([{}]), quotes: page([quote]), pictureStatus: 200 },
+    { footage: footage([{}]), quotes: page([quote]), pictureStatus: 404 },
+    { footage: footage([{}]), quotes: page([quote]), pictureStatus: 403 },
+    { footage: footage([{}]), quotes: page([quote]), pictureStatus: 500 },
+    { footage: footage([{}]), quotes: page([]), pictureStatus: 503 },
+  ]) assert.equal(libraryStatus(evidence), null, JSON.stringify(evidence));
+  assert.deepEqual(quotePage({ quotes: [quote], nextOffset: null }, r), { quotes: [quote], nextOffset: null });
+  for (const body of [null, {}, { quotes: [] }, { quotes: [], nextOffset: 0 }, { quotes: [{ ...quote, researchProjectId: s }], nextOffset: null },
+    { quotes: [{ ...quote, itemVersion: 0 }], nextOffset: null }, { quotes: [{ ...quote, itemId: "x" }], nextOffset: null }]) {
+    assert.equal(quotePage(body, r), null, JSON.stringify(body));
+  }
+});
+
+test("readLibraryStatus reads quotes and one picture status through the given GET only", async () => {
+  const base = "/authoring/research/" + t + "/projects/" + r + "/quotes";
+  const run = async (routes, input = footage([])) => {
+    const paths = [];
+    const result = await readLibraryStatus(async path => {
+      paths.push(path);
+      const reply = routes[path];
+      if (reply instanceof Error) throw reply;
+      return reply ?? Response.json({ error: "not_found" }, { status: 404 });
+    }, t, input);
+    return { result, paths };
+  };
+  let out = await run({ [base]: Response.json({ quotes: [], nextOffset: null }) });
+  assert.deepEqual(out, { result: "empty", paths: [base] });
+  const picture = base + "/" + q + "/thumbnail?version=2";
+  out = await run({ [base]: Response.json({ quotes: [quote], nextOffset: null }), [picture]: Response.json({}, { status: 503 }) }, footage([{}]));
+  assert.deepEqual(out, { result: "media", paths: [base, picture] });
+  out = await run({ [base]: Response.json({ quotes: [quote], nextOffset: null }), [picture]: new Response(new Uint8Array([1]), { status: 200 }) }, footage([{}]));
+  assert.equal(out.result, null);
+  assert.equal((await run({ [base]: Response.json({ error: "research_unavailable" }, { status: 503 }) })).result, null);
+  assert.equal((await run({ [base]: new Error("offline") })).result, null);
+  assert.equal((await run({ [base]: Response.json({ quotes: [quote], nextOffset: null }), [picture]: new Error("offline") })).result, null);
+  out = await run({}, { status: "unavailable", projectId: null, cards: null });
+  assert.deepEqual(out, { result: null, paths: [] }, "no quote read without an authorized clip catalog");
+});
+
+test("readProject drives the real path: empty or pictures-unavailable catalog becomes libraryStatus", async () => {
+  const doc = { projectId: t, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } };
+  const head = { projectId: t, revision: 1, digest: "sha256:" + "0".repeat(64), document: doc };
+  const research = "/authoring/research/" + t + "/projects";
+  const read = async (catalog, options = { includeLibraryFootage: true, includeLibraryStatus: true }) => {
+    const calls = [];
+    const result = await readProject(t, "", async (path, init) => {
+      calls.push([path, init]);
+      if (path === "/authoring/account") return Response.json({ mode: "account", csrfToken: "synthetic" });
+      if (path.endsWith("/document")) return Response.json(head);
+      if (path === "/authoring/projects/" + t) return Response.json({ project: { projectId: t, title: "Test" } });
+      if (path === research) return Response.json({ projects: [{ id: r, name: "Library" }] });
+      return catalog(path) ?? Response.json({ error: "not_found" }, { status: 404 });
+    }, options);
+    return { result, calls };
+  };
+  const empty = path => path.endsWith("/clips") ? Response.json({ clips: [] }) :
+    path.endsWith("/quotes") ? Response.json({ quotes: [], nextOffset: null }) : undefined;
+  let { result, calls } = await read(empty);
+  assert.equal(result.libraryStatus, "empty");
+  assert.ok(calls.every(([, o]) => o.method === "GET" && o.headers["X-VERA-Authoring"] === "1" && o.cache === "no-store"));
+  assert.ok(calls.slice(1).every(([, o]) => o.headers["X-VERA-CSRF"] === "synthetic"), "the authorized GET closure");
+  const media = path => path.endsWith("/clips") ? Response.json({ clips: [clip] }) :
+    path.endsWith("/quotes") ? Response.json({ quotes: [quote], nextOffset: null }) :
+    path.includes("/thumbnail?") ? Response.json({ error: "research_unavailable" }, { status: 503 }) : undefined;
+  assert.equal((await read(media)).result.libraryStatus, "media");
+  const healthy = path => path.includes("/thumbnail?") ? new Response(new Uint8Array([1])) : media(path);
+  assert.equal((await read(healthy)).result.libraryStatus, null);
+  const unknown = path => path.endsWith("/clips") ? Response.json({ error: "research_unavailable" }, { status: 503 }) : empty(path);
+  assert.equal((await read(unknown)).result.libraryStatus, null, "an unavailable catalog is not an empty Library");
+  ({ result, calls } = await read(empty, { includeLibraryFootage: true }));
+  assert.equal(Object.hasOwn(result, "libraryStatus"), false);
+  assert.ok(!calls.some(([path]) => path.includes("/quotes")), "no status read unless requested");
+});
+
+test("Z43 manifest registers the two status cards as pending, seed-unreachable, never access-denied", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z43.json", import.meta.url), "utf8"));
+  const recipe = JSON.parse(await readFile(new URL("./regions/z43.lift.json", import.meta.url), "utf8"));
+  const inputs = await loadFidelityInputs();
+  assert.equal(manifest.schemaVersion, 1);
+  assert.deepEqual(manifest.regions.map(region => region.id), ["s03.dfz-z43-library.empty", "s03.dfz-z43-library.media"]);
+  assert.ok(!JSON.stringify(manifest).includes("denied"));
+  for (const [index, region] of manifest.regions.entries()) {
+    const name = region.id.split(".").at(-1);
+    assert.equal(region.status, "pending");
+    assert.equal(region.state, states[name].state);
+    assert.deepEqual(region.viewports, viewports);
+    assert.deepEqual(region.design, { selector: '[data-fpanel] [data-q30state="' + name + '"]' });
+    assert.equal(region.app.selector, '#next-side-panel [data-fpanel] > [data-z43-status="' + name + '"]');
+    assert.ok(unreachableReason(region));
+    assert.equal(resolveState(region, []), null);
+    assert.deepEqual(inputs.regions.regions.filter(entry => entry.id === region.id), [region]);
+    const args = recipe.commands[index];
+    assert.equal(args[args.indexOf("--name") + 1], "z43-" + name);
+    assert.equal(args[args.indexOf("--state") + 1], region.state);
+    assert.equal(args[args.indexOf("--selector") + 1], region.design.selector);
+  }
+});
+
+test("renderer binds every lifted slot with the locked copy at both sizes; the button is inert", async () => {
+  for (const name of ["empty", "media"]) {
+    const module = await import(new URL("z43-" + name + ".generated.js", next).href);
+    assert.deepEqual(Object.keys(module.variants), viewports);
+    for (const viewport of viewports) {
+      const root = renderLibraryStatus(fakeDocument, viewport, name);
+      assert.equal(root.attrs["data-z43-status"], name);
+      assert.equal(root.attrs["data-q30state"], name);
+      assert.equal(root.attrs.role, "status");
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.deepEqual(root.children.filter(c => c.tag).map(text), states[name].copy);
+      for (const node of walk(root).filter(n => n.tag)) {
+        assert.ok(Object.keys(node.attrs).every(k => !/^on|^href$|^src$/u.test(k)));
+        if (node.tag === "button") assert.equal(node.attrs.type, "button");
+      }
+    }
+  }
+  for (const status of [null, undefined, "denied", "unavailable", ""]) {
+    assert.equal(renderLibraryStatus(fakeDocument, "1280x800", status), null);
+  }
+});
+
+test("mount leads the Z40 Library interior, follows resize, cleans up, and needs real evidence", () => {
+  const run = (libraryStatus, withLibrary = true) => {
+    const interior = new Element("div"), list = new Element("div"), filters = new Element("div");
+    interior.setAttribute("data-fpanel", "1");
+    interior.append(filters, list);
+    let viewport = "1280x800";
+    const cleanup = [], resize = [];
+    mountLibraryStatus({ document: fakeDocument, viewport: () => viewport, savedProject: { libraryStatus },
+      slots: new Map(withLibrary ? [["libraryQuotes", list]] : []), defer: fn => cleanup.push(fn), onResize: fn => resize.push(fn) });
+    return { interior, list, filters, cleanup, resize, setViewport: v => { viewport = v; } };
+  };
+  for (const status of ["empty", "media"]) {
+    const { interior, list, filters, cleanup, resize, setViewport } = run(status);
+    assert.equal(interior.children[0].attrs["data-z43-status"], status);
+    assert.deepEqual(interior.children.slice(1), [filters, list]);
+    setViewport("1024x768");
+    resize.forEach(fn => fn());
+    assert.equal(interior.children.length, 3);
+    assert.equal(interior.children[0].attrs["data-df-variant"], "1024x768");
+    cleanup.forEach(fn => fn());
+    assert.deepEqual(interior.children, [filters, list]);
+  }
+  for (const status of [null, undefined, "denied"]) {
+    const { interior, resize } = run(status);
+    assert.equal(interior.children.length, 2);
+    assert.equal(resize.length, 0);
+  }
+  assert.equal(run("empty", false).interior.children.length, 2, "no Library frame, no card");
+  assert.equal(descriptor.id, "z43-library-states");
+  assert.equal(descriptor.styleOrder, 143);
+  assert.deepEqual(descriptor.styles, ["z43-empty.generated.css", "z43-media.generated.css"]);
+});

@@ -54,6 +54,12 @@
         "$ref": "#/$defs/NarrationTokenTimingMapV2"
       }
     },
+    "rowAudioLowAttenuationDb": {
+      "description": "Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.",
+      "type": "number",
+      "minimum": -60,
+      "maximum": 0
+    },
     "musicBindings": {
       "description": "Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.",
       "type": "array",

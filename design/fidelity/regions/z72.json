@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s17.dfz-z72-fields",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "Complete floating lower-third fields dialog.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel]"
+      }
+    },
+    {
+      "id": "s17.dfz-z72-lookup-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b-unavailable",
+      "note": "Complete dialog in the named lookup-unavailable state; locked setup currently resets lookup to available.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel]"
+      }
+    },
+    {
+      "id": "s17.dfz-z72-template-missing",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1c",
+      "note": "Complete inline missing-template alert; this named state has no floating fields dialog.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"gmissing\"][role=\"alert\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-template-missing]"
+      }
+    }
+  ]
+}

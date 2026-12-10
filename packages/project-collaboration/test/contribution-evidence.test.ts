@@ -46,7 +46,7 @@ async function project(texts = ["hello world"]) {
 }
 
 async function writer(h: Fixture, principal: PrincipalRef) {
-  const { writeSessionId } = await h.collaboration.open(h.projectId, principal);
+  const { writeSessionId, status } = await h.collaboration.open(h.projectId, principal);
   const doc = new Y.Doc();
   documents.push(doc);
   Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
@@ -54,7 +54,8 @@ async function writer(h: Fixture, principal: PrincipalRef) {
     async change(edit: (text: Y.Text) => void) {
       const before = Y.encodeStateVector(doc);
       doc.transact(() => { edit(findDraftRowText(doc, h.rowIds[0]!)!); });
-      return await h.collaboration.applyUpdate(h.projectId, principal, writeSessionId!, Y.encodeStateAsUpdate(doc, before));
+      return await h.collaboration.applyUpdate(h.projectId, principal, writeSessionId!,
+        Y.encodeStateAsUpdate(doc, before), status.restoreRevision ?? 0);
     },
     async refresh() {
       Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId, Y.encodeStateVector(doc)));
@@ -465,7 +466,7 @@ describe("authorized contribution evidence", () => {
 
   it("reports a malformed live interval without delivering it as attributed text", async () => {
     const h = await project();
-    const { writeSessionId } = await h.collaboration.open(h.projectId, h.editor);
+    const { writeSessionId, status } = await h.collaboration.open(h.projectId, h.editor);
     const doc = new Y.Doc();
     documents.push(doc);
     Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
@@ -478,7 +479,8 @@ describe("authorized contribution evidence", () => {
       row.set("state", "excluded");
       row.set("\u0000pin", { text: "hello world", tokens: [{ id: randomUUID(), startOffset: 0, endOffset: 500 }] });
     });
-    await h.collaboration.applyUpdate(h.projectId, h.editor, writeSessionId!, Y.encodeStateAsUpdate(doc, basis));
+    await h.collaboration.applyUpdate(h.projectId, h.editor, writeSessionId!,
+      Y.encodeStateAsUpdate(doc, basis), status.restoreRevision ?? 0);
     const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
     expect(records).toMatchObject([{ origin: "system", changeKind: "seed" }]);
     expect(final).toMatchObject({ coverage: "partial", gaps: [
