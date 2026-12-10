@@ -1,4 +1,5 @@
-import { insertCard, insertRightChrome } from "./z20-card-order.js";
+import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
+import { PRESENTER } from "./z30-on-camera.js";
 import * as returnDefault from "./z35-return-default.generated.js";
 import * as returnViewer from "./z35-return-viewer.generated.js";
 import * as addDefault from "./z35-addzone-default.generated.js";
@@ -16,39 +17,51 @@ export function z35Templates(receipt) {
   };
 }
 
-const shortNames = {
-  clip: "FOOTAGE", image: "STILL", capture: "WEB CAPTURE", graphic: "GRAPHIC",
-  wall_of_text: "WALL OF TEXT", intentional_placeholder: "PLACEHOLDER",
-  unresolved_visual: "NEED TO FIND",
+// r36's chip names and colours for the visual a return resumes (SHORT_NAME and
+// TYPE_THEME in S03 Integrated Authoring r36), keyed by r36's visual kinds.
+const SHORT_NAME = { clip: "Footage", still: "Still Image", capture: "Web Capture", graphic: "Graphic",
+  placeholder: "Placeholder", needfind: "Need to Find", oc: "On Camera", undefined: "Undefined" };
+const TYPE_THEME = {
+  oc: { border: "#c9ab68", wash: "#fff8e7" }, clip: { border: "#6b98b5", wash: "#eef7fc" },
+  still: { border: "#4f9aa3", wash: "#ebf7f8" }, capture: { border: "#4f9aa3", wash: "#ebf7f8" },
+  graphic: { border: "#9879ad", wash: "#f7f0fa" }, needfind: { border: "#8b929e", wash: "#f5f6f7" },
+  placeholder: { border: "#8b929e", wash: "#f5f6f7" }, undefined: { border: "#c9cdd3", wash: "#f5f6f7" },
 };
-function returnLabel(item) {
-  if (item.kind === "on_camera") return "↩ OC RESUMES";
-  const name = item.kind === "undefined" ? "UNDEFINED" : shortNames[item.payload.pictureKind] ?? "VISUAL";
-  return "↩ " + name + (item.humanOrdinal === null ? "" : " " + item.humanOrdinal) + " RESUMES";
+const R36_KIND = { still: "still", "web-capture": "capture", placeholder: "placeholder",
+  "need-to-find": "needfind", undefined: "undefined" };
+function r36Kind(item) {
+  if (item.kind === "on_camera") return "oc";
+  const owner = cardOwner(item.payload);
+  if (owner === "z31") return "clip";
+  if (owner === "z33") return "graphic";
+  return R36_KIND[z32Kind(item.payload)] ?? null;
 }
 
-function inert(button) {
-  button.setAttribute("aria-disabled", "true");
-  button.setAttribute("tabindex", "-1");
-  button.removeAttribute("aria-haspopup");
-  // These are type=button controls with no event listeners or form actions.
-}
+// Not wired yet: the control keeps r36's semantics and look, and says
+// "Not available yet" only on hover or keyboard focus (z35-visual-chrome.css).
+const unwired = button => button.setAttribute("data-z35-unwired", "");
 
-export function createReturn(document, viewport, item, templates) {
+export function createReturn(document, viewport, item, templates, rowName) {
+  const kind = r36Kind(item);
+  const camera = kind === "oc";
   const framing = item.framing === "tight" ? "Tight" : "Wide";
-  const label = returnLabel(item);
+  const label = camera ? "↩ OC resumes"
+    : "↩ " + (SHORT_NAME[kind] || "Visual") + " " + (item.humanOrdinal || "") + " resumes";
+  const frame = value => item.rowId + ":" + item.slotId + ":returnFrame:" + value;
   const bindings = {
     "0:data-anchor": item.key,
-    "0.1.1:aria-label": "Image unavailable",
+    // The saved project names no presenter; r36's label keeps its framing.
+    "0.1.1:aria-label": "Configured presenter, " + framing + " framing",
     "0.1.2.0.0:text": label,
     ...(templates.editable ? {
-      "0.1.3:aria-label": "Camera framing — picture only",
-      "0.1.3.0:data-frame": "wide",
-      "0.1.3.0:aria-label": "Wide framing",
-      "0.1.3.0.0.0:text": (framing === "Wide" ? "✓ " : "") + "WIDE",
-      "0.1.3.1:data-frame": "tight",
-      "0.1.3.1:aria-label": "Tight framing",
-      "0.1.3.1.0.0:text": (framing === "Tight" ? "✓ " : "") + "TIGHT",
+      "0.1.3:aria-label": "Camera framing for “" + rowName +
+        "” On Camera resumes — picture only, the presenter recording and dialogue continue",
+      "0.1.3.0:data-frame": frame("wide"),
+      "0.1.3.0:aria-label": "Wide",
+      "0.1.3.0.0.0:text": (framing === "Wide" ? "✓ " : "") + "Wide",
+      "0.1.3.1:data-frame": frame("tight"),
+      "0.1.3.1:aria-label": "Tight",
+      "0.1.3.1.0.0:text": (framing === "Tight" ? "✓ " : "") + "Tight",
     } : {
       "0.1.3:data-r32framing": "1",
       "0.1.3.0:text": "Framing:",
@@ -62,23 +75,27 @@ export function createReturn(document, viewport, item, templates) {
   root.setAttribute("data-z35-start", String(item.start));
   root.setAttribute("data-z35-end", String(item.end));
   root.setAttribute("data-z35-kind", item.kind);
-  root.setAttribute("aria-label", label);
   const gap = root.children[0], chip = root.children[1];
   gap.setAttribute("data-z35-gap", item.key);
-  // No authorized saved presenter thumbnail is available through this receipt.
-  // Retain the lifted empty thumbnail box, but do not present it as an image.
-  chip.children[1].removeAttribute("role");
-  chip.children[1].removeAttribute("aria-label");
-  if (item.kind === "on_camera") {
+  const [, thumb, , group] = chip.children;
+  if (camera) {
     root.setAttribute("data-z35-framing", item.framing);
+    // r36's own drawing of the presenter at this framing (presenterPic), not sample media.
+    thumb.style.backgroundImage = 'url("' + PRESENTER[item.framing === "tight" ? "tight" : "wide"] + '")';
     for (const button of chip.querySelectorAll("button")) {
-      button.setAttribute("aria-pressed", String(button.getAttribute("data-frame") === item.framing));
-      inert(button);
+      const on = button.getAttribute("data-frame") === frame(item.framing);
+      button.setAttribute("aria-pressed", String(on));
+      button.setAttribute("tabindex", on ? "0" : "-1");
+      unwired(button);
     }
   } else {
-    // The captured return is OC; reuse its shell without OC-specific controls
-    // for a non-camera resumption. Exact non-OC geometry is a follow-up.
-    chip.children[3].remove();
+    // r36 draws a non-camera return in its parent's colours, with no framing
+    // control and no picture unless the parent has an image (chipThumb).
+    const theme = TYPE_THEME[kind] || TYPE_THEME.oc;
+    chip.style.borderColor = theme.border;
+    chip.style.background = theme.wash;
+    group.remove();
+    thumb.remove();
   }
   return root;
 }
@@ -87,25 +104,37 @@ export function z35StyleStates(templates) {
   return [templates.returned, templates.add];
 }
 
-export function createAddzone(document, viewport, row, templates) {
+export function createAddzone(document, viewport, row, templates, rowName) {
   const template = templates.add;
   const root = template.instantiate(document, viewport, {
     "0:data-addzone": row.id,
     "0.0:data-addvisual": row.id,
     "0.0:aria-haspopup": "menu",
-    "0.0:aria-label": "Add visual",
+    "0.0:aria-label": "Add a visual to “" + rowName + "”. Opens the visual types, Footage first",
     "0.0.0:text": "+ Visual",
   });
   root.setAttribute("data-z35-addzone", row.id);
-  for (const button of root.querySelectorAll("button")) inert(button);
+  for (const button of root.querySelectorAll("button")) unwired(button);
   return root;
+}
+
+// r36 opens every visual's slot with a 10 px insertion gap (insZoneStyle). The
+// card regions mount their cards directly, so the gap is a sibling before each
+// card (z35-visual-chrome.css); a return chip carries its own.
+function cardGaps(right) {
+  return [...right.children].filter(node => node.hasAttribute("data-next-card-slot") &&
+    node.getAttribute("data-next-card-owner") !== "z35").map(card => {
+    const gap = right.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    gap.setAttribute("data-z35-card-gap", card.getAttribute("data-next-card-slot"));
+    return { card, gap };
+  });
 }
 
 // Validate the whole row join before publishing any owned element. Other
 // regions own the row frame, strip, full cards and their insertion gaps.
 export function mountZ35(root, savedDocument, viewport, templates) {
   if (root.id !== "z20-script" || root.querySelector("[data-z35-return]") ||
-      root.querySelector("[data-z35-addzone]")) throw Error("Invalid or already populated Z35 root");
+      root.querySelector("[data-z35-addzone]") || root.querySelector("[data-z35-card-gap]")) throw Error("Invalid or already populated Z35 root");
   const blocks = savedDocument.activeDraft.blocks;
   const expected = new Map(z20Blocks(savedDocument).map(block => [block.id, block]));
   const rows = new Map(blocks.filter(eligibleVisualRow).map(row => [row.id, row]));
@@ -132,17 +161,29 @@ export function mountZ35(root, savedDocument, viewport, templates) {
   const mounts = [...rows.values()].map(row => ({
     right: joined.get(row.id),
     nodes: [
-      ...compactReturns(row, projectReturnCards(row, blocks)).map(item => createReturn(root.ownerDocument, viewport, item, templates)),
-      createAddzone(root.ownerDocument, viewport, row, templates),
+      ...compactReturns(row, projectReturnCards(row, blocks)).map(item =>
+        createReturn(root.ownerDocument, viewport, item, templates, expected.get(row.id).name)),
+      createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name),
     ],
   }));
-  const dispose = () => { for (const { nodes } of mounts) for (const node of nodes) node.remove(); };
+  const gaps = [];
+  const dispose = () => {
+    for (const { nodes } of mounts) for (const node of nodes) node.remove();
+    for (const { gap } of gaps.splice(0)) gap.remove();
+  };
   try {
     for (const { right, nodes } of mounts) {
       for (const node of nodes) {
         if (node.hasAttribute("data-z35-return")) insertCard(right, savedDocument, "z35",
           node.getAttribute("data-z35-slot"), node, Number(node.getAttribute("data-z35-start")));
         else insertRightChrome(right, node);
+      }
+    }
+    // After the returns, so each gap sits directly before its own card.
+    for (const { right } of mounts) {
+      for (const item of cardGaps(right)) {
+        gaps.push(item);
+        right.insertBefore(item.gap, item.card);
       }
     }
   } catch (error) {
