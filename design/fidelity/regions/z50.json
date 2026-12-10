@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo.default",
+      "state": "s03.default",
+      "design": {
+        "selector": "[data-topundo]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-topundo]"
+      },
+      "note": "Undo and its recent-actions caret in a writable session with nothing to undo yet (r36 undoTitle)."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-prose.focused",
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-leftcell]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-prose]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script [data-leftcell=\"6935a008-6127-5892-81f6-f49e614efb86\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          }
+        ]
+      },
+      "note": "First row's text cell with its narration focused for typing: r36's [contenteditable]:focus ring around the prose."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-foot-note.focused",
+      "design": {
+        "selector": "[data-zone=\"2\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-prose]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-footer [data-zone=\"2\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          }
+        ]
+      },
+      "note": "Footer zone 2 while narration has focus: r36's footNotes line “Return: paragraph · Tab: split row · Esc: leave text”."
+    }
+  ]
+}

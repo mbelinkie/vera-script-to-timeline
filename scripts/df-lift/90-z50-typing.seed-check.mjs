@@ -14,7 +14,7 @@ async function fixture(page, pathname, method = "GET", body) {
     const response = await globalThis.fetch(pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   }, { pathname, method, body });
-  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status);
+  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status + " " + JSON.stringify(result.body));
   return result.body;
 }
 
@@ -41,6 +41,7 @@ export default {
   async afterStates({ next, page, origin, saved: seed }) {
     const copyId = randomUUID();
     const document = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+    document.id = randomUUID();
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: document.title,
       clientRequestId: randomUUID(), document });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
