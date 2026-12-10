@@ -523,6 +523,12 @@ async function openApp(appContext, app, region, viewportName, plan) {
   return { page, log };
 }
 
+// #1384: /next/ publishes ready only after Z41, Z42 and Z43 run their Research reads one after
+// another, each with a 12 s timeout (read-project.js, z42-catalog.js). Under concurrent captures a
+// healthy page took ~17 s locally and longer on CI, so a 30 s wait failed locked regions. Wait past
+// the app's own chained timeouts; a page that is still not ready still fails the capture.
+export const NEXT_READY_TIMEOUT_MS = 90_000;
+
 async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await installClock(page);
@@ -533,7 +539,7 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "next-project") {
     await page.goto(nextProjectUrl(app, plan?.query), { waitUntil: "load" });
-    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });

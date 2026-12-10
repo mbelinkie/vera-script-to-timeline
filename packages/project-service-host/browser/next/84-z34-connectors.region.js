@@ -9,6 +9,7 @@ export default {
     "z34-lane-overlay.generated.css",
     "z34-overlay-open-base.generated.css",
     "z34-overlay-close-base.generated.css",
+    "z34-connectors.css",
   ],
   styleStates: ctx => capTemplates(ctx.savedProject.headerContext?.role),
   mount(ctx) {
