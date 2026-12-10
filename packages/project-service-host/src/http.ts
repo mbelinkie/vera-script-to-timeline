@@ -67,7 +67,7 @@ function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
   });
 }
 
-async function writeWebResponse(out: ServerResponse, response: Response): Promise<void> {
+async function writeWebResponse(out: ServerResponse, response: Response, signal: AbortSignal): Promise<void> {
   const headers = new Headers(SAFE_HEADERS);
   response.headers.forEach((value, key) => {
     if (!HOP_HEADERS.has(key.toLowerCase())) headers.set(key, value);
@@ -79,7 +79,7 @@ async function writeWebResponse(out: ServerResponse, response: Response): Promis
     while (!out.destroyed) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      if (!out.write(Buffer.from(chunk.value))) await once(out, "drain");
+      if (!out.write(Buffer.from(chunk.value))) await once(out, "drain", { signal });
     }
   } finally {
     if (out.destroyed) await reader.cancel().catch(() => undefined);
@@ -95,46 +95,70 @@ export function createQaHttpListener(
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
   return (incoming, outgoing) => {
     void (async () => {
-      const hostHeaders = incoming.rawHeaders.filter((h, i) =>
-        i % 2 === 0 && h.toLowerCase() === "host");
-      const authHeaders = incoming.rawHeaders.filter((h, i) =>
-        i % 2 === 0 && h.toLowerCase() === "authorization");
-      if (hostHeaders.length !== 1 || incoming.headers.host !== `127.0.0.1:${expectedPort}` ||
-          authHeaders.length > 1 || !validRequestTarget(incoming.url)) {
-        fail(outgoing, 400, "invalid_request");
-        return;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const onResponseClose = () => {
+        if (!outgoing.writableEnded) abort();
+      };
+      incoming.once("aborted", abort);
+      outgoing.once("close", onResponseClose);
+      try {
+        if (incoming.aborted || outgoing.destroyed) return;
+        const hostHeaders = incoming.rawHeaders.filter((h, i) =>
+          i % 2 === 0 && h.toLowerCase() === "host");
+        const authHeaders = incoming.rawHeaders.filter((h, i) =>
+          i % 2 === 0 && h.toLowerCase() === "authorization");
+        if (hostHeaders.length !== 1 || incoming.headers.host !== `127.0.0.1:${expectedPort}` ||
+            authHeaders.length > 1 || !validRequestTarget(incoming.url)) {
+          fail(outgoing, 400, "invalid_request");
+          return;
+        }
+        const length = incoming.headers["content-length"];
+        if (length !== undefined && (typeof length !== "string" ||
+            !/^\d+$/u.test(length) || !Number.isSafeInteger(Number(length)))) {
+          fail(outgoing, 400, "invalid_request");
+          return;
+        }
+        if (length !== undefined && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
+          fail(outgoing, 413, "request_too_large");
+          return;
+        }
+        const body = await readBoundedBody(incoming);
+        if (controller.signal.aborted || outgoing.destroyed) return;
+        if (body === null) { fail(outgoing, 413, "request_too_large"); return; }
+        if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {
+          fail(outgoing, 400, "invalid_request");
+          return;
+        }
+        const headers = new Headers();
+        for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
+          const key = incoming.rawHeaders[i];
+          const value = incoming.rawHeaders[i + 1];
+          if (key && value !== undefined && !HOP_HEADERS.has(key.toLowerCase()) &&
+              key.toLowerCase() !== "host") headers.append(key, value);
+        }
+        const request = new Request(`http://127.0.0.1:${expectedPort}${incoming.url}`, {
+          method: incoming.method ?? "GET",
+          headers,
+          signal: controller.signal,
+          ...(body.length ? { body: new Uint8Array(body) } : {}),
+        });
+        controller.signal.throwIfAborted();
+        const result = await handler(request);
+        if (controller.signal.aborted || outgoing.destroyed) {
+          await result.body?.cancel().catch(() => undefined);
+          return;
+        }
+        await writeWebResponse(outgoing, result, controller.signal);
+      } catch {
+        if (!controller.signal.aborted && !outgoing.destroyed) {
+          fail(outgoing, 503, "service_unavailable");
+        }
+      } finally {
+        incoming.off("aborted", abort);
+        outgoing.off("close", onResponseClose);
       }
-      const length = incoming.headers["content-length"];
-      if (length !== undefined && (typeof length !== "string" ||
-          !/^\d+$/u.test(length) || !Number.isSafeInteger(Number(length)))) {
-        fail(outgoing, 400, "invalid_request");
-        return;
-      }
-      if (length !== undefined && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
-        fail(outgoing, 413, "request_too_large");
-        return;
-      }
-      const body = await readBoundedBody(incoming);
-      if (body === null) { fail(outgoing, 413, "request_too_large"); return; }
-      if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {
-        fail(outgoing, 400, "invalid_request");
-        return;
-      }
-      const headers = new Headers();
-      for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
-        const key = incoming.rawHeaders[i];
-        const value = incoming.rawHeaders[i + 1];
-        if (key && value !== undefined && !HOP_HEADERS.has(key.toLowerCase()) &&
-            key.toLowerCase() !== "host") headers.append(key, value);
-      }
-      const request = new Request(`http://127.0.0.1:${expectedPort}${incoming.url}`, {
-        method: incoming.method ?? "GET",
-        headers,
-        ...(body.length ? { body: new Uint8Array(body) } : {}),
-      });
-      const result = await handler(request);
-      await writeWebResponse(outgoing, result);
-    })().catch(() => { fail(outgoing, 503, "service_unavailable"); });
+    })();
   };
 }
 

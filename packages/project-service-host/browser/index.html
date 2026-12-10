@@ -9,9 +9,12 @@
     <link rel="stylesheet" href="/account-panel.css">
     <link rel="stylesheet" href="/collaboration-panel.css">
     <link rel="stylesheet" href="/comments-panel.css">
+    <link rel="stylesheet" href="/history-panel.css">
+    <link rel="stylesheet" href="/history-compare.css">
     <link rel="stylesheet" href="/rows-editor.css">
     <link rel="stylesheet" href="/narration-editor.css">
     <link rel="stylesheet" href="/stash-row-editor.css">
+    <link rel="stylesheet" href="/clip-breaker.css">
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -80,6 +83,7 @@
             <input id="thumbnail-size" type="range" min="0" max="100" step="1" value="22" aria-label="Thumbnail size">
             <output id="thumbnail-size-value" for="thumbnail-size">22%</output>
           </label>
+          <button id="open-history" type="button" aria-controls="history-sidebar" aria-expanded="false" hidden>History</button>
           <button id="open-comments" type="button" aria-controls="comments-sidebar" aria-expanded="false" hidden>Comments</button>
           <button id="open-sorting" type="button" aria-controls="sorting-view" aria-expanded="false" disabled>Sort rows</button>
         </div>
@@ -274,6 +278,11 @@
         <p class="research-still-panel__hint">Only kept Research stills are shown. Choose one to add it to the selected spoken words.</p>
       </aside>
 
+      <aside id="history-sidebar" role="dialog" aria-modal="false" aria-labelledby="history-panel-heading" hidden>
+        <button id="close-history" type="button" aria-label="Close History">Close</button>
+        <div id="history-panel"></div>
+      </aside>
+
       <aside id="comments-sidebar" aria-label="Comments sidebar" hidden>
         <button id="close-comments" type="button" aria-label="Close comments">Close</button>
         <p id="comments-feedback" role="status" aria-live="polite"></p>
@@ -297,11 +306,20 @@
         </div>
 
         <section class="music-warning-panel" aria-labelledby="music-warning-heading">
-          <h2 id="music-warning-heading">Latest build</h2>
+          <h2 id="music-warning-heading" tabindex="-1">Latest build</h2>
           <p id="music-warning-status" role="status" aria-live="polite" aria-atomic="true">
             Checking build warnings…
           </p>
           <ul id="music-warning-list"></ul>
+          <div id="clip-breaker-status" class="clip-breaker-status" hidden>
+            <p data-cb-stage></p>
+            <div class="cb-track" role="progressbar" aria-label="Build progress" aria-valuemin="0" aria-valuemax="100"><div class="cb-fill"></div></div>
+            <button type="button" class="clip-breaker-offer" aria-haspopup="dialog" hidden>
+              <svg width="30" height="22" viewBox="0 0 30 22" aria-hidden="true"><rect width="9" height="5" rx="1.5" fill="#2b8290"/><rect x="10.5" width="9" height="5" rx="1.5" fill="#c89b45"/><rect x="21" width="9" height="5" rx="1.5" fill="#2b8290"/><rect x="5" y="6.5" width="9" height="5" rx="1.5" fill="#c89b45"/><circle cx="19" cy="14" r="2.2" fill="#604719"/><rect x="9" y="19" width="12" height="3" rx="1.5" fill="#604719"/></svg>
+              <span>Play while you wait<small>Break your own script, one line at a time</small></span>
+            </button>
+            <p class="cb-result" tabindex="-1" hidden></p>
+          </div>
         </section>
 
         <section id="sorting-view" class="sorting-view" aria-labelledby="sorting-heading" hidden>
@@ -326,6 +344,40 @@
           <div id="script-rows" class="script-rows"></div>
         </section>
       </main>
+
+      <dialog id="clip-breaker" class="clip-breaker" aria-labelledby="clip-breaker-heading">
+        <div class="cb-body">
+          <header class="cb-header">
+            <div class="cb-title"><h2 id="clip-breaker-heading">Clip Breaker</h2><span data-cb-level></span></div>
+            <div class="cb-scores"><span>Score <strong data-cb-score>0</strong></span><span>Best <strong data-cb-best>0</strong></span><span>Streak <strong data-cb-streak>×0</strong></span></div>
+            <button type="button" class="cb-mute" aria-pressed="true">Muted</button>
+            <button type="button" class="cb-step" hidden>Step ball</button>
+            <button class="cb-close" type="button" aria-label="Close Clip Breaker (Esc)">× Esc</button>
+          </header>
+          <div class="cb-field" tabindex="0" role="group" aria-label="Playfield" aria-describedby="cb-controls">
+            <div class="cb-wall"></div>
+            <div class="cb-ball" aria-hidden="true"></div>
+            <div class="cb-paddle" aria-hidden="true"><svg width="136" height="26" viewBox="0 0 136 26"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"/><rect y="17" width="136" height="8" rx="4" fill="#c89b45"/><rect y="17" width="136" height="3" rx="1.5" fill="#e5ca91"/></svg></div>
+            <div class="cb-ready" hidden>
+              <section class="cb-ready-card" aria-labelledby="cb-ready-heading">
+                <div class="cb-ready-title"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="17" fill="#2b8290"/><path d="M10 18.5l5.2 5.2L26.5 12" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><h2 id="cb-ready-heading" aria-live="polite"></h2></div>
+                <p data-cb-ready-copy></p>
+                <div class="cb-ready-stats"><div><span>Score</span><strong data-cb-final-score></strong></div><div><span>Best</span><strong data-cb-final-best></strong></div><div><span>Reached</span><strong data-cb-final-level></strong></div></div>
+                <div class="cb-ready-actions"><button type="button" data-cb-open-result>Open timeline</button><button type="button" data-cb-keep>Keep playing</button></div>
+              </section>
+            </div>
+          </div>
+          <div class="cb-progress">
+            <div class="cb-progress-label"><span data-cb-stage></span><span data-cb-percent></span></div>
+            <div class="cb-track" role="progressbar" aria-label="Build progress" aria-valuemin="0" aria-valuemax="100"><div class="cb-fill"></div></div>
+          </div>
+          <footer class="cb-footer">
+            <span><i class="cb-vo"></i>Voiceover</span><span><i class="cb-quote"></i>Quote</span><span><i class="cb-gfx"></i>On-screen graphic</span>
+            <span data-cb-explanation></span>
+            <span id="cb-controls" class="cb-sr-only">Mouse or ← / → to move</span>
+          </footer>
+        </div>
+      </dialog>
 
       <dialog id="prompter-dialog" class="prompter-dialog" aria-labelledby="prompter-heading">
         <div class="prompter-dialog__heading">

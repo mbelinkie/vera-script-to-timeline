@@ -1,0 +1,13 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-product-footer]","--name","dfz-footer"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-scroller]","--name","dfz-page-scroller","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-scroller] > :nth-child(1)","--name","dfz-change-shell","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-scroller] > :nth-child(1) > :nth-child(1)","--name","dfz-tabpanel-shell","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1)","--name","dfz-page-shell","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1) > :nth-child(1)","--name","dfz-doc-body-shell","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-frame=\"1\"] > :has(> [data-scroller])","--name","dfz-body-row","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-stdiv]","--name","dfz-side-divider","--shell"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-cmt-sidebar]","--name","dfz-side-panel","--shell"]
+  ]
+}

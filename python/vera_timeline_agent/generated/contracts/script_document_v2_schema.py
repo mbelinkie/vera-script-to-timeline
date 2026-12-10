@@ -20,6 +20,9 @@ type EntityVersion = PositiveSafeInteger
 type ContentHash = str
 
 
+type TransitionMenuItem = str
+
+
 type ProjectRelativePath = str
 
 
@@ -339,6 +342,11 @@ class RowGapV2(TypedDict):
     beforeRowId: EntityId | None
 
 
+class OriginalFollowingSection(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId
+
+
 class StashSectionV2(TypedDict):
     id: EntityId
     title: str
@@ -406,6 +414,8 @@ type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
 
 class Settings(TypedDict):
     gainDb: NotRequired[float]
+    level: NotRequired[Literal["low"]]
+    fadeInMs: NotRequired[NonNegativeSafeInteger]
     fadeOutMs: NotRequired[NonNegativeSafeInteger]
 
 
@@ -820,6 +830,7 @@ type StashResearchItemV2 = (
 
 class ScriptSettings(TypedDict):
     presenterStillOverride: NotRequired[PresenterStillReference]
+    transitionMenu: NotRequired[list[TransitionMenuItem]]
 
 
 class NarratedVisualPayloadV2(TypedDict):
@@ -965,6 +976,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 
 type DraftBlock = (

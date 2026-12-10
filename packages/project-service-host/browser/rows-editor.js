@@ -146,8 +146,8 @@ function decorateTransition(state, divider, gap, blocks) {
     saved ? "Remove" : opening ? "Add transition · from black" : "Add transition");
   const qualification = opening
     ? "Opening fade requires a verified reused 24 fps clip with at least 24 frames of source handle and picture duration. Build refuses unsupported fades."
-    : "Build checks source handles; insufficient handles produce a cut with a warning.";
-  if (opening) control.title = qualification;
+    : "Adding a dissolve requires current verified timing and source handles. Build still verifies the delivered media.";
+  if (!saved || opening) control.title = qualification;
   control.dataset.rowTransition = saved ? "remove" : "add";
   transitionCommands.set(control, {
     kind: saved ? "remove_row_transition" : "add_row_transition",

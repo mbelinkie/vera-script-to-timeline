@@ -4,7 +4,7 @@ import { chromium, type Browser, type Page, type Locator, type Response } from "
 import { expect, it } from "vitest";
 import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
-import type { CompilerDependenciesV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { CommentView } from "../../project-documents/src/comments.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -403,6 +403,79 @@ async function commentOnCard(page: Page, id: string) {
   await card.locator("[data-comment-context]").click();
 }
 const sortOrder = (page: Page) => page.locator("[data-sorting-row-id]").evaluateAll(rows => rows.map(row => row.getAttribute("data-sorting-row-id")));
+
+it("#1118 Stash Undo reattaches row and card discussions for a reloaded collaborator", async () => {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    const projectId = randomUUID(), rowId = randomUUID(), payloadId = randomUUID();
+    const document = structuredClone(h.document);
+    document.id = randomUUID(); document.projectId = projectId; document.title = "Synthetic Stash Undo comments";
+    document.activeDraft.blocks[0]!.orderKey = "a";
+    document.activeDraft.blocks.push({ type: "visual_only", id: rowId, version: 1, orderKey: "b",
+      payload: { kind: "visual", payloadId, pictureKind: "wall_of_text",
+        source: { kind: "wall_of_text", text: "Synthetic wall copy" }, audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } });
+    await h.documents.createProject(h.actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
+    browsers.push(await chromium.launch(), await chromium.launch());
+    const editor = await actor(browsers[0]!, h, "editor", projectId);
+    const viewer = await actor(browsers[1]!, h, "viewer", projectId);
+    const { page } = editor;
+    const row = rowOf(page, rowId);
+    await commentOnRow(page, rowId, "Wall row discussion");
+    await openList(page);
+    await row.locator(`[data-payload-id="${payloadId}"] [data-comment-context]`).click();
+    await post(page, "Wall card discussion");
+    const before = (await view(h, projectId)).threads;
+    expect(before.map(t => t.attachment.anchor)).toEqual([
+      { kind: "block", blockId: rowId }, { kind: "card", blockId: rowId, cardId: payloadId },
+    ]);
+    const statuses = async () => (await view(h, projectId)).threads.map(t => t.attachment.status);
+    expect(await statuses()).toEqual(["attached", "attached"]);
+    await page.locator("#close-comments").click();
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Stash row" }).click();
+    await expect.poll(() => row.count(), wait).toBe(0);
+    await saved(page);
+    await expect.poll(statuses, wait).toEqual(["stale", "stale"]);
+    const stashed = await h.documents.getDocument(projectId, h.actors.owner!);
+    await expect.poll(() => page.locator("#undo").getAttribute("aria-label"), wait).toBe("Undo Stash row");
+    const undoRequest = page.waitForRequest(request => {
+      if (request.method() !== "POST" || !request.url().endsWith("/document/extras-operations")) return false;
+      const body: unknown = JSON.parse(request.postData() ?? "{}");
+      if (typeof body !== "object" || body === null || !("operation" in body)) return false;
+      const operation = body.operation;
+      return typeof operation === "object" && operation !== null &&
+        "kind" in operation && operation.kind === "extras_history";
+    });
+    await page.locator("#undo").click();
+    const undoBody: unknown = JSON.parse((await undoRequest).postData() ?? "{}");
+    expect(undoBody).toMatchObject({ operation: { kind: "extras_history", direction: "undo" } });
+    await expect.poll(() => row.locator(`[data-payload-id="${payloadId}"]`).count(), wait).toBe(1);
+    await saved(page);
+    const restored = await h.documents.getDocument(projectId, h.actors.owner!);
+    expect(restored.document.rowEditRevision).toBe((stashed.document.rowEditRevision ?? 0) + 1);
+    await expect.poll(statuses, wait).toEqual(["attached", "attached"]);
+    expect((await view(h, projectId)).threads).toEqual(before);
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (2)", exact: true }).isVisible(), wait).toBe(true);
+    expect(await panel(viewer.page).locator('[data-comment-group="orphaned"]').count()).toBe(0);
+    for (const thread of before) {
+      await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+      await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait).toContain(thread.messages[0]!.body);
+      await openList(viewer.page);
+    }
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}, 120_000);
 
 it("#786 review: a second Comment on the same card reopens the active discussion; navigation clears the sticky app bar", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
@@ -925,3 +998,79 @@ it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
     expect(errors).toEqual([]);
   } finally { await browser.close(); }
 }, 60_000);
+
+it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after evidence changes and restores it on trial Undo at %i px", async width => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const viewer = await open("viewer");
+    const targetId = ids[0]!;
+    await selectWords(rowOf(viewer.page, targetId).locator(".narration-text"));
+    await expect.poll(() => viewer.page.locator("[data-comment-selection]:visible").count(), wait).toBe(1);
+    await viewer.page.keyboard.press("Tab");
+    await viewer.page.keyboard.press("Enter");
+    await post(viewer.page, "Original words discussion");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const accepted = await view(h, projectId);
+    const thread = accepted.threads[0]!;
+    const anchor = thread.attachment.anchor;
+    if (anchor.kind !== "text") throw new Error("Expected text anchor");
+    expect(thread.attachment.status).toBe("attached");
+    const { page, errors } = await open("editor");
+    await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
+    await page.locator("#open-sorting").click();
+    await openList(page);
+    await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+    const go = panel(page).getByRole("button", { name: "Go to target" });
+    expect(await go.count()).toBe(1);
+    const editable = rowOf(page, targetId).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    // Only the application's explicit target scroll counts, not Playwright's
+    // automatic visibility operations on the discussion button.
+    await page.evaluate(id => {
+      const state = window as unknown as { targetScrolls: number };
+      state.targetScrolls = 0;
+      const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView")?.value as
+        (this: Element, options?: boolean | ScrollIntoViewOptions) => void;
+      Element.prototype.scrollIntoView = function (this: Element, options) {
+        if ((this as HTMLElement).dataset.rowId === id && (this as HTMLElement).style.scrollMarginTop) state.targetScrolls++;
+        return scroll.call(this, options);
+      };
+    }, targetId);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.continue(); });
+    const request = page.waitForRequest("**/sorting-trial");
+    const response = page.waitForResponse("**/sorting-trial");
+    try {
+      // Insert a new token between stable endpoints in the real preview.
+      await selectWords(editable, "extra ", 6);
+      await request;
+      await go.click();
+      expect(await page.evaluate(() => (window as unknown as { targetScrolls: number }).targetScrolls)).toBe(0);
+    } finally { release(); }
+    const result = await response;
+    await expectOk(result);
+    const preview = await result.json() as { document: ScriptDocumentV2 };
+    const changed = preview.document.activeDraft.blocks.find(row => row.id === targetId);
+    if (changed?.type !== "narration") throw new Error("Expected preview narration");
+    expect(changed.tokens[0]!.id).toBe(anchor.startTokenId);
+    expect(changed.tokens.at(-1)!.id).toBe(anchor.endTokenId);
+    expect(changed.tokens.map(({ id, value }) => ({ id, value }))).not.toEqual(thread.attachment.tokens);
+    await expect.poll(() => page.locator("#sorting-undo").isEnabled(), wait).toBe(true);
+    await expect.poll(() => go.count(), wait).toBe(0);
+    await expect.poll(() => rowOf(page, targetId).getByRole("button", { name: /^Discussion: /u }).count(), wait).toBe(0);
+    expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Original words");
+    expect(await panel(page).locator("blockquote").innerText()).toBe(thread.attachment.quotedText);
+    expect(await page.evaluate(() => (window as unknown as { targetScrolls: number }).targetScrolls),
+      "invalid deferred discussion must not scroll").toBe(0);
+    expect(await view(h, projectId)).toEqual(accepted);
+    await page.unroute("**/sorting-trial");
+    await page.locator("#sorting-undo").click();
+    await expect.poll(() => go.count(), wait).toBe(1);
+    await go.click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { targetScrolls: number }).targetScrolls), wait).toBeGreaterThan(0);
+    expect(await sortOrder(page)).toEqual(ids);
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(await view(h, projectId)).toEqual(accepted);
+    expect([...viewer.errors, ...errors]).toEqual([]);
+  });
+}, 180_000);

@@ -1,0 +1,15 @@
+{
+  "commands": [
+    {
+      "family": "z11-row2",
+      "args": ["--design","s03-r36","--selector","[data-topline2]"],
+      "states": [
+        {"name": "default", "args": ["--state","s03.default"]},
+        {"name": "role-producer", "args": ["--state","s03.role-producer"]},
+        {"name": "role-viewer", "args": ["--state","s03.role-viewer"]},
+        {"name": "stash", "args": ["--state","s03.stash"]},
+        {"name": "comments", "args": ["--state","s03.comments"]}
+      ]
+    }
+  ]
+}

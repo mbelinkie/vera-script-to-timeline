@@ -1030,9 +1030,13 @@ cut and 180° at the section divider. S18 specifies 180° for the chooser.
 The import restamps VERA events and timeline markers. Its narration transport
 carries stereo track metadata and the one-channel source mapping explicitly.
 Resolve supplied a second, empty input channel and mono empty tracks when
-these fields were omitted. Short handles yield a named Cut. Edge Wipe with
-applied black-bar removal, other Build routes, mixed effects and in-place Update
-are outside the qualified route.
+these fields were omitted. Short handles yield a named Cut. A Cut-only wipe
+plan uses the ordinary hard-cut Build route, subject to its general guards;
+it does not require native Edge Wipe qualification or allow independent
+whole-timeline OTIO import into an existing project. Any applied Edge Wipe
+still requires the qualified route, including when other wipes reduce to Cuts.
+Applied Edge Wipe with applied black-bar removal, other Build routes, mixed
+effects and in-place Update are outside the qualified route.
 
 The remaining S18 integration is to wire the project chooser to qualified
 Build availability and expose the exact Edge Wipe entry with the 180° setting

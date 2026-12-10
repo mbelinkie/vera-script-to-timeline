@@ -1,0 +1,82 @@
+/* r36's rules for the return chip, the insertion gaps and + Visual (S03 Integrated
+   Authoring r36.dc.html) that the lifted rest state cannot carry. */
+
+/* The 10 px insertion gap r36 opens above every visual (insZoneStyle). A return
+   chip's gap is part of its lifted wrapper; a card's is this sibling. */
+#z20-script [data-z35-card-gap] {
+  display: flex;
+  align-items: center;
+  min-height: 10px;
+}
+
+/* Wide/Tight: r36 draws the chosen framing dark and bold (frameFields). The lift
+   captured Tight chosen, so a saved Wide swaps the two looks. currentcolor keeps
+   the borders and outline in the button's own colour, as the lift records them. */
+#z20-script [data-z35-return] [data-frame],
+#z20-script [data-z35-return] [data-frame] > span {
+  border-color: currentcolor;
+  outline-color: currentcolor;
+  text-decoration-color: currentcolor;
+  text-emphasis-color: currentcolor;
+}
+#z20-script [data-z35-return] [data-frame][aria-pressed="true"] {
+  background-color: #2b3038;
+}
+#z20-script [data-z35-return] [data-frame][aria-pressed="false"] {
+  background-color: #ffffff;
+}
+#z20-script [data-z35-return] [data-frame][aria-pressed="true"],
+#z20-script [data-z35-return] [data-frame][aria-pressed="true"] > span {
+  color: #ffffff;
+  font-weight: 700;
+}
+#z20-script [data-z35-return] [data-frame][aria-pressed="false"],
+#z20-script [data-z35-return] [data-frame][aria-pressed="false"] > span {
+  color: #5b626c;
+  font-weight: 500;
+}
+#z20-script [data-z35-return] [data-frame]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* + Visual rests at 24% and shows in full while its row or zone is hovered
+   (hoverRow, hoverAdd) or it has keyboard focus (r34AddFoc, style-focus). */
+#z20-script [data-rowband]:hover [data-z35-addzone] [data-addvisual],
+#z20-script [data-z35-addzone] [data-addvisual]:focus-visible {
+  opacity: 1;
+}
+#z20-script [data-z35-addzone] [data-addvisual]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so, in a note just below it. The chip's wrapper is
+   r36's positioned slot; the add zone becomes the note's box only while the note
+   shows, so nothing about the control's rest state changes. */
+#z20-script [data-z35-addzone]:has([data-z35-unwired]:hover, [data-z35-unwired]:focus-visible) {
+  position: relative;
+}
+#z20-script [data-z35-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  left: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#z20-script [data-z35-unwired]:hover::after,
+#z20-script [data-z35-unwired]:focus-visible::after {
+  display: block;
+}

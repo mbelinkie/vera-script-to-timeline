@@ -13,6 +13,9 @@ None of these revisions is Producer-accepted. #137 is open.
   - r11 imports `S03 Outline Sorting Comparison r11`, which imports `Script to Timeline - issue 128 S03 v3 read-only renderer`.
 
   These pages are included here under their exact names so the imports resolve from this folder. The #128 renderer also links `issue32-shared-system-v1.0.0.css`, copied byte-identical from `issue-140/` (it also matches the archive's copy). r11 differs from r10 only in that import line. Outline r10 also loads thumbnails by dynamic path; those stay in the archive.
+- **r12** (`r12 C17 checkpoint.dc.html` and its build note) was downloaded on December 9, 2026 as a single file from the same Claude Design project, using the file's own Download option. Chrome cut the saved name to `.dc.h`; it was renamed back to the project's exact name and the bytes are unchanged. r12 is a C17-only checkpoint built on r11, and its note lists what changed. It imports no other pages and needs only `support.js`, which matches the project's copy byte for byte.
+- **r13** (`r13.dc.html` and `Issue 137 r13 build note.md`) was received on December 10, 2026 as `137 r13.zip` from the same Claude Design project. It applies the seven fixes in `docs/investigations/issue-1403/design-fix-brief.md` and the Producer's December 10 decisions, and restores every example and both combined reviews that r12 had hidden. Its `support.js` matches the copy here byte for byte, and it imports no other pages. The zip also held the project's own copies of `S03 spec.md` and `S03 design decisions.md`; they are not archived here, because the repo's spec is the source. The check against the review rules is in `Issue 137 r13 check.md`.
+- **r14** (`r14.dc.html` and `Issue 137 r14 build note.md`) was received on December 10, 2026 as `137 r14.zip` from the same Claude Design project. It is r13 with the three fixes in the r13 check's follow-up prompt (I01's neutral row frame, O08's Unbounded copy, C12's S05 offline line) and nothing else: the page differs from r13 in exactly three lines. `support.js` in the zip matches this folder's copy byte for byte; the zip's `S03 spec.md` and `S03 design decisions.md` are r13's reference copies with only an r14 entry appended to each (the three fixes and C07 staying one decision), so they are not archived.
 - **Build report:** `Issue 137 build report.md` is the project's own report on the r4 correction pass, kept as written.
 
 ## Fresh-checkout smoke check
@@ -27,6 +30,12 @@ None of these revisions is Producer-accepted. #137 is open.
 - Steps 1–3 passed, with no console errors.
 - Step 4: both files return 200 when fetched directly. The in-page row expansion was **not** checked.
 - Step 5 was **not** completed: the checks did not finish in a hidden background browser pane.
+
+**r12 check, December 9, 2026:** served from this folder, `r12 C17 checkpoint.dc.html?surface=review&scenario=C17&adapter=s05` showed the C17a outbound Blocked view, matching the Claude Design copy.
+
+**r13 check, December 10, 2026:** served from this folder with `python3 -m http.server`, `r13.dc.html?surface=review&scenario=<ID>&adapter=i123|s05` rendered every example in both adapters with no network request outside this folder.
+
+**r14 check, December 10, 2026:** served the same way, `r14.dc.html?surface=review&scenario=<ID>&adapter=i123|s05` rendered every example in both adapters.
 
 This procedure checks startup and file resolution only. #137's acceptance criteria apply to the successor foundation (r12 onward), not to this archive.
 
@@ -54,5 +63,11 @@ These are recorded on #137 for r12 onward. Fixing them here would break the byte
 | `Script to Timeline - issue 128 S03 v3 read-only renderer.dc.html` | 3484966 | `1f4fef3f01b837815a8bbee003adb15e6df3686bc84f5deafb96984da2de576b` |
 | `issue32-shared-system-v1.0.0.css` | 12886 | `7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248` |
 | `Issue 137 build report.md` | 9202 | `4c922986be39ac086a5b9968a67cfcbf2ea5501442217d387048751a9ec61e2b` |
+| `Shared S03 Review Foundation - issue 137 r12 C17 checkpoint.dc.html` | 3710190 | `6bde5d164125450d05b5a47fff3837d1fa41a2f1c1a299874f84cc5573d1b423` |
+| `Issue 137 r12 C17 checkpoint note.md` | 4808 | `30c3f1e311b45688085abc857e74e596bf18e131c01951c17513ffd3f7f6379d` |
+| `Shared S03 Review Foundation - issue 137 r13.dc.html` | 3718727 | `0e5aa94eba4a76b120b13bff52dfe82363e1ed48309e3c5984b26c90e3ee08a8` |
+| `Issue 137 r13 build note.md` | 6377 | `db7144ea73370b4a7aceb43dd2103ad0bc3b8b8d1a3f32c667144194cfa66859` |
+| `Shared S03 Review Foundation - issue 137 r14.dc.html` | 3718588 | `e9242e5d8668e45068550852cdef88a00ab665b6c19966fe924aa6e2f63171a0` |
+| `Issue 137 r14 build note.md` | 1035 | `5626f65aaa27a41a691dce1827b3cb07c31e32b06af6ad058c03e49ea5fc8f03` |
 
 The transition addendum accepted on December 3 is recorded at https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670.

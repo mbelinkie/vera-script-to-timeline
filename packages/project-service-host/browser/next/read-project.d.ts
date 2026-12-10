@@ -1,0 +1,21 @@
+import type { DocumentView, ProjectView } from "@vera/project-documents";
+type HeaderContext = {
+  mode: "local" | "account";
+  role: "producer" | "editor" | "viewer" | null;
+  memberCount: number | null;
+};
+type SavedProject = { project: ProjectView; head: DocumentView };
+
+type ReadOptions = { includeHeaderContext?: boolean; includePictureHeaders?: boolean };
+type Receipt = SavedProject & { headerContext?: HeaderContext; pictureHeaders?: Record<string, string> };
+export type SessionGet = (path: string) => Promise<Response>;
+export function readProjectSession(projectId: string | null, sessionProof: string,
+  request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
+  Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet }>;
+export function readProjectSession(projectId: string | null, sessionProof: string,
+  request?: typeof fetch, options?: ReadOptions): Promise<{ savedProject: Receipt; get: SessionGet }>;
+export function readProject(projectId: string | null, sessionProof: string,
+  request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
+  Promise<Receipt & { headerContext: HeaderContext }>;
+export function readProject(projectId: string | null, sessionProof: string,
+  request?: typeof fetch, options?: ReadOptions): Promise<Receipt>;

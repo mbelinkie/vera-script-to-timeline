@@ -6,9 +6,11 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from .research_cut_binding import (
     bind_research_cut,
     copy_cut,
     find_cached_research_cut,
+    read_cached_cut_clock,
     research_clip_folder,
     verified_transcript_clock,
     verify_cut,
@@ -28,27 +31,45 @@ from .research_cut_binding import (
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
 
-def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> None:
+def read_cut_clock(
+    root: Path, request: dict[str, Any], cancel: threading.Event | None = None
+) -> None:
+    """Read only the verified project-local old cut, with cooperative cancellation."""
+    tools = MediaTools(cancel=cancel)
+    if set(request) != {"action", "researchProjectId", "clipId", "clipVersion"}:
+        raise ValueError("Unexpected Research cut clock request fields")
+    result = read_cached_cut_clock(root, request, tools)
+    tools.check_cancel()
+    print(json.dumps(result))
+
+
+def resolve(
+    root: Path,
+    export_root: Path | None,
+    request: dict[str, Any],
+    cancel: threading.Event | None = None,
+) -> None:
+    tools = MediaTools(cancel=cancel)
+    tools.check_cancel()
     pin = request["pin"]
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
-    if cut is None and export_root is not None and request["action"] == "resolve":
+    action = request["action"]
+    if cut is None and export_root is not None and action in {"resolve", "frame"}:
+        # Frame reads may use verified exports, but never materialize a cache copy.
+        materialize = action == "resolve" and request["materialize"]
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
         if revisioned.exists() or revisioned.is_symlink():
             verify_cut(revisioned, pin, require_revision=True)
             cut = (
                 copy_cut(revisioned, pin, directory, require_revision=True)
-                if request["materialize"]
+                if materialize
                 else revisioned
             )
         else:
             candidate = export_root / directory.parent.name
             if candidate.exists():
-                cut = (
-                    copy_cut(candidate, pin, directory)
-                    if request["materialize"]
-                    else candidate
-                )
+                cut = copy_cut(candidate, pin, directory) if materialize else candidate
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
     row = {
@@ -57,22 +78,23 @@ def resolve(root: Path, export_root: Path | None, request: dict[str, Any]) -> No
         "researchClip": pin,
         "visualOnlyTiming": {"kind": "visual_only"},
     }
-    source, media, descriptor = bind_research_cut(row, cut, MediaTools())
+    source, media, descriptor = bind_research_cut(row, cut, tools)
+    tools.check_cancel()
     if request["action"] == "resolve":
-        print(
-            json.dumps(
-                {
-                    "binding": row["frameBinding"],
-                    "sourceFrameMap": descriptor["sourceFrameMap"],
-                    "descriptor": descriptor,
-                    **(
-                        {"transcriptClock": verified_transcript_clock(cut, pin, media)}
-                        if request.get("includeTranscriptClock")
-                        else {}
-                    ),
-                }
-            )
+        result = json.dumps(
+            {
+                "binding": row["frameBinding"],
+                "sourceFrameMap": descriptor["sourceFrameMap"],
+                "descriptor": descriptor,
+                **(
+                    {"transcriptClock": verified_transcript_clock(cut, pin, media)}
+                    if request.get("includeTranscriptClock")
+                    else {}
+                ),
+            }
         )
+        tools.check_cancel()
+        print(result)
         return
     if row["frameBinding"] != request["binding"]:
         raise ValueError("Saved binding differs from verified cut")
@@ -233,7 +255,26 @@ def main() -> int:
         elif request["action"] == "music_settings_inputs":
             print(json.dumps(music_settings_inputs(root, request)))
         else:
-            resolve(root, Path(sys.argv[2]) if len(sys.argv) == 3 else None, request)
+            cancel = None
+            # Resolve and clock reads use the cooperative probe lifecycle.
+            # Preview/audio actions retain their existing process semantics.
+            if request["action"] in {"resolve", "read_cut_clock"}:
+                cancellation = threading.Event()
+                cancel = cancellation
+
+                def stop(_signum: int, _frame: Any) -> None:
+                    cancellation.set()
+
+                signal.signal(signal.SIGTERM, stop)
+            if request["action"] == "read_cut_clock":
+                read_cut_clock(root, request, cancel)
+            else:
+                resolve(
+                    root,
+                    Path(sys.argv[2]) if len(sys.argv) == 3 else None,
+                    request,
+                    cancel,
+                )
     except ResearchCutAuthorizationError:
         return 5
     except FileNotFoundError:

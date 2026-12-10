@@ -320,7 +320,17 @@ async function readback(config: QaConfig, tokens: Tokens, projectId: string,
   const viewer = await checkedHttp(config, tokens.viewer, p + "/document", 200);
   requireEqual(viewer, head);
   const settings = await checkedHttp(config, tokens.viewer, p + "/settings", 200);
-  requireEqual(settings.settings, expectedSettings);
+  requireEqual(settings.settings, { ...expectedSettings, schemaVersion: "authoring-project-settings/v2" });
+  requireEqual(settings.effective, {
+    narrationPace: { source: "manual", manualWordsPerMinute: 150 },
+    narratorVoice: { profileId: "inworld-arthur-tts-2-en-us-v1" },
+    videoFormat: { frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 },
+    imageBackground: { mode: "black" },
+    framingProfile: {
+      wide: { zoomPercent: 100, centerX: 0.5, centerY: 0.5 },
+      tight: { zoomPercent: 240, centerX: 0.48, centerY: 0.27 },
+    },
+  });
   requireTrue(settings.settingsRevision === 2);
   const project = await checkedHttp(config, tokens.producer, p, 200);
   requireTrue(safeObject(project.project).projectVersion === 2 &&
