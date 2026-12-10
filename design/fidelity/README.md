@@ -138,6 +138,10 @@ An exception (`exceptions.json`):
 ```
 
 There are no tolerances. An exception's rectangles are the only masks.
+An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
+its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
+prefer the scoped form, so the same property on other elements is still
+compared.
 
 ## The three levels
 
