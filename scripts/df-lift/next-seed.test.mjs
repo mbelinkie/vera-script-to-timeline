@@ -131,6 +131,33 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
         const errors = [];
         next.on("pageerror", (error) => errors.push(error.message));
+        // Keep diagnostics for only the current navigation. A ready-locator
+        // timeout otherwise cannot distinguish a failed mount from slow reads.
+        // Never record headers, bodies, query strings, or enrollment proof.
+        const pendingReads = new Map();
+        const failedReads = [];
+        const httpErrors = [];
+        next.on("request", request => {
+          if (request.isNavigationRequest()) {
+            pendingReads.clear();
+            failedReads.length = 0;
+            httpErrors.length = 0;
+          }
+          pendingReads.set(request, {
+            method: request.method(), path: new URL(request.url()).pathname,
+            started: Date.now(),
+          });
+        });
+        next.on("requestfinished", request => pendingReads.delete(request));
+        next.on("requestfailed", request => {
+          const entry = pendingReads.get(request);
+          if (entry) failedReads.push({ method: entry.method, path: entry.path, failure: request.failure()?.errorText });
+          pendingReads.delete(request);
+        });
+        next.on("response", response => {
+          const entry = pendingReads.get(response.request());
+          if (entry && response.status() >= 400) httpErrors.push({ path: entry.path, status: response.status() });
+        });
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
@@ -185,7 +212,19 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           console.log("Seeded next whole-frame measurement:", JSON.stringify(result));
           await checks.run("measureDefault", { ...ctx, capture, viewport, size });
 
-          await checks.run("perViewportStates", { ...ctx, viewport, size });
+          try {
+            await checks.run("perViewportStates", { ...ctx, viewport, size });
+          } catch (error) {
+            const state = await next.locator(frame).getAttribute("data-state", { timeout: 1000 }).catch(() => null);
+            console.error("Seed state failure:", JSON.stringify({
+              viewport, state,
+              pending: [...pendingReads.values()].slice(0, 30).map(({ method, path, started }) =>
+                ({ method, path, elapsedMs: Date.now() - started })),
+              failed: failedReads.slice(-30),
+              httpErrors: httpErrors.slice(-30),
+            }));
+            throw error;
+          }
           // Every state owner must return the browser to the default saved page.
           assert.equal(next.url(), url);
         }
