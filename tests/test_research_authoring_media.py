@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import signal
 import subprocess
 import sys
@@ -377,7 +378,7 @@ def test_frame_reads_verified_cut_without_materializing(
         assert staged.read_bytes() == (cut / f"{CLIP_ID}.mp4").read_bytes()
         decoded.append(staged)
 
-    monkeypatch.setattr(worker.subprocess, "run", extract)
+    monkeypatch.setattr(subprocess, "run", extract)
     assert _run(monkeypatch, capsys, root, exports, request=frame) == (0, "")
     assert len(decoded) == 1 and not decoded[0].exists()
     wrong = {**frame, "binding": {**binding, "clipVersion": 2}}
@@ -430,8 +431,8 @@ def test_frame_refuses_a_changed_private_copy(
     def unexpected(*_args: object, **_kwargs: object) -> None:
         pytest.fail("Unverified private copy reached FFmpeg")
 
-    monkeypatch.setattr(worker.shutil, "copyfile", changed_copy)
-    monkeypatch.setattr(worker.subprocess, "run", unexpected)
+    monkeypatch.setattr(shutil, "copyfile", changed_copy)
+    monkeypatch.setattr(subprocess, "run", unexpected)
     assert _run(
         monkeypatch,
         capsys,
@@ -501,7 +502,7 @@ def test_frame_refuses_unverified_export_without_fallback_or_writes(
     def unexpected(*_args: object, **_kwargs: object) -> None:
         pytest.fail("Unverified media reached FFmpeg")
 
-    monkeypatch.setattr(worker.subprocess, "run", unexpected)
+    monkeypatch.setattr(subprocess, "run", unexpected)
     assert _run(monkeypatch, capsys, root, exports, request=frame) == (
         3 if defect == "missing" else 4,
         "",
