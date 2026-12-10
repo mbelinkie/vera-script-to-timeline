@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   buildOutboundReviewCards,
@@ -11,8 +11,8 @@ function fixture(id: string): OutboundReviewInput {
   ), "utf8")) as OutboundReviewInput;
 }
 
-function card(rows: string[], kind: string) {
-  return { rows, kinds: [kind], disposition: "selected" };
+function card(rows: string[], ...kinds: string[]) {
+  return { rows, kinds, disposition: "selected" };
 }
 
 function doc(...ids: string[]) {
@@ -29,26 +29,87 @@ function event(eventId: string, blockId: string, startFrame: number) {
   };
 }
 
-function synthetic(before: string[], after: string[], baselineEvents = [event("a", "r1", 0)], currentEvents = baselineEvents): OutboundReviewInput {
+type Events = OutboundReviewInput["baselineManifest"]["events"];
+
+function synthetic(before: string[], after: string[], baselineEvents: Events = [event("a", "r1", 0)], currentEvents: Events = baselineEvents): OutboundReviewInput {
   return {
     baselineDocument: doc(...before), currentDocument: doc(...after),
     baselineManifest: { events: baselineEvents }, currentManifest: { events: currentEvents },
   };
 }
 
-describe("outbound review structural and row-local cards", () => {
-  it.each([
+describe("outbound review — complete saved #137 examples", () => {
+  const combined = [
+    card(["r5"], "row-edited"),
+    card(["r11", "r12", "r13"], "rows-removed"),
+    card(["r18"], "row-edited"),
+    card(["r19"], "music"),
+  ];
+  const examples = [
+    ["C01", [card(["r18"], "row-edited")]],
+    ["C02", [card(["r8"], "row-edited")]],
+    ["C03a", [card(["r6"], "row-edited")]],
+    ["C03b", [card(["r13"], "row-edited")]],
+    ["C04", [card(["r4b"], "rows-added")]],
     ["C05", [card(["r11", "r12", "r13"], "rows-removed")]],
     ["C06", [card(["r11", "r12", "r13"], "rows-moved")]],
     ["C07", [card(["r5"], "rows-moved")]],
+    ["C08", [card(["r3"], "row-edited")]],
+    ["C09", [card(["r5"], "row-edited")]],
+    ["C10", [card(["r2"], "row-edited")]],
+    ["C11", [card(["r7"], "row-edited")]],
     ["C12", [card(["r8"], "row-edited")]],
     ["C13", [card(["r6"], "row-edited"), card(["r7"], "row-edited")]],
-  ] as const)("%s: exact selected card partition and counts", (id, cards) => {
-    expect(buildOutboundReviewCards(fixture(id))).toEqual({
+    ["C14", [card(["r21"], "row-edited")]],
+    ["C15a", [card(["r8"], "music")]],
+    ["C15b", [card(["r8"], "music")]],
+    ["C15c", [card(["r8"], "music")]],
+    ["C16", [card(["r19"], "music")]],
+    ["C18", [card(["r6"], "row-edited")]],
+    ["C17a", [card(["r15"], "row-edited")]],
+    // Inbound-only designs: script-side Python prototype parity.
+    ["C17b", [card(["r15"], "row-edited")]],
+    ["O01b", []],
+    ["O02", [card(["r13"], "row-edited"), card(["r18"], "row-edited")]],
+    ["O03", [card(["r15"], "row-edited")]],
+    ["O05", [card(["r18b"], "rows-added")]],
+    ["O07a", [card(["sec2"], "marker")]],
+    ["O07b", [card(["sec2"], "marker")]],
+    ["O07c", [card(["sec2"], "marker")]],
+    ["O09", combined],
+    ["CR-I", [card(["r15"], "row-edited")]],
+    ["CR-O", combined],
+  ] as const;
+  const root = new URL("../../../tests/data/review_scenarios/", import.meta.url);
+  it("covers every live outbound fixture exactly once", () => {
+    const index = JSON.parse(readFileSync(new URL("index.json", root), "utf8")) as { live: string[] };
+    expect(examples.map(([id]) => id)).toEqual(
+      index.live.filter((id) => existsSync(new URL(`${id}/outbound.json`, root))),
+    );
+  });
+  it.each(examples)("%s: exact partition, kinds, selected counts and purity", (id, cards) => {
+    const input = fixture(id);
+    const original = structuredClone(input);
+    const result = buildOutboundReviewCards(input);
+    expect(result).toEqual({
       cards, counts: { selected: cards.length, skipped: 0, blocked: 0 },
     });
+    const design = JSON.parse(readFileSync(new URL(`${id}/design.json`, root), "utf8")) as {
+      outbound?: { rows: string[] };
+    };
+    const rows = result.cards.flatMap((entry) => entry.rows);
+    expect(new Set(rows).size).toBe(rows.length);
+    if (design.outbound) {
+      expect([...rows].sort()).toEqual([...design.outbound.rows].sort());
+    } else {
+      expect(["C17b", "CR-I"]).toContain(id);
+    }
+    expect(input).toEqual(original);
+    expect(buildOutboundReviewCards(input)).toEqual(result);
   });
+});
 
+describe("outbound review structural and row-local cards", () => {
   it("does not make a card for an unchanged snapshot", () => {
     expect(buildOutboundReviewCards(synthetic(["r1"], ["r1"]))).toEqual({
       cards: [], counts: { selected: 0, skipped: 0, blocked: 0 },
@@ -85,5 +146,77 @@ describe("outbound review structural and row-local cards", () => {
   it("chooses the passage moved later on an equal-length swap", () => {
     expect(buildOutboundReviewCards(synthetic(["a", "b", "c", "d"], ["c", "d", "a", "b"], [], [])).cards)
       .toEqual([card(["a", "b"], "rows-moved")]);
+  });
+});
+
+function bed(startFrame: number, endFrame: number, requestedEndFrame = endFrame) {
+  return {
+    ...event("bed", "r1", startFrame),
+    kind: "music", trackId: "A2",
+    recordRange: { startFrame, endFrame },
+    music: { startRowId: "r1", endRowId: "r2", gainDb: -12, requestedEndFrame },
+  };
+}
+
+describe("outbound music, markers and presentation", () => {
+  it("ignores a filled bed's ripple but detects explicit duration and local offset changes", () => {
+    const rows = ["r1", "r2"];
+    const baseline = [event("a", "r1", 10), event("b", "r2", 30), bed(12, 40)];
+    const ripple = [event("a", "r1", 20), event("b", "r2", 55), bed(22, 65)];
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, ripple)).cards).toEqual([]);
+    const explicit = [ripple[0]!, ripple[1]!, bed(22, 60, 65)];
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, explicit)).cards)
+      .toEqual([card(["r1"], "music")]);
+    const lengthened = [ripple[0]!, ripple[1]!, bed(22, 61, 65)];
+    expect(buildOutboundReviewCards(synthetic(rows, rows, explicit, lengthened)).cards)
+      .toEqual([card(["r1"], "music")]);
+    const shifted = [ripple[0]!, ripple[1]!, bed(23, 65)];
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, shifted)).cards)
+      .toEqual([card(["r1"], "music")]);
+  });
+
+  it("merges bed and row edits, keeps baseline ownership, and counts one card", () => {
+    const baseline = [event("a", "r1", 10), event("b", "r2", 30), bed(12, 40)];
+    const moved = { ...bed(30, 40), music: { ...bed(30, 40).music, startRowId: "r2" } };
+    const current = [{ ...baseline[0]!, pictureTreatment: { scale: 2 } }, baseline[1]!, moved];
+    const input = synthetic(["r1", "r2"], ["r1", "r2"], baseline, current);
+    expect(buildOutboundReviewCards(input)).toEqual({
+      cards: [card(["r1"], "music", "row-edited")],
+      counts: { selected: 1, skipped: 0, blocked: 0 },
+    });
+  });
+
+  it("places music on its removed owner and groups it with a contiguous removal", () => {
+    const baseline = [event("a", "r1", 10), event("b", "r2", 30), bed(12, 40)];
+    expect(buildOutboundReviewCards(synthetic(["r1", "r2", "r3"], ["r3"], baseline, [])).cards)
+      .toEqual([card(["r1", "r2"], "music", "rows-removed")]);
+  });
+
+  it("keeps added headings separate and presents mixed kinds in document order", () => {
+    const base = synthetic(["r1", "r2", "r3"], ["r1", "r3", "r4"], [], []);
+    const currentDocument = { activeDraft: { blocks: [
+      { id: "sec", type: "section", title: "New heading" },
+      { id: "r1", type: "narration", text: "edited" },
+      ...doc("r3", "r4").activeDraft.blocks,
+    ] } };
+    expect(buildOutboundReviewCards({ ...base, currentDocument }).cards).toEqual([
+      card(["sec"], "marker"), card(["r1"], "row-edited"),
+      card(["r2"], "rows-removed"), card(["r4"], "rows-added"),
+    ]);
+  });
+
+  it("ignores a marker's frame ripple and detects a changed following row", () => {
+    const heading = { id: "sec", type: "section", title: "Heading" };
+    const marker = { ...event("marker", "sec", 10), kind: "marker", sourceRange: null };
+    const base = synthetic(["r1", "r2"], ["r1", "r2"], [marker],
+      [{ ...marker, recordRange: { startFrame: 30, endFrame: 40 } }]);
+    const baselineDocument = { activeDraft: { blocks: [heading, ...doc("r1", "r2").activeDraft.blocks] } };
+    expect(buildOutboundReviewCards({ ...base, baselineDocument, currentDocument: baselineDocument }).cards)
+      .toEqual([]);
+    const currentDocument = { activeDraft: { blocks: [
+      ...doc("r1").activeDraft.blocks, heading, ...doc("r2").activeDraft.blocks,
+    ] } };
+    expect(buildOutboundReviewCards({ ...base, baselineDocument, currentDocument }).cards)
+      .toEqual([card(["sec"], "marker")]);
   });
 });

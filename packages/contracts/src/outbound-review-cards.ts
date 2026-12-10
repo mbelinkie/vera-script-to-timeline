@@ -3,6 +3,7 @@ interface Block {
   readonly id: string;
   readonly type: string;
   readonly text?: string | null;
+  readonly title?: string;
 }
 
 interface DocumentSnapshot {
@@ -22,6 +23,12 @@ interface ReviewEvent {
   readonly sourceRange: FrameRange | null;
   readonly provenance: { readonly blockId: string; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
+  readonly music?: {
+    readonly startRowId: string;
+    readonly endRowId: string;
+    readonly gainDb: number;
+    readonly requestedEndFrame: number;
+  };
 }
 
 interface ManifestSnapshot {
@@ -140,6 +147,75 @@ function card(rows: string[], kind: string): OutboundReviewCard {
   return { rows, kinds: [kind], disposition: "selected" };
 }
 
+// T6: compare the bed's local offset and length rule, not its absolute
+// position. A filled bed follows its requested end through a ripple.
+function musicShapes(manifest: ManifestSnapshot, rows: Map<string, ReviewEvent[]>) {
+  const starts = new Map([...rows].map(([row, events]) =>
+    [row, Math.min(...events.map((event) => event.recordRange.startFrame))]));
+  const result = new Map<string, { owner: string; shape: string }>();
+  for (const event of manifest.events) {
+    if (event.kind !== "music") continue;
+    const music = event.music;
+    if (!music) throw new Error("Music event has no bed metadata");
+    const { startFrame, endFrame } = event.recordRange;
+    result.set(event.eventId, {
+      owner: music.startRowId,
+      shape: JSON.stringify([
+        music.startRowId, music.endRowId, music.gainDb,
+        startFrame - (starts.get(music.startRowId) ?? startFrame),
+        endFrame === music.requestedEndFrame ? "fill" : endFrame - startFrame,
+        event.provenance.deliveredSourceHash,
+      ]),
+    });
+  }
+  return result;
+}
+
+// T8: heading identity is its title and next narration row, not frame.
+function headingShapes(document: DocumentSnapshot): Map<string, string> {
+  const result = new Map<string, string>();
+  let following: string | null = null;
+  for (const block of [...document.activeDraft.blocks].reverse()) {
+    if (block.type === "section") result.set(block.id, JSON.stringify([block.title ?? "", following]));
+    else following = block.id;
+  }
+  return result;
+}
+
+// T13: preserve the prototype's first-overlap grouping and sorted kind union.
+function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
+  const merged: OutboundReviewCard[] = [];
+  for (const next of raw) {
+    const previous = merged.find((existing) => existing.rows.some((row) => next.rows.includes(row)));
+    if (!previous) {
+      merged.push(next);
+      continue;
+    }
+    previous.rows.push(...next.rows.filter((row) => !previous.rows.includes(row)));
+    previous.kinds = [...new Set([...previous.kinds, ...next.kinds])].sort();
+  }
+  return merged;
+}
+
+// Current document order, with removed blocks inserted before their next
+// surviving baseline neighbour (or at the end). Only presentation changes;
+// the prototype's grouping and within-card order remain intact.
+function presentationOrder(baseline: DocumentSnapshot, current: DocumentSnapshot): Map<string, number> {
+  const order = current.activeDraft.blocks.map((block) => block.id);
+  const present = new Set(order);
+  let pending: string[] = [];
+  for (const { id } of baseline.activeDraft.blocks) {
+    if (!present.has(id)) {
+      pending.push(id);
+    } else if (pending.length) {
+      order.splice(order.indexOf(id), 0, ...pending);
+      pending = [];
+    }
+  }
+  order.push(...pending);
+  return new Map(order.map((id, index) => [id, index]));
+}
+
 export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundReviewResult {
   const { baselineDocument, currentDocument, baselineManifest, currentManifest } = input;
   const before = rowIds(baselineDocument);
@@ -168,12 +244,35 @@ export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundRe
     }
   }
 
-  const cards = [
+  const oldMusic = musicShapes(baselineManifest, beforeEvents);
+  const newMusic = musicShapes(currentManifest, afterEvents);
+  const owners = new Set<string>();
+  for (const id of new Set([...oldMusic.keys(), ...newMusic.keys()])) {
+    const previous = oldMusic.get(id);
+    const next = newMusic.get(id);
+    if (previous?.shape === next?.shape) continue;
+    const owner = (previous ?? next)!.owner;
+    // The approved prototype sorts owners by baseline index and rejects
+    // newly-added owners. Extending that policy is outside this port.
+    if (!beforeSet.has(owner)) throw new Error("Music review owner is absent from baseline: " + owner);
+    owners.add(owner);
+  }
+
+  const cards = mergeCards([
     ...runs(added, after).map((rows) => card(rows, "rows-added")),
     ...runs(removed, before).map((rows) => card(rows, "rows-removed")),
     ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
     // Moved rows already have their structural card, even if also edited.
     ...changed.filter((row) => !moved.has(row)).map((row) => card([row], "row-edited")),
-  ];
+    ...before.filter((row) => owners.has(row)).map((row) => card([row], "music")),
+  ]);
+  const oldHeadings = headingShapes(baselineDocument);
+  const newHeadings = headingShapes(currentDocument);
+  for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
+    if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
+  }
+  const order = presentationOrder(baselineDocument, currentDocument);
+  const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map((row) => order.get(row)!));
+  cards.sort((a, b) => rank(a) - rank(b));
   return { cards, counts: { selected: cards.length, skipped: 0, blocked: 0 } };
 }
