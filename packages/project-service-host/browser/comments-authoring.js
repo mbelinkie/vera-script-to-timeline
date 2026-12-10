@@ -28,18 +28,26 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     .find(el => (el.dataset.slotId || el.dataset.payloadId) === id);
   const modelRow = (model, id) => model?.activeDraft?.blocks.find(row => row.id === id);
   const narration = row => row?.querySelector(".narration-text");
-  function labelForAnchor(anchor) {
+  function labelForAnchor(anchor, attachment) {
     const model = getModel();
     if (anchor.kind === "card") {
       const card = cardElement(rowElement(anchor.blockId), anchor.cardId);
       return scriptCommentLabel(model, anchor, () => card?.querySelector(".visual-card__label")?.textContent ||
         card?.getAttribute("aria-label") || "Visual");
     }
-    return scriptCommentLabel(model, anchor);
+    return scriptCommentLabel(model, anchor, undefined, attachment);
   }
   const composerContext = () => ({ projectId: context.projectId ?? null, canComment: !!context.canComment,
     canEdit: !!context.canEdit, liveSequence: context.liveSequence, view: failure ? null : view });
   const authorized = () => context.canComment && view && !failure;
+  function canNavigate(threadId, anchor) {
+    const now = getContext();
+    if (!authorized() || !now.canComment || now.projectId !== context.projectId ||
+        now.actorId !== context.actorId) return false;
+    const thread = view.threads.find(item => item.id === threadId);
+    return Boolean(thread && thread.attachment.status === "attached" &&
+      same(thread.attachment.anchor, anchor) && labelForAnchor(anchor, thread.attachment));
+  }
   function open() {
     if (!context.canComment) return;
     onOpen?.(); sidebar.hidden = false; toggle.setAttribute("aria-expanded", "true");
@@ -346,12 +354,14 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     parent.append(el);
     return el;
   }
+  function refreshTargets() { if (authorized()) panel.refreshTargets(); }
   function paint() {
     viewerButton = null;
     rows.querySelectorAll("[data-comment-marker], [data-comment-context], .comment-selection").forEach(el => el.remove());
     painted = [];
     globalThis.CSS?.highlights?.delete("vera-comments");
     if (!authorized()) return;
+    refreshTargets();
     const model = getModel();
     for (const row of rows.querySelectorAll("[data-row-id]")) {
       const blockId = row.dataset.rowId;
@@ -380,18 +390,12 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     for (const thread of view.threads) {
       if (thread.resolved || thread.attachment.status !== "attached") continue;
       const anchor = thread.attachment.anchor;
-      if (!labelForAnchor(anchor) || anchor.kind === "card") continue;
+      if (!labelForAnchor(anchor, thread.attachment) || anchor.kind === "card") continue;
       const row = rowElement(anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId);
       if (!row) continue;
       const range = anchor.kind === "text" && commentDOMRange(narration(row), modelRow(model, anchor.blockId), anchor);
-      // A provisional row may have different words from the accepted head.
-      if (anchor.kind === "text") {
-        const tokens = modelRow(model, anchor.blockId)?.tokens ?? [];
-        const start = tokens.findIndex(token => token.id === anchor.startTokenId);
-        const end = tokens.findIndex(token => token.id === anchor.endTokenId);
-        const evidence = tokens.slice(start, end + 1).map(({ id, value }) => ({ id, value }));
-        if (!range || start < 0 || end < start || !same(evidence, thread.attachment.tokens)) continue;
-      }
+      // A model-valid collapsed row may not have a DOM range yet.
+      if (anchor.kind === "text" && !range) continue;
       if (range) painted.push({ range, id: thread.id });
       marker(row.querySelector(".narration-cell") ?? row,
         anchor.kind === "text" ? "Discussion: " + thread.attachment.quotedText :
@@ -416,5 +420,5 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     const { draft, status } = entry.controller.snapshot();
     return !!draft?.body?.trim() || status === "sending" || status === "retry";
   });
-  return { sync, paint, words, close, hasUnposted };
+  return { sync, paint, words, close, hasUnposted, canNavigate, refreshTargets };
 }

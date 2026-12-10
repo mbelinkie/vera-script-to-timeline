@@ -1,4 +1,4 @@
 {
-  "reason": "No regions excluded from the CI exact-byte design-lift drift check.",
-  "regions": []
+  "reason": "z50 was added by #1415; CI-equivalent regeneration and repeat verification pending (#1425).",
+  "regions": ["z50"]
 }

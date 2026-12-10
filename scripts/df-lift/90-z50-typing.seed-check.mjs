@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global document, getComputedStyle, DataTransfer, InputEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -38,6 +38,98 @@ const settledAs = async (next, rowId, text) => {
     throw new Error("Z50 not settled as " + JSON.stringify(text.slice(-40)) + ": " + JSON.stringify(state), { cause: error });
   });
 };
+
+// Slice 2: Tab, Backspace at a row's start, a pasted blank line, the ▾ menu and Redo.
+const headOf = (page, id) => fixture(page, `/authoring/projects/${id}/document`);
+// One structural action: wait for a new saved revision, failing with the writer's message if refused.
+async function act(next, run) {
+  const from = await next.evaluate(() => globalThis.z50Edits().revision);
+  await run();
+  await next.waitForFunction(from => {
+    const state = globalThis.z50Edits();
+    return state.message || state.save === "saved" && state.revision > from;
+  }, from, { timeout: 15_000 });
+  assert.equal(await next.evaluate(() => globalThis.z50Edits().message), "");
+}
+const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) => {
+  const prose = document.querySelector(`[data-prose="${rowId}"]`);
+  prose.focus();
+  (await import("/next/z50-typing.js")).placeCaret(prose, offset);
+}, [rowId, offset]);
+const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
+const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
+
+async function structural(next, page, copyId, row, original) {
+  const blocks = () => original.document.activeDraft.blocks;
+  const at = row.tokens[2].startOffset;
+  // Tab: the words from the caret on become a new row below, focused at its start.
+  await caretAt(next, row.id, at);
+  await act(next, () => next.keyboard.press("Tab"));
+  let head = await headOf(page, copyId);
+  const index = rowIds(head).indexOf(row.id), created = head.document.activeDraft.blocks[index + 1];
+  assert.equal(rowIds(head).length, blocks().length + 1);
+  assert.equal(created.text, row.text.slice(at));
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
+  assert.equal((await undoState(next)).title, "Undo Split into new row (Cmd/Ctrl+Z)");
+  // Backspace straight after puts the row back exactly (r36 decision 124).
+  await act(next, () => next.keyboard.press("Backspace"));
+  head = await headOf(page, copyId);
+  assert.deepEqual(head.document, original.document);
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+  assert.equal((await undoState(next)).title, "Nothing to undo in this session");
+
+  // Split, type, then Backspace at the new row's start: a real join, as a new paragraph.
+  await act(next, () => next.keyboard.press("Tab"));
+  await next.waitForFunction(id => ![null, undefined, id].includes(document.activeElement?.getAttribute("data-prose")), row.id);
+  await act(next, () => next.keyboard.type("q"));
+  const newId = await focusedRow(next);
+  await caretAt(next, newId, 0);
+  await act(next, () => next.keyboard.press("Backspace"));
+  head = await headOf(page, copyId);
+  assert.deepEqual(rowIds(head), rowIds(original));
+  const joined = head.document.activeDraft.blocks.find(block => block.id === row.id).text;
+  assert.equal(joined.replace(/\s+/gu, " "), (row.text.slice(0, at) + "q" + row.text.slice(at)).replace(/\s+/gu, " "));
+  assert.equal((await undoState(next)).title, "Undo Join to previous row (Cmd/Ctrl+Z)");
+  const afterJoin = head.document;
+
+  // The ▾ menu lists this session's actions, newest first; a pick undoes through it.
+  const caret = next.locator("#next-z11-row2 [data-undomenu]");
+  assert.equal(await caret.getAttribute("data-z11-unwired"), null);
+  await caret.click();
+  assert.equal(await caret.getAttribute("aria-expanded"), "true");
+  const menu = next.locator("#next-z11-row2 [data-undolist][role=menu]");
+  assert.equal(await menu.getAttribute("aria-label"), "Recent actions, newest first");
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)),
+    ["Undo through — newest first", "1Join to previous row", "2Edit narration", "3Split into new row"]);
+  await act(next, () => menu.locator("[role=menuitem]").nth(2).click());
+  head = await headOf(page, copyId);
+  assert.deepEqual(head.document, original.document);
+  assert.equal(await next.locator("#next-z11-row2 [data-undolist]").count(), 0);
+  assert.equal((await undoState(next)).title, "Nothing to undo in this session");
+
+  // Cmd/Ctrl+Shift+Z: Redo returns to before the pick in one step.
+  await act(next, () => next.keyboard.press("ControlOrMeta+Shift+z"));
+  head = await headOf(page, copyId);
+  assert.deepEqual(head.document, afterJoin);
+  assert.equal((await undoState(next)).title, "Undo Split into new row (Cmd/Ctrl+Z)");
+
+  // A pasted blank line starts a new row; one line break stays a paragraph break.
+  await caretAt(next, row.id, 0);
+  await act(next, () => next.evaluate(id => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Fog first.\n\nThen light\nagain. ");
+    document.querySelector(`[data-prose="${id}"]`).dispatchEvent(new InputEvent("beforeinput",
+      { inputType: "insertFromPaste", dataTransfer: data, bubbles: true, cancelable: true }));
+  }, row.id));
+  head = await headOf(page, copyId);
+  const pasted = head.document.activeDraft.blocks;
+  const first = pasted.findIndex(block => block.id === row.id);
+  assert.equal(pasted.length, afterJoin.activeDraft.blocks.length + 1);
+  assert.equal(pasted[first].text, "Fog first.");
+  assert.ok(pasted[first + 1].text.startsWith("Then light\nagain."));
+  assert.equal((await undoState(next)).title, "Undo Paste as 2 rows (Cmd/Ctrl+Z)");
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, pasted[first + 1].id);
+}
 
 export default {
   id: "z50-typing",
@@ -128,6 +220,7 @@ export default {
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);
     assert.equal((await undoState(next)).title, "Nothing to undo in this session");
     assert.equal((await undoState(next)).disabled, "true");
+    await structural(next, page, copyId, row, original);
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },
