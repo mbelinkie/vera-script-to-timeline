@@ -5,7 +5,7 @@ import { mountTyping, mountUndoKeys } from "./z50-typing.js";
 export default {
   id: "z50-typing",
   styleOrder: 90,
-  styles: ["z50-typing.css"],
+  styles: ["z50-typing.css", "z50-undo-menu.generated.css"],
   mount(ctx) {
     const edits = ctx.edits;
     if (!edits?.writable) return;

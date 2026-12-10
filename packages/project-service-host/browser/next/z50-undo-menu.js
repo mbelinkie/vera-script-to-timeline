@@ -1,0 +1,64 @@
+// DF-50 (#1157): r36's recent-actions menu, the ▾ next to Undo. It lists this
+// session's Undo steps, newest first; picking one undoes everything through it
+// (r36 undoThrough). Lifted from r36 (z50-undo-menu.generated.js): the root, its
+// heading and one menu item, repeated per step.
+import * as template from "./z50-undo-menu.generated.js";
+
+const heading = "Undo through — newest first";
+
+/** `labels` are the Undo steps, oldest first, as the writer keeps them. */
+export function renderUndoMenu(document, viewport, labels) {
+  const menu = template.instantiate(document, viewport,
+    { "0:data-undolist": "1", "0:aria-label": "Recent actions, newest first" }, { shallow: true });
+  menu.append(template.instantiate(document, viewport, { "0.0.0:text": heading }, { path: "0.0" }));
+  labels.slice().reverse().slice(0, 20).forEach((label, index) => {
+    const item = template.instantiate(document, viewport,
+      { "0.1.0.0.0:text": String(index + 1), "0.1.1.0.0:text": label }, { path: "0.1" });
+    item.setAttribute("data-z50-steps", String(index + 1));
+    menu.append(item);
+  });
+  return menu;
+}
+
+/** The ▾ toggles the menu; it closes on a pick, Escape, or a press outside it. */
+export function mountUndoMenu(host, edits, compact) {
+  const document = host.ownerDocument;
+  let open = false;
+  const caret = () => host.querySelector("[data-undomenu]");
+  const decorate = () => {
+    const button = caret();
+    if (!button) return;
+    button.removeAttribute("data-z11-unwired");
+    button.setAttribute("aria-expanded", String(open));
+    host.querySelector("[data-undolist]")?.remove();
+    if (open) {
+      const labels = edits.state()?.undo.map(entry => entry.label) ?? [];
+      button.parentElement.append(renderUndoMenu(document, compact.matches ? "1024x768" : "1280x800", labels));
+    }
+  };
+  const toggle = (next) => { open = next; decorate(); };
+  const click = (event) => {
+    if (event.target.closest?.("[data-undomenu]")) { toggle(!open); return; }
+    const item = event.target.closest?.("[data-undolist] [data-z50-steps]");
+    if (!item) return;
+    toggle(false);
+    void edits.undo("menu", Number(item.getAttribute("data-z50-steps")));
+  };
+  const pointerdown = (event) => { if (open && !event.target.closest?.("[data-undolist], [data-undomenu]")) toggle(false); };
+  const keydown = (event) => {
+    if (!open || event.key !== "Escape") return;
+    toggle(false);
+    caret()?.focus();
+  };
+  host.addEventListener("click", click);
+  document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("keydown", keydown);
+  return {
+    decorate,
+    stop() {
+      host.removeEventListener("click", click);
+      document.removeEventListener("pointerdown", pointerdown, true);
+      document.removeEventListener("keydown", keydown);
+    },
+  };
+}

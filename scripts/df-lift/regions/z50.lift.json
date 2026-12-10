@@ -1,0 +1,5 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-undolist]","--name","z50-undo-menu","--rules","2","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-undomenu]\"}}]"]
+  ]
+}

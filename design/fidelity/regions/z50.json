@@ -128,6 +128,102 @@
         ]
       },
       "note": "The footer while narration has focus: r36's footNotes line “Return: paragraph · Tab: split row · Esc: leave text” in zone 2."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo-menu.open",
+      "state": "s03.undo-menu",
+      "design": {
+        "selector": "[data-undolist]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-undolist]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          }
+        ]
+      },
+      "note": "The recent-actions menu open (r36 ▾ next to Undo). The design lists its sample earlier-session actions; the app lists this session's, so a fresh seed shows the heading only."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo-menu-heading.open",
+      "state": "s03.undo-menu",
+      "design": {
+        "selector": "[data-undolist] > span"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-undolist] > span",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          }
+        ]
+      },
+      "note": "The menu's heading, “Undo through — newest first”, in r36's place and style."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo-caret.menu-open",
+      "state": "s03.undo-menu",
+      "design": {
+        "selector": "[data-undomenu]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-undomenu]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          }
+        ]
+      },
+      "note": "The ▾ recent-actions button while its menu is open (aria-expanded=true)."
     }
   ]
 }
