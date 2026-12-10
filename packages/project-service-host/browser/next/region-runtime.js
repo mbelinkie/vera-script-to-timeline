@@ -76,14 +76,14 @@ export function loadStateStyles(document, template) {
   return ready;
 }
 
-export function createRegionRuntime({ document, frame, status, compact, params }, regions) {
+export function createRegionRuntime({ document, frame, status, compact, params, edits }, regions) {
   const slots = new Map();
   const disposals = [];
   const resizes = [];
   let mounted = false;
   const resize = () => { for (const render of resizes) render(); };
   const ctx = {
-    document, frame, compact, params, slots,
+    document, frame, compact, params, slots, edits,
     viewport: () => compact.matches ? "1024x768" : "1280x800",
     requireSlot(name) {
       if (!slots.has(name)) throw new Error("Missing region slot: " + name);

@@ -1,6 +1,7 @@
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, tabAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
+import { decorateUndo } from "./z50-typing.js";
 
 const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"));
 
@@ -21,10 +22,19 @@ export default {
     const saved = ctx.savedProject;
     const view = ctx.document.defaultView;
     // The tab state is presentation only; the panels read the same address.
+    // DF-50: a writable session's Undo is wired (title, enabled state, click).
+    const edits = ctx.edits?.writable ? ctx.edits : null;
     const row = mountRow2(host, selected(ctx), row2Counts(saved), ctx.compact,
-      tab => view.location.assign(tabAddress(view.location.href, tab)));
+      tab => view.location.assign(tabAddress(view.location.href, tab)),
+      edits ? root => decorateUndo(root, edits) : undefined);
     const controller = new AbortController();
     ctx.defer(() => { controller.abort(); row.stop(); });
+    if (edits) {
+      ctx.defer(edits.subscribe(() => row.decorate()));
+      const undo = event => { if (event.target.closest?.("[data-undo]")) void edits.undo("button"); };
+      host.addEventListener("click", undo);
+      ctx.defer(() => host.removeEventListener("click", undo));
+    }
     // The Library count needs the quote catalog too: the same authorized read
     // Z42 makes. Until it settles (or if it fails) the count is left out.
     let proof = "";
