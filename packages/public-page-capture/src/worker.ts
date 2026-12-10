@@ -1095,6 +1095,7 @@ export class PublicPageBrowserCapture {
     private readonly profile: CaptureProfileV1,
     private readonly delay: (milliseconds: number) => Promise<void>,
     private readonly signal?: AbortSignal,
+    private readonly prepareViewport?: (page: Page) => Promise<void>,
   ) {}
 
   async capture(
@@ -1326,13 +1327,17 @@ export class PublicPageBrowserCapture {
     const highlightRects =
       region.kind === "passage" ? await locatePassage(page, region) : [];
     if (region.kind === "full_viewport") {
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      );
+      if (this.prepareViewport) {
+        await this.prepareViewport(page);
+      } else {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+        );
+      }
     }
     const title = safeTitle(await page.title());
     const screenshot = await page.screenshot({
