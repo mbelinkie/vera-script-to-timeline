@@ -150,3 +150,12 @@ test("an edit whose basis no longer matches the saved row is refused before any 
   assert.equal(result.ok, false);
   assert.equal(fake.calls.length, 0);
 });
+
+test("a paragraph break is its own Undo step with r36's label", async () => {
+  const { w } = writer();
+  await w.edit("r1", "The harbor light", "The harbor\n light", { typing: true });
+  assert.equal(undoTitle(w.read()), "Undo Paragraph break (Cmd/Ctrl+Z)");
+  await w.edit("r1", "The harbor\n light", "The harbor light", { typing: true });
+  assert.equal(undoTitle(w.read()), "Undo Remove paragraph break (Cmd/Ctrl+Z)");
+  assert.equal(w.read().undo.length, 2);
+});

@@ -116,7 +116,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const adjacent = kind === "insert" ? group?.end === edit.startOffset
           : group?.start === edit.startOffset || group?.start === edit.endOffset;
         const merge = !!(kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
-        if (!merge) undo.push({ document, label: "Edit narration", focus: { rowId, offset: edit.startOffset } });
+        // r36's labels: a paragraph break on its own is named as one.
+        const removed = before.slice(edit.startOffset, edit.endOffset);
+        const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
+          : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
+        if (!merge) undo.push({ document, label, focus: { rowId, offset: edit.startOffset } });
         group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         document = result.document;
         dirty = true;
