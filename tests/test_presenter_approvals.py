@@ -1245,7 +1245,7 @@ def test_projection_split_or_merge_never_suggests_old_take(
     fake_media: tuple[Path, Path],
     split: bool,
 ) -> None:
-    _, _, takes, approvals = _approved_fixture(fake_media)
+    path, video, takes, approvals = _approved_fixture(fake_media)
     a, b, c, d, e, f = takes["rows"]
     rows = (
         [a, "Second spoken", "passage", c, d, e, f]
@@ -1264,6 +1264,23 @@ def test_projection_split_or_merge_never_suggests_old_take(
     )
     assert all(
         o["scriptChange"]["kind"] == "unproven" for o in report["orphanedDecisions"]
+    )
+    path.write_text(json.dumps(current), encoding="utf-8")
+    for row in affected:
+        approvals = choose_approval(
+            path, video, row["rowId"], "temp_voice", hash_video=lambda _: SHA
+        )
+    resolved = approved_performance(current, approvals, SHA)
+    assert all(
+        o["scriptChange"]["kind"] == "superseded" for o in resolved["orphanedDecisions"]
+    )
+    assert all(
+        resolved["rows"][r["rowNumber"] - 1]["state"] == "temp_voice" for r in affected
+    )
+    undone = undo_approval(path, video, affected[-1]["rowId"], hash_video=lambda _: SHA)
+    assert all(
+        o["scriptChange"]["kind"] == "unproven"
+        for o in approved_performance(current, undone, SHA)["orphanedDecisions"]
     )
 
 

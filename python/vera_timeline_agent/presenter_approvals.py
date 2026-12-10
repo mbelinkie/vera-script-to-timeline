@@ -1289,6 +1289,7 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
     diagnostics: dict[str, list[tuple[str, str]]] = {}
     orphan_kinds: dict[str, str] = {}
     repeat_orphans: dict[str, tuple[str, ...]] = {}
+    replacement_gaps: dict[str, list[str]] = {}
     passages: dict[str, Json] = {}
 
     def context_matches(old: list[list[str]]) -> dict[str, str]:
@@ -1390,6 +1391,10 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
             orphan_kinds[key] = "removed" if right == left + 1 else "unproven"
         else:
             orphan_kinds[key] = "unproven"
+            if new_ids and gap != (None, None):
+                # Same proven neighboring anchors identify a changed region,
+                # not a correspondence between any old and new passage.
+                replacement_gaps[key] = new_ids
 
     keys: dict[str, str] = {}
     review: dict[str, Json] = {}
@@ -1499,6 +1504,13 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
             ]
             if all(ident in keys for ident in occurrences):
                 kind = "superseded"
+        if key in replacement_gaps and all(
+            ident in keys for ident in replacement_gaps[key]
+        ):
+            # Each replacement has its own independently proven choice. No
+            # old cut is assigned to a replacement, and undo restores the
+            # unresolved region if any of those choices disappears.
+            kind = "superseded"
         orphan: Json = {
             "rowId": passage["rowId"] if passage else key,
             "state": "needs_another_look",
