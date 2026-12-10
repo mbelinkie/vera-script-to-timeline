@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mountZ35, z35Templates, z35StyleStates } from "../../packages/project-service-host/browser/next/z35-visual-chrome.js";
+import { createReturn, mountZ35, z35Templates, z35StyleStates } from "../../packages/project-service-host/browser/next/z35-visual-chrome.js";
+import { PRESENTER } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
 import { insertCard, cardOwner } from "../../packages/project-service-host/browser/next/z20-card-order.js";
 import { cases, rowOf } from "./z35-test-fixtures.mjs";
 
@@ -10,6 +11,7 @@ class Node {
     this.attrs = attrs;
     this.nodes = [];
     this.ownerDocument = dom;
+    this.style = {};
   }
   get children() { return this.nodes.filter(node => node.tag !== "#text"); }
   get textContent() { return this.text ?? this.nodes.map(node => node.textContent).join(""); }
@@ -69,7 +71,9 @@ test("joins saved right cells; preserves sibling order, owned gap, occurrence an
   const mounted = mount(f);
   const [one, two] = f.root.querySelectorAll("[data-z35-return]");
   const add = f.first.right.querySelector("[data-z35-addzone]");
-  assert.deepEqual(f.first.right.children, [f.first.strip, one, sibling, two, add]);
+  const [gap] = f.first.right.querySelectorAll("[data-z35-card-gap]");
+  assert.deepEqual(f.first.right.children, [f.first.strip, one, gap, sibling, two, add]);
+  assert.equal(gap.getAttribute("data-z35-card-gap"), sibling.getAttribute("data-next-card-slot"));
   assert.equal(one.getAttribute("data-z35-row"), f.row.id);
   assert.equal(one.getAttribute("data-z35-start"), "2");
   assert.equal(two.getAttribute("data-z35-start"), "4");
@@ -77,16 +81,15 @@ test("joins saved right cells; preserves sibling order, owned gap, occurrence an
   assert.equal(one.children[0].getAttribute("data-z35-gap"), one.getAttribute("data-z35-return"));
   assert.equal(one.querySelectorAll("button").length, 2);
   assert.equal(one.querySelectorAll("button")[1].getAttribute("aria-pressed"), "true");
-  assert.equal(one.children[1].children[1].getAttribute("role"), null);
   assert.equal(add.querySelector("button").getAttribute("data-addvisual"), f.row.id);
   assert.equal(f.empty.right.querySelector("button").getAttribute("data-addvisual"), "wordless");
   assert.equal(f.other.right.querySelector("button"), null);
   assert.deepEqual(f.first.left.children, []);
+  // Not wired yet: every control keeps r36's semantics and is marked for the hover/focus note.
   for (const button of f.root.querySelectorAll("button")) {
     assert.equal(button.getAttribute("type"), "button");
-    assert.equal(button.getAttribute("aria-disabled"), "true");
-    assert.equal(button.getAttribute("tabindex"), "-1");
-    assert.equal(button.getAttribute("aria-haspopup"), null);
+    assert.equal(button.getAttribute("aria-disabled"), null);
+    assert.equal(button.getAttribute("data-z35-unwired"), "");
   }
   mounted.resize("1024x768");
   assert.equal(one.getAttribute("data-df-variant"), "1024x768");
@@ -100,13 +103,43 @@ test("joins saved right cells; preserves sibling order, owned gap, occurrence an
   assert.equal(JSON.stringify(f.saved), before);
 });
 
+test("OC return chip binds r36's labels, presenter picture and framing from saved data", () => {
+  const f = fixture();
+  const mounted = mount(f);
+  const chip = f.root.querySelector("[data-z35-return]");
+  const [rail, thumb, label, group] = chip.children[1].children;
+  assert.equal(chip.getAttribute("aria-label"), null);
+  assert.equal(rail.children.length, 0);
+  assert.equal(label.textContent, "↩ OC resumes");
+  assert.equal(thumb.getAttribute("role"), "img");
+  assert.equal(thumb.getAttribute("aria-label"), "Configured presenter, Tight framing");
+  assert.equal(thumb.style.backgroundImage, 'url("' + PRESENTER.tight + '")');
+  assert.equal(group.getAttribute("role"), "group");
+  assert.equal(group.getAttribute("aria-label"), "Camera framing for “alpha beta gamma” On Camera resumes" +
+    " — picture only, the presenter recording and dialogue continue");
+  const [wide, tight] = group.children;
+  assert.deepEqual([wide.getAttribute("aria-label"), wide.textContent, wide.getAttribute("aria-pressed"),
+    wide.getAttribute("tabindex")], ["Wide", "Wide", "false", "-1"]);
+  assert.deepEqual([tight.getAttribute("aria-label"), tight.textContent, tight.getAttribute("aria-pressed"),
+    tight.getAttribute("tabindex")], ["Tight", "✓ Tight", "true", "0"]);
+  assert.equal(wide.getAttribute("data-frame"), f.row.id + ":" + chip.getAttribute("data-z35-slot") + ":returnFrame:wide");
+  const button = f.first.right.querySelector("[data-z35-addzone]").querySelector("button");
+  assert.equal(button.getAttribute("aria-label"), "Add a visual to “alpha beta gamma”. Opens the visual types, Footage first");
+  assert.equal(button.getAttribute("aria-haspopup"), "menu");
+  assert.equal(button.getAttribute("tabindex"), null);
+  assert.equal(button.textContent, "+ Visual");
+  mounted.dispose();
+});
+
 test("viewer and unknown roles get no editing chrome; only the real role chooses it", () => {
   for (const role of ["viewer", null]) {
     const f = fixture();
     const mounted = mount(f, select(role));
     assert.equal(f.root.querySelectorAll("button").length, 0);
     assert.equal(f.root.querySelector("[data-z35-return]").getAttribute("data-df-lift"), "z35-return-viewer");
-    assert.match(f.root.querySelector("[data-z35-return]").textContent, /Framing:Tight/);
+    const chip = f.root.querySelector("[data-z35-return]");
+    assert.match(chip.textContent, /↩ OC resumesFraming:Tight/);
+    assert.equal(chip.children[1].children[1].getAttribute("aria-label"), "Configured presenter, Tight framing");
     assert.equal(f.root.querySelectorAll("[data-z35-addzone]").length, 2);
     mounted.dispose();
   }
@@ -119,22 +152,52 @@ test("viewer and unknown roles get no editing chrome; only the real role chooses
   assert.equal(select("editor").add.name, "z35-addzone-default");
 });
 
-test("non-camera return has ordinal and no camera framing controls; wide uses saved framing", () => {
+test("non-camera return has r36's type name, ordinal and theme; wide uses saved framing", () => {
   const visual = fixture("visual");
   const mounted = mount(visual);
   const chip = visual.root.querySelector("[data-z35-return]");
-  assert.match(chip.textContent, /FOOTAGE 1 RESUMES/);
+  assert.equal(chip.children[1].children[1].textContent, "↩ Footage 1 resumes");
+  // r36 draws no picture without the parent's image, and no framing for a non-camera parent.
+  assert.equal(chip.querySelector("[role]"), null);
+  assert.equal(chip.children[1].children.length, 3);
   assert.equal(chip.querySelectorAll("button").length, 0);
+  assert.equal(chip.children[1].style.borderColor, "#6b98b5");
+  assert.equal(chip.children[1].style.background, "#eef7fc");
   mounted.dispose();
   const wide = fixture();
   wide.row.primaryVisualSequence.slots[0].payload.framing = "wide";
   const next = mount(wide);
   const returned = wide.root.querySelector("[data-z35-return]");
   assert.equal(returned.getAttribute("data-z35-framing"), "wide");
-  assert.equal(returned.querySelectorAll("button")[0].getAttribute("aria-pressed"), "true");
-  assert.equal(returned.querySelectorAll("button")[1].getAttribute("aria-pressed"), "false");
-  assert.match(returned.textContent, /✓ WIDE/);
+  const [w, t] = returned.querySelectorAll("button");
+  assert.deepEqual([w.getAttribute("aria-pressed"), w.getAttribute("tabindex"), w.textContent], ["true", "0", "✓ Wide"]);
+  assert.deepEqual([t.getAttribute("aria-pressed"), t.getAttribute("tabindex"), t.textContent], ["false", "-1", "Tight"]);
+  assert.equal(returned.children[1].children[1].getAttribute("aria-label"), "Configured presenter, Wide framing");
+  assert.equal(returned.children[1].children[1].style.backgroundImage, 'url("' + PRESENTER.wide + '")');
   next.dispose();
+});
+
+test("r36's return names and themes for every visual type", () => {
+  const cases = [
+    [{ kind: "visual", pictureKind: "clip" }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
+    [{ kind: "visual", pictureKind: "image" }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ kind: "visual", pictureKind: "capture" }, "↩ Web Capture 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ kind: "visual", pictureKind: "graphic" }, "↩ Graphic 2 resumes", "#9879ad", "#f7f0fa"],
+    [{ kind: "visual", pictureKind: "intentional_placeholder" }, "↩ Placeholder 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ kind: "visual", pictureKind: "unresolved_visual" }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ kind: "undefined" }, "↩ Undefined 2 resumes", "#c9cdd3", "#f5f6f7"],
+    [{ kind: "visual", pictureKind: "wall_of_text" }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+  ];
+  for (const [payload, text, border, wash] of cases) {
+    const chip = createReturn(dom, "1280x800", { key: "k", rowId: "r", slotId: "s", start: 1, end: 2,
+      kind: payload.kind === "undefined" ? "undefined" : "visual", framing: null, humanOrdinal: 2, payload },
+    select("editor"), "row");
+    assert.equal(chip.children[1].children[1].textContent, text);
+    assert.deepEqual([chip.children[1].style.borderColor, chip.children[1].style.background], [border, wash]);
+  }
+  const unnumbered = createReturn(dom, "1280x800", { key: "k", rowId: "r", slotId: "s", start: 1, end: 2,
+    kind: "visual", framing: null, humanOrdinal: null, payload: { kind: "visual", pictureKind: "clip" } }, select("editor"), "row");
+  assert.equal(unnumbered.children[1].children[1].textContent, "↩ Footage  resumes");
 });
 
 test("invalid joins and foreign addzone collisions fail without partial publication", () => {

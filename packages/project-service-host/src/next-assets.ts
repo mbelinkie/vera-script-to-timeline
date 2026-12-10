@@ -2,10 +2,11 @@ import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { INTER_FACES, ttcFace } from "./next-font.js";
+import { INTER_FACES, createInterFaceCache } from "./next-font.js";
 
 const nextDirectory = new URL("../browser/next/", import.meta.url);
 const inter = new URL("../../../design/fidelity/fonts/Inter.ttc", import.meta.url);
+const loadInterFace = createInterFaceCache(() => readFile(inter));
 const types = new Map([
   ["js", "text/javascript; charset=utf-8"],
   ["css", "text/css; charset=utf-8"],
@@ -34,7 +35,8 @@ async function regionIndex(directory: URL): Promise<string> {
 }
 
 /** Only public next assets. A single literal basename permits future drafts without host changes. */
-export async function serveNextAsset(request: Request, directory = nextDirectory): Promise<Response | undefined> {
+export async function serveNextAsset(request: Request, directory = nextDirectory,
+  getInterFace = loadInterFace): Promise<Response | undefined> {
   const { pathname } = new URL(request.url);
   if (pathname !== "/next" && !pathname.startsWith("/next/")) return undefined;
   const notFound = () => new Response(null, { status: 404, headers });
@@ -47,7 +49,7 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
     if (font) {
       const face = INTER_FACES.find((candidate) => candidate.name === font[1]);
       if (!face) return notFound();
-      return new Response(ttcFace(new Uint8Array(await readFile(inter)), face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
+      return new Response(await getInterFace(face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
     }
     const match = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
     if (pathname !== "/next/" && !match) return notFound();
