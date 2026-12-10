@@ -4,6 +4,9 @@
 // then one save queue PUTs the whole document with its expected revision. Undo
 // is a stack of exact earlier documents, saved again the same way. Consecutive
 // typing in one row joins one Undo step, as the classic editor groups it.
+// Slice 2: Tab splits, Backspace at a row's start joins, a pasted blank line
+// starts a new row (split_row, join_rows, create_row), and Redo and Undo through
+// an older action follow r36's undoThrough and redo.
 
 const typingWindowMs = 1000;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
@@ -30,25 +33,80 @@ export function undoTitle(state) {
   return top ? "Undo " + top.label + " (Cmd/Ctrl+Z)" : "Nothing to undo in this session";
 }
 
+/** r36 r12Paste: plain text, blank lines start rows, one line break is a paragraph break. */
+export function pasteBlocks(text) {
+  return text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
+    .map(block => block.split("\n").map(line => line.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n"))
+    .filter(Boolean);
+}
+
+// The smallest valid empty row (classic rows-editor createBlankNarrationRow), and
+// the gap after or before a row inside its section (rows-editor rowGaps).
+function blankRow(id, newId) {
+  return { type: "narration", id, orderKey: `row-${id}`, text: "", tokens: [],
+    primaryVisualSequence: { id: newId(), version: 1, slots: [{ id: newId(), kind: "content", relation: { kind: "base" },
+      boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+      playoutPolicy: "match_structural_interval", version: 1 }] },
+    overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
+}
+function gapBeside(blocks, rowId, after) {
+  let sectionId = null, rows = [];
+  for (const block of [...blocks, { type: "section" }]) {
+    if (block.type !== "section") { rows.push(block); continue; }
+    const at = rows.findIndex(item => item.id === rowId);
+    if (at >= 0) {
+      const index = after ? at + 1 : at;
+      return { sectionId, afterRowId: rows[index - 1]?.id ?? null, beforeRowId: rows[index]?.id ?? null };
+    }
+    sectionId = block.id ?? null;
+    rows = [];
+  }
+  return null;
+}
+
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending;
   let saving = null, dirty = false, failure = null, refusal = "";
   let group = null;
-  const undo = [];
+  const undo = [], redo = [];
   const send = (path, method, body) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
     signal: AbortSignal.timeout(12_000),
   });
   const read = () => ({
-    document, revision, digest, undo: undo.map(({ label }) => ({ label })),
+    document, revision, digest, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (saving || dirty || pending ? "saving" : "saved"),
     message: failure === "conflict" ? conflictSave : failure === "failed" ? failedSave : refusal,
     writable: failure !== "conflict",
   });
   const changed = () => onChange(read());
+  const apply = async (current, command) => {
+    const response = await send("/authoring/command", "POST", { document: current, command });
+    const result = await response.json();
+    if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
+    return result.document;
+  };
+  const commit = (entry, next) => {
+    undo.push(entry);
+    redo.length = 0;
+    document = next;
+    dirty = true;
+    void save();
+  };
+  // Undo and Redo both swap the current document for a saved one and push it the other way.
+  const swap = (from, to, index) => {
+    const entry = from[index];
+    from.splice(index);
+    to.push({ document, label: entry.label, focus: entry.focus });
+    document = entry.document;
+    group = null;
+    dirty = true;
+    void save();
+    return { ok: true, document, focus: entry.focus };
+  };
   const blockOf = (id) => document.activeDraft.blocks.find(block => block.id === id);
 
   function save() {
@@ -100,11 +158,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message: failure === "conflict" ? conflictSave : "This text changed before the edit was saved." };
         }
         const command = { kind: "edit_narration_text", rowId, ...edit, editId: newId() };
-        let result;
+        let next;
         try {
-          const response = await send("/authoring/command", "POST", { document, command });
-          result = await response.json();
-          if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
+          next = await apply(document, command);
         } catch (error) {
           group = null;
           refusal = error.message || "Edit could not be applied.";
@@ -122,25 +178,103 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const removed = before.slice(edit.startOffset, edit.endOffset);
         const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
           : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
-        if (!merge) undo.push({ document, label, focus: { rowId, offset: edit.startOffset } });
+        if (merge) { document = next; dirty = true; void save(); }
+        else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
         group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
-        document = result.document;
-        dirty = true;
-        void save();
         const row = blockOf(rowId);
         return { ok: true, row, caret: Math.min(edit.startOffset + edit.insertedText.length, row.text?.length ?? 0) };
       });
     },
-    undo() {
+    /**
+     * Tab (`split` at a caret offset), Backspace at a row's start (`join`), or a
+     * paste of several blocks (`paste`). Resolves where the caret goes next.
+     */
+    structural(rowId, intent) {
       return run(async () => {
         group = null;
-        const entry = undo.at(-1);
-        if (!entry || failure === "conflict") return { ok: false };
-        undo.pop();
-        document = entry.document;
-        dirty = true;
-        void save();
-        return { ok: true, document, focus: entry.focus };
+        refusal = "";
+        const before = document, row = blockOf(rowId), top = undo.at(-1);
+        if (failure === "conflict") return { ok: false, message: conflictSave };
+        if (row?.type !== "narration") return { ok: false, message: "This row changed before the edit was saved." };
+        // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
+        if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
+          undo.pop();
+          document = top.document;
+          dirty = true;
+          void save();
+          changed();
+          return { ok: true, focus: top.focus };
+        }
+        let next, label, focus, split;
+        try {
+          if (intent.kind === "split") {
+            const index = row.tokens.findIndex(token => token.endOffset > intent.offset);
+            const newRowId = newId();
+            if (index > 0) {
+              next = await apply(document, { kind: "split_row", rowId, newRowId, at: { beforeTokenId: row.tokens[index].id } });
+              label = "Split into new row";
+              split = { rowId: newRowId };
+              focus = { rowId: newRowId, offset: 0 };
+            } else {
+              // No words on one side: that is Add row, as in r36 and the classic editor.
+              const after = index < 0;
+              next = await apply(document, { kind: "create_row", row: blankRow(newRowId, newId),
+                destination: gapBeside(document.activeDraft.blocks, rowId, after) });
+              label = "Add row";
+              focus = after ? { rowId: newRowId, offset: 0 } : { rowId, offset: 0 };
+            }
+          } else if (intent.kind === "join") {
+            const blocks = document.activeDraft.blocks, above = blocks[blocks.findIndex(block => block.id === rowId) - 1];
+            next = await apply(document, { kind: "join_rows", rowId, direction: "previous", words: null });
+            const joined = next.activeDraft.blocks.find(block => block.id === above?.id);
+            label = "Join to previous row";
+            focus = { rowId: joined?.id, offset: Math.max(0, (joined?.text.length ?? 0) - row.text.length) };
+          } else {
+            // Classic applyPlainPaste: one edit, then split at each blank line with the model's own tokens.
+            const { startOffset, endOffset, blocks } = intent, inserted = blocks.join("\n\n");
+            next = await apply(document, { kind: "edit_narration_text", rowId, startOffset, endOffset, insertedText: inserted, editId: newId() });
+            let current = rowId, cut = startOffset, caret = startOffset + inserted.length, rows = 1;
+            for (const block of blocks.slice(0, -1)) {
+              cut += block.length;
+              const source = next.activeDraft.blocks.find(item => item.id === current);
+              const token = source?.tokens.find(item => item.startOffset >= cut + 2);
+              if (!token || !source.tokens.some(item => item.endOffset <= cut)) { cut += 2; continue; }
+              const newRowId = newId();
+              next = await apply(next, { kind: "split_row", rowId: current, newRowId, at: { beforeTokenId: token.id } });
+              const created = next.activeDraft.blocks.find(item => item.id === newRowId);
+              const removed = source.text.length - created.text.length;
+              cut -= removed - 2;
+              caret -= removed;
+              current = newRowId;
+              rows += 1;
+            }
+            label = rows > 1 ? "Paste as " + rows + " rows" : "Edit narration";
+            focus = { rowId: current, offset: caret };
+          }
+        } catch (error) {
+          refusal = error.message || "Edit could not be applied.";
+          changed();
+          return { ok: false, message: refusal };
+        }
+        commit({ document: before, label, focus: intent.kind === "join" ? { rowId, offset: 0 } : { rowId, offset: intent.offset ?? intent.startOffset },
+          ...(split ? { split: { ...split, after: next } } : {}) }, next);
+        changed();
+        return { ok: true, focus };
+      });
+    },
+    /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
+    undo(steps = 1) {
+      return run(async () => {
+        const index = undo.length - steps;
+        if (index < 0 || steps < 1 || failure === "conflict") return { ok: false };
+        // r36 undoThrough: one Redo step returns to now, named for the action picked.
+        return swap(undo, redo, index);
+      });
+    },
+    redo() {
+      return run(async () => {
+        if (!redo.length || failure === "conflict") return { ok: false };
+        return swap(redo, undo, redo.length - 1);
       });
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
