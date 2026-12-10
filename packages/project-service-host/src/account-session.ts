@@ -7,6 +7,7 @@ import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, type TransitionEvidenceConfig } from "./authoring.js";
+import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
  * The bearer is independently verified by SuiteIdentityPort on every request.
@@ -185,8 +186,9 @@ export function createAccountAuthoringHandler(
         "Cross-Origin-Resource-Policy": "same-origin",
       } });
     }
-    if (!url.pathname.startsWith("/authoring/")) return await assets.handle(request);
-    const apiPath = "/v1" + url.pathname.slice("/authoring".length);
+    const reportsProblem = url.pathname === PROBLEM_REPORT_BROWSER_PATH;
+    if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return await assets.handle(request);
+    const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
     if (url.origin !== origin || (url.search && !comments && !history) || request.headers.get("sec-fetch-site") !== "same-origin" ||
@@ -195,7 +197,8 @@ export function createAccountAuthoringHandler(
         (request.method !== "GET" && request.headers.get("origin") !== origin)) {
       return reply(403, { error: "same_origin_required" });
     }
-    if ((account && request.method !== "GET") || ((signIn || signOut || ticket) && request.method !== "POST")) {
+    if ((account && request.method !== "GET") ||
+        ((signIn || signOut || ticket || reportsProblem) && request.method !== "POST")) {
       return reply(404, { error: "not_found" });
     }
     if (!mode.sessions) return reply(503, { mode: "account", error: "account_provider_unavailable" });
@@ -215,7 +218,8 @@ export function createAccountAuthoringHandler(
         }
         return response;
       }
-      if (comments || history) {
+      // Any member may report a problem, so like discussion it needs no write lease.
+      if (comments || history || reportsProblem) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;

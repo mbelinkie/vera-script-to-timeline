@@ -106,6 +106,16 @@ test("structure comparison names the element and property that differ", () => {
   assert.equal(compareStructure([element("a"), element("a")], [element("b")], { ignoreProperties: ["element count"] }).differences[0].property, "style.color");
 });
 
+test("an ignored property can be scoped to one element by its design path", () => {
+  const element = (path, text) => ({ path, tag: "span", role: "", text, aria: {}, box: {}, style: {} });
+  const design = [element("div>span:0", "52"), element("div>span:1", "Est.")];
+  const app = [element("div>span:0", "50"), element("div>span:1", "None")];
+  const scoped = compareStructure(design, app, { ignoreProperties: ["div>span:0 text"] });
+  assert.deepEqual(scoped.differences, [{ index: 1, path: "div>span:1", property: "text", design: "Est.", app: "None" }]);
+  assert.equal(compareStructure(design, app, { ignoreProperties: ["div>span:0 text", "div>span:1 text"] }).match, true);
+  assert.equal(compareStructure(design, app, { ignoreProperties: ["div>span:2 text"] }).differenceCount, 2);
+});
+
 test("the committed references, region map and exception list are valid and every locked file matches its hash", async () => {
   const { references, regions } = await loadFidelityInputs();
   assert.ok(regions.regions.length > 0);

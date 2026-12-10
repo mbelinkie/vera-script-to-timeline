@@ -17,6 +17,8 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
+import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
+  type ProblemReportConfig } from "./problem-reports.js";
 import { listenQaHttp } from "./http.js";
 import { loadQaIdentity } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
@@ -63,6 +65,8 @@ export interface QaHostInfrastructure {
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
   researchMedia?: ResearchMediaConfig;
+  /** Without a token, Report a problem answers that it is not set up. */
+  problemReports?: ProblemReportConfig;
 }
 
 /**
@@ -185,8 +189,10 @@ export async function startQaServer(
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
+    const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
     const route = (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
           /^\/v1\/projects\/[^/]+\/(agent-pairing-offers|agent-readiness|agents\/)/u.test(path)) {
@@ -235,6 +241,7 @@ export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
 ): Promise<QaRunningServer> {
+  const problemReports = problemReportsFromEnvironment(env);
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -243,7 +250,7 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT));
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -293,6 +300,7 @@ export async function serveQaFromEnvironment(
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
     return await startQaServer({ ...config, authoringToken }, {
+      problemReports,
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });
