@@ -240,6 +240,12 @@ export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
 ): Promise<QaRunningServer> {
+  const problemReports: ProblemReportConfig = {
+    ...(env.VERA_INTAKE_GITHUB_TOKEN && { token: env.VERA_INTAKE_GITHUB_TOKEN }),
+    ...(env.VERA_INTAKE_REPOSITORY && { repository: env.VERA_INTAKE_REPOSITORY }),
+  };
+  // Child processes such as the media worker inherit the environment; the token stays in this one.
+  delete env.VERA_INTAKE_GITHUB_TOKEN;
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -248,10 +254,6 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    const problemReports: ProblemReportConfig = {
-      ...(env.VERA_INTAKE_GITHUB_TOKEN && { token: env.VERA_INTAKE_GITHUB_TOKEN }),
-      ...(env.VERA_INTAKE_REPOSITORY && { repository: env.VERA_INTAKE_REPOSITORY }),
-    };
     if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();

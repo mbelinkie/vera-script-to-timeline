@@ -83,6 +83,11 @@ it("files a member's report with server-owned context and refuses everyone else"
     expect(github.issues[1]!.labels).toEqual(["source:in-app-report", "mode:research"]);
     expect(github.issues[1]!.body).toContain("\npage: /library ```\n");
 
+    // Typed HTML must not be able to hide the server's context block under it.
+    expect((await send("editor", { description: "Crash <!--" })).status).toBe(201);
+    expect(github.issues[2]!.body).toMatch(/^Crash &lt;!--\n\n---\n```text\n/u);
+    expect(github.issues[2]!.body).toContain("\nrole: editor\n");
+
     expect((await send("outsider")).status).toBe(403);
     expect((await send("owner", {}, { cookie: "forged" })).status).toBe(401);
     expect((await send("owner", {}, { "x-vera-csrf": "forged" })).status).toBe(403);
@@ -97,7 +102,7 @@ it("files a member's report with server-owned context and refuses everyone else"
     ]) {
       expect((await send("owner", invalid)).status).toBe(400);
     }
-    expect(github.requests).toHaveLength(2);
+    expect(github.requests).toHaveLength(3);
   } finally { await h.stop(); }
 }, 90_000);
 
@@ -111,16 +116,17 @@ it("says so when a report cannot be filed, and limits how many can be", async ()
     expect(github.requests).toHaveLength(0);
     github.config.token = "fake-intake-token";
 
-    for (const status of [401, 403, 404, 422, 500, "unreachable"] as const) {
+    for (const status of [401, 403, 404, 422, 500] as const) {
       github.status = status;
       const failed = await send("owner");
       expect(failed.status).toBe(502);
       expect(await failed.json()).toMatchObject({ error: "problem_report_not_sent" });
     }
+    // With no answer at all GitHub may still have filed it, so that attempt counts. The refusals above do not.
+    github.status = "unreachable";
+    expect((await send("owner")).status).toBe(502);
     github.status = 201;
-
-    // Failed attempts do not use up the hourly allowance.
-    for (let i = 0; i < 5; i += 1) expect((await send("owner")).status).toBe(201);
+    for (let i = 0; i < 4; i += 1) expect((await send("owner")).status).toBe(201);
     const limited = await send("owner");
     expect(limited.status).toBe(429);
     expect(await limited.json()).toEqual({ error: "too_many_reports",
@@ -128,17 +134,17 @@ it("says so when a report cannot be filed, and limits how many can be", async ()
     expect((await send("editor")).status).toBe(201);
 
     // Fill the shared daily allowance of 50, an hour apart per round.
-    while (github.issues.length < 50) {
+    while (github.issues.length < 49) {
       github.clock += HOUR_MS;
       for (const who of ["owner", "editor", "viewer"]) {
-        for (let i = 0; i < 5 && github.issues.length < 50; i += 1) expect((await send(who)).status).toBe(201);
+        for (let i = 0; i < 5 && github.issues.length < 49; i += 1) expect((await send(who)).status).toBe(201);
       }
     }
     github.clock += HOUR_MS;
     const full = await send("viewer");
     expect(full.status).toBe(429);
     expect(await full.json()).toMatchObject({ error: "too_many_reports" });
-    expect(github.issues).toHaveLength(50);
+    expect(github.issues).toHaveLength(49);
     github.clock += 24 * HOUR_MS;
     expect((await send("viewer")).status).toBe(201);
   } finally { await h.stop(); }

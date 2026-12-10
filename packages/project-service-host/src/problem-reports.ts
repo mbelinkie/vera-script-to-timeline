@@ -96,7 +96,8 @@ export function createProblemReportHandler(
       recent.push(slot);
 
       const body = [
-        report.description,
+        // Typed HTML, such as an unclosed comment, must not hide the context block below.
+        report.description.replaceAll("<", "&lt;"),
         "",
         "---",
         "```text",
@@ -108,7 +109,7 @@ export function createProblemReportHandler(
         `reporter account ID: ${principal.principalId}`,
         "```",
       ].join("\n");
-      const filed = await (config.fetch ?? fetch)(
+      const answer = await (config.fetch ?? fetch)(
         `https://api.github.com/repos/${config.repository || DEFAULT_REPOSITORY}/issues`,
         {
           method: "POST",
@@ -127,10 +128,10 @@ export function createProblemReportHandler(
           redirect: "error",
           signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
         },
-      ).then((response) => response.status === 201, () => false);
-      if (!filed) {
-        // A report that never arrived must not count against the user.
-        recent = recent.filter((entry) => entry !== slot);
+      ).catch(() => null);
+      if (answer?.status !== 201) {
+        // A refusal means nothing was filed, so it doesn't count. With no answer, it may have been.
+        if (answer) recent = recent.filter((entry) => entry !== slot);
         return refuse(502, "problem_report_not_sent", "Your report couldn't be sent. Try again.");
       }
       return Response.json({ status: "sent" }, { status: 201 });
