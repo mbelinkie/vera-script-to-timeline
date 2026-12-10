@@ -1,8 +1,22 @@
 # #137 r13: check against the review rules
 
-**Verdict:** r13 fixes everything the brief asked for in the cards and the change marks; every wording and label fix in the brief is right on screen. A few small things outside the brief are still off, so r13 needs one short r14 (below). It is not accepted until the Producer approves it.
+**Verdict (r14, December 10):** r14 makes the three fixes this check asked for and changes nothing else. Cards, change marks and wording now all match the rules and the spec. r14 is ready for the Producer's approval; it is not accepted until the Producer approves it.
+
+**Verdict (r13):** r13 fixes everything the brief asked for in the cards and the change marks; every wording and label fix in the brief is right on screen. A few small things outside the brief were still off, so r13 needed one short r14 (below).
 
 Checked on December 10, 2026, against `docs/investigations/issue-1403/design-fix-brief.md`, the Producer's December 10 decisions (cards keep their type colour with green or red outlines and NEW / REMOVED tags; music bars stay purple; "Footage may be too short" is amber; rows are exact S03 rows) and the #128 scenario content spec.
+
+## r14 result (December 10)
+
+r14 (`Shared S03 Review Foundation - issue 137 r14.dc.html`) was checked the same way as r13.
+
+- **Only the three fixes changed.** The r14 page differs from r13 in exactly three lines: I01's row frame (`tone: "new"` → `"neutral"`), O08's Unbounded copy, and C12's S05 offline line.
+- **Fix 1, I01:** r9 and r10 now sit in a grey frame. The script read every mark again: the two green frame borders are gone, and the new clip keeps its green NEW outline, both continuation labels and its boxed values. In the combined review (CR-I) the same change shows, and nothing else differs.
+- **Fix 2, O08 Unbounded:** shows "VERA can't bound the conflict. Reconcile Resolve changes before updating the timeline." with "Review Resolve changes".
+- **Fix 3, C12 S05 offline:** shows only the spec's Blocked line. The #123 side keeps its line.
+- **Cards:** identical to r13 on every example (rules CLI: Same 36).
+- **Marks:** T23 holds on every page, as for r13. Apart from I01 and CR-I, every extracted page is identical to r13.
+- **C07** stays one decision in both reviews, as the Producer decided.
 
 ## What was checked, and how
 
@@ -71,7 +85,7 @@ Only small things are left. None of them changes a card or a rule.
 - **O01, I07, O08**: their titles appear only in the harness scenario list, not on the page. That's a harness label, not product copy.
 - **Deliberate, per the build note:** bank rows follow S03 ("No sound", "FUTURE LOGGED CLIP", r17's "Close view · crew cleaning the housing") where the spec's row bank differs; C13's neighbours r5 and r8 open on demand (a swap isn't a structural change, so this matches fix 3's reasoning); C14's title and summary mention the removed Footage (Producer, Dec 9).
 
-## Questions for the Producer
+## Questions for the Producer (r13; question 1 decided, and r14 answers question 3)
 
 1. **C07 in the #123 review: one decision or two?** **Decided (Producer, December 10): one decision**, the same as S05 and the rules. r13 already shows it, and the spec's C07 section now says so. The spec had followed accepted #123 change 10, which gave the row move and the cut-point move separate decisions.
 2. **Should the Blocked status in the left panel stay red?** The new rule says red means gone. r13 keeps the Blocked badge and its reason box red, which is a status, not a change mark. **Recommendation: keep it red.** Red is the expected colour for "can't go ahead", and the rule is about marks on the rows.
