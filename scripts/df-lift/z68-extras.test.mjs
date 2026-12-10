@@ -215,3 +215,33 @@ test("Restore, ⋯ and text size are not wired yet; the picker and the filter ar
   select.fire("change");
   assert.deepEqual(filters, ["h1"]);
 });
+
+test("a row stashed from the top of its section goes back before the next row", () => {
+  const document = {
+    schemaVersion: "script-document/v2",
+    activeDraft: { blocks: [
+      { id: "h1", type: "section", title: "Arrival" },
+      row("a2", "Nobody on board looks up."),
+      row("a3", "The horn sounds twice."),
+    ] },
+    stash: [
+      { id: "b-top", rows: [row("t1", "The ferry comes round the breakwater at six.")],
+        originalGap: { sectionId: "h1", afterRowId: null, beforeRowId: "a2" } },
+      { id: "b-mid", rows: [row("t2", "Between the two.")],
+        originalGap: { sectionId: "h1", afterRowId: "a2", beforeRowId: "a3" } },
+      { id: "b-lost", rows: [row("t3", "Its next row was stashed too.")],
+        originalGap: { sectionId: "h1", afterRowId: null, beforeRowId: "t1" } },
+      { id: "b-was-empty", rows: [row("t4", "Its section had no other rows then.")],
+        originalGap: { sectionId: "h1", afterRowId: null, beforeRowId: null } },
+    ],
+    stashOutline: ["t1", "t2", "t3", "t4"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })),
+  };
+  const items = projectZ68(document).blocks[0].items;
+  assert.deepEqual(items.map(item => [item.id, item.where, item.restore]), [
+    ["t1", "Before “Nobody on board looks up.”", "Restore"],
+    ["t2", "After “Nobody on board looks up.”", "Restore"],
+    ["t3", "Its place in the script is gone", "Restore in Sorting…"],
+    ["t4", "Its place in the script is gone", "Restore in Sorting…"],
+  ]);
+  assert.equal(items[0].restoreAria, "Restore: Before “Nobody on board looks up.”");
+});

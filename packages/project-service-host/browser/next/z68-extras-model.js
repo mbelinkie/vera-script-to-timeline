@@ -79,6 +79,7 @@ export function projectZ68(document) {
     const sectionTitle = title(sectionId);
     const group = members.length > 1, row = entry.row, visual = !group && !hasWords(row);
     const anchor = script.rows.find(live => live.id === gap.afterRowId);
+    const next = gap.afterRowId === null ? script.rows.find(live => live.id === gap.beforeRowId) : undefined;
     const sectionEmpty = !deleted && !script.rows.some(live => live.sectionId === sectionId);
     let where = "", restoreOne = false;
     if (deleted) where = "";
@@ -86,8 +87,10 @@ export function projectZ68(document) {
     else if (anchor) {
       where = "After " + Q(rowLabel(anchor.row)) + (anchor.sectionId !== sectionId ? " · its row is now in " + title(anchor.sectionId) : "");
       restoreOne = true;
-    } else if (gap.afterRowId === null && gap.beforeRowId === null) {
-      where = "At the start of " + sectionTitle;
+    } else if (gap.afterRowId === null && next) {
+      // Stashed from the top of its section: the saved gap is "before the next
+      // row", still a valid place while that row is live (stash-actions.js rowGaps).
+      where = "Before " + Q(rowLabel(next.row)) + (next.sectionId !== sectionId ? " · its row is now in " + title(next.sectionId) : "");
       restoreOne = true;
     } else where = "Its place in the script is gone";
     const parent = entry.parentRowId !== null ? byId.get(entry.parentRowId) : null;
@@ -98,7 +101,9 @@ export function projectZ68(document) {
     const plain = deleted ? "" : where;
     return {
       id: entry.rowId, kind: group ? "group" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
-      order: liveIndex.get(gap.afterRowId) ?? 99,
+      // Script order of its place: after its anchor, or just before its next row;
+      // items with no live place sort last in their section.
+      order: anchor ? liveIndex.get(anchor.id) : next ? liveIndex.get(next.id) - 0.5 : Infinity,
       badge: group ? members.length + " ROWS" : visual ? "VISUAL ROW" : "ROW",
       text: group ? "" : visual ? line.text : row.text,
       first: group ? members[0].row.text ?? "" : "", last: group ? members.at(-1).row.text ?? "" : "",
