@@ -363,11 +363,15 @@ def test_invalid_qualification_record_fails_closed(
         elif fault == "format":
             row["format"]["frameRate"] = "24"
         elif fault == "evidence_missing":
-            row["evidence"] = "docs/not-existing-qualification-evidence.md"
+            # Synthetic invalid evidence, not a runtime documentation dependency.
+            row["evidence"] = "tests/not-existing-qualification-evidence.md"
+            assert not (Path(__file__).resolve().parents[1] / row["evidence"]).exists()
         elif fault == "evidence_absolute":
             row["evidence"] = str(tmp_path / "qualification.json")
         elif fault == "evidence_parent":
-            row["evidence"] = "docs/../README.md"
+            row["evidence"] = "tests/../README.md"
+            # The file exists: the parent component itself must cause refusal.
+            assert (Path(__file__).resolve().parents[1] / row["evidence"]).is_file()
         elif fault == "version":
             row["resolveVersion"] = " "
         elif fault == "date":
