@@ -190,6 +190,28 @@ describe("authorized per-setting storage", () => {
     expect(view.effective.framingProfile.stillContentHash).toBe(replacement.contentHash);
   });
 
+  it("refuses unqualified video format patches without appending settings revisions", async () => {
+    const { service, db, projectId, owner } = await setup();
+    await service.patchSetting(projectId, owner, patch(0, "videoFormat", PROJECT_SETTINGS_DEFAULTS.videoFormat));
+    const before = await service.getSettings(projectId, owner);
+    for (const format of [
+      { frameRate: "25", resolution: "1920x1080", audioSampleRateHz: 48000 },
+      { frameRate: "23.976", resolution: "3840x2160", audioSampleRateHz: 48000 },
+      { frameRate: "29.97", resolution: "1920x1080", audioSampleRateHz: 48000 },
+      { frameRate: "30", resolution: "1920x1080", audioSampleRateHz: 48000 },
+      { frameRate: "25", resolution: "3840x2160", audioSampleRateHz: 48000 },
+      { frameRate: "29.97", resolution: "3840x2160", audioSampleRateHz: 48000 },
+      { frameRate: "30", resolution: "3840x2160", audioSampleRateHz: 48000 },
+    ]) {
+      await expect(service.patchSetting(projectId, owner, patch(1, "videoFormat", format)))
+        .rejects.toMatchObject({ code: "invalid_request", status: 400 });
+      expect(await service.getSettings(projectId, owner)).toEqual(before);
+    }
+    const history = await db.query<{ settings_revision: string }>(
+      "SELECT settings_revision::text FROM stt_settings_revisions WHERE project_id=$1", [projectId]);
+    expect(history.rows).toEqual([{ settings_revision: "1" }]);
+  });
+
   it("fails closed on damaged head or missing positive history", async () => {
     const { service, db, projectId, owner } = await setup();
     await service.patchSetting(projectId, owner, patch(0, "hideEncodedBars", false));
