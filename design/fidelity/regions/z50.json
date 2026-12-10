@@ -195,7 +195,7 @@
     },
     {
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -216,14 +216,24 @@
         "selector": "#next-z11-row2 [data-undomenu]",
         "setup": [
           {
-            "action": "click",
+            "action": "focus",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          },
+          {
+            "action": "hover",
             "target": {
               "selector": "#next-z11-row2 [data-undomenu]"
             }
           }
         ]
       },
-      "note": "The ▾ recent-actions button while its menu is open (aria-expanded=true)."
+      "note": "The ▾ recent-actions button with its menu open and focus on it (aria-expanded=true). The app opens it from the keyboard: DF-11's row 2 draws r36's focus ring on keyboard focus only, where r36 also draws it after a click. r36's capture leaves the pointer over the ▾ after its click, so the app side hovers it too."
     }
   ]
 }
