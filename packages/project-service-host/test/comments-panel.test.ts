@@ -282,7 +282,8 @@ it("#1047 exact attachment evidence controls navigation and model-only refresh p
       h.panel.openThread("thread-0");
     }, { view: data.view, model: changed });
     // Baseline failure: opening the discussion automatically focuses the wrong words.
-    expect(await page.evaluate(() => (window as unknown as Harness).focused)).toEqual([]);
+    expect(await page.evaluate(() => (window as unknown as Harness).focused),
+      "mismatched discussion must not focus").toEqual([]);
     expect(await page.getByRole("button", { name: "Go to target" }).count()).toBe(0);
     expect(await page.getByText("Orphaned · target unavailable", { exact: true }).count()).toBe(1);
     expect(await page.locator("blockquote").innerText()).toBe(attached.quotedText);

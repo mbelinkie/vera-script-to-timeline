@@ -999,7 +999,7 @@ it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
   } finally { await browser.close(); }
 }, 60_000);
 
-it("#1047 Sorting drops deferred text navigation after evidence changes and restores it on trial Undo", async () => {
+it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after evidence changes and restores it on trial Undo at %i px", async width => {
   await withReview(async (h, { projectId, ids }, open) => {
     const viewer = await open("viewer");
     const targetId = ids[0]!;
@@ -1015,6 +1015,7 @@ it("#1047 Sorting drops deferred text navigation after evidence changes and rest
     if (anchor.kind !== "text") throw new Error("Expected text anchor");
     expect(thread.attachment.status).toBe("attached");
     const { page, errors } = await open("editor");
+    await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
     await page.locator("#open-sorting").click();
     await openList(page);
     await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
@@ -1028,7 +1029,7 @@ it("#1047 Sorting drops deferred text navigation after evidence changes and rest
       const state = window as unknown as { targetScrolls: number };
       state.targetScrolls = 0;
       const scroll = Element.prototype.scrollIntoView;
-      Element.prototype.scrollIntoView = function (options) {
+      Element.prototype.scrollIntoView = function (this: Element, options) {
         if ((this as HTMLElement).dataset.rowId === id && (this as HTMLElement).style.scrollMarginTop) state.targetScrolls++;
         return scroll.call(this, options);
       };
@@ -1058,7 +1059,8 @@ it("#1047 Sorting drops deferred text navigation after evidence changes and rest
     await expect.poll(() => rowOf(page, targetId).getByRole("button", { name: /^Discussion: /u }).count(), wait).toBe(0);
     expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Original words");
     expect(await panel(page).locator("blockquote").innerText()).toBe(thread.attachment.quotedText);
-    expect(await page.evaluate(() => (window as unknown as { targetScrolls: number }).targetScrolls)).toBe(0);
+    expect(await page.evaluate(() => (window as unknown as { targetScrolls: number }).targetScrolls),
+      "invalid deferred discussion must not scroll").toBe(0);
     expect(await view(h, projectId)).toEqual(accepted);
     await page.unroute("**/sorting-trial");
     await page.locator("#sorting-undo").click();
