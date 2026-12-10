@@ -123,7 +123,9 @@ export function mountTyping(root, edits, footer) {
   let composing = false;
   const note = document.createElement("span");
   note.className = "z50-foot-note";
-  note.textContent = focusHint;
+  // r36 draws each foot note as a styled span around its text's own span.
+  note.append(document.createElement("span"));
+  note.firstChild.textContent = focusHint;
 
   const flush = (prose) => {
     const rowId = prose.getAttribute("data-prose");

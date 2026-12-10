@@ -51,10 +51,10 @@ export default {
   // Typing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
   async afterStates({ next, page, origin, saved: seed }) {
     const copyId = randomUUID();
-    const document = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
-    document.id = randomUUID();
-    await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: document.title,
-      clientRequestId: randomUUID(), document });
+    const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+    copy.id = randomUUID();
+    await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+      clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
       !block.plainDirection && block.text.length > 20);

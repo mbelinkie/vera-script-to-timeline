@@ -89,9 +89,9 @@
         "1280x800",
         "1024x768"
       ],
-      "id": "s03.dfz-z50-foot-note.focused",
+      "id": "s03.dfz-z50-footer.focused",
       "design": {
-        "selector": "[data-zone=\"2\"]",
+        "selector": "[data-product-footer]",
         "window": {
           "width": 1600,
           "height": 1000
@@ -117,7 +117,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-footer [data-zone=\"2\"]",
+        "selector": "#next-footer",
         "setup": [
           {
             "action": "focus",
@@ -127,7 +127,7 @@
           }
         ]
       },
-      "note": "Footer zone 2 while narration has focus: r36's footNotes line “Return: paragraph · Tab: split row · Esc: leave text”."
+      "note": "The footer while narration has focus: r36's footNotes line “Return: paragraph · Tab: split row · Esc: leave text” in zone 2."
     }
   ]
 }
