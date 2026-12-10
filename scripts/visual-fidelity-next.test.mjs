@@ -209,10 +209,10 @@ test("a setup key press scrolls at once, so a capture never lands mid-scroll (#1
   try {
     const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
     await page.setContent("<div style=\"height: 5000px\"></div>");
-    await page.evaluate(() => window.scrollTo(0, 2000));
+    await page.evaluate(() => globalThis.scrollTo(0, 2000));
     await page.keyboard.press("ArrowUp");
     // Read straight away: an animated scroll would still be near 2000.
-    assert.equal(await page.evaluate(() => window.scrollY), 1960);
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 1960);
   } finally {
     await browser.close();
   }
