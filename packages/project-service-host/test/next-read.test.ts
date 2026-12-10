@@ -191,17 +191,17 @@ it("provides a separate verified GET capability without adding it to the saved r
   const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
     document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
   for (const mode of ["account", "local"]) {
-    const request = vi.fn<typeof fetch>(async (url, init) => {
+    const request = vi.fn<typeof fetch>((url, init) => {
       expect(init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" });
       const headers = new Headers(init?.headers);
-      if (url === "/authoring/account") return mode === "local"
+      if (url === "/authoring/account") return Promise.resolve(mode === "local"
         ? Response.json({ mode }, { status: 404 })
-        : Response.json({ mode, csrfToken: "synthetic-token" });
+        : Response.json({ mode, csrfToken: "synthetic-token" }));
       expect(headers.get("X-VERA-Session")).toBe(mode === "local" ? "a".repeat(64) : null);
       expect(headers.get("X-VERA-CSRF")).toBe(mode === "account" ? "synthetic-token" : null);
-      if (url === path + "/document") return Response.json(head);
-      if (url === path) return Response.json({ project: { projectId, title: "Synthetic" } });
-      if (url === path + "/access") return Response.json({}, { status: 403 });
+      if (url === path + "/document") return Promise.resolve(Response.json(head));
+      if (url === path) return Promise.resolve(Response.json({ project: { projectId, title: "Synthetic" } }));
+      if (url === path + "/access") return Promise.resolve(Response.json({}, { status: 403 }));
       throw new Error("Unexpected GET");
     });
     const { savedProject, get } = await readProjectSession(projectId, "a".repeat(64), request);
