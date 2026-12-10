@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import { checkedStoredSettings, effectiveSettings } from "@vera/project-documents";
 
 import {
   type ProjectAuthorizationService, type SqlClient, type SqlPool,
@@ -222,6 +223,15 @@ export class ProjectBuildStatusService {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
       const frozen = await loadFrozen(db, projectId, jobId);
+      // History describes the submitted snapshot, not today's project head or qualification list.
+      const appliedSettings = (() => {
+        try {
+          const stored = checkedStoredSettings(JSON.parse(frozen.row.settings_json), projectId).settings;
+          return { videoFormat: effectiveSettings(stored).videoFormat };
+        } catch {
+          throw new BuildServiceError("tampered_snapshot", 409);
+        }
+      })();
       const dispatch = await dispatchForUpdate(db, projectId, jobId);
       // A crashed/offline worker must not appear indefinitely "running" after
       // its transport lease expires. Reconcile once on authorized readback;
@@ -269,6 +279,7 @@ export class ProjectBuildStatusService {
         documentDigest: frozen.row.document_digest,
         settingsRevision: safeNumber(frozen.row.settings_revision),
         settingsDigest: frozen.row.settings_digest,
+        appliedSettings,
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
         status: dispatch.status, reasonCode: dispatch.reason_code,

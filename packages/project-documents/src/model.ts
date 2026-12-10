@@ -132,13 +132,37 @@ export type ProjectSettingValue = NonNullable<V2[Exclude<ProjectSettingKey, "pre
   PresenterImage | null;
 
 export const HOST_VOICE_PROFILE_IDS: readonly string[] = Object.freeze(["inworld-arthur-tts-2-en-us-v1"]);
-export const QUALIFIED_VIDEO_FORMATS: readonly NonNullable<V2["videoFormat"]>[] = Object.freeze([
-  Object.freeze({ frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 } as const),
+type VideoFormat = NonNullable<V2["videoFormat"]>;
+const DEFAULT_VIDEO_FORMAT = Object.freeze({
+  frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000,
+} as const satisfies VideoFormat);
+export const QUALIFIED_VIDEO_FORMATS: readonly VideoFormat[] = Object.freeze([
+  DEFAULT_VIDEO_FORMAT,
 ]);
+
+const VIDEO_RATES = {
+  "23.976": { numerator: 24000, denominator: 1001 },
+  "25": { numerator: 25, denominator: 1 },
+  "29.97": { numerator: 30000, denominator: 1001 },
+  "30": { numerator: 30, denominator: 1 },
+} as const satisfies Record<VideoFormat["frameRate"], { numerator: number; denominator: number }>;
+const VIDEO_SIZES = {
+  "1920x1080": { width: 1920, height: 1080 },
+  "3840x2160": { width: 3840, height: 2160 },
+} as const satisfies Record<VideoFormat["resolution"], { width: number; height: number }>;
+
+/** Exact timeline metadata, independently of whether the format is qualified. */
+export function videoFormatTimeline(format: VideoFormat) {
+  return {
+    frameRate: { ...VIDEO_RATES[format.frameRate] },
+    ...VIDEO_SIZES[format.resolution],
+    audioSampleRate: format.audioSampleRateHz,
+  };
+}
 export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   narrationPace: Object.freeze({ source: "manual", manualWordsPerMinute: 150 } as const),
   narratorVoice: Object.freeze({ profileId: "inworld-arthur-tts-2-en-us-v1" }),
-  videoFormat: QUALIFIED_VIDEO_FORMATS[0]!,
+  videoFormat: DEFAULT_VIDEO_FORMAT,
   imageBackground: Object.freeze({ mode: "black" } as const),
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
