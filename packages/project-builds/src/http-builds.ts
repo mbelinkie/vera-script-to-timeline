@@ -71,10 +71,16 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const path = url.pathname;
       const musicWarnings = /^\/v1\/projects\/([^/]+)\/music-warnings$/u.exec(path);
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
+      const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
       const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect)$/u.exec(path);
+      if (latestDisplay) {
+        if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        return reply(200, { build: await deps.status.latestDisplay(latestDisplay[1]!, principal) });
+      }
       if (musicWarnings || userList || userJob) {
         const principal = await deps.authorization.authenticateRequest(request, deps.identity);
         if (musicWarnings && request.method === "GET" && request.body === null) {
