@@ -177,6 +177,7 @@
   margin-left: 0px;
   margin-right: 0px;
   margin-top: 0px;
+  margin-trim: none;
   max-block-size: none;
   max-height: none;
   max-inline-size: none;
@@ -220,6 +221,7 @@
   text-combine-upright: none;
   text-decoration: none;
   text-decoration-color: rgb(231, 228, 221);
+  text-decoration-inset: 0px;
   text-decoration-line: none;
   text-decoration-skip-ink: auto;
   text-decoration-style: solid;
@@ -243,7 +245,7 @@
   text-wrap-style: auto;
   top: auto;
   transform: none;
-  transform-origin: 453.5px 5254.34px;
+  transform-origin: 453.5px 5267.39px;
   user-select: auto;
   vertical-align: baseline;
   visibility: visible;
@@ -430,6 +432,7 @@
   margin-left: 0px;
   margin-right: 0px;
   margin-top: 0px;
+  margin-trim: none;
   max-block-size: none;
   max-height: none;
   max-inline-size: none;
@@ -473,6 +476,7 @@
   text-combine-upright: none;
   text-decoration: none;
   text-decoration-color: rgb(231, 228, 221);
+  text-decoration-inset: 0px;
   text-decoration-line: none;
   text-decoration-skip-ink: auto;
   text-decoration-style: solid;

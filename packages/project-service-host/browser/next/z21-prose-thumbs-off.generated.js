@@ -667,18 +667,154 @@ export const variants = {
                       ]
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.1.3",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.1.3.0",
+                  "attrs": {
+                    "data-w": {
+                      "slot": "0.1.3.0:data-w"
+                    }
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.3.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.1.3.0.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.1.4",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.1.4.0",
+                  "attrs": {
+                    "data-w": {
+                      "slot": "0.1.4.0:data-w"
+                    }
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.4.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.1.4.0.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.1.5",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.1.5.0",
+                  "attrs": {
+                    "data-w": {
+                      "slot": "0.1.5.0:data-w"
+                    }
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.5.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.1.5.0.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tag": "span",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.1.6",
+              "attrs": {},
+              "children": [
+                {
+                  "tag": "span",
+                  "namespace": "http://www.w3.org/1999/xhtml",
+                  "supported": true,
+                  "path": "0.1.6.0",
+                  "attrs": {
+                    "data-w": {
+                      "slot": "0.1.6.0:data-w"
+                    }
+                  },
+                  "children": [
+                    {
+                      "tag": "span",
+                      "namespace": "http://www.w3.org/1999/xhtml",
+                      "supported": true,
+                      "path": "0.1.6.0.0",
+                      "attrs": {},
+                      "children": [
+                        {
+                          "slot": "0.1.6.0.0.0:text"
+                        }
+                      ]
+                    }
+                  ]
                 },
                 {
                   "tag": "button",
                   "namespace": "http://www.w3.org/1999/xhtml",
                   "supported": true,
-                  "path": "0.1.2.1",
+                  "path": "0.1.6.1",
                   "attrs": {
                     "data-cap": {
-                      "slot": "0.1.2.1:data-cap"
+                      "slot": "0.1.6.1:data-cap"
                     },
                     "aria-label": {
-                      "slot": "0.1.2.1:aria-label"
+                      "slot": "0.1.6.1:aria-label"
                     },
                     "type": "button"
                   },
@@ -687,11 +823,11 @@ export const variants = {
                       "tag": "span",
                       "namespace": "http://www.w3.org/1999/xhtml",
                       "supported": true,
-                      "path": "0.1.2.1.0",
+                      "path": "0.1.6.1.0",
                       "attrs": {},
                       "children": [
                         {
-                          "slot": "0.1.2.1.0.0:text"
+                          "slot": "0.1.6.1.0.0:text"
                         }
                       ]
                     }
@@ -828,17 +964,57 @@ export const variants = {
         "semantic": "span"
       },
       {
-        "key": "0.1.2.1:data-cap",
+        "key": "0.1.3.0:data-w",
+        "kind": "data-w",
+        "semantic": "data-w"
+      },
+      {
+        "key": "0.1.3.0.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.1.4.0:data-w",
+        "kind": "data-w",
+        "semantic": "data-w"
+      },
+      {
+        "key": "0.1.4.0.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.1.5.0:data-w",
+        "kind": "data-w",
+        "semantic": "data-w"
+      },
+      {
+        "key": "0.1.5.0.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.1.6.0:data-w",
+        "kind": "data-w",
+        "semantic": "data-w"
+      },
+      {
+        "key": "0.1.6.0.0.0:text",
+        "kind": "text",
+        "semantic": "span"
+      },
+      {
+        "key": "0.1.6.1:data-cap",
         "kind": "data-cap",
         "semantic": "data-cap"
       },
       {
-        "key": "0.1.2.1:aria-label",
+        "key": "0.1.6.1:aria-label",
         "kind": "aria-label",
         "semantic": "data-cap"
       },
       {
-        "key": "0.1.2.1.0.0:text",
+        "key": "0.1.6.1.0.0:text",
         "kind": "text",
         "semantic": "span"
       },
