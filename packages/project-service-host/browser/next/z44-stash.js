@@ -195,6 +195,7 @@ function itemLabels(entry) {
     chev: "Collapse items under " + quoted(name),
     done: (entry.completed ? "Completed: " : "Not completed: ") + stashName(entry, 50),
     more: "Actions for " + what + quoted(stashName(entry, 40)),
+    row: (entry.groupId ? "Saved group row · " : "Saved row · ") + name,
   };
 }
 
@@ -207,7 +208,7 @@ function entryPart(document, viewport, path, entry, options) {
     if (key === "aria-level") return entry.depth + 1;
     if (key === "aria-haspopup") return "menu";
     if (key === "title") {
-      if (marker === "data-open") return "Edit note";
+      if (marker === "data-open") return entry.kind === "row" ? "Edit row" : "Edit note"; // r36 data-rowopen
       if (marker === "data-foot") return "Attached footage. Open it to preview.";
     }
     if (key === "aria-label") {
@@ -221,7 +222,7 @@ function entryPart(document, viewport, path, entry, options) {
     if (key === "text") {
       if (marker === "data-more") return "⋯";
       if (marker === "data-chev") return "▾";
-      if (marker === "data-open") return entry.row.text ?? "";
+      if (marker === "data-open") return entry.kind === "row" ? labels.row : entry.row.text ?? "";
       if (nodePath === paths.clip + ".0.0.0") return "No thumbnail";
       if (marker === "data-clipopen" || marker === "data-foottitle") return nodePath.endsWith(".1.1.0.0") ? clip.duration : clip.title;
     }
@@ -266,18 +267,16 @@ function renderEntry(document, viewport, entry) {
     content.append(entryPart(document, viewport, paths.clip, entry, { skip: noAttribution }));
   } else {
     content = entryPart(document, viewport, entry.attachment ? paths.footBox : paths.box, entry, { shallow: true });
-    if (entry.kind === "note") content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
+    // r36 draws saved rows and groups (ROW badge) with no captured sample. A row's
+    // short name goes in the note's own text element, which carries r36's item colour.
+    if (entry.kind !== "clip") content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
     if (entry.attachment) {
       const foot = entryPart(document, viewport, paths.foot, entry);
       foot.querySelectorAll("[data-footthumb]")[0].setAttribute("data-z44-nothumb", "");
       content.append(foot);
     }
   }
-  if (entry.kind === "row") {
-    // r36 draws saved rows and groups (ROW badge) with no captured sample; keep the saved words plainly.
-    content.setAttribute("data-z44-saved-row", "1");
-    content.append(document.createTextNode((entry.groupId ? "Saved group row · " : "Saved row · ") + entry.label));
-  }
+  if (entry.kind === "row") content.setAttribute("data-z44-saved-row", "1");
   for (const saved of entry.research) content.append(researchNode(document, saved));
   node.append(content, entryPart(document, viewport, paths.more, entry));
   return node;
