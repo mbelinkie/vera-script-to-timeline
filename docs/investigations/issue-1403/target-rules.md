@@ -82,7 +82,7 @@ The rules above fit every example. These points are where the design, the spec, 
 4. **I03 keeps three outcomes:** Accept Resolve, Keep current script, Defer. "Use clip, keep request open" is dropped as an edge case, and the spec is updated to match.
 5. **C17a outbound's Blocked reason is the general one:** "Resolve changed this row too. Review Resolve changes first." (T19). The design's "overlaps this script rewrite" wording goes, because the inbound review treats the same changes as compatible.
 
-Still open: the spec's C17a (Combine only) and O05 (Blocked) entries haven't been updated to decisions 1 and 3 yet.
+The #128 scenario content spec now matches all five decisions: I03, C17a (choices and S05 reason) and O05.
 
 ### Fixes the design needs
 
