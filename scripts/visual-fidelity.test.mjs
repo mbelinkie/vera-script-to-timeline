@@ -302,6 +302,22 @@ test("the C0 scoreboard says the app's drift in plain words", () => {
   assert.equal(driftText({ app: { measured: true, pass: false, pixels: { geometryMatch: true, changedPercent: 12.345 } } }), "12.3% of pixels differ");
 });
 
+test("the C0 scoreboard identifies each actual cause of drift", () => {
+  const failed = (app) => driftText({ app: { measured: true, pass: false,
+    pixels: { geometryMatch: true, changedPixels: 0, changedPercent: 0 }, ...app } });
+  assert.equal(failed({ structure: { match: false, differenceCount: 2 } }), "2 structure differences");
+  assert.equal(failed({ pixels: { geometryMatch: true, changedPixels: 1, changedPercent: 0.01 } }), "<0.1% of pixels differ (1 px)");
+  assert.equal(failed({ pixels: { geometryMatch: true, changedPixels: 1, changedPercent: 0 } }), "<0.1% of pixels differ (1 px)");
+  assert.equal(failed({ routes: [{ pass: true }, { pass: false }] }), "1/2 interaction routes differ");
+  assert.equal(failed({ stable: false }), "render never settled");
+  assert.equal(failed({ pixels: { geometryMatch: true, changedPixels: 2, changedPercent: 0.02 },
+    structure: { match: false, differenceCount: 1 }, routes: [{ pass: false }], stable: false }),
+    "<0.1% of pixels differ (2 px); 1 structure difference; 1/1 interaction routes differ; render never settled");
+  assert.equal(failed({ pixels: { geometryMatch: false, candidate: { width: 10, height: 5 }, source: { width: 12, height: 5 } }, stable: false }),
+    "wrong size: 10×5 instead of 12×5; render never settled");
+  assert.equal(failed({}), "does not match (no detailed difference recorded)");
+});
+
 /** A synthetic gate report for these states, as one shard would write it. */
 async function writeShard(directory, states, viewport) {
   await mkdir(directory, { recursive: true });

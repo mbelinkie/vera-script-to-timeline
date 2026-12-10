@@ -20,10 +20,21 @@ export function driftText(result) {
   if (!app?.measured) return app?.captureFailed ? "the app could not be put in this state" : "not in the app yet";
   if (app.pass) return "matches";
   const { pixels } = app;
-  if (!pixels.geometryMatch) {
-    return `wrong size: ${pixels.candidate.width}×${pixels.candidate.height} instead of ${pixels.source.width}×${pixels.source.height}`;
+  const parts = [];
+  if (pixels?.geometryMatch === false) {
+    parts.push(`wrong size: ${pixels.candidate.width}×${pixels.candidate.height} instead of ${pixels.source.width}×${pixels.source.height}`);
+  } else if (pixels?.changedPixels > 0 || pixels?.changedPercent > 0) {
+    const rounded = pixels.changedPercent.toFixed(1);
+    parts.push(rounded === "0.0"
+      ? `<0.1% of pixels differ${pixels.changedPixels ? ` (${pixels.changedPixels} px)` : ""}`
+      : `${rounded}% of pixels differ`);
   }
-  return `${pixels.changedPercent.toFixed(1)}% of pixels differ`;
+  const count = app.structure?.differenceCount ?? 0;
+  if (count) parts.push(`${count} structure difference${count === 1 ? "" : "s"}`);
+  const failedRoutes = (app.routes ?? []).filter((route) => !route.pass).length;
+  if (failedRoutes) parts.push(`${failedRoutes}/${app.routes.length} interaction routes differ`);
+  if (app.stable === false) parts.push("render never settled");
+  return parts.join("; ") || "does not match (no detailed difference recorded)";
 }
 
 /**
