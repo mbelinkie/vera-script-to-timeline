@@ -27,7 +27,10 @@ from vera_timeline_agent.build_jobs import (
     StageContext,
     publish_immutable_output,
 )
-from vera_timeline_agent.build_submission_inputs import AcceptedSourceFile
+from vera_timeline_agent.build_submission_inputs import (
+    AcceptedSourceFile,
+    video_format_timeline,
+)
 
 PROJECT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -82,7 +85,23 @@ def complete_dependencies(value: dict[str, Any]) -> dict[str, Any]:
     result["authoringDefaults"]["settingsHash"] = value["settingsDigest"]
     result["occurrenceResolutions"] = []
     result["preparedMedia"] = []
+    result["timeline"]["frameRate"] = {"numerator": 24000, "denominator": 1001}
     return result
+
+
+def test_exact_video_format_mapping() -> None:
+    rows = json.loads((Path(__file__).parent / "data/video-formats.json").read_text())
+    assert len(rows) == 8
+    assert {
+        (row["format"]["frameRate"], row["format"]["resolution"]) for row in rows
+    } == {
+        (rate, size)
+        for rate in ("23.976", "25", "29.97", "30")
+        for size in ("1920x1080", "3840x2160")
+    }
+    for row in rows:
+        assert row["format"]["audioSampleRateHz"] == 48000
+        assert video_format_timeline(row["format"]) == row["timeline"]
 
 
 @dataclass
@@ -222,6 +241,37 @@ def test_one_local_stage_is_durable_on_restart_without_duplicate_effect(
     assert port.calls == 2  # next stage, no replay of the first stage
     assert restarted.store.status(PROJECT, _job(restarted))["status"] == "queued"
     assert transport.claims == 1
+
+
+@pytest.mark.parametrize("unqualified", [False, True])
+def test_video_format_refused_before_local_effect(
+    tmp_path: Path, unqualified: bool
+) -> None:
+    transport, port = FakeTransport(), FakePort()
+    if unqualified:
+        settings = json.loads(transport.data["settingsJson"])
+        settings["videoFormat"] = {
+            "frameRate": "25",
+            "resolution": "1920x1080",
+            "audioSampleRateHz": 48000,
+        }
+        transport.data["settingsJson"] = json.dumps(settings)
+        transport.data["settingsDigest"] = digest(transport.data["settingsJson"])
+    deps = complete_dependencies(transport.data)
+    deps["timeline"]["frameRate"] = {"numerator": 25, "denominator": 1}
+    agent = service(
+        tmp_path,
+        transport,
+        port,
+        input_authority=FakeInputAuthority(transport, deps),
+    )
+    with pytest.raises(
+        AgentTransportRefusal, match="trusted frozen build inputs unavailable"
+    ):
+        agent.run_one(JOB)
+    assert port.calls == 0
+    assert not (agent.root / "inputs" / JOB).exists()
+    assert transport.reports == []
 
 
 def _job(agent: LocalBuildAgentService) -> str:

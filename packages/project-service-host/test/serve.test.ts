@@ -96,6 +96,32 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
   return { request, authorized, sessionProof, projects, host };
 }
 
+it("bridges only the exact passive build display GET after local browser proof", async () => {
+  const projectId = randomUUID();
+  const origin = "http://127.0.0.1:38429";
+  const path = `/projects/${projectId}/builds/latest-display`;
+  const projects = vi.fn<(request: Request) => Promise<Response>>();
+  const { host, sessionProof } = await authoringRequests(projects);
+  const headers = { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", "X-VERA-Session": sessionProof };
+  const request = async (suffix = "", method = "GET", overrides: Record<string, string> = {}) =>
+    await host.handle(new Request(origin + "/authoring" + path + suffix, {
+      method, headers: { ...headers, ...overrides },
+    })) as Response;
+  expect((await request("", "GET", { "X-VERA-Session": "invalid" })).status).toBe(401);
+  expect((await request("", "GET", { Origin: "https://elsewhere.test" })).status).toBe(403);
+  expect((await request("?jobId=anything")).status).toBe(404);
+  expect((await request("/cancel")).status).toBe(404);
+  expect((await request("", "POST")).status).toBe(404);
+  expect(projects).not.toHaveBeenCalled();
+  projects.mockResolvedValueOnce(Response.json({ build: null }));
+  expect(await (await request()).json()).toEqual({ build: null });
+  const forwarded = projects.mock.calls[0]![0];
+  expect(forwarded.url).toBe(origin + "/v1" + path);
+  expect(forwarded.method).toBe("GET");
+  expect(forwarded.headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+  expect(forwarded.body).toBeNull();
+});
+
 it("reads the legacy visual hold from configured settings or the empty v2 GET view", async () => {
   const projectId = randomUUID();
   const origin = "http://127.0.0.1:38429";

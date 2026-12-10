@@ -19,6 +19,7 @@ import { mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
 import { mountHistoryCompare } from "./history-compare.js";
 import { mountHistoryRestore } from "./history-restore.js";
+import { mountClipBreaker } from "./clip-breaker.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -279,7 +280,23 @@ let observedRestoreRevision;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
+const clipBreaker = mountClipBreaker({
+  dialog: element("clip-breaker"), status: element("clip-breaker-status"),
+  heading: element("music-warning-heading"),
+  readBuild: (projectId, signal) => api(`/${projectId}/builds/latest-display`, "GET", undefined, signal),
+  openResult(build, result) {
+    // The verified target is an identity, not a native Resolve locator.
+    result.textContent = `${build.mode === "studio" ? "Verified timeline. View it in Resolve." : "Verified import package. Import it in Resolve."} Build ${build.jobId} · Target ${build.targetId}`;
+    result.hidden = false;
+    result.focus();
+  },
+});
+function captureClipBreakerSaved(document, revision, digest) {
+  clipBreaker.setSaved({ projectId: activeProjectId, document, revision, digest });
+}
+
 function closeLiveAuthoring() {
+  clipBreaker.stop();
   collaborationPanel?.destroy();
   collaborationPanel = undefined;
   projectLifetime?.abort();
@@ -410,6 +427,14 @@ function observeLiveAuthoring(binding) {
     researchStillPanel?.update();
     void refreshMusicWarnings();
   }
+  if (status?.materialization === "current" && typeof status.documentDigest === "string" && liveHeadReady() && !live.hasUnsyncedChanges && live.documentReady && live.document) {
+    captureClipBreakerSaved(live.document, status.documentRevision, status.documentDigest);
+  } else if (status && status.materialization !== "current") {
+    clipBreaker.setSaved(null);
+  } else if (status?.materialization === "current") {
+    // Do not substitute optimistic text for a saved head whose identity moved.
+    clipBreaker.invalidateUnless({ projectId: binding.projectId, revision: status.documentRevision, digest: status.documentDigest });
+  }
   updateUndo();
   setSaveStatus();
   // A collaborator's saved change moves the head under an open Sorting trial.
@@ -517,7 +542,7 @@ async function accountFetch(path, options = {}) {
 const editorDocument = () => sortingTrial?.document ?? scriptDocument;
 const editorProjection = () => sortingTrial ? sortingTrial.projection : visualProjection;
 
-async function api(path, method = "GET", data) {
+async function api(path, method = "GET", data, observationSignal) {
   await connecting;
   try { sessionProof = localStorage.getItem(sessionKey) ?? sessionProof; } catch { /* Keep the current proof. */ }
   const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof };
@@ -527,7 +552,7 @@ async function api(path, method = "GET", data) {
       (method === "PUT" && path.endsWith("/document") || method === "POST" && /\/(?:extras-operations|restore)$/u.test(path) ||
        method === "PATCH" && /^\/[a-f0-9-]{36}$/iu.test(path))
       ? { ...data, writeSessionId: accountWriteSession } : data),
-    signal: AbortSignal.timeout(12_000),
+    signal: observationSignal ? AbortSignal.any([observationSignal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
   return await response.json();
@@ -820,6 +845,7 @@ async function showScript(projectId) {
   history.replaceState(null, "", projectLink(projectId));
   home.hidden = true;
   authoring.hidden = false;
+  clipBreaker.start({ projectId, ...savedScript }, lifetime.signal);
   if (liveAuthoring) {
     const binding = liveAuthoring;
     binding.subscribe(() => observeLiveAuthoring(binding));
@@ -1545,6 +1571,7 @@ function saveDocument() {
   documentSaveTask = api(`/${project.projectId}/document`, "PUT", pendingDocument).then((receipt) => {
     documentRevision = receipt.revision;
     documentDigest = receipt.digest;
+    captureClipBreakerSaved(pendingDocument.document, receipt.revision, receipt.digest);
     const last = undoStack.at(-1)?.durable;
     if (last && last.document === pendingDocument.document) {
       // Undoing a later text edit saved the exact earlier snapshot again.
@@ -1811,6 +1838,7 @@ function adoptFootageSave(saved) {
   scriptDocument = saved.document;
   documentRevision = saved.revision;
   documentDigest = saved.digest;
+  captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
   updateUndo();
   researchPanel?.update();
   void refreshProjection(scriptDocument, true, previousProjection);
@@ -3504,6 +3532,7 @@ export async function acceptSortingTrial(outcome = "all") {
     scriptDocument = saved.document;
     documentRevision = saved.revision;
     documentDigest = saved.digest;
+    captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
     sortingTrial = null;
     lastSplit = null;
     const previousProjection = visualProjection;
@@ -3892,6 +3921,7 @@ function retryExtrasWrite() {
     scriptDocument = saved.document;
     documentRevision = saved.revision;
     documentDigest = saved.digest;
+    captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
     if (isUndo && pending.sortingBasis) {
       undoStack.pop();
       // The exact pre-Sorting document is saved again at a new revision.
@@ -4064,6 +4094,7 @@ function queueCommand(command, label, options = {}) {
       scriptDocument = saved.document;
       documentRevision = saved.revision;
       documentDigest = saved.digest;
+      captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
       updateUndo();
       void refreshProjection(scriptDocument, true, previousProjection);
       void refreshMusicWarnings();
