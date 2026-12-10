@@ -364,6 +364,7 @@ def test_frame_reads_verified_cut_without_materializing(
         "binding": binding,
         "startFrame": 0,
         "endFrame": 1,
+        "materialize": True,
     }
     decoded: list[Path] = []
 
@@ -398,6 +399,52 @@ def test_frame_reads_verified_cut_without_materializing(
         ) == (3, "")
         assert _run(monkeypatch, capsys, root, exports) == (3, "")
     assert len(decoded) == 1
+    assert _tree(tmp_path) == before
+
+
+def test_frame_refuses_a_changed_private_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    exports.mkdir()
+    digest = _cut(exports / f"{CLIP_ID}-v3", clock=False)
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**common, "action": "resolve", "materialize": False},
+    )
+    assert code == 0
+    before = _tree(tmp_path)
+
+    def changed_copy(_source: Path, destination: Path) -> Path:
+        destination.write_bytes(b"changed private copy")
+        return destination
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Unverified private copy reached FFmpeg")
+
+    monkeypatch.setattr(worker.shutil, "copyfile", changed_copy)
+    monkeypatch.setattr(worker.subprocess, "run", unexpected)
+    assert _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={
+            **common,
+            "action": "frame",
+            "binding": json.loads(out)["binding"],
+            "startFrame": 0,
+            "endFrame": 1,
+        },
+    ) == (4, "")
     assert _tree(tmp_path) == before
 
 
