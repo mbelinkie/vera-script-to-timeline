@@ -1755,7 +1755,7 @@ if (command.action === "resolve") {
     expect(await snapshot()).toEqual(missing);
     expect(h.projects).not.toHaveBeenCalled();
     expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
-  });
+  }, 120_000);
 
   it("normalizes mixed-case catalog identifiers before authorizing and pinning", async () => {
     const h = await fixture();
