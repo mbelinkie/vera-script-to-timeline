@@ -9,6 +9,7 @@ import wave
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -343,6 +344,44 @@ def test_authorized_logged_cut_audio_exact_nonzero_source_window(
     with pytest.raises(ValueError, match="byte verification"):
         adapter.prepare_logged_clip_audio(snapshot, cut, tmp_path / "bad.wav")
     assert not (tmp_path / "bad.wav").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("audio_seconds", [3.12, 3.125], ids=["short", "boundary"])
+def test_logged_cut_audio_timestamp_tail(tmp_path: Path, audio_seconds: float) -> None:
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        inspect_logged_cut_audio,
+    )
+
+    snapshot = _snapshot()
+    cut = _generated_audio_cut(
+        tmp_path / "generated", snapshot, audio_seconds=audio_seconds
+    )
+    media = inspect_logged_cut_audio(cut / f"{CLIP_ID}.mp4", tools=MediaTools())
+    assert media.audio is not None
+    assert media.audio_origin == 0
+    stream = media.audio
+    base = Fraction(stream["time_base"])
+    stream_end = (int(stream["start_pts"]) + int(stream["duration_ts"])) * base
+    requested_end = Fraction(25, 8)
+    assert Fraction(media.audio_samples, int(stream["sample_rate"])) >= requested_end
+    output = tmp_path / "selection.wav"
+    if audio_seconds == 3.12:
+        assert 0 < requested_end - stream_end < Fraction(1024, 48000)
+        with pytest.raises(
+            adapter.ResearchCutError, match="does not cover the exact saved window"
+        ):
+            adapter.prepare_logged_clip_audio(snapshot, cut, output)
+        assert not output.exists()
+    else:
+        assert stream_end == requested_end
+        evidence = adapter.prepare_logged_clip_audio(snapshot, cut, output)
+        assert evidence["firstSample"] == 6000
+        assert evidence["endSample"] == 150000
+        assert evidence["durationSamples"] == 144000
+        with wave.open(str(output), "rb") as wav:
+            assert wav.getnframes() == 144000
 
 
 @pytest.mark.slow
