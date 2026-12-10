@@ -1,4 +1,44 @@
 {
   "schemaVersion": 1,
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "z22-open-cap-inert-mark",
+      "region": "s03.dfz-z22-open-cap.default",
+      "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
+      "reason": "Read-only /next/ keeps the prose text equal to the saved text with no button inside it (DF-21). PR #1367, named difference 1.",
+      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
+      "structure": { "ignoreProperties": ["element count", "tag", "style.cursor"] }
+    },
+    {
+      "id": "z22-close-cap-inert-mark",
+      "region": "s03.dfz-z22-close-cap.default",
+      "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
+      "reason": "Read-only /next/ keeps the prose text equal to the saved text with no button inside it (DF-21). PR #1367, named difference 1.",
+      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
+      "structure": { "ignoreProperties": ["element count", "tag", "style.cursor"] }
+    },
+    {
+      "id": "z22-close-cap-first-row-open-visible-1280",
+      "region": "s03.dfz-z22-close-cap.default",
+      "viewport": "1280x800",
+      "difference": "The 1⟧ glyph's antialiasing, 52 px: the same glyph at a different sub-pixel position.",
+      "reason": "The saved clip starts exactly on its word, so /next/ draws the first row's ⟦1 where r36's sample draws an empty estimated bracket; the row's 1⟧ lands at another sub-pixel. PR #1367, named difference 2.",
+      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
+      "pixels": { "rectangles": [{ "x": 12, "y": 0, "width": 6, "height": 13 }] }
+    },
+    {
+      "id": "z22-close-cap-first-row-open-visible-1024",
+      "region": "s03.dfz-z22-close-cap.default",
+      "viewport": "1024x768",
+      "difference": "The 1⟧ glyph's antialiasing, 82 px: the same glyph at a different sub-pixel position (the visible ⟦1 rewraps the row at 1024).",
+      "reason": "The saved clip starts exactly on its word, so /next/ draws the first row's ⟦1 where r36's sample draws an empty estimated bracket; the row's 1⟧ lands at another sub-pixel. PR #1367, named difference 2.",
+      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
+      "pixels": { "rectangles": [
+        { "x": 3, "y": 1, "width": 4, "height": 10 },
+        { "x": 8, "y": 1, "width": 1, "height": 9 },
+        { "x": 10, "y": 9, "width": 1, "height": 2 },
+        { "x": 12, "y": 0, "width": 6, "height": 13 }
+      ] }
+    }
+  ]
 }

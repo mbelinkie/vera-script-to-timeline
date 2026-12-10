@@ -100,6 +100,10 @@ test("structure comparison names the element and property that differ", () => {
   assert.deepEqual(result.differences, [{ index: 0, path: "div>span:0", property: "style.color", design: "rgb(0, 0, 0)", app: "rgb(1, 0, 0)" }]);
   assert.equal(compareStructure([element("a")], [element("b")], { ignoreProperties: ["style.color"] }).match, true);
   assert.equal(compareStructure([element("a")], []).differences[0].property, "element count");
+  // An accepted exception may name the element count (a design child the app draws as generated content);
+  // the elements both sides have are still compared one by one.
+  assert.equal(compareStructure([element("a"), element("a")], [element("a")], { ignoreProperties: ["element count"] }).match, true);
+  assert.equal(compareStructure([element("a"), element("a")], [element("b")], { ignoreProperties: ["element count"] }).differences[0].property, "style.color");
 });
 
 test("the committed references, region map and exception list are valid and every locked file matches its hash", async () => {
