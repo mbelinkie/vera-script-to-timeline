@@ -859,7 +859,7 @@ and newly revealed base picture remain neutral.
 - Keep consequence:
   `Script stays unchanged · queued for Resolve: remove wake-overview_0918.mov.`
 
-### I03 · #123 ONLY — Request fulfilled, request retained
+### I03 · #123 ONLY — Request fulfilled
 
 - Rows: r16, **r17**, r18.
 - Title: `Need to Find fulfilled?`.
@@ -871,10 +871,11 @@ and newly revealed base picture remain neutral.
   `Footage · housing-waterline_0911.mov · Quiet sound` (**NEW**).
 - Range: row start through `reading changed.`
 - Summary: `Resolve Footage fills the Need to Find range · research candidate`.
-- Choices: `Accept Resolve`; `Keep current script`;
-  `Use clip, keep request open`; `Defer`.
-- Hybrid consequence:
-  `Script uses housing-waterline_0911.mov; the Need to Find request stays open as a non-rendered follow-up.`
+- Choices: `Accept Resolve`; `Keep current script`; `Defer`. (Producer,
+  2026-12-10: no "use clip, keep request open" outcome; it is an edge case.)
+- Accept consequence:
+  `Script uses housing-waterline_0911.mov in the Need to Find range.`
+- Keep consequence: `Script keeps the Need to Find request.`
 
 ### I04 · #123 ONLY — Preserved as-is addition
 

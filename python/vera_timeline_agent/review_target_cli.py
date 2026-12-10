@@ -111,6 +111,15 @@ def judge_outbound(
                 f"{row}: design {expected}, rules {card['disposition']}"
                 + (f" ({card['blockedReason']})" if card.get("blockedReason") else "")
             )
+        reason = want.get("blockedReason")
+        if (
+            reason
+            and card["disposition"] == expected
+            and reason != card["blockedReason"]
+        ):
+            notes.append(
+                f"{row}: design reason {reason!r}, rules {card['blockedReason']!r}"
+            )
         if bool(want.get("marker")) != bool(card.get("marker")):
             notes.append(f"{row}: design marker={bool(want.get('marker'))}")
     if bool(want.get("newerVersion")) != bool(extra.get("newerVersion")):

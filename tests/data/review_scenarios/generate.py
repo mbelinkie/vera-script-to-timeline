@@ -1177,7 +1177,7 @@ def define() -> None:
             outbound=out_rows(
                 ["r15"],
                 "blocked",
-                "Resolve changed a Graphic range that overlaps this script rewrite.",
+                "Resolve changed this row too. Review Resolve changes first.",
             ),
             note="The r11/r12 design shows four choices; the spec lists only "
             "Combine, which is an open Producer question. Outbound route "

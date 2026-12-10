@@ -1,6 +1,6 @@
 # TL#1403, part 2: the rules the #137 design needs
 
-**Verdict: 22 rules reproduce the design's review cards for all 36 examples that can be run.** The design is consistent enough to build from. A handful of places need a design decision or a design fix before backend tickets are written; they are listed below.
+**Verdict: 22 rules reproduce the design's review cards for all 36 examples that can be run.** The design is consistent enough to build from. The Producer settled the five open decisions on Dec 10. Seven design fixes remain before backend tickets are written; they are listed below.
 
 This works backwards from the design, as the Producer asked on Dec 10:
 1. Write rules that produce the design.
@@ -74,16 +74,15 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 
 The rules above fit every example. These points are where the design, the spec, or two screens of the design disagree, so one of them has to change.
 
-### Decisions to make
+### Decisions (the Producer, Dec 10)
 
-1. **C17a: four choices, or Combine only?** The design shows four. The spec shows only "Combine both changes".
-   - Recommendation: four. Every other card offers Accept, Keep and Defer, and T15 just adds Combine when the changes don't collide.
-2. **C06: when two passages swap, which one moved?** T4 says the one that went later, so moving r11–r13 after r16 reads as "r11–r13 moved", not "r14–r16 moved". Please confirm that is how you think about it.
-3. **O05: a new narrated row, Selected or Blocked?** The design shows Selected ("narration audio is generated on update"). The spec says Blocked until a recording or placeholder audio exists.
-   - Recommendation: Selected, as the design shows, since generating narration is backend work we can plan for.
-4. **I03: three choices or four?** The design offers Accept Resolve, Keep current script, Defer. The spec has a fourth outcome, and its request text differs. Which outcome is missing?
-5. **C17a outbound: what does the Blocked card say?** The design's reason is "Resolve changed a Graphic range that overlaps this script rewrite". Under T19 the general reason is "Review Resolve changes first".
-   - Recommendation: the general reason, since the inbound review treats the same two changes as compatible, not overlapping.
+1. **C17a offers four choices:** Accept Resolve, Keep current script, Combine both changes, Defer. Combine is added whenever the two sides changed different things (T15). The spec's Combine-only version is dropped.
+2. **When two passages swap, the one that went later is the one that moved** (T4). Moving r11–r13 after r16 reads as "r11–r13 moved".
+3. **O05: a new narrated row starts Selected,** and its narration is generated on Update, as the design shows. The spec's "Blocked until audio exists" is dropped.
+4. **I03 keeps three outcomes:** Accept Resolve, Keep current script, Defer. "Use clip, keep request open" is dropped as an edge case, and the spec is updated to match.
+5. **C17a outbound's Blocked reason is the general one:** "Resolve changed this row too. Review Resolve changes first." (T19). The design's "overlaps this script rewrite" wording goes, because the inbound review treats the same changes as compatible.
+
+Still open: the spec's C17a (Combine only) and O05 (Blocked) entries haven't been updated to decisions 1 and 3 yet.
 
 ### Fixes the design needs
 
@@ -114,7 +113,7 @@ The rules above fit every example. These points are where the design, the spec, 
 
 The design consistently never shows rows that only slid, which matches T1.
 
-## What the backend will need (step 3, after the decisions above)
+## What the backend will need (step 3, after the design fixes above)
 
 Grouped roughly into tickets. Each one is tested by the examples named, through `tests/test_review_target_rules.py`.
 
