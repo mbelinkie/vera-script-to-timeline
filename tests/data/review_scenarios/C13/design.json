@@ -1,1 +1,1 @@
-{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r6","r7"],"state":"resolve_changed"},"outbound":{"blockedReason":null,"disposition":"selected","rows":["r6","r7"]},"story":"Two clips trade rows"}
+{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r6","r7"],"state":"resolve_changed"},"outbound":{"blockedReason":null,"disposition":"selected","rows":["r6","r7"]},"story":"2 Footage clips trade rows"}

@@ -321,6 +321,216 @@
           }
         ]
       }
+    },
+    {
+      "id": "z44-controls-frame-offset-1280",
+      "region": "s03.dfz-z44-stash.controls",
+      "viewport": "1280x800",
+      "difference": "Text and edge antialiasing across the control strip, 2776 px, with 0 structure differences: r36's frame sits at y = 440.94 in its review page, so the design crop carries a 0.94 px vertical offset.",
+      "reason": "The design harness places the frame on a fractional row; /next/ is on whole pixels. PR #1381, named exception stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 100,
+            "height": 13
+          },
+          {
+            "x": 104,
+            "y": 22,
+            "width": 91,
+            "height": 22
+          },
+          {
+            "x": 10,
+            "y": 31,
+            "width": 26,
+            "height": 12
+          },
+          {
+            "x": 37,
+            "y": 32,
+            "width": 28,
+            "height": 12
+          },
+          {
+            "x": 0,
+            "y": 44,
+            "width": 100,
+            "height": 18
+          },
+          {
+            "x": 104,
+            "y": 44,
+            "width": 91,
+            "height": 9
+          },
+          {
+            "x": 130,
+            "y": 55,
+            "width": 56,
+            "height": 19
+          },
+          {
+            "x": 0,
+            "y": 67,
+            "width": 4,
+            "height": 5
+          },
+          {
+            "x": 9,
+            "y": 67,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 0,
+            "y": 78,
+            "width": 311,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-ending-frame-offset-1280",
+      "region": "s03.dfz-z44-stash.ending",
+      "viewport": "1280x800",
+      "difference": "Text and edge antialiasing in the Ending ideas section, 3612 px, with 0 structure differences: the design crop carries r36's 0.94 px frame offset.",
+      "reason": "The design harness places the frame on a fractional row; /next/ is on whole pixels. PR #1381, named exception stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 17,
+            "y": 12,
+            "width": 45,
+            "height": 11
+          },
+          {
+            "x": 65,
+            "y": 12,
+            "width": 35,
+            "height": 11
+          },
+          {
+            "x": 275,
+            "y": 12,
+            "width": 9,
+            "height": 11
+          },
+          {
+            "x": 4,
+            "y": 14,
+            "width": 8,
+            "height": 10
+          },
+          {
+            "x": 293,
+            "y": 15,
+            "width": 14,
+            "height": 5
+          },
+          {
+            "x": 0,
+            "y": 68,
+            "width": 311,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-controls-frame-offset-1024",
+      "region": "s03.dfz-z44-stash.controls",
+      "viewport": "1024x768",
+      "difference": "Text and edge antialiasing across the control strip, 2686 px, with 0 structure differences: r36's frame sits at y = 440.94 in its review page, so the design crop carries a 0.94 px vertical offset.",
+      "reason": "The design harness places the frame on a fractional row; /next/ is on whole pixels. PR #1381, named exception stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 100,
+            "height": 13
+          },
+          {
+            "x": 104,
+            "y": 22,
+            "width": 91,
+            "height": 22
+          },
+          {
+            "x": 10,
+            "y": 31,
+            "width": 26,
+            "height": 12
+          },
+          {
+            "x": 37,
+            "y": 32,
+            "width": 28,
+            "height": 12
+          },
+          {
+            "x": 0,
+            "y": 44,
+            "width": 100,
+            "height": 13
+          },
+          {
+            "x": 104,
+            "y": 44,
+            "width": 91,
+            "height": 9
+          },
+          {
+            "x": 130,
+            "y": 55,
+            "width": 56,
+            "height": 19
+          },
+          {
+            "x": 0,
+            "y": 78,
+            "width": 271,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-ending-frame-offset-pointer-note-1024",
+      "region": "s03.dfz-z44-stash.ending",
+      "viewport": "1024x768",
+      "difference": "20816 px with 0 structure differences: the pointer rests on the section heading (as the design capture leaves it), so the app also shows its \"Not available yet\" note, which r36 does not; plus the 0.94 px frame-offset antialiasing. The two overlap into one rectangle.",
+      "reason": "The heading is not wired yet, so it says Not available yet on hover (ticket rule); the design harness places the frame on a fractional row. PR #1381, named exceptions ending-pointer-note and stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 5,
+            "width": 271,
+            "height": 91
+          }
+        ]
+      }
     }
   ]
 }
