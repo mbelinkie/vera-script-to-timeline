@@ -72,6 +72,10 @@ def test_independent_attestation_roundtrip_and_media_drift(tmp_path: Path) -> No
     assert loaded.attestation["verifier"]["sourceHashes"][validator_source] == sha256(
         Path(__file__).resolve().parents[1] / validator_source
     )
+    crop_source = "python/vera_timeline_agent/presenter_still_crop.py"
+    assert loaded.attestation["verifier"]["sourceHashes"][crop_source] == sha256(
+        Path(__file__).resolve().parents[1] / crop_source
+    )
     with pytest.raises(ValueError, match="new"):
         attest_package_v2(case.project_root, attestation)
     assert sha256(attestation) == digest
@@ -153,6 +157,7 @@ def test_release_reproducible_and_refuses_overwrite(tmp_path: Path) -> None:
     assert manifest["deliveryVersion"] == "2"
     inventory = {item["path"] for item in manifest["files"]}
     assert any(item.endswith("workflow_v2.py") for item in inventory)
+    assert any(item.endswith("presenter_still_crop.py") for item in inventory)
     assert not any(item.endswith("v2_package.py") for item in inventory)
     with pytest.raises(FileExistsError):
         build_release_v2(tmp_path / "one")
