@@ -1303,15 +1303,38 @@ def test_projection_conflicting_saved_contexts_never_selects_newest(
     takes_path, video_path = fake_media
     takes = _performance_fixture()
     takes_path.write_text(json.dumps(takes), encoding="utf-8")
-    choose_approval(
+    approvals = choose_approval(
         takes_path, video_path, "row-1", "take", take="60:120", hash_video=lambda _: SHA
     )
     a, b, c, d, e, f = takes["rows"]
     current = _reanalyzed(takes, [b, a, c, d, e, f])
     takes_path.write_text(json.dumps(current), encoding="utf-8")
-    # v1 can contain two individually valid choices from different rosters.
-    approvals = choose_approval(
-        takes_path, video_path, "row-2", "temp_voice", hash_video=lambda _: SHA
+    # A pre-fix v1 sidecar could contain two individually valid decisions
+    # for the same logical passage under different positional storage keys.
+    decision = {
+        "state": "temp_voice",
+        "passage": {
+            "rowId": "row-2",
+            "rowNumber": 2,
+            "script": a["script"],
+            "rowContext": row_context(current),
+        },
+    }
+    approvals["revision"] += 1
+    approvals["decisions"]["row-2"] = decision
+    approvals["history"].append(
+        {
+            "revision": 2,
+            "at": approvals["history"][0]["at"],
+            "operation": "choose",
+            "rowId": "row-2",
+            "before": None,
+            "after": decision,
+        }
+    )
+    validate_approvals(approvals)
+    takes_path.with_name("approvals.json").write_text(
+        json.dumps(approvals), encoding="utf-8"
     )
     report = approved_performance(current, approvals, SHA)
     assert report["rows"][1]["state"] == "needs_another_look"
@@ -1319,6 +1342,23 @@ def test_projection_conflicting_saved_contexts_never_selects_newest(
     assert not project_decisions(current, approvals).keys
     assert len(report["orphanedDecisions"]) == 2
     assert "active" not in report["rows"][1]
+    with pytest.raises(ApprovalError, match="no prior proven"):
+        undo_approval(takes_path, video_path, "row-2", hash_video=lambda _: SHA)
+    resolved = choose_approval(
+        takes_path, video_path, "row-2", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert resolved["history"][:-1] == approvals["history"]
+    assert (
+        approved_performance(current, resolved, SHA)["rows"][1]["state"]
+        == "needs_pickup"
+    )
+    moved = _reanalyzed(current, [a, b, c, d, e, f])
+    assert (
+        approved_performance(moved, resolved, SHA)["rows"][0]["state"] == "needs_pickup"
+    )
+    restored = undo_approval(takes_path, video_path, "row-2", hash_video=lambda _: SHA)
+    assert restored["decisions"] == approvals["decisions"]
+    assert not project_decisions(current, restored).keys
 
 
 def test_projection_alternate_from_disagreeing_roster_is_not_build_ready(
@@ -1499,3 +1539,149 @@ def test_atomic_write_failure_does_not_replace_valid_decision(
         choose_approval(takes_path, video_path, "row-1", "needs_pickup")
     assert path.read_bytes() == baseline
     assert list(takes_path.parent.glob(".approvals-*")) == []
+
+
+def test_choose_undo_after_swap_uses_logical_key(fake_media):
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, b, *rest = takes["rows"]
+    current = _reanalyzed(takes, [b, a, *rest])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    chosen = choose_approval(
+        path, video, "row-1", "temp_voice", hash_video=lambda _: SHA
+    )
+    assert chosen["history"][:-1] == initial["history"]
+    assert chosen["decisions"]["row-1"] == initial["decisions"]["row-1"]
+    assert project_decisions(current, chosen).keys["row-1"] == "row-2"
+    assert chosen["decisions"]["row-2"]["state"] == "temp_voice"
+    raw = path.with_name("approvals.json").read_bytes()
+    assert (
+        choose_approval(path, video, "row-1", "temp_voice", hash_video=lambda _: SHA)
+        == chosen
+    )
+    assert path.with_name("approvals.json").read_bytes() == raw
+    undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    assert validate_approvals(undone) == undone
+    assert project_decisions(current, undone).keys["row-2"] == "row-1"
+
+
+def test_insert_collision_and_undo_only_explicit_choice(fake_media):
+    path, video, takes, initial = _approved_fixture(fake_media)
+    current = _reanalyzed(takes, ["New introduction", *takes["rows"]])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(ApprovalError):
+        undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    chosen = choose_approval(
+        path, video, "row-1", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert all(chosen["decisions"][k] == v for k, v in initial["decisions"].items())
+    key = project_decisions(current, chosen).keys["row-1"]
+    assert key != "row-1"
+    assert chosen["decisions"][key]["state"] == "needs_pickup"
+    undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    assert "row-1" not in project_decisions(current, undone).keys
+
+
+def test_duplicate_count_changed_explicit_choices_remain_independent(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video = fake_media
+    takes = _performance_fixture()
+    a, _b, c, d, e, f = takes["rows"]
+    takes = _reanalyzed(takes, [a, c, c, d, e, f])
+    path.write_text(json.dumps(takes), encoding="utf-8")
+    original = choose_approval(
+        path, video, "row-2", "temp_voice", hash_video=lambda _: SHA
+    )
+    current = _reanalyzed(takes, [a, c, c, c, d, e, f])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(ApprovalError):
+        undo_approval(path, video, "row-2", hash_video=lambda _: SHA)
+    chosen = choose_approval(
+        path, video, "row-2", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert chosen["decisions"]["row-2"] == original["decisions"]["row-2"]
+    assert [
+        r["state"] for r in approved_performance(current, chosen, SHA)["rows"][1:4]
+    ] == ["needs_pickup", "needs_another_look", "needs_another_look"]
+    chosen = choose_approval(
+        path, video, "row-3", "no_spoken_line", hash_video=lambda _: SHA
+    )
+    chosen = choose_approval(
+        path, video, "row-4", "temp_voice", hash_video=lambda _: SHA
+    )
+    projection = project_decisions(current, chosen)
+    assert len({projection.keys[r] for r in ("row-2", "row-3", "row-4")}) == 3
+    assert projection.orphans[0]["scriptChange"]["kind"] == "superseded"
+    undone = undo_approval(path, video, "row-3", hash_video=lambda _: SHA)
+    assert [
+        r["state"] for r in approved_performance(current, undone, SHA)["rows"][1:4]
+    ] == ["needs_pickup", "needs_another_look", "temp_voice"]
+
+
+def test_reword_reapprove_then_undo_restores_stale_history(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    edited = copy.deepcopy(takes)
+    edited["rows"][2]["script"] = "Entirely new narration"
+    path.write_text(json.dumps(edited), encoding="utf-8")
+    with pytest.raises(ApprovalError):
+        undo_approval(path, video, "row-3", hash_video=lambda _: SHA)
+    chosen = choose_approval(
+        path, video, "row-3", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert chosen["history"][-1]["before"] == initial["decisions"]["row-3"]
+    assert project_decisions(edited, chosen).keys["row-3"] == "row-3"
+    undone = undo_approval(path, video, "row-3", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    assert (
+        approved_performance(edited, undone, SHA)["rows"][2]["state"]
+        == "needs_another_look"
+    )
+
+
+def test_logical_history_rejects_key_alias_downgrade_and_wrong_undo_context(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, b, *rest = takes["rows"]
+    current = _reanalyzed(takes, [b, a, *rest])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    chosen = choose_approval(
+        path, video, "row-1", "temp_voice", hash_video=lambda _: SHA
+    )
+    assert chosen["schemaVersion"] == "presenter-approvals/2"
+    undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    for mutate in (
+        lambda d: d.update(schemaVersion="presenter-approvals/1"),
+        lambda d: d["history"][-1].update(decisionKey="row-02"),
+        lambda d: d["history"][-1].update(rowId="row-2"),
+        lambda d: d["history"][-1].update(rowContext=row_context(takes)),
+        lambda d: d["history"][-1].pop("decisionKey"),
+    ):
+        corrupt = copy.deepcopy(undone)
+        mutate(corrupt)
+        with pytest.raises(ApprovalError):
+            validate_approvals(corrupt)
+
+
+def test_cli_collision_reports_selected_current_row(
+    fake_media: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, video = fake_media
+    takes = _report()
+    choose_approval(path, video, "row-1", "temp_voice")
+    current = _reanalyzed(takes, ["New words", *takes["rows"]])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    args = ["--takes", str(path), "--video", str(video), "--row", "row-1"]
+    assert approval_main(["choose", *args, "--state", "needs-pickup"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["rowId"] == "row-1"
+    assert result["decision"]["state"] == "needs_pickup"
+    assert approval_main(["undo", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["decision"] is None
+    doc = load_approvals(path.with_name("approvals.json"))
+    assert doc["decisions"]["row-1"]["state"] == "temp_voice"

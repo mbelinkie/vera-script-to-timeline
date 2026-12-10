@@ -582,6 +582,7 @@ def match_frozen_read(
 # The decision file is an audit log, not an output of the take analyzer. In
 # particular, none of its keys is a ranked suggestion or a #45 take ordinal.
 APPROVAL_SCHEMA = "presenter-approvals/1"
+LOGICAL_APPROVAL_SCHEMA = "presenter-approvals/2"
 PERFORMANCE_SCHEMA = "approved-performance/1"
 STATES = ("take", "temp_voice", "needs_pickup", "no_spoken_line")
 
@@ -756,7 +757,7 @@ def validate_approvals(data: Any) -> Json:
     if (
         not isinstance(data, dict)
         or set(data) != {"schemaVersion", "revision", "source", "decisions", "history"}
-        or data["schemaVersion"] != APPROVAL_SCHEMA
+        or data["schemaVersion"] not in (APPROVAL_SCHEMA, LOGICAL_APPROVAL_SCHEMA)
     ):
         raise ApprovalError("unrecognized approvals.json schemaVersion or fields")
     revision = _integer(data["revision"], "approvals revision")
@@ -771,20 +772,37 @@ def validate_approvals(data: Any) -> Json:
         _check_source(source)
     replay: Json = {}
     undoable: dict[str, list[Json]] = {}
+    extended = False
     for index, event in enumerate(history, 1):
-        if not isinstance(event, dict) or set(event) != {
+        fields = {
             "revision",
             "at",
             "operation",
             "rowId",
             "before",
             "after",
-        }:
+        }
+        if not isinstance(event, dict):
+            raise ApprovalError("invalid approval history event")
+        logical = "decisionKey" in event
+        if logical:
+            fields.add("decisionKey")
+            if event.get("operation") == "undo":
+                fields.add("rowContext")
+            if data["schemaVersion"] != LOGICAL_APPROVAL_SCHEMA:
+                raise ApprovalError("logical event requires approvals/2")
+            extended = True
+        elif extended:
+            raise ApprovalError("legacy event after logical history extension")
+        if set(event) != fields:
             raise ApprovalError("invalid approval history event")
         row_id = event["rowId"]
+        key = event.get("decisionKey", row_id)
         if (
             type(row_id) is not str
             or re.fullmatch(r"row-[1-9][0-9]*", row_id) is None
+            or type(key) is not str
+            or re.fullmatch(r"(?:row|choice)-[1-9][0-9]*", key) is None
             or type(event["revision"]) is not int
             or event["revision"] != index
             or event["operation"] not in ("choose", "undo")
@@ -798,10 +816,50 @@ def validate_approvals(data: Any) -> Json:
         if offset is None or offset.total_seconds() != 0:
             raise ApprovalError("invalid UTC history timestamp")
         before, after = event["before"], event["after"]
-        if before != replay.get(row_id) or before == after:
+        if before != replay.get(key) or before == after:
             raise ApprovalError("broken approvals history before/after chain")
-        pending = undoable.setdefault(row_id, [])
+        # Prior snapshots have already been validated at their original choose.
+        # A logical event must select the same key that the current roster proves.
+        if logical:
+            if event["operation"] == "choose":
+                _check_decision(after, source, row_id)
+                passages = _decision_passages(after)
+                if not passages or any(
+                    p["rowContext"] != passages[0]["rowContext"] for p in passages
+                ):
+                    raise ApprovalError("invalid logical choose context")
+                context = passages[0]["rowContext"]
+                expected = _choice_key(context, replay, row_id, index)
+            else:
+                context = event["rowContext"]
+                if not isinstance(context, list):
+                    raise ApprovalError("invalid logical undo context")
+                ordinal = int(row_id.split("-")[1])
+                if ordinal > len(context):
+                    raise ApprovalError("invalid logical undo row")
+                entry = context[ordinal - 1]
+                _check_passage(
+                    {
+                        "rowId": row_id,
+                        "rowNumber": ordinal,
+                        "script": entry[1]
+                        if isinstance(entry, list) and len(entry) == 2
+                        else None,
+                        "rowContext": context,
+                    },
+                    row_id,
+                )
+                expected = _project_context(context, replay).keys.get(row_id)
+            if key != expected:
+                raise ApprovalError(
+                    "logical event does not address the proven decision key"
+                )
+        elif before is not None:
+            _check_decision(before, source, row_id)
+        pending = undoable.setdefault(key, [])
         if event["operation"] == "choose":
+            if after is None:
+                raise ApprovalError("choose requires a saved decision")
             pending.append(event)
         elif (
             not pending
@@ -811,13 +869,14 @@ def validate_approvals(data: Any) -> Json:
             raise ApprovalError("undo does not reverse the latest active choice")
         else:
             pending.pop()
-        if before is not None:
-            _check_decision(before, source, row_id)
         if after is not None:
-            _check_decision(after, source, row_id)
-            replay[row_id] = after
+            if not logical:
+                _check_decision(after, source, row_id)
+            replay[key] = after
         else:
-            replay.pop(row_id, None)
+            replay.pop(key, None)
+    if extended != (data["schemaVersion"] == LOGICAL_APPROVAL_SCHEMA):
+        raise ApprovalError("approval schema does not match event history")
     if replay != decisions:
         raise ApprovalError("approvals decisions disagree with history")
     return data
@@ -837,8 +896,15 @@ def load_approvals(path: Path) -> Json:
     return validate_approvals(data)
 
 
-def _record(doc: Json, row_id: str, next_decision: Json | None, operation: str) -> bool:
-    previous = doc["decisions"].get(row_id)
+def _record(
+    doc: Json,
+    row_id: str,
+    key: str,
+    next_decision: Json | None,
+    operation: str,
+    context: list[list[str]],
+) -> bool:
+    previous = doc["decisions"].get(key)
     if previous == next_decision:
         return False
     doc["revision"] += 1
@@ -854,10 +920,20 @@ def _record(doc: Json, row_id: str, next_decision: Json | None, operation: str) 
             "after": next_decision,
         }
     )
+    previous_passages = _decision_passages(previous) if previous is not None else []
+    if (
+        key != row_id
+        or doc["schemaVersion"] == LOGICAL_APPROVAL_SCHEMA
+        or any(p["rowContext"] != context for p in previous_passages)
+    ):
+        doc["schemaVersion"] = LOGICAL_APPROVAL_SCHEMA
+        doc["history"][-1]["decisionKey"] = key
+        if operation == "undo":
+            doc["history"][-1]["rowContext"] = context
     if next_decision is None:
-        doc["decisions"].pop(row_id, None)
+        doc["decisions"].pop(key, None)
     else:
-        doc["decisions"][row_id] = next_decision
+        doc["decisions"][key] = next_decision
     return True
 
 
@@ -992,6 +1068,7 @@ def choose_approval(
     start_frame: int | None = None,
     end_frame: int | None = None,
     hash_video: Callable[[Path], str] | None = None,
+    row_result: bool = False,
 ) -> Json:
     """One atomic human decision; repeats produce no disk write or revision."""
     path = takes_path.with_name("approvals.json")
@@ -1053,13 +1130,15 @@ def choose_approval(
             }
         # Preserve all previous decisions/history on no-op, including their
         # original display basename and timestamps.
-        if doc["decisions"].get(row_id) == decision:
-            return doc
+        context = row_context(takes)
+        key = _choice_key(context, doc["decisions"], row_id, doc["revision"] + 1)
+        if doc["decisions"].get(key) == decision:
+            return _transaction_result(doc, context, row_id, row_result)
         if doc["source"] is None:
             doc["source"] = current
-        _record(doc, row_id, decision, "choose")
+        _record(doc, row_id, key, decision, "choose", context)
         _atomic_save(path, doc)
-        return doc
+        return _transaction_result(doc, context, row_id, row_result)
 
 
 def undo_approval(
@@ -1068,6 +1147,7 @@ def undo_approval(
     row_id: str,
     *,
     hash_video: Callable[[Path], str] | None = None,
+    row_result: bool = False,
 ) -> Json:
     """Reverse the latest not-yet-undone human choice, never redo an undo."""
     path = takes_path.with_name("approvals.json")
@@ -1076,9 +1156,13 @@ def undo_approval(
         doc = load_approvals(path)
         sha = observed_video(video_path, hash_video)
         _source_for_change(takes, doc, video_path, sha)
+        context = row_context(takes)
+        key = _project_context(context, doc["decisions"]).keys.get(row_id)
+        if key is None:
+            raise ApprovalError("no prior proven human change to undo for this row")
         pending: list[Json] = []
         for event in doc["history"]:
-            if event["rowId"] != row_id:
+            if event.get("decisionKey", event["rowId"]) != key:
                 continue
             if event["operation"] == "choose":
                 pending.append(event)
@@ -1088,11 +1172,24 @@ def undo_approval(
             raise ApprovalError("no prior human change to undo for this row")
         event = pending[-1]
         # load_approvals has already replay-checked the complete audit chain.
-        if doc["decisions"].get(row_id) != event["after"]:
+        if doc["decisions"].get(key) != event["after"]:
             raise ApprovalError("cannot recover previous approval decision")
-        _record(doc, row_id, event["before"], "undo")
+        _record(doc, row_id, key, event["before"], "undo", context)
         _atomic_save(path, doc)
+        return _transaction_result(doc, context, row_id, row_result)
+
+
+def _transaction_result(
+    doc: Json, context: list[list[str]], row_id: str, row_result: bool
+) -> Json:
+    if not row_result:
         return doc
+    key = _project_context(context, doc["decisions"]).keys.get(row_id)
+    return {
+        "revision": doc["revision"],
+        "rowId": row_id,
+        "decision": doc["decisions"].get(key),
+    }
 
 
 def _approved_range(frozen: Json, filename: str, rate: Fraction) -> Json:
@@ -1127,6 +1224,7 @@ class DecisionProjection:
     review: dict[str, Json]
     changes: dict[str, Json]
     orphans: list[Json]
+    reapprove_keys: dict[str, str]
 
 
 def _decision_passages(decision: Json) -> list[Json]:
@@ -1163,7 +1261,24 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
     """
     validate_takes(takes)
     validate_approvals(approvals)
-    current = row_context(takes)
+    return _project_context(row_context(takes), approvals["decisions"])
+
+
+def _choice_key(
+    context: list[list[str]], decisions: Json, row_id: str, revision: int
+) -> str:
+    projection = _project_context(context, decisions)
+    key = projection.keys.get(row_id) or projection.reapprove_keys.get(row_id)
+    if key is not None:
+        return key
+    # A fresh key is also required for ambiguous claims, even when the
+    # ordinal happens to be free: the explicit resolution must be distinguishable.
+    if row_id in decisions or row_id in projection.review:
+        return f"choice-{revision}"
+    return row_id
+
+
+def _project_context(current: list[list[str]], decisions: Json) -> DecisionProjection:
     current_scripts = dict(current)
     current_counts = Counter(passage_signature(script) for _, script in current)
     # Each decision can have its own frozen roster after explicit reapproval.
@@ -1173,8 +1288,8 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
     claims: dict[str, list[str]] = {}
     diagnostics: dict[str, list[tuple[str, str]]] = {}
     orphan_kinds: dict[str, str] = {}
+    repeat_orphans: dict[str, tuple[str, ...]] = {}
     passages: dict[str, Json] = {}
-    decisions = approvals["decisions"]
 
     def context_matches(old: list[list[str]]) -> dict[str, str]:
         key = tuple(tuple(entry) for entry in old)
@@ -1233,6 +1348,11 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
             continue
         if current_counts[signature]:
             orphan_kinds[key] = "ambiguous"
+            if (
+                sum(passage_signature(script) == signature for _, script in old)
+                != current_counts[signature]
+            ):
+                repeat_orphans[key] = signature
             continue
 
         old_gaps = _unmatched_gaps(old, mapping)
@@ -1275,13 +1395,44 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
     review: dict[str, Json] = {}
     changes: dict[str, Json] = {}
     legacy_visible: set[str] = set()
+    reapprove_keys: dict[str, str] = {}
     for ident, script in current:
         candidates = claims.get(ident, [])
         notes = diagnostics.get(ident, [])
-        if len(candidates) == 1 and not any(
-            orphan_kinds[key] == "ambiguous" for key, _ in notes
+        # Collision keys are allocated only by explicit writes. A later
+        # edit does not invalidate that choice if every competing claim also
+        # proves the same occurrence in its saved roster. Legacy v1 claims
+        # alone never get a newest-wins tie break.
+        explicit = []
+        for key in candidates:
+            if not key.startswith("choice-"):
+                continue
+            chosen = passages[key]
+            roster, chosen_row = chosen["rowContext"], chosen["rowId"]
+            if all(
+                any(
+                    matched_context_rows(p["rowContext"], roster).get(p["rowId"])
+                    == chosen_row
+                    for p in _decision_passages(decisions[other])
+                )
+                for other in set(
+                    candidates + [k for k, _ in notes if orphan_kinds[k] == "ambiguous"]
+                )
+                - {key}
+            ):
+                explicit.append(key)
+        if explicit or (
+            len(candidates) == 1
+            and not any(orphan_kinds[key] == "ambiguous" for key, _ in notes)
         ):
-            key = candidates[0]
+            key = (
+                max(explicit, key=lambda k: int(k.split("-")[1]))
+                if explicit
+                else candidates[0]
+            )
+            for other in candidates:
+                if other != key:
+                    orphan_kinds[other] = "superseded"
             keys[ident] = key
             passage = passages[key]
             if passage["rowId"] != ident:
@@ -1314,6 +1465,15 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
             }
             if reason == "script passage wording changed":
                 changes[ident] = {"kind": "wording_changed"}
+                reapprove_keys[ident] = notes[0][0]
+            elif (
+                len(notes) == 1
+                and not candidates
+                and notes[0][1].startswith("legacy decision")
+            ):
+                # No identity survives in a legacy state-only choice. Explicit
+                # reapproval may replace it, but undo cannot target it by ordinal.
+                reapprove_keys[ident] = notes[0][0]
             if len(notes) == 1 and notes[0][1].startswith("legacy decision"):
                 legacy_visible.add(notes[0][0])
         elif contexts and ident not in known_rows:
@@ -1322,12 +1482,23 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
     orphans: list[Json] = []
     consumed = set(keys.values()) | legacy_visible
     for key, decision in sorted(
-        decisions.items(), key=lambda entry: int(entry[0].split("-")[1])
+        decisions.items(), key=lambda entry: (int(entry[0].split("-")[1]), entry[0])
     ):
         if key in consumed:
             continue
         kind = orphan_kinds.get(key, "unproven")
         passage = passages.get(key)
+        if key in repeat_orphans:
+            # Changed-count choices have no mapping. Once every current
+            # occurrence is independently resolved, the old choice is history
+            # only; undo of any new choice makes the ambiguity visible again.
+            occurrences = [
+                ident
+                for ident, script in current
+                if passage_signature(script) == repeat_orphans[key]
+            ]
+            if all(ident in keys for ident in occurrences):
+                kind = "superseded"
         orphan: Json = {
             "rowId": passage["rowId"] if passage else key,
             "state": "needs_another_look",
@@ -1341,12 +1512,14 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
             )
         elif kind == "wording_changed":
             orphan["reason"] = "saved script passage wording changed"
+        elif kind == "superseded":
+            orphan["reason"] = "saved passage choice superseded by an explicit approval"
         if decision["state"] == "take":
             orphan["savedApproval"] = _saved_reference(decision["active"])
         if passage:
             orphan["savedScript"] = passage["script"]
         orphans.append(orphan)
-    return DecisionProjection(keys, review, changes, orphans)
+    return DecisionProjection(keys, review, changes, orphans, reapprove_keys)
 
 
 def approved_performance(takes: Json, approvals: Json, sha: str) -> Json:
