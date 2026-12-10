@@ -15,7 +15,7 @@ import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.j
 import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
 import { checkTable } from "../browser/table-paste.js";
 import type { TableLimits } from "../browser/table-paste.js";
-import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
@@ -1389,6 +1389,7 @@ function fakeResearchCatalog() {
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
+    if (pathname.startsWith(`${project}/clips/`)) return Promise.resolve(new Response(null, { status: 404 }));
     return Promise.resolve(Response.json({ error: "unexpected_research_path" }, { status: 500 }));
   };
   const client = createResearchClient({ bearer: RESEARCH_SECRET, request });
@@ -1601,6 +1602,159 @@ describe("same-origin, independently authorized Research catalog", () => {
     active = false;
     expect((await get()).status).toBe(403);
     expect(fake.calls).toHaveLength(1);
+  });
+});
+
+describe("catalog clip picture", () => {
+  const path = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}/picture`;
+  const picture = path + "?version=3";
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB2kAAAAASUVORK5CYII=", "base64");
+  const pin = snapshotResearchCandidateV2(researchCandidate());
+  const binding = { clipId: RESEARCH_CLIP, clipVersion: 3, mediaReferenceId: researchId(710008),
+    loggedStartFrame: 0, loggedEndFrame: 96 };
+
+  async function fixture(mode: "ok" | "error" | "wrong_binding" | "not_png" = "ok") {
+    const dir = await mkdtemp(join(tmpdir(), "vera-catalog-picture-"));
+    dirs.push(dir);
+    const mediaRoot = join(dir, "media");
+    const exportRoot = join(dir, "export");
+    const log = join(dir, "commands.jsonl");
+    const worker = join(dir, "worker");
+    await mkdir(mediaRoot);
+    await mkdir(exportRoot);
+    await writeFile(log, "");
+    await writeFile(worker, `#!${process.execPath}
+const fs = require("node:fs");
+const command = JSON.parse(fs.readFileSync(0, "utf8"));
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(command) + "\\n");
+if (${JSON.stringify(mode)} === "error") {
+  console.error("private worker path");
+  process.exit(4);
+}
+if (command.action === "resolve") {
+  process.stdout.write(JSON.stringify({ binding: ${JSON.stringify(mode === "wrong_binding" ? { ...binding, clipVersion: 2 } : binding)} }));
+} else if (command.action === "frame") {
+  process.stdout.write(Buffer.from(${JSON.stringify(mode === "not_png" ? "bm90IGEgcG5n" : png.toString("base64"))}, "base64"));
+} else process.exit(4);
+`);
+    await chmod(worker, 0o755);
+    const config = { projectId: TIMELINE_PROJECT, mediaRoot, exportRoot, cwd: dir, python: worker };
+    const h = await researchBrowserRequests(config);
+    h.authorizeTimelineProject.mockImplementation((id, action) =>
+      id === TIMELINE_PROJECT && action === "view_document"
+        ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+    const commands = async () => (await readFile(log, "utf8")).trim().split("\n").filter(Boolean)
+      .map(line => JSON.parse(line) as Record<string, unknown>);
+    const assertReadOnly = async () => {
+      expect(await readdir(mediaRoot)).toEqual([]);
+      expect(await readdir(exportRoot)).toEqual([]);
+      expect(h.projects).not.toHaveBeenCalled();
+      expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
+    };
+    return { ...h, config, commands, assertReadOnly };
+  }
+
+  it("returns an unplaced logged clip's first frame to a viewer using only read-only worker actions", async () => {
+    const h = await fixture();
+    const response = await h.read(picture);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("image/png");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+    const commands = await h.commands();
+    expect(commands).toHaveLength(2);
+    const { rowId, payloadId } = commands[0]!;
+    expect(rowId).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(payloadId).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(commands).toEqual([
+      { action: "resolve", pin, rowId, payloadId, materialize: false, includeTranscriptClock: false },
+      { action: "frame", pin, rowId, payloadId, binding, startFrame: 0, endFrame: 1 },
+    ]);
+    expect(h.authorizeTimelineProject.mock.calls).toEqual([
+      [TIMELINE_PROJECT, "view_document"], [TIMELINE_PROJECT, "view_document"],
+    ]);
+    const clip = `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`;
+    expect(h.fake.calls.map(call => call.pathname)).toEqual(["/api/projects", clip, "/api/projects", clip]);
+    await h.assertReadOnly();
+  });
+
+  it("normalizes mixed-case catalog identifiers before authorizing and pinning", async () => {
+    const h = await fixture();
+    const response = await h.read(picture.replace(TIMELINE_PROJECT, TIMELINE_PROJECT.toUpperCase())
+      .replace(RESEARCH_PROJECT, RESEARCH_PROJECT.toUpperCase()).replace(RESEARCH_CLIP, RESEARCH_CLIP.toUpperCase()));
+    expect(response.status).toBe(200);
+    expect((await h.commands())[0]?.pin).toEqual(pin);
+    await h.assertReadOnly();
+  });
+
+  it("refuses malformed requests, denied readers, stale versions and absent media before any worker call", async () => {
+    const h = await fixture();
+    for (const request of [path, path + "?version=0", path + "?version=-1", path + "?version=1.5",
+      path + "?version=9007199254740992", picture + "&version=3", picture + "&path=private",
+      picture.replace(RESEARCH_CLIP, "invalid"), picture.replace(TIMELINE_PROJECT, "invalid"),
+      picture.replace(RESEARCH_PROJECT, "invalid")]) {
+      expect((await h.read(request)).status).toBe(404);
+    }
+    for (const method of ["POST", "DELETE"] as const) expect((await h.read(picture, { method })).status).toBe(404);
+    expect((await h.browser(picture)).status).toBe(401);
+    expect((await h.read(picture, { site: "cross-site" })).status).toBe(403);
+    expect(h.authorizeTimelineProject).not.toHaveBeenCalled();
+    expect(h.fake.calls).toHaveLength(0);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await h.read(picture)).status).toBe(403);
+    expect(h.fake.calls).toHaveLength(0);
+    h.fake.state.visible = false;
+    expect((await h.read(picture)).status).toBe(403);
+    expect(h.fake.calls.map(call => call.pathname)).toEqual(["/api/projects"]);
+    h.fake.state.visible = true;
+    expect((await h.read(path + "?version=2")).status).toBe(409);
+    const missing = await h.read(picture.replace(RESEARCH_CLIP, researchId(999001)));
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "research_clip_picture_unavailable" });
+    const readClip = h.fake.catalog.clip.bind(h.fake.catalog);
+    vi.spyOn(h.fake.catalog, "clip").mockImplementationOnce(async (...args) => ({
+      ...await readClip(...args), id: researchId(999003),
+    }));
+    expect((await h.read(picture)).status).toBe(404);
+    const absent = await researchBrowserRequests();
+    expect((await absent.read(picture)).status).toBe(404);
+    const foreign = await researchBrowserRequests({ ...h.config, projectId: researchId(999002) });
+    expect((await foreign.read(picture)).status).toBe(404);
+    expect(await h.commands()).toEqual([]);
+    await h.assertReadOnly();
+  });
+
+  it.each(["error", "wrong_binding", "not_png"] as const)("bounds %s worker failures without reflecting details", async mode => {
+    const h = await fixture(mode);
+    const result = await h.read(picture);
+    expect(result.status).toBe(404);
+    expect(await result.json()).toEqual({ error: "research_clip_picture_unavailable" });
+    expect(await h.commands()).toHaveLength(mode === "not_png" ? 2 : 1);
+    await h.assertReadOnly();
+  });
+
+  it.each(["version", "pin", "timeline", "visibility"] as const)("refuses bytes after a %s race", async race => {
+    const h = await fixture();
+    if (race === "timeline") {
+      h.authorizeTimelineProject.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    } else if (race === "visibility") {
+      const projects = h.fake.catalog.projects.bind(h.fake.catalog);
+      vi.spyOn(h.fake.catalog, "projects").mockImplementationOnce(projects).mockResolvedValueOnce([]);
+    } else {
+      const clip = h.fake.catalog.clip.bind(h.fake.catalog);
+      vi.spyOn(h.fake.catalog, "clip").mockImplementationOnce(clip).mockImplementationOnce(async (...args) => {
+        const candidate = await clip(...args);
+        return race === "version" ? { ...candidate, version: candidate.version + 1 }
+          : { ...candidate, selection: { ...candidate.selection, exportEndMs: candidate.selection.exportEndMs + 1 } };
+      });
+    }
+    const result = await h.read(picture);
+    expect(result.status).toBe(race === "version" || race === "pin" ? 409 : 403);
+    expect(result.headers.get("Content-Type")).toContain("application/json");
+    expect(await h.commands()).toHaveLength(2);
+    await h.assertReadOnly();
   });
 });
 
