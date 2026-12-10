@@ -1086,7 +1086,13 @@ def define() -> None:
                 "only the new spanning Graphic.",
             },
         ),
-        "C13": ("2 Footage clips trade rows", ["r6", "r7"], [script_C13], [resolve_C13], {}),
+        "C13": (
+            "2 Footage clips trade rows",
+            ["r6", "r7"],
+            [script_C13],
+            [resolve_C13],
+            {},
+        ),
         "C14": (
             "Voice Over to On Camera; two Footage removed",
             ["r21"],

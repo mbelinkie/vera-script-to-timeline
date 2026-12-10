@@ -700,7 +700,5 @@ def expected_marks(example: str, review: str) -> dict[str, list[str]]:
             return {view: list(kinds) for view, kinds in both.items()}
         # S05 shows the script's own change; Resolve's is reviewed inbound first.
         return {OUTBOUND_VIEW: list(both[OUTBOUND_VIEW]), INBOUND_VIEW: []}
-    table = _SHARED_MARKS | (
-        _INBOUND_MARKS if review == "inbound" else _OUTBOUND_MARKS
-    )
+    table = _SHARED_MARKS | (_INBOUND_MARKS if review == "inbound" else _OUTBOUND_MARKS)
     return {marked: list(table.get(example, [])), plain: []}
