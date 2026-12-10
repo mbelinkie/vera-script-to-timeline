@@ -5,18 +5,19 @@
   body { margin: 0; min-height: 4600px; }
   ytd-watch-metadata { display: block; position: absolute; top: 1080px; left: 160px; }
   #info span { display: block; width: 120px; height: 24px; background: #f0c060; }
-  #description-body { width: 640px; height: 96px; background: #1864ab; color: white; }
+  #expanded { width: 640px; height: 96px; background: #1864ab; color: white; }
+  #expand { position: absolute; top: 24px; }
   ytd-comments { display: block; position: absolute; top: 4220px; left: 160px; width: 640px; height: 48px; }
   ytd-comment-thread-renderer { display: block; height: 48px; background: #96d8aa; }
 </style>
 <ytd-watch-metadata>
-  <div id="description-inline-expander">
+  <ytd-watch-info-text>
+    <div id="info-container"><div id="info"><span>1,234 views</span></div></div>
+  </ytd-watch-info-text>
+  <ytd-text-inline-expander id="description-inline-expander">
     <button id="expand">…more</button>
-    <div id="expanded" hidden>
-      <div id="info"><span>1,234 views</span></div>
-      <div id="description-body">First paragraph.<br>Last paragraph.</div>
-    </div>
-  </div>
+    <div id="expanded" hidden>First paragraph.<br>Last paragraph.</div>
+  </ytd-text-inline-expander>
 </ytd-watch-metadata>
 <ytd-comments id="comments"></ytd-comments>
 <script>
@@ -24,9 +25,20 @@
     event.target.hidden = true;
     document.querySelector("#expanded").hidden = false;
   }, { once: true });
-  addEventListener("scroll", () => {
-    if (scrollY < 1) return;
-    document.querySelector("#comments").innerHTML =
-      '<ytd-comment-thread-renderer><p id="content-text" style="margin:0">Top public comment.</p></ytd-comment-thread-renderer>';
+  // Like the real page, comments arrive from a POST to the watch-next endpoint.
+  // The cookie and authorization header must never reach the transport.
+  addEventListener("scroll", async () => {
+    document.cookie = "SID=fixture-cookie";
+    const response = await fetch("/youtubei/v1/next?key=fixture-key&prettyPrint=false", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "SAPISIDHASH fixture" },
+      body: JSON.stringify({ context: { client: { clientName: "WEB" } }, continuation: "comments" }),
+    });
+    if (!response.ok) return;
+    const { comment } = await response.json();
+    const thread = document.createElement("ytd-comment-thread-renderer");
+    thread.innerHTML = '<p id="content-text" style="margin:0"></p>';
+    thread.firstChild.textContent = comment;
+    document.querySelector("#comments").replaceChildren(thread);
   }, { once: true });
 </script>

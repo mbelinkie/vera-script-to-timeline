@@ -1,17 +1,101 @@
-import { errors, type Page } from "playwright";
+import { gunzipSync } from "node:zlib";
+
+import { errors, type Page, type Request } from "playwright";
 
 import { CaptureDenied } from "./policy.js";
+import type { CapturePageAdapter } from "./worker.js";
 
-const selectors = {
+/*
+ * The one exception to GET/HEAD (Producer decision on #1032, 2026-12-04): the
+ * watch page's own request for watch-next data, which carries the comments.
+ * Every other POST, including like, comment, subscribe, sign-in, upload and
+ * logging endpoints, stays blocked because only this exact path is admitted.
+ */
+const READ_HOST = "www.youtube.com";
+const READ_PATH = "/youtubei/v1/next";
+/** Sent instead of the page's URL, so none of its query parameters leave. */
+const READ_URL = `https://${READ_HOST}${READ_PATH}?prettyPrint=false`;
+const MAX_READ_REQUESTS = 8;
+const MAX_READ_BODY_BYTES = 64 * 1024;
+
+function isWatchPage(url: URL, videoId: string): boolean {
+  return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
+    url.searchParams.get("v") === videoId;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The validated JSON, re-serialized so the bytes sent are the bytes checked. */
+function readRequestBody(request: Request, videoId: string): Buffer | null {
+  try {
+    let bytes = request.postDataBuffer();
+    if (!bytes || bytes.byteLength > MAX_READ_BODY_BYTES) return null;
+    const encoding = request.headers()["content-encoding"];
+    if (encoding === "gzip") {
+      bytes = gunzipSync(bytes, { maxOutputLength: MAX_READ_BODY_BYTES });
+    } else if (encoding !== undefined) {
+      return null;
+    }
+    const body: unknown = JSON.parse(bytes.toString("utf8"));
+    if (!isRecord(body) || !isRecord(body.context) || !isRecord(body.context.client)) return null;
+    // Either this video, or a continuation of what its page already loaded.
+    if (body.videoId !== undefined ? body.videoId !== videoId
+      : typeof body.continuation !== "string" || !body.continuation) return null;
+    return Buffer.from(JSON.stringify(body));
+  } catch {
+    return null;
+  }
+}
+
+/** Admission for one capture of one video. The count is per returned function. */
+export function youTubeWatchReadAdmission(
+  videoId: string,
+): NonNullable<CapturePageAdapter["admitPost"]> {
+  let admitted = 0;
+  return (request) => {
+    const url = new URL(request.url());
+    if (request.method() !== "POST" || request.isNavigationRequest() ||
+        !["fetch", "xhr"].includes(request.resourceType()) ||
+        url.protocol !== "https:" || url.hostname !== READ_HOST || url.port !== "" ||
+        url.username !== "" || url.password !== "" || url.pathname !== READ_PATH) {
+      return { refused: "youtube_post_endpoint_not_allowed" };
+    }
+    const frame = request.frame();
+    if (frame.parentFrame() !== null || !isWatchPage(new URL(frame.url()), videoId)) {
+      return { refused: "youtube_post_page_not_allowed" };
+    }
+    const body = readRequestBody(request, videoId);
+    if (!body) return { refused: "youtube_post_body_not_allowed" };
+    if (admitted >= MAX_READ_REQUESTS) return { refused: "youtube_post_limit" };
+    admitted += 1;
+    return { url: READ_URL, body };
+  };
+}
+
+/** The only way to get the read exception: it is bound to one watch page. */
+export function youTubeWatchAdapter(
+  videoId: string,
+  onBounds: (bounds: YouTubeWatchBounds) => void,
+): CapturePageAdapter {
+  return {
+    admitPost: youTubeWatchReadAdmission(videoId),
+    prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
+  };
+}
+
+export const YOUTUBE_WATCH_SELECTORS = {
   consent: "ytd-consent-bump-v2-lightbox, ytd-consent-bump-lightbox, form[action^='https://consent.youtube.com/']",
   signIn: "ytd-popup-container [role='dialog'] a[href*='accounts.google.com'], ytd-enforcement-message-view-model",
   expand: "ytd-watch-metadata #description-inline-expander #expand",
-  description: "ytd-watch-metadata #description-inline-expander #expanded #description-body",
-  viewCount: "ytd-watch-metadata #description-inline-expander #expanded #info span",
+  description: "ytd-watch-metadata #description-inline-expander #expanded",
+  viewCount: "ytd-watch-metadata ytd-watch-info-text #info span, ytd-watch-metadata #info-container #info span, ytd-watch-metadata #description-inline-expander #expanded #info span",
   comments: "ytd-comments#comments",
   commentThread: "ytd-comments#comments ytd-comment-thread-renderer",
   commentText: "#content-text",
 };
+const selectors = YOUTUBE_WATCH_SELECTORS;
 
 interface OutputRect {
   readonly x: number;
@@ -40,8 +124,7 @@ async function assertPublicWatchPage(page: Page, videoId: string): Promise<void>
       await page.locator(selectors.signIn).first().isVisible()) {
     throw refusal("youtube_sign_in_required", "YouTube requires sign-in for the watch page.");
   }
-  if (url.origin !== "https://www.youtube.com" || url.pathname !== "/watch" ||
-      url.searchParams.get("v") !== videoId) {
+  if (!isWatchPage(url, videoId)) {
     throw refusal("youtube_profile_violation", "The browser left the approved YouTube watch page.");
   }
 }
@@ -52,9 +135,10 @@ async function waitForVisible(
   selector: string,
   code: string,
   message: string,
+  { state = "visible", timeout = 5000 }: { state?: "attached" | "visible"; timeout?: number } = {},
 ): Promise<void> {
   try {
-    await page.locator(selector).first().waitFor({ state: "visible", timeout: 5000 });
+    await page.locator(selector).first().waitFor({ state, timeout });
   } catch (error) {
     if (!(error instanceof errors.TimeoutError)) throw error;
     await assertPublicWatchPage(page, videoId);
@@ -69,8 +153,9 @@ export async function prepareYouTubeWatchPage(
   videoId: string,
 ): Promise<YouTubeWatchBounds> {
   await assertPublicWatchPage(page, videoId);
+  // The page's own script has to build the metadata; the attempt deadline still applies.
   await waitForVisible(page, videoId, selectors.expand, "youtube_description_unavailable",
-    "The public description expander did not appear.");
+    "The public description expander did not appear.", { timeout: 10_000 });
   await assertPublicWatchPage(page, videoId);
   const expand = page.locator(selectors.expand).first();
   const box = await expand.boundingBox();
@@ -90,10 +175,11 @@ export async function prepareYouTubeWatchPage(
   await assertPublicWatchPage(page, videoId);
 
   const topComment = page.locator(selectors.commentThread).first();
-  const commentText = topComment.locator(selectors.commentText);
+  const commentText = topComment.locator(selectors.commentText).first();
   if (!await commentText.isVisible()) {
+    // Before its data arrives the section can be empty and have no height.
     await waitForVisible(page, videoId, selectors.comments, "youtube_top_comment_unavailable",
-      "The public comments section did not appear.");
+      "The public comments section did not appear.", { state: "attached" });
     const withinProfile = await page.locator(selectors.comments).first().evaluate((comments) => {
       const y = comments.getBoundingClientRect().top + window.scrollY;
       if (y >= window.innerHeight) return false;

@@ -1,0 +1,26 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { expect, it } from "vitest";
+
+import { NodePinnedTransport, SystemDnsResolver } from "../src/policy.js";
+import { runYouTubeWatchCheck } from "./support/youtube-watch-check.js";
+
+// Contacts YouTube. The Producer approved exactly one run (#1032), after review.
+// Skipped everywhere except `npm run youtube:live-check`.
+it.skipIf(process.env.VERA_YOUTUBE_LIVE_CHECK !== "1")(
+  "runs the one approved signed-out watch-page check",
+  async () => {
+    const outputDirectory = join(homedir(), ".local/share/vera/issue-1032/live-check");
+    const { result } = await runYouTubeWatchCheck({
+      url: "https://youtu.be/WmcWZ2Bzoho",
+      videoId: "WmcWZ2Bzoho",
+      resolver: new SystemDnsResolver(),
+      transport: new NodePinnedTransport(),
+      outputDirectory,
+    });
+    console.log(`Evidence: ${outputDirectory}\n${JSON.stringify(result, null, 2)}`);
+    expect(result.resultCode).toBe("captured");
+  },
+  90_000,
+);

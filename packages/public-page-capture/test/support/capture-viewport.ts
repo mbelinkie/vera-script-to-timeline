@@ -2,7 +2,6 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { CaptureProfileV1 } from "@vera/contracts";
-import type { Page } from "playwright";
 
 import {
   CaptureDenied,
@@ -16,6 +15,7 @@ import {
   launchCaptureBrowser,
   newCaptureContext,
   PublicPageBrowserCapture,
+  type CapturePageAdapter,
 } from "../../src/worker.js";
 
 function outputSize(profile: CaptureProfileV1) {
@@ -41,7 +41,7 @@ export async function captureViewport(
   profile: CaptureProfileV1,
   resolver: DnsResolver,
   transport: PinnedTransport,
-  prepareViewport?: (page: Page) => Promise<void>,
+  adapter?: CapturePageAdapter,
 ) {
   const started = performance.now();
   const deadline = profile.stability.hardDeadlineMilliseconds;
@@ -58,7 +58,7 @@ export async function captureViewport(
     // DNS can remain pending after abort. Refuse the attempt at the deadline,
     // and let the guard discard any late DNS answer before opening a socket.
     return await Promise.race([
-      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started, prepareViewport),
+      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started, adapter),
       timedOut,
     ]);
   } finally {
@@ -77,7 +77,7 @@ async function captureWithinDeadline(
   transport: PinnedTransport,
   signal: AbortSignal,
   started: number,
-  prepareViewport?: (page: Page) => Promise<void>,
+  adapter?: CapturePageAdapter,
 ) {
   const deadline = profile.stability.hardDeadlineMilliseconds;
   const elapsed = () => Math.round(performance.now() - started);
@@ -109,7 +109,7 @@ async function captureWithinDeadline(
       profile,
       (milliseconds) => delay(milliseconds, undefined, { signal }),
       signal,
-      prepareViewport,
+      adapter,
     ).capture(context, guard, topLevel, undefined, () => Promise.resolve());
     const output = Object.freeze(verifyViewportRaster(observation.raster, profile));
     if (performance.now() - started >= deadline) {

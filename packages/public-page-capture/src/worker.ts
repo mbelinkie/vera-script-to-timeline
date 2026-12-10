@@ -17,6 +17,7 @@ import {
   type Browser,
   type BrowserContext,
   type Page,
+  type Request,
   type Route,
 } from "playwright";
 
@@ -1089,13 +1090,54 @@ export async function newCaptureContext(
   return context;
 }
 
+/** One browser request and what the guard did with it. No query, headers or body. */
+export interface CaptureRequestLogEntry {
+  readonly method: string;
+  readonly host: string;
+  readonly path: string;
+  readonly resourceType: string;
+  outcome: "pending" | "allowed" | "blocked";
+  reason: string | null;
+  status: number | null;
+  bytes: number | null;
+}
+
+/**
+ * Provider-specific steps for one capture. The leased worker never supplies one,
+ * so its captures keep the fixed GET/HEAD behavior.
+ */
+export interface CapturePageAdapter {
+  readonly prepareViewport: (page: Page) => Promise<void>;
+  /** Absent means every POST is blocked. The returned URL and body are what is sent. */
+  readonly admitPost?: (
+    request: Request,
+  ) => { readonly url: string; readonly body: Buffer } | { readonly refused: string };
+  readonly onRequest?: (entry: CaptureRequestLogEntry) => void;
+  readonly onFailure?: (page: Page) => Promise<void>;
+}
+
+function requestLogEntry(request: Request): CaptureRequestLogEntry {
+  const url = new URL(request.url());
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  return {
+    method: request.method(),
+    host: web ? url.hostname : url.protocol,
+    path: web ? url.pathname : "",
+    resourceType: request.resourceType(),
+    outcome: "pending",
+    reason: null,
+    status: null,
+    bytes: null,
+  };
+}
+
 /** Shared renderer. Only the leased worker can publish to the capture service. */
 export class PublicPageBrowserCapture {
   constructor(
     private readonly profile: CaptureProfileV1,
     private readonly delay: (milliseconds: number) => Promise<void>,
     private readonly signal?: AbortSignal,
-    private readonly prepareViewport?: (page: Page) => Promise<void>,
+    private readonly adapter?: CapturePageAdapter,
   ) {}
 
   async capture(
@@ -1168,13 +1210,18 @@ export class PublicPageBrowserCapture {
 
     await this.installRoutes(context, guard, topLevel, state);
 
-    return await this.finishBrowserCapture(
-      context,
-      page,
-      regionIntent,
-      state,
-      beforeNavigation,
-    );
+    try {
+      return await this.finishBrowserCapture(
+        context,
+        page,
+        regionIntent,
+        state,
+        beforeNavigation,
+      );
+    } catch (error) {
+      await this.adapter?.onFailure?.(page).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async installRoutes(
@@ -1184,8 +1231,13 @@ export class PublicPageBrowserCapture {
     state: BrowserRouteState,
   ): Promise<void> {
     await context.route("**/*", async (route) => {
+      let log: CaptureRequestLogEntry | undefined;
+      if (this.adapter?.onRequest) {
+        log = requestLogEntry(route.request());
+        this.adapter.onRequest(log);
+      }
       state.tail = state.tail.then(
-        async () => await this.handleRoute(route, guard, topLevel, state),
+        async () => await this.handleRoute(route, guard, topLevel, state, log),
       );
       await state.tail;
     });
@@ -1196,25 +1248,38 @@ export class PublicPageBrowserCapture {
     guard: PublicEgressGuard,
     topLevel: GuardedResponse,
     state: BrowserRouteState,
+    log?: CaptureRequestLogEntry,
   ): Promise<void> {
     const request = route.request();
     const kind = routeKind(route);
     const resourceType = request.resourceType();
+    const blocked = async (reason: string): Promise<void> => {
+      if (log) Object.assign(log, { outcome: "blocked", reason });
+      await route.abort("blockedbyclient");
+    };
     try {
       if (state.fatal) {
-        await route.abort("blockedbyclient");
+        await blocked(state.fatal.code);
         return;
       }
+      let post: { readonly url: string; readonly body: Buffer } | undefined;
       if (request.method() !== "GET" && request.method() !== "HEAD") {
-        state.warnings.add("blocked_mutation_method");
-        await route.abort("blockedbyclient");
-        return;
+        const admission =
+          request.method() === "POST" && kind === "subresource"
+            ? this.adapter?.admitPost?.(request)
+            : undefined;
+        if (!admission || "refused" in admission) {
+          state.warnings.add("blocked_mutation_method");
+          await blocked(admission?.refused ?? "blocked_mutation_method");
+          return;
+        }
+        post = admission;
       }
       if (resourceType === "font" || resourceType === "media") {
-        state.warnings.add(
-          resourceType === "font" ? "blocked_web_font" : "blocked_media",
-        );
-        await route.abort("blockedbyclient");
+        const reason =
+          resourceType === "font" ? "blocked_web_font" : "blocked_media";
+        state.warnings.add(reason);
+        await blocked(reason);
         return;
       }
       if (
@@ -1235,6 +1300,13 @@ export class PublicPageBrowserCapture {
           inspectPublicUrl(topLevel.finalUrl).canonicalUrl;
       if (initialTopLevel) {
         state.consumedTopLevel = true;
+        if (log) {
+          Object.assign(log, {
+            outcome: "allowed",
+            status: topLevel.status,
+            bytes: topLevel.body.byteLength,
+          });
+        }
         await route.fulfill({
           status: topLevel.status,
           headers: safeResponseHeaders(topLevel.headers),
@@ -1247,10 +1319,14 @@ export class PublicPageBrowserCapture {
       else if (kind === "frame") state.counters.frameRequests += 1;
       else state.counters.subresourceRequests += 1;
       this.assertRouteCounters(state.counters, this.profile);
+      if (post) state.warnings.add("allowed_provider_read_post");
       const response = await guard.fetch(
-        request.url(),
-        request.method() as "GET" | "HEAD",
-        this.signal ? { signal: this.signal } : {},
+        post?.url ?? request.url(),
+        request.method() as "GET" | "HEAD" | "POST",
+        {
+          ...(this.signal ? { signal: this.signal } : {}),
+          ...(post ? { jsonBody: post.body, accept: "application/json" } : {}),
+        },
       );
       state.counters.totalBytes += response.body.byteLength;
       this.assertRouteCounters(state.counters, this.profile);
@@ -1263,6 +1339,13 @@ export class PublicPageBrowserCapture {
       } as unknown as JsonValue;
       if (kind === "frame") state.frames.push(record);
       else if (kind === "subresource") state.subresources.push(record);
+      if (log) {
+        Object.assign(log, {
+          outcome: "allowed",
+          status: response.status,
+          bytes: response.body.byteLength,
+        });
+      }
       await route.fulfill({
         status: response.status,
         headers: safeResponseHeaders(response.headers),
@@ -1288,7 +1371,7 @@ export class PublicPageBrowserCapture {
           kind === "frame" ? "blocked_frame" : "blocked_subresource",
         );
       }
-      await route.abort("blockedbyclient");
+      await blocked(denial.code);
     }
   }
 
@@ -1327,8 +1410,8 @@ export class PublicPageBrowserCapture {
     const highlightRects =
       region.kind === "passage" ? await locatePassage(page, region) : [];
     if (region.kind === "full_viewport") {
-      if (this.prepareViewport) {
-        await this.prepareViewport(page);
+      if (this.adapter) {
+        await this.adapter.prepareViewport(page);
       } else {
         await page.evaluate(() => window.scrollTo(0, 0));
         await page.evaluate(
