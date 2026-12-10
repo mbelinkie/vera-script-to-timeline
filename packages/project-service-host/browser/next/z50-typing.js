@@ -3,7 +3,7 @@
 // `edit_narration_text` through the writer's queue. The other regions are not
 // touched while a row has focus. When focus leaves the script's text, or on
 // Undo, the page remounts every region from the writer's document.
-import { undoTitle } from "./z50-script-writer.js";
+import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
@@ -20,6 +20,20 @@ export function caretOffset(prose, selection) {
   range.selectNodeContents(prose);
   range.setEnd(selection.focusNode, selection.focusOffset);
   return range.toString().length;
+}
+
+/** The selection's start and end offsets in the row's saved text. */
+function selectionOffsets(prose, selection) {
+  if (!selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!prose.contains(range.commonAncestorContainer)) return null;
+  const offset = (node, at) => {
+    const before = prose.ownerDocument.createRange();
+    before.selectNodeContents(prose);
+    before.setEnd(node, at);
+    return before.toString().length;
+  };
+  return { start: offset(range.startContainer, range.startOffset), end: offset(range.endContainer, range.endOffset) };
 }
 
 /** Put a collapsed caret at a saved-text offset. */
@@ -95,10 +109,26 @@ export function createEdits({ document, status, remount }) {
       const active = editableProse(document.activeElement);
       if (typedSinceMount && !active) await redraw(focus);
     },
-    async undo(from) {
-      if (!writer || !writer.read().undo.length) return;
-      const result = await writer.undo();
-      if (result.ok) await redraw(from === "keyboard" ? result.focus : { selector: "#next-z11-row2 [data-undo]" });
+    /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
+    async structural(rowId, intent) {
+      typedSinceMount = true;
+      const result = await writer.structural(rowId, intent);
+      if (result.ok) await redraw(result.focus);
+      return result;
+    },
+    /** `steps` from the recent-actions menu undoes every action through that one. */
+    async undo(from, steps = 1) {
+      if (!writer || writer.read().undo.length < steps) return;
+      const result = await writer.undo(steps);
+      if (result.ok) {
+        await redraw(from === "keyboard" ? result.focus
+          : { selector: "#next-z11-row2 " + (from === "menu" ? "[data-undomenu]" : "[data-undo]") });
+      }
+    },
+    async redo() {
+      if (!writer || !writer.read().redo.length) return;
+      const result = await writer.redo();
+      if (result.ok) await redraw(result.focus);
     },
   };
   return edits;
@@ -165,10 +195,14 @@ export function mountTyping(root, edits, footer) {
       insertPlain(prose, "\n");
     } else if (event.dataTransfer && (type === "insertFromPaste" || type === "insertFromDrop" || type === "insertReplacementText")) {
       // Plain text only; rich formatting is never pasted into the script.
+      // A blank line starts a new row (r36 decision 119).
       event.preventDefault();
       edits.boundary();
-      const text = event.dataTransfer.getData("text/plain").replace(/\r\n?/gu, "\n");
-      if (text) insertPlain(prose, text);
+      const blocks = pasteBlocks(event.dataTransfer.getData("text/plain"));
+      const range = selectionOffsets(prose, document.getSelection());
+      if (blocks.length > 1 && range) {
+        void edits.structural(prose.getAttribute("data-prose"), { kind: "paste", startOffset: range.start, endOffset: range.end, blocks });
+      } else if (blocks.length) insertPlain(prose, blocks[0]);
     }
   };
   const input = (event) => {
@@ -184,6 +218,20 @@ export function mountTyping(root, edits, footer) {
   const keydown = (event) => {
     const prose = editableProse(event.target);
     if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
+    const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
+    if (range && event.key === "Tab") {
+      // Tab: the words from the caret on start a new row below (r36 r11ProseKey).
+      event.preventDefault();
+      void edits.structural(prose.getAttribute("data-prose"), { kind: "split", offset: range.start });
+      return;
+    }
+    if (range && event.key === "Backspace" && range.end === 0) {
+      // Backspace at the row's start joins it to the row above as a new paragraph.
+      event.preventDefault();
+      void edits.structural(prose.getAttribute("data-prose"), { kind: "join" });
+      return;
+    }
     if (prose && navigationKeys.has(event.key)) edits.boundary();
   };
   const pointerdown = (event) => { if (editableProse(event.target)) edits.boundary(); };
@@ -216,9 +264,9 @@ export function mountUndoKeys(document, edits) {
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
     if (field) return;
     event.preventDefault();
-    // Redo is not built yet; the browser's own redo would desynchronise the row.
-    if (event.shiftKey || /^[yY]$/u.test(event.key)) return;
-    void edits.undo("keyboard");
+    // r36: Cmd/Ctrl+Shift+Z is Redo. Ctrl+Y is swallowed so the browser's own redo can't desynchronise a row.
+    if (/^[yY]$/u.test(event.key)) return;
+    void (event.shiftKey ? edits.redo() : edits.undo("keyboard"));
   };
   document.addEventListener("keydown", keydown, true);
   return () => document.removeEventListener("keydown", keydown, true);
