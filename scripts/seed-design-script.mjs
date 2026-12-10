@@ -314,6 +314,11 @@ export function wordRange(row, visuals, index) {
   return { startTokenId: row.tokens[start].id, endTokenId: row.tokens[Math.min(end, row.tokens.length - 1)].id };
 }
 
+/** An overlay's last word: the design's outAt is inclusive (r36 draws n│ after words[outAt]). */
+export function overlayLastToken(row, visual) {
+  return row.tokens[Math.min(visual.outAt ?? row.tokens.length - 1, row.tokens.length - 1)];
+}
+
 function placementOn(row, range) {
   return { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
     expectedSequenceVersion: row.primaryVisualSequence.version, ...range };
@@ -411,7 +416,7 @@ async function writeGraphicLayer(writer, seed, rowsByKey) {
     for (const visual of entry.visuals.filter((item) => item.overlay && item.kind === "graphic")) {
       const row = writer.row(rowsByKey[entry.id]);
       invariant(row?.tokens.length, `graphic row ${entry.id} needs narration`);
-      const last = row.tokens[Math.min(visual.outAt ?? row.tokens.length, row.tokens.length) - 1];
+      const last = overlayLastToken(row, visual);
       const anchor = (token, affinity) => ({ blockId: row.id, tokenId: token.id, affinity, anchorVersion: row.version, quotedWord: token.value });
       // The design's card is a generic "Lower third"; the app's one template is EV24. Country
       // "otis" needs no year, and no line is overridden, so the template writes its own text.

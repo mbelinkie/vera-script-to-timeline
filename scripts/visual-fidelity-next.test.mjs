@@ -1,8 +1,11 @@
 // DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "node:test";
+import { chromium } from "playwright";
 import { setImmediate as tick } from "node:timers/promises";
-import { appHostsFor, appHostsForWork, captureRegionApp, nextProjectUrl, nextStatePlan, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, nextProjectUrl, nextStatePlan, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -58,6 +61,16 @@ test("a /next/ state comes from the df-lift state hooks, and an unreachable one 
   const declared = await nextStatePlan({ ...base, state: "s03.stash-empty",
     app: { state: "next-project", unreachable: "The seeded project always has Stash items." } }, []);
   assert.equal(declared.reason, "The seeded project always has Stash items.");
+});
+
+test("the /next/ ready wait outlasts the app's three chained 12 s Research reads (#1384)", async () => {
+  const appReadTimeoutMs = 12_000;
+  for (const file of ["read-project.js", "z42-catalog.js"]) {
+    const source = await readFile(path.join(import.meta.dirname, "../packages/project-service-host/browser/next", file), "utf8");
+    assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
+  }
+  assert.ok(NEXT_READY_TIMEOUT_MS > 3 * appReadTimeoutMs, "ready wait exceeds the chained read timeouts");
+  assert.ok(Number.isFinite(NEXT_READY_TIMEOUT_MS), "a page that never becomes ready still fails");
 });
 
 test("invalid next state plans fail only their region; a later region is measured", async () => {
@@ -188,5 +201,19 @@ test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed"
         assert.equal(typeof resolved.plan.verify, "function", id);
       }
     }
+  }
+});
+
+test("a setup key press scrolls at once, so a capture never lands mid-scroll (#1144 z23 spine)", async () => {
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    await page.setContent("<div style=\"height: 5000px\"></div>");
+    await page.evaluate(() => globalThis.scrollTo(0, 2000));
+    await page.keyboard.press("ArrowUp");
+    // Read straight away: an animated scroll would still be near 2000.
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 1960);
+  } finally {
+    await browser.close();
   }
 });
