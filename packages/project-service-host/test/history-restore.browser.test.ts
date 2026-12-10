@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { expect, it } from "vitest";
 import type { MutationReceipt } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
+import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const wait = { timeout: 15_000 };
@@ -14,8 +15,10 @@ const ready = (page: Page) => expect.poll(() => page.locator("#open-prompter").i
 const head = (page: Page) => page.evaluate<{ revision: number; digest: string; liveSequence: number } | null>(
   "import('/app.js').then(app => app.acknowledgedSavedHead().head)");
 
-async function actor(browser: Browser, h: Fixture, who: string, width = 1280) {
+async function actor(browser: Browser, h: Fixture, who: string, width = 1280,
+  prepare?: (context: BrowserContext) => Promise<unknown>) {
   const context = await browser.newContext({ viewport: { width, height: width === 1024 ? 768 : 800 } });
+  await prepare?.(context);
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
     url: h.origin, httpOnly: true, sameSite: "Strict" }]);
   await context.addInitScript(() => {
@@ -192,20 +195,31 @@ it("#792 disables Restore for pending edits and retries the exact request after 
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
-    const owner = await actor(browser, h, "owner");
+    // The connected socket forwards every frame, but can hold the server's
+    // acknowledgments so a narration edit stays pending while online.
+    let held: Array<string | Buffer> | null = null;
+    let toPage: ((message: string | Buffer) => void) | undefined;
+    const owner = await actor(browser, h, "owner", 1280, context => context.routeWebSocket(/\/collaboration/u, page => {
+      const server = page.connectToServer();
+      page.onMessage(message => { server.send(message); });
+      toPage = message => { page.send(message); };
+      server.onMessage(message => { if (held) held.push(message); else page.send(message); });
+    }));
     const { checkpointId, source } = await checkpoint(h);
     const original = await first(owner).innerText();
     await edit(owner, original + " Later saved edit.");
     await openHistory(owner, checkpointId);
-    // A narration edit awaiting acknowledgment keeps Restore disabled until it syncs.
-    await owner.context().setOffline(true);
-    await owner.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
-    await expect.poll(() => owner.locator("#save-status").innerText(), wait).toBe("offline");
+    held = [];
     await first(owner).fill(original + " Later saved edit. Pending narration.");
+    await first(owner).blur();
     await expect.poll(() => owner.evaluate<boolean>(
       "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)"), wait).toBe(true);
+    expect(await owner.evaluate<string>("import('/app.js').then(app => app.currentLiveAuthoring().read().state)")).not.toBe("offline");
     await expect.poll(() => restore(owner, checkpointId).isDisabled(), wait).toBe(true);
-    await owner.context().setOffline(false);
+    expect(held.length).toBeGreaterThan(0);
+    const release = held;
+    held = null;
+    for (const message of release) toPage!(message);
     await ready(owner);
     await expect.poll(() => restore(owner, checkpointId).isEnabled(), wait).toBe(true);
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
@@ -268,5 +282,47 @@ it("#792 the real account route refuses a role change before Restore commits", a
     expect((await reply).status()).toBe(403);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
     expect(await first(owner).innerText()).toContain("Retained newer edit.");
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#792 the Library usage index and jump target follow the restored head", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    const clip = researchCandidate();
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const withClip = structuredClone(saved.document);
+    const occurrence = researchOccurrence(700);
+    withClip.activeDraft.blocks.push(occurrence);
+    await h.documents.putDocument(h.projectId, h.actors.owner!,
+      { expectedRevision: saved.revision, clientMutationId: randomUUID(), document: withClip });
+    const { checkpointId } = await checkpoint(h);
+    await h.documents.putDocument(h.projectId, h.actors.owner!,
+      { expectedRevision: saved.revision + 1, clientMutationId: randomUUID(), document: saved.document });
+    browser = await chromium.launch();
+    // Account mode has no Research catalog yet; only its read responses are
+    // stubbed. Usage is derived from the live script, never from this stub.
+    const owner = await actor(browser, h, "owner", 1280, context => context.route("**/authoring/research/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: path.endsWith("/projects") ? { projects: [{ id: clip.projectId, name: "Synthetic Research" }] }
+        : path.endsWith("/clips") ? { clips: [clip] } : path.endsWith("/quotes") ? { quotes: [], nextOffset: null }
+          : { stills: [], items: [], nextOffset: null } });
+    }));
+    const library = owner.locator("#footage-panel");
+    const usage = () => library.locator(".footage-item__usage").first().textContent();
+    await owner.getByRole("button", { name: "Library", exact: true }).click();
+    await library.getByLabel("Show used").check();
+    await expect.poll(usage, wait).toBe("Unused");
+    await owner.getByRole("button", { name: "Close Library" }).click();
+    await openHistory(owner, checkpointId);
+    const reply = owner.waitForResponse(r => r.url().endsWith(endpoint(h, checkpointId)));
+    await restore(owner, checkpointId).click();
+    expect((await reply).status()).toBe(200);
+    await expect.poll(() => owner.locator(`[data-row-id="${occurrence.id}"]`).count(), wait).toBe(1);
+    await owner.getByRole("button", { name: "Library", exact: true }).click();
+    await expect.poll(usage, wait).toBe("Used 1×");
+    await library.getByRole("button", { name: "Jump to use 1" }).click();
+    await expect.poll(() => owner.evaluate(() => document.activeElement?.closest("[data-row-id]")?.getAttribute("data-row-id")), wait)
+      .toBe(occurrence.id);
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
