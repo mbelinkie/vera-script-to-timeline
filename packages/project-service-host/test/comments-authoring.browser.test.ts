@@ -1269,15 +1269,40 @@ it("#1070 F6: provisional middle-token selection cannot start a discussion until
     expect(writes).toEqual([]);
     // Positive controls: an unchanged row in the same trial, then Undo of
     // the provisional edit. Both must permit the ordinary selection action.
+    const unchanged = before.document.activeDraft.blocks.find(row => row.id === ids[1]);
+    const trialUnchanged = preview.document.activeDraft.blocks.find(row => row.id === ids[1]);
+    if (unchanged?.type !== "narration" || trialUnchanged?.type !== "narration") throw new Error("Expected unchanged narration");
+    expect(trialUnchanged, "The positive control must be identical in value to its saved row").toEqual(unchanged);
     await expand(ids[1]!);
-    await addSelection(ids[1]!);
-    await panel(page).getByRole("button", { name: "Post", exact: true }).waitFor();
+    expect(await editable(ids[1]!).innerText()).toBe(unchanged.text);
+    const expectCreate = async (id: string) => {
+      // Read only the synthetic fixture through the existing live/Sorting
+      // inspection surface. Distinguish a value mismatch from serialization
+      // order and a UI failure, without changing any capture behavior.
+      const basis = await page.evaluate<{ saved: unknown; trial: unknown; sameEncoding: boolean }>(
+        `import('/app.js').then(app => {
+          const id = ${JSON.stringify(id)};
+          const saved = app.currentLiveAuthoring().read().document.activeDraft.blocks.find(row => row.id === id);
+          const trial = app.currentSortingTrial().document.activeDraft.blocks.find(row => row.id === id);
+          return { saved, trial, sameEncoding: JSON.stringify(saved) === JSON.stringify(trial) };
+        })`,
+      );
+      expect(basis.saved).toBeDefined();
+      expect(basis.trial, "Positive control: live and trial row values").toEqual(basis.saved);
+      await addSelection(id);
+      await expect.poll(async () => ({
+        post: await panel(page).getByRole("button", { name: "Post", exact: true }).isVisible(),
+        feedback: await page.locator("#comments-feedback").innerText(),
+      }), { ...wait, message: `Positive capture of unchanged/restored row (identical JSON encoding: ${basis.sameEncoding})` })
+        .toEqual({ post: true, feedback: "" });
+      expect(await panel(page).getByRole("textbox").count()).toBe(1);
+    };
+    await expectCreate(ids[1]!);
     await panel(page).getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator("#sorting-undo").click();
     await expand(ids[0]!);
     await expect.poll(() => editable(ids[0]!).innerText(), wait).toBe(original.text);
-    await addSelection(ids[0]!);
-    await panel(page).getByRole("button", { name: "Post", exact: true }).waitFor();
+    await expectCreate(ids[0]!);
     expect(await panel(page).getByRole("button", { name: "Post", exact: true }).isEnabled()).toBe(true);
     expect(writes).toEqual([]);
     expect(await view(h, projectId)).toEqual(commentsBefore);
