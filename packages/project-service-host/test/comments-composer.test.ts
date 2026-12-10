@@ -20,7 +20,7 @@ it("#1070 F2: fresh create preflight retains text and mentions; transfer never o
     receiveReplyDraft(threadId: string, source: Draft): boolean;
   };
   const { createCommentComposer } = await import(new URL("../browser/comments-composer.js", import.meta.url).href) as {
-    createCommentComposer(options: { client: { read(): Promise<View>; submit(projectId: string, input: Input): Promise<unknown> };
+    createCommentComposer(this: void, options: { client: { read(): Promise<View>; submit(projectId: string, input: Input): Promise<unknown> };
       selection(): unknown; directory(): { actorId: string; label: string }[]; makeId(): string }): Composer;
   };
   const anchor: Anchor = { kind: "card", blockId: "row", cardId: "visual" };
