@@ -208,14 +208,16 @@ it("#792 disables Restore for pending edits and retries the exact request after 
     const { checkpointId, source } = await checkpoint(h);
     const original = await first(owner).innerText();
     await edit(owner, original + " Later saved edit.");
-    await openHistory(owner, checkpointId);
+    // History is first opened while the connected edit is still pending.
     held = [];
     await first(owner).fill(original + " Later saved edit. Pending narration.");
     await first(owner).blur();
     await expect.poll(() => owner.evaluate<boolean>(
       "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)"), wait).toBe(true);
     expect(await owner.evaluate<string>("import('/app.js').then(app => app.currentLiveAuthoring().read().state)")).not.toBe("offline");
-    await expect.poll(() => restore(owner, checkpointId).isDisabled(), wait).toBe(true);
+    await owner.locator("#open-history").click();
+    await expect.poll(() => restore(owner, checkpointId).count(), wait).toBe(1);
+    expect(await restore(owner, checkpointId).isDisabled()).toBe(true);
     expect(held.length).toBeGreaterThan(0);
     const release = held;
     held = null;
