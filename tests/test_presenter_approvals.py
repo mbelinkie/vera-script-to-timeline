@@ -301,6 +301,115 @@ def test_frozen_read_matches_reanalysis_without_rebinding_ids_or_basename() -> N
     )
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "same"),
+    [
+        ("Hello, WORLD!", "hello world", True),
+        ("(on) Hello world", "(VO) hello world.", True),
+        ("A  word", "a word", True),
+        ("Café", "Cafe\u0301", True),
+        ("we\u2019re", "we're", True),
+        ("re\u2011sign", "re-sign", True),
+        ("Hello - world", "hello world", True),
+        ("3.5", "35", False),
+        ("3.5", "3 5", False),
+        (".5", "5", False),
+        ("-.5", ".5", False),
+        ("- 5", "5", False),
+        ("5-", "5", False),
+        ("-5", "5", False),
+        ("+5", "5", False),
+        ("\u22125", "5", False),
+        ("1,000", "1000", False),
+        ("3\u20135", "3 5", False),
+        ("3 - 5", "3 5", False),
+        ("3:5", "3 5", False),
+        ("5%", "5", False),
+        ("$5", "5", False),
+        ("1/2", "1 2", False),
+        ("a b", "ab", False),
+        ("re-sign", "resign", False),
+        ("we're", "were", False),
+        ("a (different) word", "a word", False),
+        ("A & B", "A B", False),
+        ("A \u2212 B", "A B", False),
+    ],
+)
+def test_passage_signature(old: str, new: str, same: bool) -> None:
+    from vera_timeline_agent.presenter_approvals import passage_signature
+
+    assert (passage_signature(old) == passage_signature(new)) is same
+
+
+def test_occurrence_matching_counts_entire_roster() -> None:
+    from vera_timeline_agent.presenter_approvals import matched_context_rows
+
+    old = [["row-1", "Repeat"], ["row-2", "Different"], ["row-3", "repeat!"]]
+    current = [["row-1", "different"], ["row-2", "REPEAT"], ["row-3", "repeat"]]
+    assert matched_context_rows(old, current) == {
+        "row-1": "row-2",
+        "row-2": "row-1",
+        "row-3": "row-3",
+    }
+    assert matched_context_rows(old, current[:2]) == {"row-2": "row-1"}
+    assert matched_context_rows(old[:2], current) == {"row-2": "row-1"}
+    empty = [["row-1", "..."], ["row-2", "Different"]]
+    assert matched_context_rows(empty, empty) == {"row-1": "row-1", "row-2": "row-2"}
+    assert matched_context_rows(empty, [["row-1", "!"], empty[1]]) == {"row-2": "row-2"}
+    symbol_only = [["row-1", "$"], ["row-2", "Different"]]
+    assert matched_context_rows(
+        symbol_only, [["row-1", "Different"], ["row-2", "$"]]
+    ) == {"row-2": "row-1"}
+
+
+def test_frozen_read_follows_moved_passage_and_candidate() -> None:
+    data = _report()
+    frozen = _frozen(data)
+    rerun = copy.deepcopy(data)
+    other, moved = reversed(rerun["rows"])
+    other.update(id="row-1", number=1, row=1)
+    moved.update(id="row-2", number=2, row=2, script="THREE spoken words!")
+    moved["takes"][0].update(id="row-2-take-9", takes=["row-2-take-9"])
+    moved["suggested"]["takes"] = ["row-2-take-9"]
+    rerun["rows"] = [other, moved]
+    original = copy.deepcopy(frozen)
+    read, reason = match_frozen_read(rerun, frozen, SHA)
+    assert reason is None
+    assert read is not None and read["takes"] == ["row-2-take-9"]
+    assert frozen == original
+    moved["suggested"]["said"] = "Changed exact said"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+
+
+def test_frozen_read_refuses_changed_wording_numeric_and_occurrence_count() -> None:
+    data = _report()
+    frozen = _frozen(data)
+    rerun = copy.deepcopy(data)
+    rerun["rows"][0]["script"] = "Three different words"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+    rerun["rows"][0]["script"] = "Three spoken words!"
+    rerun["rows"][1]["script"] = "THREE spoken words"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+    duplicate_frozen = _frozen(rerun)
+    assert match_frozen_read(rerun, duplicate_frozen, SHA)[1] is None
+    assert match_frozen_read(data, duplicate_frozen, SHA)[0] is None
+    data["rows"][0]["script"] = "Value 3.5 today"
+    frozen = _frozen(data)
+    rerun = copy.deepcopy(data)
+    rerun["rows"][0]["script"] = "Value 35 today"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+
+
+def test_frozen_read_rejects_inconsistent_saved_occurrence_context() -> None:
+    data = _report()
+    frozen = _frozen(data)
+    frozen["rowNumber"] = 2
+    assert match_frozen_read(data, frozen, SHA)[0] is None
+    frozen = _frozen(data)
+    frozen["rowContext"][1][0] = "row-1"
+    assert match_frozen_read(data, frozen, SHA)[0] is None
+
+
 def test_frozen_cut_shift_words_context_and_ambiguous_read_fail_closed() -> None:
     data = _report()
     frozen = _frozen(data)
@@ -324,7 +433,7 @@ def test_frozen_cut_shift_words_context_and_ambiguous_read_fail_closed() -> None
     assert "changed words" in (match_frozen_read(changed, frozen, SHA)[1] or "")
     changed = copy.deepcopy(data)
     changed["rows"][1]["script"] = "Inserted words now"
-    assert "order or wording" in (match_frozen_read(changed, frozen, SHA)[1] or "")
+    assert match_frozen_read(changed, frozen, SHA)[1] is None
     changed = copy.deepcopy(data)
     changed["rows"][0]["script"], changed["rows"][1]["script"] = (
         changed["rows"][1]["script"],

@@ -14,6 +14,8 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -26,6 +28,9 @@ from vera_word_timing.artifacts import file_hash
 
 Json = dict[str, Any]
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
+# The camera cues recognized by presenter_takes.script_passages, not arbitrary
+# parenthetical text (which can be spoken).
+_CAMERA_MARKER = re.compile(r"\((?:on|off|oc|vo)\)", re.IGNORECASE)
 
 
 class ApprovalError(ValueError):
@@ -207,6 +212,84 @@ def validate_takes(data: Any) -> Json:
 def row_context(takes: Json) -> list[list[str]]:
     """Freeze *all* ordered scripts: ordinal IDs alone can be reused after edits."""
     return [[row["id"], row["script"]] for row in takes["rows"]]
+
+
+def passage_signature(script: str) -> tuple[str, ...]:
+    """Conservative lexical identity, not an approximate speech match.
+
+    Ordinary punctuation separates words; significant numeric punctuation,
+    signs and internal apostrophes/hyphens cannot disappear. Keep other
+    potentially spoken symbols rather than infer an expansion.
+    """
+    value = unicodedata.normalize("NFC", _CAMERA_MARKER.sub(" ", script)).lower()
+    value = value.replace("\u2019", "'").replace("\u2010", "-").replace("\u2011", "-")
+    parts: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            parts.append("".join(buf))
+            buf.clear()
+
+    for i, ch in enumerate(value):
+        prev = value[i - 1] if i else ""
+        nxt = value[i + 1] if i + 1 < len(value) else ""
+        category = unicodedata.category(ch)
+        if (
+            ch.isalnum()
+            or category.startswith("M")
+            or (ch in ".,:/" and prev.isdigit() and nxt.isdigit())
+            or (ch in "'-" and prev.isalnum() and nxt.isalnum())
+            or (ch in ".+-\u2212\u2013\u2014" and nxt.isdigit())
+            or (ch in "%‰" and prev.isdigit())
+        ):
+            buf.append(ch)
+        elif ch in "-\u2212\u2013\u2014":
+            # A separated sign/range or a negative leading decimal can also
+            # change the quantity. Do not mistake these for sentence dashes.
+            following = value[i + 1 :].lstrip()
+            flush()
+            if (
+                ch == "\u2212"
+                or prev.isdigit()
+                or following[:1].isdigit()
+                or (following.startswith(".") and following[1:2].isdigit())
+            ):
+                parts.append(ch)
+        elif category.startswith("S") or ch in "%‰&@#/":
+            flush()
+            parts.append(ch)
+        else:
+            flush()
+    flush()
+    return tuple(parts) if any(ch.isalnum() for ch in value) else ()
+
+
+def matched_context_rows(
+    old: list[list[str]], current: list[list[str]]
+) -> dict[str, str]:
+    """Prove row matches from two validated full rosters, never by ordinal alone.
+
+    Repeated passages match in occurrence order only when the total number
+    of copies is unchanged, including rows with no human decision.
+    """
+    if old == current:
+        # Exact evidence remains valid even for a nonlexical display string.
+        return {ident: ident for ident, _ in old}
+    before = [passage_signature(script) for _, script in old]
+    after = [passage_signature(script) for _, script in current]
+    counts_before, counts_after = Counter(before), Counter(after)
+    current_ids: dict[tuple[str, ...], list[str]] = {}
+    for (ident, _), signature in zip(current, after, strict=True):
+        current_ids.setdefault(signature, []).append(ident)
+    ranks: Counter[tuple[str, ...]] = Counter()
+    result: dict[str, str] = {}
+    for (ident, _), signature in zip(old, before, strict=True):
+        rank = ranks[signature]
+        ranks[signature] += 1
+        if signature and counts_before[signature] == counts_after[signature]:
+            result[ident] = current_ids[signature][rank]
+    return result
 
 
 def _candidate(
@@ -398,7 +481,7 @@ def match_frozen_read(
 ) -> tuple[Json | None, str | None]:
     """Resolve a frozen choice without ever retargeting it to another read.
 
-    Missing/modified source, row order, wording, read interval, spoken words,
+    Missing/modified source, passage identity, read interval, spoken words,
     or safety evidence returns a precise stale reason. A close read is not
     allowed to rewrite the frozen original/effective cut.
     """
@@ -412,16 +495,20 @@ def match_frozen_read(
         or current_source["durationS"] != previous_source.get("durationS")
     ):
         return None, "source recording or video timing changed"
-    if frozen.get("rowContext") != row_context(takes):
-        return None, "script passage order or wording changed"
-    row = next(
-        (item for item in takes["rows"] if item["id"] == frozen.get("rowId")), None
+    row_id = frozen.get("rowId")
+    if not isinstance(row_id, str):
+        return None, "invalid saved script passage context"
+    try:
+        _check_passage(frozen, row_id)
+    except ApprovalError:
+        return None, "invalid saved script passage context"
+    current_id = matched_context_rows(frozen["rowContext"], row_context(takes)).get(
+        row_id
     )
-    if (
-        row is None
-        or row["script"] != frozen.get("script")
-        or row["number"] != frozen.get("rowNumber")
-    ):
+    if current_id is None:
+        return None, "script passage wording or occurrence count changed"
+    row = next((item for item in takes["rows"] if item["id"] == current_id), None)
+    if row is None:
         return None, "script passage changed"
     original = frozen.get("originalCut")
     effective = frozen.get("effectiveCut")
