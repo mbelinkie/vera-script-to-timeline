@@ -209,12 +209,12 @@ export async function reconcileCommentsForDocumentRevision(
     const operation = { id: `document-revision:${nextRevision}`, actorId, document: newDocument };
     const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
     // Only the contract can verify the latest edit's exact preimage and next
-    // row-edit revision. Every other save retains ordinary replacement semantics.
+    // row-edit revision. Every other new save opts in to exact Stash return.
     const undo = lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
     }) : undefined;
     const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
-      ...operation, kind: "replace_document",
+      ...operation, kind: "replace_document", stashReturnV1: true,
     });
     if (!result.ok) throw unavailable();
     await persistCommentState(db, projectId, oldDocument.id, nextRevision, row, result.state, actorId);
@@ -305,6 +305,7 @@ export class ProjectCommentService {
             }
           }
           for (const { attachment } of threads) {
+            delete attachment.parkedStashRangeV1;
             const capture = attachment.anchorCapture;
             if (!capture) continue;
             attachment.status = await isLiveAttachmentCurrent(capture, live, head.document.id, head.revision)

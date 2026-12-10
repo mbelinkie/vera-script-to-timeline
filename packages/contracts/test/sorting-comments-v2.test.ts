@@ -118,6 +118,25 @@ describe("sorting comment reconciliation", () => {
     expect(deserializeCommentStateV2(serializeCommentStateV2(restored.state))).toEqual(restored.state);
   });
 
+  it("does not consume parked proof for an accepted restore with a replaced token identity", () => {
+    const { document, first, second, state } = comments();
+    const parked = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    const accepted = resolve(document, parked.document, state, "sort-park");
+    if (!accepted.ok) throw new Error(accepted.error);
+    const returned = applyRowEditV2(parked.document, 1, { kind: "restore_stash_rows", rowIds: [first.id],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null } });
+    expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+    const rewritten = structuredClone(returned.document);
+    const row = rewritten.activeDraft.blocks.find((block) => block.id === first.id) as NarrationBlockV2;
+    row.tokens[1]!.id = id(902);
+    const restored = resolve(parked.document, rewritten, accepted.state, "sort-restore");
+    if (!restored.ok) throw new Error(restored.error);
+    expect(restored.state.threads[0]!.attachment.status).toBe("stale");
+    expect(restored.state.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+    expect(deserializeCommentStateV2(serializeCommentStateV2(restored.state))).toEqual(restored.state);
+  });
+
   it("keeps exact anchors through a row move and stales only a rewritten text range", () => {
     const moved = comments();
     const move = applyRowEditV2(moved.document, 0, {

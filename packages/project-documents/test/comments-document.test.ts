@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+import { deserializeCommentStateV2, serializeCommentStateV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -47,9 +48,9 @@ async function setup() {
 }
 
 type H = Awaited<ReturnType<typeof setup>>;
-async function comment(h: H) {
+async function comment(h: H, clientMutationId = id()) {
   return await h.comments.applyOperation(h.projectId, h.editor, {
-    expectedCommentRevision: 0, clientMutationId: id(), operation: h.create,
+    expectedCommentRevision: 0, clientMutationId, operation: h.create,
   });
 }
 function edited(h: H): ScriptDocumentV2 {
@@ -108,6 +109,117 @@ describe("atomic document PUT / anchored comment bridge", () => {
     expect((await h.db.query<{ n: number }>(
       "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(2);
     expect((await h.service.getDocument(h.projectId, h.owner)).document).toEqual(newDocument);
+  });
+
+  it("restores an original saved text comment atomically after Stash and a fresh-ID duplicate", async () => {
+    const h = await setup();
+    const createId = id();
+    const created = await comment(h, createId);
+    const original = (await h.comments.getComments(h.projectId, h.owner)).threads[0]!;
+    const bundleId = id();
+    const park = { expectedRevision: 0, clientMutationId: id(),
+      operation: { kind: "stash_rows", rowIds: [h.block.id], bundleId } };
+    const parked = await h.service.applyExtrasOperation(h.projectId, h.owner, park);
+    expect(parked).toMatchObject({ revision: 1, duplicateDelivery: false });
+    const stale = await h.comments.getComments(h.projectId, h.owner);
+    expect(stale).toMatchObject({ documentRevision: 1, commentRevision: 2 });
+    expect(stale.threads[0]?.attachment).toMatchObject({ status: "stale", anchor: h.anchor });
+    expect(stale.threads[0]?.attachment).not.toHaveProperty("parkedStashRangeV1");
+    expect(await h.service.applyExtrasOperation(h.projectId, h.owner, park))
+      .toEqual({ ...parked, duplicateDelivery: true });
+
+    await h.service.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: 1, clientMutationId: id(), operation: {
+        kind: "duplicate_stash_rows", rowIds: [h.block.id],
+        destination: { sectionId: null, afterRowId: null, beforeRowId: null },
+      },
+    });
+    const copied = await h.service.getDocument(h.projectId, h.owner);
+    const copy = copied.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(copy.id).not.toBe(h.block.id);
+    expect(copy.tokens.map(({ id }) => id)).not.toContain(h.anchor.startTokenId);
+    expect((await h.comments.getComments(h.projectId, h.owner)).threads[0]?.attachment.status).toBe("stale");
+    const restore = { expectedRevision: 2, clientMutationId: id(), operation: {
+      kind: "restore_stash_rows", rowIds: [h.block.id],
+      destination: { sectionId: null, afterRowId: copy.id, beforeRowId: null },
+    } };
+    await expect(h.service.applyExtrasOperation(h.projectId, h.owner, { ...restore, expectedRevision: 1 }))
+      .rejects.toMatchObject({ status: 409 });
+    const restored = await h.service.applyExtrasOperation(h.projectId, h.owner, restore);
+    expect(restored).toMatchObject({ revision: 3, duplicateDelivery: false });
+    expect(await h.service.applyExtrasOperation(h.projectId, h.owner, restore))
+      .toEqual({ ...restored, duplicateDelivery: true });
+    const fresh = new ProjectCommentService(h.pool, h.auth);
+    const view = await fresh.getComments(h.projectId, h.owner);
+    expect(view).toMatchObject({ documentRevision: 3, commentRevision: 4, threads: [original] });
+    expect(view.threads).toEqual([original]);
+    expect(await comment(h, createId)).toEqual({ ...created, duplicateDelivery: true });
+    await expect(fresh.applyOperation(h.projectId, h.editor, {
+      expectedCommentRevision: 3, clientMutationId: id(),
+      operation: { kind: "resolve", threadId: h.threadId },
+    })).rejects.toMatchObject({ status: 409, metadata: { currentCommentRevision: 4 } });
+    const head = await h.db.query<{ state_json: string; state_digest: string }>(
+      "SELECT state_json,state_digest FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
+    const stored = head.rows[0]!;
+    const state = deserializeCommentStateV2(stored.state_json);
+    expect(sha256(stored.state_json)).toBe(stored.state_digest);
+    expect(state.history.slice(1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "replace_document", stashReturnV1: true, id: "document-revision:1" }),
+      expect.objectContaining({ kind: "replace_document", stashReturnV1: true, id: "document-revision:3" }),
+    ]));
+    expect(state.document.activeDraft.blocks[1]?.id).toBe(h.block.id);
+    expect((await h.db.query<{ n: number }>(
+      "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(1);
+  });
+
+  it("reads a pre-opt-in Stash/Restore history with manual Reattach and preserves original receipts", async () => {
+    const h = await setup();
+    const createId = id();
+    const created = await comment(h, createId);
+    const bundleId = id();
+    await h.service.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: 0, clientMutationId: id(), operation: { kind: "stash_rows", rowIds: [h.block.id], bundleId },
+    });
+    await h.service.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: 1, clientMutationId: id(), operation: { kind: "duplicate_stash_rows", rowIds: [h.block.id],
+        destination: { sectionId: null, afterRowId: null, beforeRowId: null } },
+    });
+    const copyId = (await h.service.getDocument(h.projectId, h.owner)).document.activeDraft.blocks[0]!.id;
+    await h.service.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: 2, clientMutationId: id(), operation: { kind: "restore_stash", bundleId,
+        destination: { sectionId: null, afterRowId: copyId, beforeRowId: null } },
+    });
+    const row = (await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    // Model bytes persisted by the old server: the same document operations
+    // without the opt-in field, with their original digest and event rows.
+    const state = deserializeCommentStateV2(row.state_json);
+    const legacy = JSON.stringify({ schemaVersion: "authoring-comments/v1", initialDocument: state.initialDocument,
+      operations: state.history.map(op => {
+        if (op.kind !== "replace_document") return op;
+        const old = { ...op };
+        delete old.stashReturnV1;
+        return old;
+      }) });
+    await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1",
+      [h.projectId, legacy, sha256(legacy)]);
+    const fresh = new ProjectCommentService(h.pool, h.auth);
+    expect((await fresh.getComments(h.projectId, h.owner)).threads[0]?.attachment.status).toBe("stale");
+    const manual = { expectedCommentRevision: 4, clientMutationId: id(),
+      operation: { kind: "reattach", threadId: h.threadId, anchor: h.anchor } };
+    const receipt = await fresh.applyOperation(h.projectId, h.editor, manual);
+    const reloaded = new ProjectCommentService(h.pool, h.auth);
+    expect((await reloaded.getComments(h.projectId, h.owner)).threads[0]?.attachment)
+      .toMatchObject({ status: "attached", anchor: h.anchor });
+    expect(await reloaded.applyOperation(h.projectId, h.editor, manual))
+      .toEqual({ ...receipt, duplicateDelivery: true });
+    expect(await comment(h, createId)).toEqual({ ...created, duplicateDelivery: true });
+    const saved = (await h.db.query<{ state_json: string; state_digest: string }>(
+      "SELECT state_json,state_digest FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    expect(serializeCommentStateV2(deserializeCommentStateV2(saved.state_json))).toBe(saved.state_json);
+    expect(saved.state_digest).toBe(receipt.digest);
+    expect((await h.db.query<{ n: number }>(
+      "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(2);
   });
 
   it("advances a byte-identical document revision without rewriting comment history/digest", async () => {
