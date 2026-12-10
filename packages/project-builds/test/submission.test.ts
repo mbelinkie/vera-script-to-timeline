@@ -10,7 +10,7 @@ import {
 } from "@vera/project-authorization";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, ProjectCommentService,
-  applyProjectIdeasMigration, ProjectDocumentService, sha256,
+  applyProjectHistoryMigration, applyProjectIdeasMigration, ProjectDocumentService, sha256,
 } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -398,6 +398,33 @@ describe("transactionally frozen submission from #380 and #379", () => {
     expect(JSON.stringify(readback)).not.toContain("documentJson");
     expect(readback.events.map((e) => e.status)).toEqual(["queued"]);
     expect(readback.leaseEpoch).toBe(0);
+  });
+
+  it("#792 keeps an earlier build's frozen bytes and source pins unchanged through Restore", async () => {
+    const h = await buildHarness();
+    await applyProjectHistoryMigration(h.db);
+    const pin = source();
+    await h.accept(pin);
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.producer, {
+      checkpointId, clientMutationId: randomUUID(), sourceRevision: 0, name: "Built baseline",
+    });
+    const built = await h.submissions.submit(h.projectId, h.editor, h.intent([pin]));
+    await h.documents.putDocument(h.projectId, h.producer, { expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...h.document, title: "Edited after the build" } });
+    const rows = async () => ({
+      submission: (await h.db.query("SELECT * FROM stt_build_submissions WHERE id=$1", [built.jobId])).rows,
+      pins: (await h.db.query("SELECT * FROM stt_build_source_pins WHERE job_id=$1 ORDER BY source_id",
+        [built.jobId])).rows,
+    });
+    const before = await rows();
+    const status = await h.status().get(h.projectId, h.viewer, built.jobId);
+    const restored = await h.documents.restoreCheckpoint(h.projectId, h.editor, checkpointId,
+      { expectedRevision: 1, clientMutationId: randomUUID() });
+    expect(restored.revision).toBe(2);
+    expect(await rows()).toEqual(before);
+    expect(before.pins).toHaveLength(1);
+    expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toEqual(status);
   });
 
   it("keeps each build's frozen video format and refuses a queued claim after a format PATCH", async () => {
