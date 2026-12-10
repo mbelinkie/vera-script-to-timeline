@@ -17,7 +17,7 @@ export function cardCommentCount(view, blockId, cardId, hasResearchThread = fals
  * Project the real current document, never guess a target from quoted prose.
  * The caller supplies its existing card label (or null for an unavailable target).
  */
-export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual") {
+export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual", attachment) {
   const blocks = document?.activeDraft?.blocks ?? [];
   const block = blocks.find(row => row.id === (anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId));
   if (!block) return null;
@@ -28,6 +28,15 @@ export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual")
     const start = block.tokens.findIndex(token => token.id === anchor.startTokenId);
     const end = block.tokens.findIndex(token => token.id === anchor.endTokenId);
     if (start < 0 || end < start) return null;
+    // Draft/selection labels have no posted evidence yet. For a discussion,
+    // compare every token, not merely the surviving endpoint IDs.
+    if (attachment) {
+      const evidence = block.tokens.slice(start, end + 1);
+      if (attachment.status !== "attached" || !Array.isArray(attachment.tokens) ||
+          evidence.length !== attachment.tokens.length ||
+          evidence.some((token, index) => token.id !== attachment.tokens[index]?.id ||
+            token.value !== attachment.tokens[index]?.value)) return null;
+    }
   }
   if (anchor.kind === "card") {
     const card = block.type === "narration"
@@ -68,6 +77,7 @@ export function mountCommentsPanel({ root, ...initial }) {
   const groups = { orphaned: false, resolved: false };
   let props = initial, selected = null, creating = null, actionSlot = null;
   let projectId = props.view?.projectId;
+  let displayedTargets = null;
   const node = (tag, text, className) => {
     const el = doc.createElement(tag);
     if (text !== undefined) el.textContent = text;
@@ -81,8 +91,9 @@ export function mountCommentsPanel({ root, ...initial }) {
     return el;
   };
   const labelForActor = actorId => props.labelForActor?.(actorId) || actorId;
-  const currentLabel = anchor => props.labelForAnchor?.(anchor) || null;
-  const target = thread => thread.attachment.status === "attached" ? currentLabel(thread.attachment.anchor) : null;
+  const currentLabel = (anchor, attachment) => props.labelForAnchor?.(anchor, attachment) || null;
+  const target = thread => thread.attachment.status === "attached"
+    ? currentLabel(thread.attachment.anchor, thread.attachment) : null;
   const groupFor = thread => thread.resolved ? "resolved" : target(thread) ? "active" : "orphaned";
   const threadKey = id => JSON.stringify(["reply", id]);
   const createKey = anchor => JSON.stringify(["create", anchor.kind, anchor.blockId, anchor.cardId,
@@ -172,7 +183,9 @@ export function mountCommentsPanel({ root, ...initial }) {
     root.append(group);
   }
 
+  const targetSignature = () => JSON.stringify(threads().map(thread => [thread.id, target(thread)]));
   function renderList() {
+    displayedTargets = targetSignature();
     renderDrafts();
     const sections = [["active", "Active"], ["orphaned", "Orphaned comments"], ["resolved", "Resolved"]];
     for (const [key, title] of sections) {
@@ -212,16 +225,64 @@ export function mountCommentsPanel({ root, ...initial }) {
     }
   }
 
+  function targetButton(id) {
+    const go = button("Go to target", () => {
+      const thread = threads().find(item => item.id === id);
+      if (thread && target(thread)) props.focusTarget?.(thread.attachment.anchor, thread.id);
+    });
+    go.dataset.discussionTarget = "";
+    return go;
+  }
+
+  // The provisional model can change without a new comment view. Refresh only
+  // target chrome for an open discussion: never detach a composing textarea,
+  // action controls or history just because the script was painted.
+  function refreshTargets() {
+    if (!props.view || props.error || creating) return;
+    const thread = selectedThread();
+    if (thread) {
+      const heading = root.querySelector("[data-discussion-heading]");
+      const status = root.querySelector("[data-discussion-target-status]");
+      if (!heading || !status) return;
+      const title = summaryTitle(thread), description = statusFor(thread);
+      if (heading.textContent !== title) heading.textContent = title;
+      if (status.textContent !== description) status.textContent = description;
+      const go = root.querySelector("[data-discussion-target]");
+      if (target(thread)) {
+        if (!go) root.insertBefore(targetButton(thread.id), root.querySelector(".comments-panel__messages"));
+      } else if (go) {
+        if (doc.activeElement === go) heading.focus({ preventScroll: true });
+        go.remove();
+      }
+      return;
+    }
+    if (displayedTargets === targetSignature()) return;
+    // A list has no live composer. Keep keyboard focus on its existing target,
+    // or the newly collapsed group if the discussion became unavailable.
+    const active = doc.activeElement;
+    const threadId = root.contains(active) ? active.dataset.commentThread : null;
+    const groupId = root.contains(active) ? active.dataset.commentGroup : null;
+    const inPanel = root.contains(active);
+    render();
+    if (inPanel) {
+      const item = [...root.querySelectorAll("[data-comment-thread]")].find(el => el.dataset.commentThread === threadId);
+      const group = threadId ? threads().find(item => item.id === threadId) : null;
+      const key = group ? groupFor(group) : groupId;
+      const toggle = [...root.querySelectorAll("[data-comment-group]")].find(el => el.dataset.commentGroup === key);
+      (item ?? toggle ?? root.querySelector("[data-comments-heading]"))?.focus({ preventScroll: true });
+    }
+  }
+
   function renderDiscussion(thread, previousHistory) {
     root.append(button("Back to all comments", closeThread));
     const heading = node("h3", summaryTitle(thread));
     heading.tabIndex = -1;
     heading.dataset.discussionHeading = "";
-    root.append(heading, node("p", statusFor(thread), "comments-panel__status"));
+    const status = node("p", statusFor(thread), "comments-panel__status");
+    status.dataset.discussionTargetStatus = "";
+    root.append(heading, status);
     if (thread.attachment.quotedText !== null) root.append(node("blockquote", thread.attachment.quotedText));
-    if (target(thread)) root.append(button("Go to target", () => {
-      if (target(thread)) props.focusTarget?.(thread.attachment.anchor, thread.id);
-    }));
+    if (target(thread)) root.append(targetButton(thread.id));
     const messages = node("ol", undefined, "comments-panel__messages");
     for (const message of thread.messages) {
       const entry = node("li");
@@ -333,6 +394,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     },
     openThread,
     closeThread,
+    refreshTargets,
     creatingAnchor: () => creating && !selected ? structuredClone(creating) : null,
     reset() { selected = creating = null; drafts.clear(); groups.orphaned = groups.resolved = false; render(); },
     beginCreate(anchor) {
