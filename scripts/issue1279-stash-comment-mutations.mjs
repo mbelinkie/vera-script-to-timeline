@@ -51,6 +51,8 @@ function mutate(name, from, to, title, pattern) {
     expectFailure(name, title, pattern);
   } finally { writeFileSync(source, saved); }
 }
+let mutationFailed = false;
+let mutationFailure;
 try {
   // Historical source and red test, held against the same focused fixture and
   // locked candidate dependencies. This is not a full baseline gate.
@@ -73,12 +75,16 @@ try {
     "never reattaches a parked range returned with raw delimiters", stale);
   mutate("legacy replay opt-in", 'op.kind === "replace_document" && op.stashReturnV1 === true',
     'op.kind === "replace_document"', "replays legacy Stash/Restore/manual Reattach", stale);
+} catch (error) {
+  mutationFailed = true;
+  mutationFailure = error;
 } finally {
   writeFileSync(source, saved);
   writeFileSync(test, savedTest);
   rmSync(temp, { recursive: true, force: true });
-  if (!clean()) throw new Error("Mutation checkout not restored");
 }
+if (!clean()) throw new Error("Mutation checkout not restored");
+if (mutationFailed) throw mutationFailure;
 console.log("All expected red assertions observed; restored source and test.");
 const green = spawnSync("npm", ["run", "test", "--workspace", "@vera/contracts", "--", "test/comments-v2.test.ts"],
   { stdio: "inherit", timeout: 180000, env: { ...process.env, CI: "1" } });
