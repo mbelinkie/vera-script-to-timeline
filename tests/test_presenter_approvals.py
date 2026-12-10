@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1558,7 +1559,9 @@ def test_atomic_write_failure_does_not_replace_valid_decision(
     assert list(takes_path.parent.glob(".approvals-*")) == []
 
 
-def test_choose_undo_after_swap_uses_logical_key(fake_media):
+def test_choose_undo_after_swap_uses_logical_key(
+    fake_media: tuple[Path, Path],
+) -> None:
     path, video, takes, initial = _approved_fixture(fake_media)
     a, b, *rest = takes["rows"]
     current = _reanalyzed(takes, [b, a, *rest])
@@ -1582,7 +1585,9 @@ def test_choose_undo_after_swap_uses_logical_key(fake_media):
     assert project_decisions(current, undone).keys["row-2"] == "row-1"
 
 
-def test_insert_collision_and_undo_only_explicit_choice(fake_media):
+def test_insert_collision_and_undo_only_explicit_choice(
+    fake_media: tuple[Path, Path],
+) -> None:
     path, video, takes, initial = _approved_fixture(fake_media)
     current = _reanalyzed(takes, ["New introduction", *takes["rows"]])
     path.write_text(json.dumps(current), encoding="utf-8")
@@ -1672,13 +1677,14 @@ def test_logical_history_rejects_key_alias_downgrade_and_wrong_undo_context(
     assert chosen["schemaVersion"] == "presenter-approvals/2"
     undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
     assert undone["decisions"] == initial["decisions"]
-    for mutate in (
+    mutations: tuple[Callable[[Json], object], ...] = (
         lambda d: d.update(schemaVersion="presenter-approvals/1"),
         lambda d: d["history"][-1].update(decisionKey="row-02"),
         lambda d: d["history"][-1].update(rowId="row-2"),
         lambda d: d["history"][-1].update(rowContext=row_context(takes)),
         lambda d: d["history"][-1].pop("decisionKey"),
-    ):
+    )
+    for mutate in mutations:
         corrupt = copy.deepcopy(undone)
         mutate(corrupt)
         with pytest.raises(ApprovalError):

@@ -821,6 +821,7 @@ def validate_approvals(data: Any) -> Json:
         # Prior snapshots have already been validated at their original choose.
         # A logical event must select the same key that the current roster proves.
         if logical:
+            expected: str | None
             if event["operation"] == "choose":
                 _check_decision(after, source, row_id)
                 passages = _decision_passages(after)
@@ -1331,7 +1332,7 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
             claims.setdefault(target, []).append(key)
             continue
         if any(other is not None for other in targets):
-            for other in set(targets) - {None}:
+            for other in {target for target in targets if target is not None}:
                 diagnostics.setdefault(other, []).append(
                     (key, "active and alternate passage identities disagree; reapprove")
                 )
@@ -1492,7 +1493,7 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
         if key in consumed:
             continue
         kind = orphan_kinds.get(key, "unproven")
-        passage = passages.get(key)
+        orphan_passage = passages.get(key)
         if key in repeat_orphans:
             # Changed-count choices have no mapping. Once every current
             # occurrence is independently resolved, the old choice is history
@@ -1512,7 +1513,7 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
             # unresolved region if any of those choices disappears.
             kind = "superseded"
         orphan: Json = {
-            "rowId": passage["rowId"] if passage else key,
+            "rowId": orphan_passage["rowId"] if orphan_passage else key,
             "state": "needs_another_look",
             "previousState": decision["state"],
             "reason": "approved script passage is missing from the current analysis",
@@ -1528,8 +1529,8 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
             orphan["reason"] = "saved passage choice superseded by an explicit approval"
         if decision["state"] == "take":
             orphan["savedApproval"] = _saved_reference(decision["active"])
-        if passage:
-            orphan["savedScript"] = passage["script"]
+        if orphan_passage:
+            orphan["savedScript"] = orphan_passage["script"]
         orphans.append(orphan)
     return DecisionProjection(keys, review, changes, orphans, reapprove_keys)
 
