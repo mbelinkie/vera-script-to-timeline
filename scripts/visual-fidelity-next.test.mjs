@@ -1,11 +1,14 @@
 // DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { Buffer } from "node:buffer";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
-import { LAUNCH_ARGS, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, nextProjectUrl, nextStatePlan, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, nextProjectUrl, nextStatePlan, planRenderWork, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -127,6 +130,72 @@ test("the per-region capture preserves ordinary refusal, classic capture and mea
     assert.equal(plan, undefined);
     return { measured: true, pass: false };
   }, [{ matches: () => assert.fail("classic capture must not resolve next state") }]), { measured: true, pass: false });
+});
+
+test("app evidence writes all three pictures or rejects even a pending capture", async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), "fidelity-evidence-"));
+  const picture = value => ({ width: 1, height: 1, data: Buffer.from([value, 0, 0, 255]) });
+  const bytes = PNG.sync.write(picture(1));
+  const files = ["app.png", "app-overlay.png", "app-diff.png"];
+  const region = { id: "pending", status: "pending", app: { state: "home" } };
+  const report = { measured: true, pass: false, summary: "1 px changed" };
+  const measure = async () => ({ ...report, evidence: { bytes, overlay: picture(2), diff: picture(3) } });
+  const run = dir => captureRegionApp(region, measure, [], result => writeAppEvidence(dir, result));
+  try {
+    assert.deepEqual(await run(folder), report);
+    for (const [i, file] of files.entries()) {
+      const actual = await readFile(path.join(folder, file));
+      assert.deepEqual(actual, PNG.sync.write(picture(i + 1)));
+      const blocked = path.join(folder, "blocked-" + i);
+      await mkdir(path.join(blocked, file), { recursive: true });
+      await assert.rejects(run(blocked), error => {
+        assert.match(error.message, /evidence write error/iu);
+        assert.ok(error.message.includes(path.join(blocked, file)));
+        assert.equal(error.cause?.code, "EISDIR");
+        return true;
+      });
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("app evidence finalizer runs only for measured captures, outside the capture failure boundary", async () => {
+  const region = { id: "default", state: "s03.default", app: { state: "next-project" } };
+  const measured = { measured: true, pass: true };
+  const finalize = () => { throw new Error("finalizer failure"); };
+  await assert.rejects(captureRegionApp(region, async () => measured, [], finalize), /finalizer failure/u);
+  const neverFinalize = () => assert.fail("unmeasured capture must not finalize");
+  const failed = await captureRegionApp(region, async () => { throw new Error("selector missing"); }, [], neverFinalize);
+  assert.equal(failed.captureFailed, true);
+  const unreachable = await captureRegionApp({ ...region, state: "s03.stash" }, () => assert.fail("unreachable"), [], neverFinalize);
+  assert.equal(unreachable.measured, false);
+  assert.equal(unreachable.captureFailed, undefined);
+});
+
+test("summary warns once near the top only when all attempted app captures failed", () => {
+  const failed = { measured: false, captureFailed: true, reason: "selector missing" };
+  const skipped = { measured: false, reason: "app skipped (--no-app)" };
+  const unreachable = { measured: false, reason: "not reachable in the app yet" };
+  const measured = pass => ({ measured: true, pass, summary: pass ? "identical" : "1 px changed" });
+  const warning = /all attempted app captures failed/giu;
+  const render = apps => summaryMarkdown({
+    pass: true, references: { pass: true, checked: [] }, font: { interAvailable: true },
+    environment: { chromium: "test", chromiumRevision: "test" }, failures: [],
+    states: [{ state: "s03.default", selfCheck: { pass: true } }],
+    results: apps.map((app, i) => ({ region: "region-" + i, viewport: "1280x800",
+      status: "pending", selfCheck: { pass: true }, app })),
+  });
+  for (const apps of [[failed], [failed, skipped, failed, unreachable]]) {
+    const summary = render(apps);
+    assert.equal([...summary.matchAll(warning)].length, 1);
+    assert.ok(summary.search(warning) < summary.indexOf("### State book"));
+    assert.match(summary, /gate: pass/u);
+    assert.match(summary, /selector missing/u);
+  }
+  for (const apps of [[], [skipped, unreachable], [failed, measured(true)], [failed, measured(false)], [measured(false)]]) {
+    assert.doesNotMatch(render(apps), warning);
+  }
 });
 
 test("shard planning preserves empty and routed groups and selects hosts from actual viewport work", () => {

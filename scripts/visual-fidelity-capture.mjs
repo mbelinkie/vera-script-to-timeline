@@ -200,12 +200,14 @@ export async function nextStatePlan(region, hooks) {
 }
 
 // State resolution is part of the app capture, not a group-level prerequisite.
-export async function captureRegionApp(region, measure, hooks) {
-  return captureAppSide(async () => {
+export async function captureRegionApp(region, measure, hooks, finalize) {
+  const result = await captureAppSide(async () => {
     const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
     if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
     return measure(nextState?.plan);
   });
+  // Evidence persistence is a run-level obligation, not a capture refusal.
+  return result.measured && finalize ? finalize(result) : result;
 }
 
 /** Designs are served unmodified. Their React runtime comes from locked copies; nothing else leaves the machine. */
@@ -685,6 +687,22 @@ export async function writePng(file, png) {
   await writeFile(file, PNG.sync.write(png));
 }
 
+export async function writeAppEvidence(regionPath, { evidence, ...report }) {
+  for (const [name, write] of [
+    ["app.png", file => writeFile(file, evidence.bytes)],
+    ["app-overlay.png", file => writePng(file, evidence.overlay)],
+    ["app-diff.png", file => writePng(file, evidence.diff)],
+  ]) {
+    const file = path.join(regionPath, name);
+    try {
+      await write(file);
+    } catch (error) {
+      throw new Error(`Evidence write error for ${file}: ${error.message}`, { cause: error });
+    }
+  }
+  return report;
+}
+
 export function htmlEscape(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
@@ -718,13 +736,16 @@ async function writeContactSheet(browser, viewportPath, viewportName, results) {
   await page.close();
 }
 
-function summaryMarkdown(report) {
+export function summaryMarkdown(report) {
+  const attempts = report.results.filter(({ app }) => app?.measured === true || app?.captureFailed === true);
   const lines = [
     `## Design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
     "",
     `References: ${report.references.pass ? `${report.references.checked.length} designs hash-checked` : "**hash drift**"}. ` +
       `Inter bundled: ${report.font.interAvailable ? "yes" : "**no**"}. Chromium ${report.environment.chromium} (revision ${report.environment.chromiumRevision}).`,
     "",
+    ...(attempts.length && attempts.every(({ app }) => !app.measured && app.captureFailed) ?
+      [`**Warning: All attempted app captures failed (${attempts.length}).** No app comparison was measured.`, ""] : []),
     ...(report.states?.length ? [
       `### State book: ${report.states.filter((state) => state.selfCheck.pass).length} of ${report.states.length} state renders reproduce with 0 px`,
       "",
@@ -1062,9 +1083,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           await opened?.page.close().catch(() => undefined);
         }
         const comparison = compareCaptures(firstCapture, appCapture, allowed);
-        await writeFile(path.join(regionPath, "app.png"), appCapture.base.bytes);
-        await writePng(path.join(regionPath, "app-overlay.png"), comparison.images.overlay);
-        await writePng(path.join(regionPath, "app-diff.png"), comparison.images.diff);
         return {
           measured: true,
           pass: comparison.pass,
@@ -1076,8 +1094,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           stable: comparison.stable,
           exceptionsApplied: allowed.ids,
           log: { errors: opened.log.errors },
+          evidence: { bytes: appCapture.base.bytes, ...comparison.images },
         };
-      });
+      }, undefined, result => writeAppEvidence(regionPath, result));
       const result = {
         region: region.id,
         kind: region.kind,
