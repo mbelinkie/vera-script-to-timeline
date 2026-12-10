@@ -35,6 +35,7 @@ import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAud
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
+import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -51,6 +52,12 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 const ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
+  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
+  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
@@ -104,6 +111,7 @@ const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{1
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/music$/iu;
 const RESEARCH_AUDIO = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/audio(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/iu;
+const BUILD_DISPLAY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/builds\/latest-display$/u;
 const MUSIC_WARNINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/music-warnings$/u;
 const RESEARCH_QUOTE_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quote-pictures\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 const PROMPTER_EXPORT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/prompter-export$/u;
@@ -895,8 +903,9 @@ export function createAuthoringHandler(
       } });
     }
     if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
-    if (!url.pathname.startsWith("/authoring/")) return undefined;
-    const path = url.pathname.slice("/authoring".length);
+    const reportsProblem = url.pathname === PROBLEM_REPORT_BROWSER_PATH;
+    if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return undefined;
+    const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
       return Response.json({ mode: "local" }, { status: 404 });
     }
@@ -943,11 +952,13 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
+      (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
-    if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
+    if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||

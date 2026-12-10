@@ -1,4 +1,4 @@
-import { cardOwner } from "./z20-card-order.js";
+import { cardOwner, visualOrdinals } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 // Read-only saved occurrence projection. Graphic source/revision IDs are not
 // placement identities: several placements can refer to the same graphic.
@@ -49,7 +49,7 @@ const NOTES = {
 };
 export function cardLabel(graphic) {
   const note = NOTES[graphic.kind];
-  return (graphic.rowWords ? "“" + graphic.rowName + "”, visual " + graphic.number + ", " : "") +
+  return (graphic.rowWords && graphic.number !== null ? "“" + graphic.rowName + "”, visual " + graphic.number + ", " : "") +
     "Graphic, " + graphic.title + (note ? ". " + note : "") + " — activate for details.";
 }
 
@@ -59,6 +59,9 @@ export function savedGraphics(document) {
     if (row.type !== "narration" && row.type !== "visual_only") continue;
     if (!validId(row.id) || rows.has(row.id)) throw Error("Invalid or duplicate saved graphic row identity");
     rows.add(row.id);
+    // Narration rows share the r36 numbering with brackets and lanes; a
+    // visual-only row keeps its stored position.
+    const ordinals = row.type === "narration" ? visualOrdinals(row, document) : null;
     for (const [index, occurrence] of rowOccurrences(row).entries()) {
       const { id, payload, lowerThird, kind, timing } = occurrence;
       if (!isGraphic(payload)) continue;
@@ -72,7 +75,7 @@ export function savedGraphics(document) {
       result.push({
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
         rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
-        payloadId: payload.payloadId, kind, number: index + 1, title, source, timing, lowerThird,
+        payloadId: payload.payloadId, kind, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird,
       });
     }
   }

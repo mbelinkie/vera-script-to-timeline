@@ -1,4 +1,5 @@
 import { spokenBoundary } from "./narration-data.js";
+import { visualOrdinals } from "./z20-card-order.js";
 
 const id = value => typeof value === "string" && value.length > 0;
 const unique = values => values.every(id) && new Set(values).size === values.length;
@@ -30,35 +31,14 @@ function validWords(row) {
 
 // A deliberately narrow presentation projection: exact current word boundaries,
 // never media-duration guesses, unattached slots or inferred wordless ranges.
-export function connectorRow(row) {
+export function connectorRow(row, savedDocument) {
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection || !validWords(row)) return [];
   const words = row.tokens.filter(t => t.spoken !== false);
   const slots = row.primaryVisualSequence?.slots ?? [];
   const events = row.overlayEvents ?? [];
   if (!words.length || !unique([...slots, ...events].map(item => item.id))) return [];
   const content = slots.filter(slot => slot.kind === "content");
-  const orders = [];
-  for (const slot of content) {
-    if (slot.payload?.kind === "on_camera") continue;
-    const start = wordOffset(row, slot.boundaryBefore);
-    if (start !== null) orders.push({ id: slot.id, kind: "primary",
-      order: start - (slot.boundaryBefore.anchor?.affinity === "after" ? 0.5 : 0) });
-  }
-  // Resolve event-edge chains for ordinal ordering, not as invented word caps.
-  const eventMap = new Map(events.map(event => [event.id, event]));
-  for (const event of events) {
-    let start = event.timing?.start;
-    const seen = new Set([event.id]);
-    while (start?.kind === "event_edge" && !seen.has(start.eventId)) {
-      seen.add(start.eventId);
-      start = eventMap.get(start.eventId)?.timing?.[start.edge];
-    }
-    const anchor = point(row, start);
-    if (anchor) orders.push({ id: event.id, kind: "overlay", order: anchor.order });
-  }
-  orders.sort((a, b) => a.order - b.order || (a.kind === b.kind ? 0 : a.kind === "primary" ? -1 : 1) ||
-    a.id.localeCompare(b.id));
-  const ordinal = new Map(orders.map((item, i) => [item.id, i + 1]));
+  const ordinal = visualOrdinals(row, savedDocument);
   // r36 trBounds: every top-level primary visual after the row's first has an
   // in-row transition point above its card (cutaways and overlays do not).
   const topLevel = content.filter(slot => slot.relation?.kind !== "cutaway");
@@ -131,5 +111,5 @@ export function connectorRow(row) {
 export function savedConnectors(document) {
   const rows = document.activeDraft.blocks;
   if (!unique(rows.map(row => row.id))) throw Error("Invalid or duplicate saved row identity");
-  return rows.flatMap(connectorRow);
+  return rows.flatMap(row => connectorRow(row, document));
 }
