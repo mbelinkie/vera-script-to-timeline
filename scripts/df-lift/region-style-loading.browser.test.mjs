@@ -82,6 +82,19 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             console.log(JSON.stringify({name, size, responses, total: responses.reduce((sum, entry) => sum + entry.bytes, 0)}));
             const count = traffic.requests.length;
             if (name === "default") {
+              // Base Z45 supplies these shared rules even when Library is open.
+              // Removing hidden CSS must not change the Library close affordance.
+              const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] [data-cmt-side-close]');
+              await close.hover();
+              assert.equal(await close.evaluate(el => el.ownerDocument.defaultView.getComputedStyle(el).backgroundColor),
+                "rgb(241, 242, 244)", "preserve base Library close hover");
+              await next.keyboard.press("Tab");
+              await close.focus();
+              assert.equal(await close.evaluate(el => el.matches(":focus-visible")), true);
+              assert.deepEqual(await close.evaluate(el => {
+                const style = el.ownerDocument.defaultView.getComputedStyle(el);
+                return [style.outlineStyle, style.outlineWidth, style.outlineColor, style.outlineOffset];
+              }), ["solid", "2px", "rgb(196, 155, 80)", "2px"], "preserve base Library close focus ring");
               for (const kind of ["quotes", "footage", "all"]) {
                 await next.locator('[data-q30kind="' + kind + '"]').click();
                 assert.equal(await next.locator('[data-q30kind="' + kind + '"]').getAttribute("aria-checked"), "true");
