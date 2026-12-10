@@ -1,21 +1,23 @@
 // DF-50 (#1157): r36's recent-actions menu, the ▾ next to Undo. It lists this
 // session's Undo steps, newest first; picking one undoes everything through it
-// (r36 undoThrough). Lifted from r36 (z50-undo-menu.generated.js): the root, its
-// heading and one menu item, repeated per step.
-import * as template from "./z50-undo-menu.generated.js";
+// (r36 undoThrough). Lifted from r36: the menu's own box (a shell), its heading,
+// and one menu item, repeated per step.
+import * as heading from "./z50-undo-heading.generated.js";
+import * as item from "./z50-undo-item.generated.js";
+import * as shell from "./z50-undo-menu.generated.js";
 
-const heading = "Undo through — newest first";
+const headingText = "Undo through — newest first";
 
 /** `labels` are the Undo steps, oldest first, as the writer keeps them. */
 export function renderUndoMenu(document, viewport, labels) {
-  const menu = template.instantiate(document, viewport,
-    { "0:data-undolist": "1", "0:aria-label": "Recent actions, newest first" }, { shallow: true });
-  menu.append(template.instantiate(document, viewport, { "0.0.0:text": heading }, { path: "0.0" }));
+  const menu = shell.instantiate(document, viewport,
+    { "0:data-undolist": "1", "0:aria-label": "Recent actions, newest first" });
+  menu.append(heading.instantiate(document, viewport, { "0.0:text": headingText }));
   labels.slice().reverse().slice(0, 20).forEach((label, index) => {
-    const item = template.instantiate(document, viewport,
-      { "0.1.0.0.0:text": String(index + 1), "0.1.1.0.0:text": label }, { path: "0.1" });
-    item.setAttribute("data-z50-steps", String(index + 1));
-    menu.append(item);
+    const entry = item.instantiate(document, viewport,
+      { "0.0.0.0:text": String(index + 1), "0.1.0.0:text": label });
+    entry.setAttribute("data-z50-steps", String(index + 1));
+    menu.append(entry);
   });
   return menu;
 }
