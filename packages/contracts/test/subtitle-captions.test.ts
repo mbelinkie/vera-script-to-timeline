@@ -200,7 +200,7 @@ describe("reviewed offline caption compilation", () => {
     const result = compileSubtitleCaptionsV1(approved, defaultSubtitleBrandPresetV1(), context);
     const event = result.events[0]!;
     expect(event.englishText).toBe(englishText);
-    expect(event.lines).toEqual(["x".repeat(50), ...Array(5).fill(Array(8).fill("word").join(" "))]);
+    expect(event.lines).toEqual(["x".repeat(50), ...Array.from({ length: 5 }, () => Array.from({ length: 8 }, () => "word").join(" "))]);
     expect(event.lines.join(" ")).toBe(englishText);
     expect([event.startMs, event.endMs, event.segmentVersion]).toEqual([1000, 4000, 2]);
     expect(result.warnings.slice(0, 3)).toEqual([
@@ -273,10 +273,10 @@ describe("reviewed offline caption compilation", () => {
       ...preset, frameAspectRatio: 0.5, size: 0.2,
       outlineOrBackground: { kind: "background", color: "#000000", padding: 0.02 },
     }, context);
-    expect(wide.warnings).toEqual([expect.objectContaining({
+    expect(wide.warnings).toMatchObject([{
       code: "safe_area", outsideSafeArea: true, outsideMargins: true,
-      estimatedBounds: expect.objectContaining({ width: 1.28 }),
-    })]);
+      estimatedBounds: { width: 1.28 },
+    }]);
     const asymmetry = compileSubtitleCaptionsV1(approved, {
       ...preset, margins: { left: 0, right: 0.8, top: 0.1, bottom: 0.1 },
     }, context);
