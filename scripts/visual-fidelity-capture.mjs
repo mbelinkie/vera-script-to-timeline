@@ -47,7 +47,11 @@ const CONTEXT_OPTIONS = {
 // came out a colour level or two different between two renders of the same state
 // (DF-02, #1110). --disable-partial-raster: redraw a changed tile whole, so
 // the edge of a redrawn patch never cuts across a rounded box.
-export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"];
+// --disable-smooth-scrolling: a setup's key press (ArrowUp) scrolls at once, not as an
+// animation that can stall mid-way and settle as "stable" with the part still under the
+// sticky header (#1144: the z23 spine at 1024 after DF-34 made its row taller).
+export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb",
+  "--font-render-hinting=none", "--disable-smooth-scrolling"];
 export const STAGING_ROOT = path.join(REPOSITORY_ROOT, "out", "fidelity-staged");
 const APP_HOST = "packages/project-service-host/test/fidelity-app-host.ts";
 
