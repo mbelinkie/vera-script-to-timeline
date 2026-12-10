@@ -101,6 +101,7 @@ export async function handleLibraryBadgeCounts(
     }
     return unavailable();
   } catch (error) {
+    request.signal.throwIfAborted();
     if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
     // Never forward upstream error text, headers, catalog IDs or partial data.
     return unavailable();

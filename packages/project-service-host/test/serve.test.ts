@@ -1581,6 +1581,16 @@ describe("Library badge counts", () => {
     expect(await revoked.json()).toEqual({ error: "research_project_forbidden" });
     expect(h.projects).not.toHaveBeenCalled();
   });
+
+  it("propagates an aborted hidden count read instead of publishing an unavailable badge", async () => {
+    const { h } = await setupCounts();
+    const controller = new AbortController();
+    h.fake.catalog.projects = async () => {
+      controller.abort();
+      throw new DOMException("Aborted", "AbortError");
+    };
+    await expect(h.read(path, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
 
 describe("same-origin, independently authorized Research catalog", () => {

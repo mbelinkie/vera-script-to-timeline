@@ -6,7 +6,8 @@ export function parseLibraryBadgeCounts(value) {
   const keys = Object.keys(value).sort();
   if (keys.length !== 2 || keys[0] !== "clips" || keys[1] !== "quotes") return null;
   const { quotes, clips } = value;
-  if (!Number.isSafeInteger(quotes) || quotes < 0 || !Number.isSafeInteger(clips) || clips < 0) return null;
+  if (!Number.isSafeInteger(quotes) || quotes < 0 || !Number.isSafeInteger(clips) || clips < 0 ||
+      !Number.isSafeInteger(quotes + clips)) return null;
   return { quotes, clips };
 }
 

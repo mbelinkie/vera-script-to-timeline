@@ -13,7 +13,7 @@ test("Z11 count parser rejects partial, extra, malformed and unsafe responses", 
   for (const value of [
     null, [], "4", {}, { quotes: 1 }, { clips: 1 }, { quotes: 1, clips: 2, items: [] },
     { quotes: -1, clips: 2 }, { quotes: 1.5, clips: 2 }, { quotes: Number.MAX_SAFE_INTEGER + 1, clips: 2 },
-    { quotes: "1", clips: 2 }, { quotes: 1, clips: null },
+    { quotes: Number.MAX_SAFE_INTEGER, clips: 1 }, { quotes: "1", clips: 2 }, { quotes: 1, clips: null },
   ]) assert.equal(parseLibraryBadgeCounts(value), null, JSON.stringify(value));
 });
 

@@ -69,6 +69,8 @@ test("Z11 counts come from the real catalogs and comment groups, or stay unknown
   assert.deepEqual(row2Counts(project), { library: null, stash: 5, comments: 3, contributions: null });
   assert.deepEqual(row2Counts(project, null, { quotes: 0, clips: 0 }), { library: { quotes: 0, clips: 0 }, stash: 5, comments: 3, contributions: null });
   assert.deepEqual(row2Counts(project, null, null), { library: null, stash: 5, comments: 3, contributions: null });
+  assert.equal(row2Counts(project, null, { quotes: Number.MAX_SAFE_INTEGER, clips: 1 }).library, null);
+  assert.equal(row2Counts(project, null, { quotes: 1, clips: 2, extra: true }).library, null);
   assert.deepEqual(row2Counts(undefined), unknown);
   assert.deepEqual(project, original);
 });

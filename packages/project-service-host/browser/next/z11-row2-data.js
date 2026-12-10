@@ -41,8 +41,11 @@ export function libraryCount(footage, quotes) {
 // Hidden Library surfaces receive only this validated count projection. Keep
 // the full-catalog path above as the sole source whenever the panel is visible.
 export function libraryBadgeCount(counts) {
-  if (!counts || !Number.isSafeInteger(counts.quotes) || counts.quotes < 0 ||
-      !Number.isSafeInteger(counts.clips) || counts.clips < 0) return null;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts) ||
+      Object.keys(counts).length !== 2 || !Object.hasOwn(counts, "quotes") || !Object.hasOwn(counts, "clips") ||
+      !Number.isSafeInteger(counts.quotes) || counts.quotes < 0 ||
+      !Number.isSafeInteger(counts.clips) || counts.clips < 0 ||
+      !Number.isSafeInteger(counts.quotes + counts.clips)) return null;
   return { quotes: counts.quotes, clips: counts.clips };
 }
 
