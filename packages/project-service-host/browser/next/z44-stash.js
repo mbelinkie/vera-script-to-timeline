@@ -269,7 +269,7 @@ function renderEntry(document, viewport, entry) {
     content = entryPart(document, viewport, entry.attachment ? paths.footBox : paths.box, entry, { shallow: true });
     // r36 draws saved rows and groups (ROW badge) with no captured sample. A row's
     // short name goes in the note's own text element, which carries r36's item colour.
-    if (entry.kind !== "clip") content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
+    content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
     if (entry.attachment) {
       const foot = entryPart(document, viewport, paths.foot, entry);
       foot.querySelectorAll("[data-footthumb]")[0].setAttribute("data-z44-nothumb", "");
