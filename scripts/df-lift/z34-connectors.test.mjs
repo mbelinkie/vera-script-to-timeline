@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createNarrationRow } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations } from "../../packages/project-service-host/browser/next/z22-annotations.js";
 import {
-  alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs, zoneHeight,
+  alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
 } from "../../packages/project-service-host/browser/next/z34-connectors.js";
 import { connectorRow, savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
@@ -30,6 +30,10 @@ class Node {
   get nextElementSibling() {
     const siblings = this.parent?.children ?? [];
     return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+  get previousElementSibling() {
+    const siblings = this.parent?.children ?? [];
+    return siblings[siblings.indexOf(this) - 1] ?? null;
   }
   get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   get textContent() { return this.text ?? this.nodes.map(node => node.textContent).join(""); }
@@ -115,7 +119,7 @@ function fixture({ role = "editor", trailing = "" } = {}) {
 }
 const lanes = f => f.root.querySelectorAll("[data-z34-lane]");
 const caps = f => f.root.querySelectorAll("[data-z34-cap]");
-const zones = f => f.root.querySelectorAll("[data-z34-zone]");
+const zones = f => f.root.querySelectorAll("[data-z34-offset]");
 
 test("r36's overlay caps sit inline at their saved words as inert marks, and the prose text is unchanged", () => {
   const f = fixture();
@@ -172,12 +176,19 @@ test("the close cap follows the last word's trailing space, or draws that space 
   assert.equal(bare.prose.textContent, bare.text);
 });
 
-test("each full card opens with r36's slot zone, aligned beside its cap; lanes bind saved ids", () => {
+test("each anchored card's slot gets r36's alignment offset above Z35's insertion gap; lanes bind saved ids", () => {
   const f = fixture();
-  const mounted = mountConnectors(f.root, f.saved, "1280x800", "editor", { zone: 6 });
-  assert.deepEqual(f.right.children.slice(0, 4).map(node => node.getAttribute("data-z34-zone") ?? node.getAttribute("data-slot")),
-    [f.ranges[0].occurrenceId, f.ranges[0].occurrenceId, f.ranges[1].occurrenceId, f.ranges[1].occurrenceId]);
-  assert.ok(zones(f).every(zone => /^\d+px$/u.test(zone.style.height) && parseInt(zone.style.height, 10) >= 6));
+  // Z35's 10 px insertion gap sits directly before the second card (it mounts later in the app).
+  const gap = new Node("div");
+  gap.setAttribute("data-z35-card-gap", f.ranges[1].occurrenceId);
+  f.cards[1].before(gap);
+  const mounted = mountConnectors(f.root, f.saved, "1280x800", "editor");
+  assert.deepEqual(f.right.children.map(node => node.getAttribute("data-z34-offset") ?? node.getAttribute("data-z35-card-gap") ??
+    node.getAttribute("data-slot")).slice(0, 5),
+    [f.ranges[0].occurrenceId, f.ranges[0].occurrenceId, f.ranges[1].occurrenceId, f.ranges[1].occurrenceId, f.ranges[1].occurrenceId]);
+  assert.equal(f.right.children[2].getAttribute("data-z34-offset"), f.ranges[1].occurrenceId);
+  assert.equal(f.right.children[3], gap);
+  assert.ok(zones(f).every(zone => /^\d+px$/u.test(zone.style.height)));
   assert.deepEqual(lanes(f).map(node => [node.getAttribute("data-z34-lane"), node.getAttribute("data-df-lift")]).sort(),
     [[f.ranges[0].occurrenceId, "z34-lane-footage"], [f.ranges[1].occurrenceId, "z34-lane-overlay"]].sort());
   const lane = lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
@@ -194,7 +205,7 @@ test("each full card opens with r36's slot zone, aligned beside its cap; lanes b
   assert.equal(resized.getAttribute("data-df-variant"), "1024x768");
   assert.equal(zones(f).length, 2);
   mounted.dispose();
-  assert.deepEqual(f.right.children, f.cards);
+  assert.deepEqual(f.right.children, [f.cards[0], gap, f.cards[1]]);
   assert.equal(f.prose.textContent, f.text);
 });
 
@@ -267,14 +278,11 @@ test("r36 pins: 3px below the cap and 14px below the slot, from the cell's borde
     { pinTop: 0, port: 2, edge: 50 });
 });
 
-test("labels, zone and zoom follow r36", () => {
+test("labels and zoom follow r36", () => {
   assert.equal(overlayCapLabel("Rain gathers along the window", 2, "open", "Rain"),
     "“Rain gathers along the window”, Graphic 2 starts on “Rain”.");
   assert.equal(overlayCapLabel("Rain gathers along the window", 2, "close", "window."),
     "“Rain gathers along the window”, Graphic 2 ends on “window.”.");
-  assert.equal(zoneHeight(new URLSearchParams("thumbs=0")), 6);
-  assert.equal(zoneHeight(new URLSearchParams("text=small")), 10);
-  assert.equal(zoneHeight(undefined), 10);
   assert.equal(cssZoom({ currentCSSZoom: 0.8, offsetWidth: 363 }, { width: 290.25 }), 0.8);
   assert.equal(cssZoom({ offsetWidth: 363 }, { width: 362.81 }), 1);
   assert.equal(cssZoom({ offsetWidth: 363 }, { width: 290.25 }), 0.8);

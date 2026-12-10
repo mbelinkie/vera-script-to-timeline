@@ -18,10 +18,12 @@ const byAttr = (root, attr, value) => exact(root.querySelectorAll("[" + attr + "
 const child = (root, attr, value) => exact(root.children, attr, value);
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
-// r36 opens every card's [data-anchor] slot with an empty zone (insZoneStyle):
-// 10px, or 6px with thumbnails off. Return chips (Z35) already draw their own.
-export const zoneHeight = params => params?.get?.("thumbs") === "0" ? 6 : 10;
-const ZONED = new Set(["z30", "z31", "z32", "z33"]);
+// r36 moves each card's [data-anchor] slot down by a margin (alignPass). The
+// slot's 10 px insertion zone above the card is Z35's [data-z35-card-gap]; the
+// offset is this region's own element, placed above that zone.
+const ALIGNED = new Set(["z30", "z31", "z32", "z33"]);
+const zoneAbove = card => card.previousElementSibling?.getAttribute("data-z35-card-gap") === card.getAttribute("data-next-card-slot")
+  ? card.previousElementSibling : null;
 
 // r36 overlayMark aria, after stripAria names the row (cmRowName) instead of its number.
 export function overlayCapLabel(rowName, ordinal, edge, word) {
@@ -54,7 +56,7 @@ export function connectorTargets(root, range) {
 // r36 alignPass: each anchored card slot moves down to 14px above its cap, and
 // never closer than 6px below the previous anchored slot (18px more when it has
 // an in-row transition point). `items` are in card
-// order with zero offsets: `top` and `height` of the slot (zone plus card) and
+// order with zero offsets: `top` and `height` of the slot (its zone plus the card) and
 // `capTop`, all in screen pixels; `scale` is the script zoom. Returns offsets
 // in CSS pixels. Each offset also moves every later slot down.
 export function alignOffsets(items, scale = 1) {
@@ -197,8 +199,8 @@ export const cssZoom = (element, box) => typeof element.currentCSSZoom === "numb
   ? element.currentCSSZoom : Math.round(box.width / element.offsetWidth * 100) / 100;
 const usable = box => [box.top, box.left, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0;
 
-export function mountConnectors(root, saved, viewport, role, { zone = 10 } = {}) {
-  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-zone]").length) {
+export function mountConnectors(root, saved, viewport, role) {
+  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
     throw Error("Invalid or populated Z34 root");
   }
   const ranges = savedConnectors(saved);
@@ -214,25 +216,19 @@ export function mountConnectors(root, saved, viewport, role, { zone = 10 } = {})
   function render(size) {
     clear();
     for (const node of caps.owned) node.setAttribute("data-df-variant", size);
-    const rights = [...root.children].flatMap(block => [...block.children]
-      .filter(cell => cell.getAttribute("data-z20-mount") === "right"));
-    const slots = new Map();
-    for (const right of rights) for (const card of [...right.children]) {
-      if (!ZONED.has(card.getAttribute("data-next-card-owner"))) continue;
-      const spacer = root.ownerDocument.createElement("div");
-      spacer.setAttribute("data-z34-zone", card.getAttribute("data-next-card-slot") ?? "");
-      spacer.setAttribute("aria-hidden", "true");
-      spacer.style.height = zone + "px";
-      card.before(spacer);
-      owned.push(spacer);
-      slots.set(card, spacer);
-    }
     const rows = new Map();
     for (const range of ranges) {
       const targets = connectorTargets(root, range);
-      if (!targets?.card || !targets.anchor || !slots.has(targets.card)) continue;
+      if (!targets?.card || !targets.anchor || !ALIGNED.has(targets.card.getAttribute("data-next-card-owner"))) continue;
+      const slot = zoneAbove(targets.card) ?? targets.card;
+      const spacer = root.ownerDocument.createElement("div");
+      spacer.setAttribute("data-z34-offset", targets.card.getAttribute("data-next-card-slot"));
+      spacer.setAttribute("aria-hidden", "true");
+      spacer.style.height = "0px";
+      slot.before(spacer);
+      owned.push(spacer);
       if (!rows.has(targets.right)) rows.set(targets.right, []);
-      rows.get(targets.right).push({ range, card: targets.card, spacer: slots.get(targets.card), cap: targets.anchor });
+      rows.get(targets.right).push({ range, card: targets.card, slot, spacer, cap: targets.anchor });
     }
     for (const [right, found] of rows) {
       const cell = right.getBoundingClientRect();
@@ -241,16 +237,16 @@ export function mountConnectors(root, saved, viewport, role, { zone = 10 } = {})
       const order = [...right.children];
       const items = found.sort((a, b) => order.indexOf(a.card) - order.indexOf(b.card));
       const offsets = alignOffsets(items.map(item => {
-        const slot = item.spacer.getBoundingClientRect(), card = item.card.getBoundingClientRect();
+        const slot = item.slot.getBoundingClientRect(), card = item.card.getBoundingClientRect();
         return { top: slot.top, height: card.bottom - slot.top, capTop: item.cap.getBoundingClientRect().top,
           transition: item.range.transition };
       }), scale);
-      items.forEach((item, i) => { item.spacer.style.height = zone + offsets[i] + "px"; });
+      items.forEach((item, i) => { item.spacer.style.height = offsets[i] + "px"; });
       const box = right.getBoundingClientRect();
       const entries = items.flatMap((item, i) => {
         const card = item.card.getBoundingClientRect(), cap = item.cap.getBoundingClientRect();
         if (!usable(card) || !Number.isFinite(cap.top)) return [];
-        const pin = pinInputs({ capTop: cap.top, slotTop: card.top - zone * scale, cardLeft: card.left, cell: box, scale });
+        const pin = pinInputs({ capTop: cap.top, slotTop: item.slot.getBoundingClientRect().top, cardLeft: card.left, cell: box, scale });
         return pin.edge < 25 ? [] : [{ range: item.range, ordinal: item.range.ordinal, offset: offsets[i], ...pin }];
       });
       if (!entries.length) continue;

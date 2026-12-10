@@ -1,4 +1,4 @@
-import { capTemplates, mountConnectors, zoneHeight } from "./z34-connectors.js";
+import { capTemplates, mountConnectors } from "./z34-connectors.js";
 
 export default {
   id: "z34-connectors",
@@ -15,7 +15,7 @@ export default {
   mount(ctx) {
     const root = ctx.requireSlot("z20Root");
     const mounted = mountConnectors(root, ctx.savedProject.head.document,
-      ctx.viewport(), ctx.savedProject.headerContext?.role, { zone: zoneHeight(ctx.params) });
+      ctx.viewport(), ctx.savedProject.headerContext?.role);
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
     // All sibling mounts and loaded fonts must settle before measuring.

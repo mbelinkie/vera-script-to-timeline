@@ -9,6 +9,6 @@
 [data-df-family="z21-prose"] [data-z34-nowrap] [data-df-node] { text-wrap-mode: nowrap; }
 /* r36's trailing space after a row's last word, before its overlay mark. */
 [data-prose] [data-w][data-z34-tail]::after { content: " "; white-space: pre; }
-/* r36 insZoneStyle: the empty zone that opens each card slot, and the alignment
-   offset (alignPass) that keeps a card beside its cap. Height is set per slot. */
-[data-z34-zone] { display: block; min-width: 0; }
+/* r36 alignPass: the margin that moves a card's slot (Z35's insertion gap and
+   the card) down beside its cap. Height is set per slot. */
+[data-z34-offset] { display: block; min-width: 0; }

@@ -66,23 +66,21 @@ async function assertLive({ next, saved, viewport }, ranges) {
       visible: el.getBoundingClientRect().width > 0,
     }));
     // r36 geometry: the pin sits 3px below the cap the lane starts from, and the
-    // dot ends on the card's left edge; a card slot opens with a zone and never
-    // sits higher than 14px above its cap.
+    // dot ends on the card's left edge; a card's slot (Z35's insertion gap and the
+    // card, moved down by this region's offset) never sits higher than 14px above its cap.
     const geometry = [...root.querySelectorAll("[data-z34-lane]")].map(el => {
       const right = el.parentElement, cell = right.getBoundingClientRect();
       const id = el.getAttribute("data-z34-lane");
       const card = [...right.children].find(node => node.getAttribute("data-next-card-slot") === id);
-      const zone = card.previousElementSibling;
+      const gap = card.previousElementSibling, offset = gap?.previousElementSibling;
       const cap = document.getElementById("cap-" + id) ??
         root.querySelector('[data-z22-cap="start"][data-z22-slot="' + id + '"]');
       const capTop = cap.getBoundingClientRect().top - cell.top;
       const dot = el.children[5].getBoundingClientRect();
-      const zoom = right.currentCSSZoom, zoneTop = zone.getBoundingClientRect().top;
-      // r36's slot top is the zone's top moved down by the slot's alignment offset.
-      const base = new URL(location.href).searchParams.get("thumbs") === "0" ? 6 : 10;
-      const anchorTop = zoneTop + (parseFloat(zone.style.height) - base) * zoom;
-      return { id, pinTop: parseFloat(el.style.top), capTop: capTop / zoom, zone: zone?.getAttribute("data-z34-zone"),
-        anchorTop: (anchorTop - cell.top) / zoom,
+      const zoom = right.currentCSSZoom;
+      return { id, pinTop: parseFloat(el.style.top), capTop: capTop / zoom,
+        zone: gap?.getAttribute("data-z35-card-gap"), offset: offset?.getAttribute("data-z34-offset"),
+        anchorTop: (gap.getBoundingClientRect().top - cell.top) / zoom,
         dotRight: Math.round((dot.right - card.getBoundingClientRect().left) / zoom) };
     });
     const endpoints = ranges.map(range => {
@@ -132,7 +130,8 @@ async function assertLive({ next, saved, viewport }, ranges) {
     assert.ok(lane.width > 0);
   }
   for (const g of actual.geometry) {
-    assert.equal(g.zone, g.id, "a lane's card opens with its own slot zone");
+    assert.equal(g.zone, g.id, "a lane's card opens with Z35's insertion gap");
+    assert.equal(g.offset, g.id, "the alignment offset sits above that gap");
     assert.ok(Math.abs(g.pinTop - Math.round(g.capTop + 3)) <= 0, "pin 3px below its cap: " + JSON.stringify(g));
     assert.ok(g.anchorTop >= g.capTop - 14 - 0.5, "no card slot above its cap's line: " + JSON.stringify(g));
     assert.ok(g.dotRight >= 1, "the dot reaches the card: " + JSON.stringify(g));
@@ -192,6 +191,6 @@ export default {
       await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     }
   },
-  async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane], [data-z34-zone]").count(), 0); },
-  async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane], [data-z34-zone]").count(), 0); },
+  async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane], [data-z34-offset]").count(), 0); },
+  async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane], [data-z34-offset]").count(), 0); },
 };
