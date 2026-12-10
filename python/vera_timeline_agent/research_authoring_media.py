@@ -54,23 +54,22 @@ def resolve(
     pin = request["pin"]
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
-    if cut is None and export_root is not None and request["action"] == "resolve":
+    action = request["action"]
+    if cut is None and export_root is not None and action in {"resolve", "frame"}:
+        # Frame reads may use verified exports, but never materialize a cache copy.
+        materialize = action == "resolve" and request["materialize"]
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
         if revisioned.exists() or revisioned.is_symlink():
             verify_cut(revisioned, pin, require_revision=True)
             cut = (
                 copy_cut(revisioned, pin, directory, require_revision=True)
-                if request["materialize"]
+                if materialize
                 else revisioned
             )
         else:
             candidate = export_root / directory.parent.name
             if candidate.exists():
-                cut = (
-                    copy_cut(candidate, pin, directory)
-                    if request["materialize"]
-                    else candidate
-                )
+                cut = copy_cut(candidate, pin, directory) if materialize else candidate
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
     row = {

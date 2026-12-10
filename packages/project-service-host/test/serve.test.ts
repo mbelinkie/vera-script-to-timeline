@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -1678,6 +1679,82 @@ if (command.action === "resolve") {
     const clip = `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`;
     expect(h.fake.calls.map(call => call.pathname)).toEqual(["/api/projects", clip, "/api/projects", clip]);
     await h.assertReadOnly();
+  });
+
+  it.each(["cache", "export"] as const)("decodes the actual first frame from a verified %s-only cut without persistent writes", async location => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "vera-catalog-picture-proof-")));
+    dirs.push(root);
+    const clock: Omit<ResearchCutTranscriptClock, "mediaSha256"> = {
+      schemaVersion: 1, transcriptVersionId: researchId(919901),
+      trackId: pin.loggedSelection.trackId, trackVersion: pin.loggedSelection.transcriptVersion,
+      trackContentSha256: "b".repeat(64), alignmentFingerprint: "c".repeat(64),
+      alignmentAudioSha256: `sha256:${"d".repeat(64)}`,
+      firstFrame: { numerator: 1, denominator: 2 },
+      frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8,
+    };
+    const proof = await makeResearchBindingProofMedia(root, pin, researchId(919902), researchId(919903), clock);
+    const mediaRoot = join(root, "media");
+    const exportRoot = join(root, "exports");
+    await mkdir(mediaRoot);
+    await mkdir(exportRoot);
+    const parent = location === "cache" ? join(mediaRoot, "Research Clips", RESEARCH_CLIP, "3") : exportRoot;
+    await mkdir(parent, { recursive: true });
+    const cut = join(parent, location === "cache" ? proof.digest.replace("sha256:", "") : `${RESEARCH_CLIP}-v3`);
+    await rename(proof.folder, cut);
+    const snapshot = async () => {
+      const entries = await readdir(root, { recursive: true, withFileTypes: true });
+      return Promise.all(entries.map(async entry => {
+        const path = join(entry.parentPath, entry.name);
+        return [path, entry.isFile() ? createHash("sha256").update(await readFile(path)).digest("hex") : null];
+      })).then(items => items.sort((left, right) => String(left[0]).localeCompare(String(right[0]))));
+    };
+    const h = await researchBrowserRequests({
+      projectId: TIMELINE_PROJECT, mediaRoot, ...(location === "export" ? { exportRoot } : {}),
+      python: proof.python, cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+    });
+    h.authorizeTimelineProject.mockImplementation((id, action) =>
+      id === TIMELINE_PROJECT && action === "view_document"
+        ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+    const before = await snapshot();
+    const result = await h.read(picture);
+    expect(result.status).toBe(200);
+    expect(result.headers.get("Content-Type")).toBe("image/png");
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    expect(result.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(result.headers.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
+    const pixels = execFileSync("ffmpeg", [
+      "-v", "error", "-f", "image2pipe", "-i", "pipe:0", "-frames:v", "1",
+      "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "pipe:1",
+    ], { input: Buffer.from(await result.arrayBuffer()), timeout: 30_000 });
+    // The fixture encodes the source frame number in three monochrome bits.
+    // Frame zero is all dark bits, with a red body; frame one has a bright bit.
+    expect(pixels.length).toBe(64 * 64 * 3);
+    for (const x of [4, 12, 20]) {
+      expect(pixels[(4 * 64 + x) * 3]).toBeLessThan(60);
+    }
+    const center = (32 * 64 + 32) * 3;
+    expect(pixels[center]).toBeGreaterThan(170);
+    expect(pixels[center + 1]).toBeLessThan(80);
+    expect(pixels[center + 2]).toBeLessThan(80);
+    expect(await snapshot()).toEqual(before);
+    if (location === "export") expect(await readdir(mediaRoot)).toEqual([]);
+
+    // Corrupt and then remove the real package; neither refusal may write anything.
+    const manifest = join(cut, `${RESEARCH_CLIP}.json`);
+    await writeFile(manifest, "private invalid manifest");
+    const corrupt = await snapshot();
+    const refused = await h.read(picture);
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toEqual({ error: "research_clip_picture_unavailable" });
+    expect(await snapshot()).toEqual(corrupt);
+    await rm(cut, { recursive: true });
+    const missing = await snapshot();
+    const absent = await h.read(picture);
+    expect(absent.status).toBe(404);
+    expect(await absent.json()).toEqual({ error: "research_clip_picture_unavailable" });
+    expect(await snapshot()).toEqual(missing);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
   });
 
   it("normalizes mixed-case catalog identifiers before authorizing and pinning", async () => {
