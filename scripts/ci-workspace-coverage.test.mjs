@@ -52,3 +52,7 @@ test("the draft guard runs on pull requests only, and result fails if it fails o
   assert.match(job("df-draft-guard"), /issues: read/);
   assert.match(job("result"), /skipped\) \[ "\$GITHUB_EVENT_NAME" != pull_request \] \|\| exit 1/);
 });
+
+test("main runs coalesce by ref and only PR runs cancel in progress (#1420)", () => {
+  assert.match(workflow, /^concurrency:\n {2}group: validate-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+});

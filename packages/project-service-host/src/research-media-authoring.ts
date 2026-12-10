@@ -115,6 +115,62 @@ export async function resolveResearchMedia(
   };
 }
 
+/** Read the first frame of a current logged cut without a saved script occurrence. */
+export async function readResearchClipPicture(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig | undefined,
+  timelineProjectId: string, researchProjectId: string, clipId: string, version: number, signal: AbortSignal,
+): Promise<Buffer> {
+  const unavailable = () => new ResearchReadError(404, "Research clip picture unavailable.");
+  const changed = () => new ResearchReadError(409, "The logged clip changed.");
+  const readCurrent = async () => {
+    signal.throwIfAborted();
+    await research.authorizeTimelineProject(timelineProjectId, "view_document");
+    if (!(await research.catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId)) {
+      throw new ResearchReadError(403, "Research project access was refused.");
+    }
+    if (!config || config.projectId !== timelineProjectId) throw unavailable();
+    const candidate = await research.catalog.clip(researchProjectId, clipId);
+    let pin: ResearchClipSnapshotV2;
+    try {
+      pin = snapshotResearchCandidateV2(candidate);
+    } catch {
+      throw unavailable();
+    }
+    if (pin.researchProjectId.toLowerCase() !== researchProjectId || pin.clipId.toLowerCase() !== clipId) {
+      throw unavailable();
+    }
+    if (pin.clipVersion !== version) throw changed();
+    signal.throwIfAborted();
+    return pin;
+  };
+  const pin = await readCurrent();
+  if (!config) throw unavailable();
+  // The worker builds an ephemeral binding; neither identifier belongs to a saved row.
+  const rowId = randomUUID();
+  const payloadId = randomUUID();
+  let png: Buffer;
+  try {
+    const { binding } = await resolveResearchMedia(config, pin, rowId, payloadId, false, false, signal);
+    if (!binding || binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
+        typeof binding.mediaReferenceId !== "string" || !uuid.test(binding.mediaReferenceId) ||
+        binding.loggedStartFrame !== 0 || !Number.isSafeInteger(binding.loggedEndFrame) ||
+        binding.loggedEndFrame < 1) throw unavailable();
+    signal.throwIfAborted();
+    png = await runResearchMediaWorker(config, {
+      action: "frame", pin, rowId, payloadId, binding, startFrame: 0, endFrame: 1,
+    }, undefined, signal);
+    const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    if (png.length <= signature.length || !png.subarray(0, signature.length).equals(signature)) throw unavailable();
+  } catch {
+    signal.throwIfAborted();
+    throw unavailable();
+  }
+  // Do not release bytes if either authority or the exact frozen catalog pin changed.
+  if (!isDeepStrictEqual(pin, await readCurrent())) throw changed();
+  signal.throwIfAborted();
+  return png;
+}
+
 function target(document: ScriptDocumentV2, selector: string, id: string) {
   const grouped = (rowId: string) => document.stashGroups?.some(group => group.rowIds.includes(rowId)) ?? false;
   if (selector === "payloadId") {

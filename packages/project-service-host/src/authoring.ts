@@ -31,10 +31,11 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchMedia, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
+import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
 
@@ -106,6 +107,7 @@ const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/docu
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
+const RESEARCH_CLIP_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/picture$/iu;
 const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/stills(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/music$/iu;
@@ -902,8 +904,9 @@ export function createAuthoringHandler(
       } });
     }
     if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
-    if (!url.pathname.startsWith("/authoring/")) return undefined;
-    const path = url.pathname.slice("/authoring".length);
+    const reportsProblem = url.pathname === PROBLEM_REPORT_BROWSER_PATH;
+    if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return undefined;
+    const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
       return Response.json({ mode: "local" }, { status: 404 });
     }
@@ -919,8 +922,10 @@ export function createAuthoringHandler(
     const musicRoute = RESEARCH_MUSIC.exec(path);
     const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
-    const researchRoute = stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
-    const researchNumber = stillRoute || quoteRoute || musicRoute || audioRoute
+    const clipPictureRoute = RESEARCH_CLIP_PICTURE.exec(path);
+    const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
+    const researchNumber = clipPictureRoute ? researchReadNumber(url.searchParams, true)
+      : stillRoute || quoteRoute || musicRoute || audioRoute
       ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
       : null;
     const musicWarnings = MUSIC_WARNINGS.test(path);
@@ -950,16 +955,17 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
-    if ((!allowed && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
+    if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
+        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -1303,6 +1309,29 @@ export function createAuthoringHandler(
         return prompterReply(result.body, result.status);
       } catch {
         return prompterReply({ error: "saved_script_unavailable" }, 503);
+      }
+    }
+    if (clipPictureRoute && researchNumber !== null) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      try {
+        const png = await readResearchClipPicture(research, researchMedia,
+          clipPictureRoute[1]!.toLowerCase(), clipPictureRoute[2]!.toLowerCase(),
+          clipPictureRoute[3]!.toLowerCase(), researchNumber, request.signal);
+        return new Response(Buffer.from(png), { headers: { ...RESEARCH_HEADERS,
+          "Content-Type": "image/png", "Cross-Origin-Resource-Policy": "same-origin" } });
+      } catch (error) {
+        if (error instanceof ProjectAuthError) {
+          return researchResponse([401, 403, 404].includes(error.status) ? 403 : 503,
+            { error: [401, 403, 404].includes(error.status) ? "action_not_allowed" : "timeline_authorization_unavailable" });
+        }
+        if (error instanceof ResearchReadError) {
+          if (error.status === 404) return researchResponse(404, { error: "research_clip_picture_unavailable" });
+          if (error.status === 409) return researchResponse(409, { error: "research_clip_changed" });
+          if (error.status === 401 || error.status === 403) {
+            return researchResponse(403, { error: "research_project_forbidden" });
+          }
+        }
+        return researchResponse(503, { error: "research_unavailable" });
       }
     }
     if (researchRoute) {

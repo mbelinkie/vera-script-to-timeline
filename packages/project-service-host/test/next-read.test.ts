@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { createProjectApiHandler } from "@vera/project-documents";
 import { extrasDocumentFor, harness } from "../../project-documents/test/helpers.js";
-import { readProject } from "../browser/next/read-project.js";
+import { readProject, readProjectSession } from "../browser/next/read-project.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -183,4 +184,46 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
     expect((await readProject(projectId, "", request, { includeHeaderContext: true })).headerContext)
       .toEqual({ mode: "account", role: "producer", memberCount: null });
   }
+});
+
+it("provides a separate verified GET capability without adding it to the saved receipt", async () => {
+  const projectId = randomUUID();
+  const path = "/authoring/projects/" + projectId;
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  for (const mode of ["account", "local"]) {
+    const request = vi.fn<typeof fetch>((url, init) => {
+      expect(init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" });
+      const headers = new Headers(init?.headers);
+      if (url === "/authoring/account") return Promise.resolve(mode === "local"
+        ? Response.json({ mode }, { status: 404 })
+        : Response.json({ mode, csrfToken: "synthetic-token" }));
+      expect(headers.get("X-VERA-Session")).toBe(mode === "local" ? "a".repeat(64) : null);
+      expect(headers.get("X-VERA-CSRF")).toBe(mode === "account" ? "synthetic-token" : null);
+      if (url === path + "/document") return Promise.resolve(Response.json(head));
+      if (url === path) return Promise.resolve(Response.json({ project: { projectId, title: "Synthetic" } }));
+      if (url === path + "/access") return Promise.resolve(Response.json({}, { status: 403 }));
+      throw new Error("Unexpected GET");
+    });
+    const { savedProject, get } = await readProjectSession(projectId, "a".repeat(64), request);
+    expect(savedProject.head).toEqual(head);
+    expect(Object.keys(savedProject).sort()).toEqual(["head", "project"]);
+    expect((await get(path + "/access")).status).toBe(403);
+    await expect(get("/other")).rejects.toThrow("Expected an authoring read path");
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["/authoring/account", path, path + "/document", path + "/access"]);
+  }
+});
+
+it("keeps the core reader free of region-specific options and region modules (#1337)", async () => {
+  const source = await readFile(new URL("../browser/next/read-project.js", import.meta.url), "utf8");
+  const declaration = await readFile(new URL("../browser/next/read-project.d.ts", import.meta.url), "utf8");
+  // The only options the core reader accepts are the core header and picture-header reads.
+  const destructured = /export async function readProjectSession\([^)]*?\{([^}]*)\}\s*=\s*\{\}\)/u.exec(source)?.[1];
+  expect(destructured?.split(",").map(option => option.split("=")[0]?.trim()).filter(Boolean))
+    .toEqual(["includeHeaderContext", "includePictureHeaders"]);
+  expect(/type ReadOptions = \{([^}]*)\}/u.exec(declaration)?.[1]?.split(";").map(option => option.split("?")[0]?.trim()).filter(Boolean))
+    .toEqual(["includeHeaderContext", "includePictureHeaders"]);
+  // Regions own their reads: no region module is imported, statically or lazily, by the core reader.
+  expect(source).not.toMatch(/\bimport\b[^;]*["']\.\/z\d/u);
+  expect(source + declaration).not.toMatch(/include(?:Comment|Library)|libraryFootage|libraryStatus|commentView|commentPanelView/u);
 });

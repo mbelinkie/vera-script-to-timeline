@@ -1,0 +1,63 @@
+/* TL1107 r4's hover and focus rules for the From the script view. The lifted
+   templates hold the resting look; these add only what TL1107 changes under the
+   pointer or keyboard focus. */
+[data-df-family="z68-extras"][data-df-variant] [data-sitem][data-df-node]:hover {
+  background-color: #e4e7eb;
+}
+[data-df-family="z68-extras"][data-df-variant] [data-more][data-df-node]:hover {
+  border-color: #c9cdd3;
+  background: #ffffff;
+}
+[data-df-family="z68-extras"][data-df-variant] :is([data-xshow-opt], [data-xrestore], [data-more])[data-df-node]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+[data-df-family="z68-extras"][data-df-variant] [data-sitem][data-df-node]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
+
+/* TL1107's accent colour for the size slider; the lift's computed-style list has
+   no accent-color, so it would otherwise draw in the browser's blue. */
+[data-df-family="z68-extras"] [data-strel] {
+  accent-color: #c49b50;
+}
+
+/* Restore, ⋯ and the text size are not wired yet. Each looks exactly as designed;
+   only on hover or keyboard focus does it say so. The note is a pseudo-element
+   placed against the control with anchor positioning, so no element's own layout
+   or style changes. */
+[data-df-family="z68-extras"] button[data-z68-unwired]:is(:hover, :focus-visible),
+[data-df-family="z68-extras"] label:has(> [data-z68-unwired]):is(:hover, :focus-within) {
+  anchor-name: --z68-unwired;
+}
+[data-df-family="z68-extras"] button[data-z68-unwired]::after,
+[data-df-family="z68-extras"] label:has(> [data-z68-unwired])::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  position-anchor: --z68-unwired;
+  z-index: 90;
+  top: calc(anchor(bottom) + 4px);
+  left: anchor(left);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Controls at the panel's right edge keep that edge. */
+[data-df-family="z68-extras"] [data-more][data-z68-unwired]::after,
+[data-df-family="z68-extras"] label:has(> [data-strel])::after {
+  left: auto;
+  right: anchor(right);
+}
+[data-df-family="z68-extras"] button[data-z68-unwired]:is(:hover, :focus-visible)::after,
+[data-df-family="z68-extras"] label:has(> [data-z68-unwired]):is(:hover, :focus-within)::after {
+  display: block;
+}
