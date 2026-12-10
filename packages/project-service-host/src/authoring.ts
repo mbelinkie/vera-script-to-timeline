@@ -747,7 +747,7 @@ function clipNotesAndTags(candidate: object) {
   const note = plainLabel(notes, 500);
   const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 40 ? tags.map((tag) => plainLabel(tag, 80)) : [];
   return { ...(note === undefined ? {} : { notes: note }),
-    ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels as string[] } : {}) };
+    ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
 }
 
 function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>) {
