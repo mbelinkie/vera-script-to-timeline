@@ -1,7 +1,7 @@
 import { createCardPictures } from "./card-pictures.js";
 import { readProject } from "./read-project.js";
 import { regions } from "./regions-index.js";
-import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits } from "./z50-typing.js";
 
@@ -25,6 +25,7 @@ async function remount(scriptDocument, restore) {
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   runtime.dispose();
+  await runtime.loadBaseStyles(project);
   await runtime.loadStateStyles(project);
   savedProject = project;
   await runtime.mount({ ...project, pictures });
@@ -40,7 +41,8 @@ async function start() {
     status.textContent = "Loading project…";
   }
   try {
-    await loadStyles(document, runtime.prepare());
+    runtime.prepare();
+    await runtime.loadBaseStyles();
     if (projectId === null) return;
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
@@ -58,6 +60,7 @@ async function start() {
           edits.changed();
         } }));
     }
+    await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
     const settled = runtime.mount({ ...project, pictures });
     savedProject = project;

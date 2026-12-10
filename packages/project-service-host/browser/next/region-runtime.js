@@ -6,7 +6,8 @@ export function orderedStyles(regions) {
   for (const region of regions) {
     if (typeof region.id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region.id) || ids.has(region.id)
       || typeof region.mount !== "function"
-      || (region.prepare !== undefined && typeof region.prepare !== "function")) {
+      || (region.prepare !== undefined && typeof region.prepare !== "function")
+      || (region.shouldLoadStyles !== undefined && typeof region.shouldLoadStyles !== "function")) {
       throw new Error("Invalid or duplicate region: " + region.id);
     }
     ids.add(region.id);
@@ -25,7 +26,7 @@ export function orderedStyles(regions) {
   return [...regions].sort((a, b) => a.styleOrder - b.styleOrder).flatMap(r => r.styles);
 }
 
-export async function loadStyles(document, files) {
+export async function loadStyles(document, files, before = () => null) {
   const links = [];
   try {
     await Promise.all(files.map(file => new Promise((resolve, reject) => {
@@ -35,7 +36,9 @@ export async function loadStyles(document, files) {
       link.addEventListener("load", resolve, { once: true });
       link.addEventListener("error", () => reject(new Error("Could not load " + file)), { once: true });
       links.push(link);
-      document.head.append(link);
+      const anchor = before(file);
+      if (anchor) anchor.before(link);
+      else document.head.append(link);
     })));
   } catch (error) {
     for (const link of links) link.remove();
@@ -80,6 +83,8 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   const disposals = [];
   const resizes = [];
   let mounted = false;
+  let allStyles;
+  const loadedBases = new Set();
   const resize = () => { for (const render of resizes) render(); };
   const ctx = {
     document, frame, compact, params, slots, edits,
@@ -106,6 +111,34 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       ctx.defer(() => resizes.splice(resizes.indexOf(render), 1));
     },
   };
+  function forProject(savedProject, action) {
+    const previous = ctx.savedProject;
+    ctx.savedProject = savedProject;
+    try { return action(); }
+    finally { ctx.savedProject = previous; }
+  }
+  function styleRegions() {
+    return regions.filter(region => region.shouldLoadStyles === undefined
+      || (ctx.savedProject != null && region.shouldLoadStyles(ctx)));
+  }
+  // Initial load and edit remounts are sequential. Keep successful bases for
+  // the life of this runtime; insert missing ones ahead of any later base
+  // (and its family delta) so a late mount cannot change the cascade.
+  async function loadBaseStyles(savedProject) {
+    if (!allStyles) throw new Error("Regions not prepared");
+    const wanted = forProject(savedProject, () => new Set(styleRegions().flatMap(region => region.styles)));
+    const missing = allStyles.filter(file => wanted.has(file) && !loadedBases.has(file));
+    await loadStyles(document, missing, file => {
+      for (const later of allStyles.slice(allStyles.indexOf(file) + 1)) {
+        const anchor = document.head.querySelector(`link[href="./${later}"]`);
+        if (anchor) return anchor;
+      }
+      return null;
+    });
+    // Only cache the whole batch after all links load. loadStyles removes
+    // the new batch on failure, leaving earlier bases and deltas untouched.
+    for (const file of missing) loadedBases.add(file);
+  }
   function dispose() {
     compact.removeEventListener("change", resize);
     const errors = [];
@@ -118,15 +151,15 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   }
   return {
     prepare() {
-      const styles = orderedStyles(regions);
+      allStyles = orderedStyles(regions);
       for (const region of regions) region.prepare?.(ctx);
-      return styles;
+      return allStyles;
     },
+    loadBaseStyles,
     // Regions name the family templates their live mount will render; load just those deltas.
     loadStateStyles(savedProject) {
-      ctx.savedProject = savedProject;
-      let templates;
-      try { templates = regions.flatMap(region => region.styleStates?.(ctx) ?? []); } finally { ctx.savedProject = undefined; }
+      const templates = forProject(savedProject, () =>
+        styleRegions().flatMap(region => region.styleStates?.(ctx) ?? []));
       return Promise.all(templates.map(template => loadStateStyles(document, template))).then(() => undefined);
     },
     mount(savedProject) {

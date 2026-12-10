@@ -133,10 +133,18 @@ function styleDocument() {
     links,
     createElement() {
       const link = new EventTarget();
-      link.remove = () => { link.removed = true; };
+      link.remove = () => {
+        link.removed = true;
+        links.splice(links.indexOf(link), 1);
+      };
+      link.before = next => links.splice(links.indexOf(link), 0, next);
+      link.after = next => links.splice(links.indexOf(link) + 1, 0, next);
       return link;
     },
-    head: { append: link => links.push(link) },
+    head: {
+      append: link => links.push(link),
+      querySelector: selector => links.find(link => selector === 'link[href="' + link.href + '"]'),
+    },
   };
 }
 
@@ -156,8 +164,101 @@ test("style readiness awaits every link without reordering on load", async () =>
 test("style failure rejects readiness and removes partially loaded links", async () => {
   const document = styleDocument();
   const promise = loadStyles(document, ["a.css", "b.css"]);
+  const attempted = [...document.links];
   document.links[0].dispatchEvent(new Event("load"));
   document.links[1].dispatchEvent(new Event("error"));
   await assert.rejects(promise, /b.css/);
-  assert.ok(document.links.every(link => link.removed));
+  assert.ok(attempted.every(link => link.removed));
+  assert.deepEqual(document.links, []);
+});
+
+function styleFixture() {
+  const env = fixture();
+  const styles = styleDocument();
+  Object.assign(env.document, styles);
+  const paths = () => styles.links.map(link => link.href.slice(2));
+  const fire = (file, event = "load") => {
+    const link = styles.links.find(link => link.href === "./" + file);
+    assert.ok(link, file);
+    link.dispatchEvent(new Event(event));
+  };
+  return { env, paths, fire };
+}
+
+test("opt-in bases and deltas stay hidden until eligible, late bases keep global cascade", async () => {
+  const { env, paths, fire } = styleFixture();
+  let predicates = 0, states = 0, mounts = 0;
+  const a = { ...descriptor("a", 10), styles: ["a.css", "a-hand.css"],
+    styleStates: () => [{ styleFiles: { base: "a.css", delta: "a-state.css" } }] };
+  const b = { ...descriptor("b", 20, () => { mounts++; }), styles: ["b.css", "b-hand.css"],
+    shouldLoadStyles(ctx) { predicates++; return ctx.savedProject.showB; },
+    styleStates() { states++; return [{ styleFiles: { base: "b.css", delta: "b-state.css" } }]; } };
+  const c = descriptor("c", 30);
+  const runtime = createRegionRuntime(env, [c, b, a]);
+  assert.deepEqual(runtime.prepare(), ["a.css", "a-hand.css", "b.css", "b-hand.css", "c.css"]);
+  let pending = runtime.loadBaseStyles();
+  assert.deepEqual(paths(), ["a.css", "a-hand.css", "c.css"]);
+  assert.equal(predicates, 0, "no saved receipt, no predicate evaluation");
+  fire("c.css"); fire("a-hand.css"); fire("a.css"); await pending;
+  await runtime.loadBaseStyles({ showB: false });
+  pending = runtime.loadStateStyles({ showB: false });
+  fire("a-state.css"); await pending;
+  assert.equal(states, 0);
+  assert.deepEqual(paths(), ["a.css", "a-state.css", "a-hand.css", "c.css"]);
+  await runtime.mount({ showB: false });
+  assert.equal(mounts, 1, "style eligibility must not suppress mount");
+  runtime.dispose();
+  pending = runtime.loadBaseStyles({ showB: true });
+  assert.deepEqual(paths(), ["a.css", "a-state.css", "a-hand.css", "b.css", "b-hand.css", "c.css"]);
+  let settled = false;
+  pending.then(() => { settled = true; });
+  fire("b-hand.css");
+  await Promise.resolve();
+  assert.equal(settled, false);
+  fire("b.css"); await pending;
+  pending = runtime.loadStateStyles({ showB: true });
+  assert.deepEqual(paths(), ["a.css", "a-state.css", "a-hand.css", "b.css", "b-state.css", "b-hand.css", "c.css"]);
+  fire("b-state.css"); await pending;
+  await runtime.mount({ showB: true });
+  runtime.dispose();
+  await runtime.loadBaseStyles({ showB: false });
+  await runtime.loadStateStyles({ showB: false });
+  await runtime.loadBaseStyles({ showB: true });
+  await runtime.loadStateStyles({ showB: true });
+  assert.deepEqual(paths(), ["a.css", "a-state.css", "a-hand.css", "b.css", "b-state.css", "b-hand.css", "c.css"]);
+});
+
+test("failed late base batch rolls back only new links and can retry", async () => {
+  const { env, paths, fire } = styleFixture();
+  const a = descriptor("a", 10);
+  const b = { ...descriptor("b", 20), styles: ["b.css", "b-hand.css"], shouldLoadStyles: () => true };
+  const c = descriptor("c", 30);
+  const runtime = createRegionRuntime(env, [a, b, c]);
+  runtime.prepare();
+  let pending = runtime.loadBaseStyles();
+  fire("a.css"); fire("c.css"); await pending;
+  pending = runtime.loadBaseStyles({});
+  fire("b.css"); fire("b-hand.css", "error");
+  await assert.rejects(pending, /b-hand.css/);
+  assert.deepEqual(paths(), ["a.css", "c.css"]);
+  pending = runtime.loadBaseStyles({});
+  assert.deepEqual(paths(), ["a.css", "b.css", "b-hand.css", "c.css"]);
+  fire("b.css"); fire("b-hand.css"); await pending;
+  await runtime.loadBaseStyles({});
+  assert.deepEqual(paths(), ["a.css", "b.css", "b-hand.css", "c.css"]);
+});
+
+test("hidden descriptors are validated before any style filtering", () => {
+  const { env, paths } = styleFixture();
+  const a = descriptor("a", 10);
+  const b = { ...descriptor("b", 20), shouldLoadStyles: () => false };
+  for (const invalid of [
+    { ...b, shouldLoadStyles: true },
+    { ...b, styles: ["../escape.css"] },
+    { ...b, styles: a.styles },
+    { ...b, styleOrder: a.styleOrder },
+  ]) {
+    assert.throws(() => createRegionRuntime(env, [a, invalid]).prepare());
+    assert.deepEqual(paths(), []);
+  }
 });
