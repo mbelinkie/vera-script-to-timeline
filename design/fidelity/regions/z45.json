@@ -10,8 +10,21 @@
       "state": "s03.comments",
       "viewports": ["1280x800", "1024x768"],
       "design": {"selector": "[data-cmt-sidebar]"},
-      "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z45-comments-panel]"},
-      "note": "Whole comments sidebar using Z12's existing side slot. The enrolled local seed has no authorized comment view; show unavailable, not prototype content or an invented empty result."
+      "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z45-comments-panel]",
+        "unreachable": "The seeded browser is a local enrollment and saved comments are read only by an account session, so the seed has no threads to list; it needs an account session in the seed (#1346)."},
+      "note": "Whole comments sidebar with the design's threads. Real threads render on /next/ in an account session (next-z45-account.test.ts); the local seed shows that comments are unavailable."
+    },
+    {
+      "id": "s03.dfz-z45-comments.header",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {"design": "s03-r36", "entry": "default"},
+      "state": "s03.comments",
+      "viewports": ["1280x800", "1024x768"],
+      "design": {"selector": "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])"},
+      "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z45-comments-panel] > [data-df-lift=\"z45-comments-header\"]"},
+      "note": "The panel's title row: Comments and the close control (not wired yet), on the Comments view's panel colour."
     }
   ]
 }
