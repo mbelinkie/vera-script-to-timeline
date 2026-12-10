@@ -3,6 +3,7 @@ import { controlTemplates, mountLibrary, shouldMountLibrary } from "./z40-librar
 export default {
   id: "z40-library",
   styleOrder: 140,
+  shouldLoadStyles: shouldMountLibrary,
   styles: [
     "z40-library-shell.generated.css",
     "z40-library-header.generated.css",

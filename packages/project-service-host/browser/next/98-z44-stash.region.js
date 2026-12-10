@@ -7,6 +7,7 @@ const selected = ctx => ctx.params.get("stash-view") === "script" ? null :
 export default {
   id: "z44-stash",
   styleOrder: 144,
+  shouldLoadStyles: ctx => Boolean(selected(ctx)),
   styles: ["z44-stash-base.generated.css", "z44-stash.css"],
   styleStates(ctx) {
     const template = selected(ctx);

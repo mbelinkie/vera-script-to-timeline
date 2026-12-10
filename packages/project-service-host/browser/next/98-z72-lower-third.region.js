@@ -2,10 +2,16 @@ import { selectedLowerThird } from "./z72-lower-third-model.js";
 import { lowerThirdTemplate, mountLowerThirdAlert } from "./z72-lower-third.js";
 
 import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
+import { requestedFloat } from "./z70-dark-panel.js";
 
 export default {
   id: "z72-lower-third",
   styleOrder: 172,
+  shouldLoadStyles(ctx) {
+    const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
+    return Boolean(fields && (fields.schemaStatus === "revision-mismatch" ||
+      requestedFloat(ctx.params) === "lower-third"));
+  },
   styles: ["z72-fields-base.generated.css", "z72-template-missing.generated.css"],
   styleStates(ctx) {
     const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
