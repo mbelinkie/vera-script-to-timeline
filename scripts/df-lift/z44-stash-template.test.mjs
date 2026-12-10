@@ -130,8 +130,10 @@ test("descriptor owns only its mounted root; resize follows sidePanel and cleanu
   const pending = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z44.json", import.meta.url), "utf8"));
   assert.equal(pending.schemaVersion, 1);
   assert.equal(pending.regions.length, 5);
+  // controls and ending are locked with #1155's accepted differences (z44-accepted.test.mjs).
+  const locked = new Set(["s03.dfz-z44-stash.controls", "s03.dfz-z44-stash.ending"]);
   for (const item of pending.regions) {
-    assert.equal(item.status, "pending");
+    assert.equal(item.status, locked.has(item.id) ? "locked" : "pending");
     assert.match(item.id, /z44/);
     assert.deepEqual(item.viewports, sizes);
   }
