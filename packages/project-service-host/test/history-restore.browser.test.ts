@@ -187,7 +187,7 @@ it("#792 keeps a returning peer's pre-restore offline draft out of the restored 
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
 
-it("#792 disables Restore for an unsaved draft and retains the exact request during unavailability", async () => {
+it("#792 disables Restore for pending edits and retries the exact request after the service was unavailable", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
@@ -196,8 +196,20 @@ it("#792 disables Restore for an unsaved draft and retains the exact request dur
     const { checkpointId, source } = await checkpoint(h);
     const original = await first(owner).innerText();
     await edit(owner, original + " Later saved edit.");
-    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
     await openHistory(owner, checkpointId);
+    // A narration edit awaiting acknowledgment keeps Restore disabled until it syncs.
+    await owner.context().setOffline(true);
+    await owner.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+    await expect.poll(() => owner.locator("#save-status").innerText(), wait).toBe("offline");
+    await first(owner).fill(original + " Later saved edit. Pending narration.");
+    await expect.poll(() => owner.evaluate<boolean>(
+      "import('/app.js').then(app => app.currentLiveAuthoring().read().hasUnsyncedChanges)"), wait).toBe(true);
+    await expect.poll(() => restore(owner, checkpointId).isDisabled(), wait).toBe(true);
+    await owner.context().setOffline(false);
+    await ready(owner);
+    await expect.poll(() => restore(owner, checkpointId).isEnabled(), wait).toBe(true);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(JSON.stringify(before.document.activeDraft)).toContain("Pending narration.");
     const title = owner.locator("#project-title");
     const savedTitle = await title.inputValue();
     await title.fill("");
@@ -208,17 +220,21 @@ it("#792 disables Restore for an unsaved draft and retains the exact request dur
     await ready(owner);
     await expect.poll(() => restore(owner, checkpointId).isEnabled(), wait).toBe(true);
 
+    // The saved-head store fails inside the authorized route's transaction.
+    await h.db.exec(`CREATE FUNCTION fixture_restore_unavailable() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'fixture restore store unavailable'; END $$;
+      CREATE TRIGGER fixture_restore_unavailable BEFORE INSERT ON stt_document_restores
+      FOR EACH ROW EXECUTE FUNCTION fixture_restore_unavailable();`);
     const bodies: unknown[] = [];
     const path = endpoint(h, checkpointId);
-    await owner.route("**" + path, async route => {
-      bodies.push(route.request().postDataJSON() as unknown);
-      if (bodies.length === 1) await route.fulfill({ status: 503, json: { error: "service_unavailable", liveHead: "unavailable" } });
-      else await route.continue();
-    });
+    owner.on("request", request => { if (request.url().endsWith(path)) bodies.push(request.postDataJSON() as unknown); });
+    const refused = owner.waitForResponse(r => r.url().endsWith(path));
     await restore(owner, checkpointId).click();
+    expect((await refused).status()).toBe(503);
     await expect.poll(() => panel(owner).innerText(), wait).toContain("Restore is unavailable");
-    expect(await first(owner).innerText()).toContain("Later saved edit.");
+    expect(await first(owner).innerText()).toContain("Pending narration.");
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    await h.db.exec("DROP TRIGGER fixture_restore_unavailable ON stt_document_restores");
     const reply = owner.waitForResponse(r => r.url().endsWith(path));
     await panel(owner).getByRole("button", { name: "Retry restore" }).click();
     expect((await reply).status()).toBe(200);
