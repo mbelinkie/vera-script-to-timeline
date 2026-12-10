@@ -209,6 +209,19 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     // Deliberately let the server commit before the browser receives its
     // receipt. The panel must not expose a conflicting next action yet.
     const operationPath = url(h.projectId) + "/operations";
+    let releaseReads!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseReads = resolve; });
+    let heldReads = 0;
+    await editor.page.route(/\/comments(\?.*)?$/u, async route => {
+      if (route.request().method() === "GET") {
+        heldReads++;
+        await readGate;
+      }
+      await route.continue();
+    });
+    const releaseReceipt = () => editor.page.evaluate(() => {
+      window.dispatchEvent(new Event("test-release-comment-receipt"));
+    });
     await editor.page.evaluate(path => {
       const nativeFetch = window.fetch.bind(window);
       let releaseReceipt!: () => void;
@@ -236,9 +249,22 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
       await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
       expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: { quotedText: "second edit" } });
       expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
+      // F5/F8: receipt consumed, but every follow-up comments read is held.
+      const acceptedRevision = (await view(h)).commentRevision;
+      const readsBeforeReceipt = heldReads;
+      await releaseReceipt();
+      await expect.poll(() => heldReads, wait).toBeGreaterThan(readsBeforeReceipt);
+      await expect.poll(() => panel(editor.page).locator("[data-comments-action-slot]").innerText(), wait)
+        .toContain("Refreshing comments");
+      expect(await panel(editor.page).getByRole("button", { name: "Attach discussion here" }).count()).toBe(0);
+      expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
+      expect((await view(h)).commentRevision).toBe(acceptedRevision);
     } finally {
-      await editor.page.evaluate(() => { window.dispatchEvent(new Event("test-release-comment-receipt")); });
+      await releaseReceipt();
+      releaseReads();
+      await editor.page.unrouteAll({ behavior: "wait" });
     }
+    await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).waitFor({ state: "visible", timeout: wait.timeout });
     const transition = async (label: string, kind: string) => {
       const basis = (await view(h)).commentRevision;
       const [response] = await Promise.all([
@@ -1198,6 +1224,120 @@ async function targetInViewport(target: Locator) {
     return rect.top >= bar.bottom - 1 && rect.top < innerHeight && rect.bottom > bar.bottom;
   }), wait).toBe(true);
 }
+
+it("#1070 F6: provisional middle-token selection cannot start a discussion until restored", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const commentsBefore = await view(h, projectId);
+    const original = before.document.activeDraft.blocks[0];
+    if (original?.type !== "narration") throw new Error("Expected narration");
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith(url(projectId) + "/operations")) writes.push(request.url());
+    });
+    await page.locator("#open-sorting").click();
+    const editable = (id: string) => rowOf(page, id).locator("[data-narration-editor]");
+    const expand = async (id: string) => {
+      const button = rowOf(page, id).getByRole("button", { name: /^Expand /u });
+      if (await button.count()) await button.click();
+      await editable(id).waitFor({ state: "visible", timeout: wait.timeout });
+    };
+    await expand(ids[0]!);
+    const [result] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/sorting-trial") && response.request().method() === "POST", wait),
+      selectWords(editable(ids[0]!), "extra ", 6),
+    ]);
+    await expectOk(result);
+    const preview = await result.json() as { document: ScriptDocumentV2 };
+    const changed = preview.document.activeDraft.blocks.find(row => row.id === original.id);
+    if (changed?.type !== "narration") throw new Error("Expected preview narration");
+    expect(changed.tokens[0]!.id).toBe(original.tokens[0]!.id);
+    expect(changed.tokens.at(-1)!.id).toBe(original.tokens.at(-1)!.id);
+    expect(changed.text).not.toBe(original.text);
+    await expect.poll(() => page.locator("#sorting-undo").isEnabled(), wait).toBe(true);
+    await expect.poll(() => editable(ids[0]!).innerText(), wait).toBe(changed.text);
+    const addSelection = async (id: string) => {
+      await selectWords(editable(id));
+      await rowOf(page, id).locator("[data-comment-selection]:visible").click({ timeout: wait.timeout });
+    };
+    await addSelection(ids[0]!);
+    await expect.poll(() => page.locator("#comments-feedback").innerText(), wait)
+      .toContain("Select the target again after the script is synced.");
+    expect(await panel(page).getByRole("textbox").count()).toBe(0);
+    expect(await panel(page).locator("[data-comment-draft]").count()).toBe(0);
+    expect(writes).toEqual([]);
+    // Positive controls: an unchanged row in the same trial, then Undo of
+    // the provisional edit. Both must permit the ordinary selection action.
+    await expand(ids[1]!);
+    await addSelection(ids[1]!);
+    await panel(page).getByRole("button", { name: "Post", exact: true }).waitFor();
+    await panel(page).getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator("#sorting-undo").click();
+    await expand(ids[0]!);
+    await expect.poll(() => editable(ids[0]!).innerText(), wait).toBe(original.text);
+    await addSelection(ids[0]!);
+    await panel(page).getByRole("button", { name: "Post", exact: true }).waitFor();
+    expect(await panel(page).getByRole("button", { name: "Post", exact: true }).isEnabled()).toBe(true);
+    expect(writes).toEqual([]);
+    expect(await view(h, projectId)).toEqual(commentsBefore);
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#1070 F10: retained reply and mention survive Editor to Viewer discard", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await commentOnRow(page, ids[0]!, "Existing discussion");
+    const thread = (await view(h, projectId)).threads[0]!;
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const body = "Retained synthetic reply";
+    const mention = () => panel(page).getByRole("checkbox", { name: h.actors.viewer!.principalId, exact: true });
+    await panel(page).getByRole("textbox").fill(body);
+    await mention().check();
+    const sessions = h.mode.sessions!;
+    const originalLookup = sessions.session.bind(sessions);
+    let arrived = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    sessions.session = async request => {
+      if (new URL(request.url).pathname === "/authoring/projects/" + projectId + "/collaboration" &&
+          request.headers.get("cookie") === h.cookies.editor) {
+        arrived = true;
+        await held;
+      }
+      return await originalLookup(request);
+    };
+    try {
+      await rowOf(page, ids[1]!).locator("[data-narration-editor]").fill("Refused synthetic script edit");
+      await expect.poll(() => arrived, wait).toBe(true);
+      await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    } finally {
+      sessions.session = originalLookup;
+      release();
+    }
+    await page.locator("#account-notice").waitFor({ state: "visible", timeout: wait.timeout });
+    await expect.poll(() => page.locator("#account-panel").innerText(), wait).toContain("Viewer · read only");
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    await page.getByRole("button", { name: "Discard unsaved edits" }).click();
+    await page.locator("#account-notice").waitFor({ state: "hidden", timeout: wait.timeout });
+    expect(await page.locator('[contenteditable="true"]').count()).toBe(0);
+    expect(await page.locator("#script-rows").innerText()).not.toContain("Refused synthetic script edit");
+    await openList(page);
+    await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+    await expect.poll(() => panel(page).getByRole("textbox").inputValue(), wait).toBe(body);
+    await expect.poll(() => mention().isChecked(), wait).toBe(true);
+    const submit = panel(page).getByRole("button", { name: /^(Post reply|Confirm submission)$/u });
+    await submit.click();
+    await expect.poll(async () => (await view(h, projectId)).threads[0]?.messages.length, wait).toBe(2);
+    expect((await view(h, projectId)).threads[0]!.messages[1]).toMatchObject({
+      actorId: h.actors.editor!.principalId, body, mentionActorIds: [h.actors.viewer!.principalId],
+    });
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
 
 it("#1070 F3/F11: saved row and section gaps navigate and remain readable when orphaned", async () => {
   const h = await accountFixture();
