@@ -245,6 +245,84 @@
       }
     },
     {
+      "id": "z45-comments-close-subpixel-1280",
+      "region": "s03.dfz-z45-comments.header",
+      "viewport": "1280x800",
+      "difference": "The ✕ close button's four rounded corners blend 1–2 colour levels differently, 32 px, with 0 structure differences.",
+      "reason": "r36's review page puts its frame at y = 440.9375, so the design's title row sits on a fractional row; /next/ is on whole pixels. PR #1377, named exception comments-close-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 286,
+            "y": 0,
+            "width": 7,
+            "height": 6
+          },
+          {
+            "x": 305,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          },
+          {
+            "x": 286,
+            "y": 18,
+            "width": 6,
+            "height": 7
+          },
+          {
+            "x": 306,
+            "y": 18,
+            "width": 5,
+            "height": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "z45-comments-close-subpixel-1024",
+      "region": "s03.dfz-z45-comments.header",
+      "viewport": "1024x768",
+      "difference": "The ✕ close button's four rounded corners blend 1–2 colour levels differently, 32 px, with 0 structure differences.",
+      "reason": "r36's review page puts its frame at y = 440.9375, so the design's title row sits on a fractional row; /next/ is on whole pixels. PR #1377, named exception comments-close-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 246,
+            "y": 0,
+            "width": 7,
+            "height": 6
+          },
+          {
+            "x": 265,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          },
+          {
+            "x": 246,
+            "y": 18,
+            "width": 6,
+            "height": 7
+          },
+          {
+            "x": 266,
+            "y": 18,
+            "width": 5,
+            "height": 7
+          }
+        ]
+      }
+    },
+    {
       "id": "z44-controls-frame-offset-1280",
       "region": "s03.dfz-z44-stash.controls",
       "viewport": "1280x800",
