@@ -1,0 +1,165 @@
+import { expect, it } from "vitest";
+import { createAuthoringHandler } from "../src/authoring.js";
+import type { ProblemReportConfig } from "../src/problem-reports.js";
+import { accountFixture } from "./account-fixture.js";
+
+const HOUR_MS = 60 * 60 * 1000;
+
+interface FiledIssue { title: string; body: string; labels: string[] }
+
+/** Stands in for GitHub's create-issue call; nothing leaves the machine. */
+function fakeGitHub() {
+  const fake = {
+    status: 201 as number | "unreachable",
+    clock: Date.parse("2026-12-09T12:00:00Z"),
+    issues: [] as FiledIssue[],
+    requests: [] as { url: string; authorization: string | null }[],
+    config: {} as ProblemReportConfig,
+  };
+  fake.config = {
+    token: "fake-intake-token",
+    repository: "example/intake",
+    now: () => fake.clock,
+    fetch: (input, init) => {
+      fake.requests.push({ url: input as string, authorization: new Headers(init?.headers).get("authorization") });
+      if (fake.status === "unreachable") return Promise.reject(new Error("unreachable"));
+      if (fake.status === 201) fake.issues.push(JSON.parse(init?.body as string) as FiledIssue);
+      return Promise.resolve(new Response("{}", { status: fake.status }));
+    },
+  };
+  return fake;
+}
+
+async function reportFixture() {
+  const github = fakeGitHub();
+  const h = await accountFixture(false, undefined, undefined, undefined, github.config);
+  const send = (who: string, fields: object = {}, headers: Record<string, string> = {}) =>
+    h.request("/api/problem-reports", who, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({
+        projectId: h.projectId,
+        description: "The timeline froze\nI had just added a row.",
+        context: { mode: "authoring", page: "/next", appVersion: "abc123" },
+        ...fields,
+      }),
+    });
+  return { h, github, send };
+}
+
+it("files a member's report with server-owned context and refuses everyone else", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const sent = await send("viewer", { role: "producer", reporterId: h.actors.owner!.principalId });
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toEqual({ status: "sent" });
+    expect(github.requests).toEqual([{
+      url: "https://api.github.com/repos/example/intake/issues",
+      authorization: "Bearer fake-intake-token",
+    }]);
+    expect(github.issues).toEqual([{
+      title: "The timeline froze",
+      labels: ["source:in-app-report", "mode:authoring"],
+      body: [
+        "The timeline froze",
+        "I had just added a row.",
+        "",
+        "---",
+        "```text",
+        "mode: authoring",
+        "page: /next",
+        "app version: abc123",
+        "role: viewer",
+        `project ID: ${h.projectId}`,
+        `reporter account ID: ${h.actors.viewer!.principalId}`,
+        "```",
+      ].join("\n"),
+    }]);
+
+    // A long first line is cut to an 80-character title; Research reports are labelled as such.
+    expect((await send("editor", { description: "x".repeat(5000),
+      context: { mode: "research", page: "/library\n```", appVersion: "1" } })).status).toBe(201);
+    expect(github.issues[1]!.title).toBe(`${"x".repeat(79)}…`);
+    expect(github.issues[1]!.labels).toEqual(["source:in-app-report", "mode:research"]);
+    expect(github.issues[1]!.body).toContain("\npage: /library ```\n");
+
+    expect((await send("outsider")).status).toBe(403);
+    expect((await send("owner", {}, { cookie: "forged" })).status).toBe(401);
+    expect((await send("owner", {}, { "x-vera-csrf": "forged" })).status).toBe(403);
+    expect((await send("owner", {}, { origin: "https://evil.test" })).status).toBe(403);
+    expect((await fetch(`${h.origin}/v1/problem-reports`, { method: "POST", body: "{}" })).status).toBe(401);
+    for (const invalid of [
+      { description: "  \n " },
+      { description: "x".repeat(5001) },
+      { projectId: undefined },
+      { context: { mode: "admin", page: "/next", appVersion: "1" } },
+      { context: { mode: "authoring", page: "/".repeat(501), appVersion: "1" } },
+    ]) {
+      expect((await send("owner", invalid)).status).toBe(400);
+    }
+    expect(github.requests).toHaveLength(2);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("says so when a report cannot be filed, and limits how many can be", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    delete github.config.token;
+    const unconfigured = await send("owner");
+    expect(unconfigured.status).toBe(503);
+    expect(await unconfigured.json()).toMatchObject({ error: "problem_reports_unavailable" });
+    expect(github.requests).toHaveLength(0);
+    github.config.token = "fake-intake-token";
+
+    for (const status of [401, 403, 404, 422, 500, "unreachable"] as const) {
+      github.status = status;
+      const failed = await send("owner");
+      expect(failed.status).toBe(502);
+      expect(await failed.json()).toMatchObject({ error: "problem_report_not_sent" });
+    }
+    github.status = 201;
+
+    // Failed attempts do not use up the hourly allowance.
+    for (let i = 0; i < 5; i += 1) expect((await send("owner")).status).toBe(201);
+    const limited = await send("owner");
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: "too_many_reports",
+      message: "You've sent 5 reports in the last hour. Try again later." });
+    expect((await send("editor")).status).toBe(201);
+
+    // Fill the shared daily allowance of 50, an hour apart per round.
+    while (github.issues.length < 50) {
+      github.clock += HOUR_MS;
+      for (const who of ["owner", "editor", "viewer"]) {
+        for (let i = 0; i < 5 && github.issues.length < 50; i += 1) expect((await send(who)).status).toBe(201);
+      }
+    }
+    github.clock += HOUR_MS;
+    const full = await send("viewer");
+    expect(full.status).toBe(429);
+    expect(await full.json()).toMatchObject({ error: "too_many_reports" });
+    expect(github.issues).toHaveLength(50);
+    github.clock += 24 * HOUR_MS;
+    expect((await send("viewer")).status).toBe(201);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("accepts a report from the local app's own browser session only", async () => {
+  const origin = "http://127.0.0.1:38429";
+  const forwarded: [string, string | null][] = [];
+  const gateway = createAuthoringHandler(origin, "Bearer local", (request) => {
+    forwarded.push([new URL(request.url).pathname, request.headers.get("authorization")]);
+    return Promise.resolve(Response.json({ status: "sent" }, { status: 201 }));
+  });
+  const post = (path: string, headers: Record<string, string> = {}) => gateway.handle(new Request(origin + path, {
+    method: "POST", body: "{}",
+    headers: { "sec-fetch-site": "same-origin", "x-vera-authoring": "1", ...headers },
+  }));
+  expect((await post("/api/problem-reports"))?.status).toBe(401);
+  const session = await post("/authoring/session", { "x-vera-launch": gateway.launchCode });
+  const { sessionProof } = await session!.json() as { sessionProof: string };
+  expect((await post("/api/problem-reports", { "x-vera-session": sessionProof }))?.status).toBe(201);
+  expect((await post("/api/problem-reports",
+    { "x-vera-session": sessionProof, "sec-fetch-site": "cross-site" }))?.status).toBe(403);
+  expect(forwarded).toEqual([["/v1/problem-reports", "Bearer local"]]);
+});
