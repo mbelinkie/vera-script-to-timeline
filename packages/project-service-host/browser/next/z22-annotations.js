@@ -1,4 +1,4 @@
-import { savedOccurrences, compareSavedStarts } from "./z20-card-order.js";
+import { visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
 import * as open from "./z22-cap-open-default.generated.js";
@@ -16,13 +16,11 @@ export const capTemplates = role => role === "viewer"
   ? [viewerOpen, viewerClose, viewerClipOpen, viewerClipClose]
   : [open, close, clipOpen, clipClose];
 
-// Same untimed occurrence ordering as projectPrimarySequenceV2: overlays
+// The shared r36 numbering (cards and lanes use the same map). Overlays
 // occupy ordinal positions but never get primary caps. No timing estimates.
 export function primaryOrdinals(row, savedDocument) {
-  const sorted = savedOccurrences(row, savedDocument).filter(item => item.start !== null &&
-    (!item.primary || item.slot.kind === "content" && item.slot.payload.kind !== "on_camera"))
-    .sort(compareSavedStarts);
-  return new Map(sorted.flatMap((item, index) => item.primary ? [[item.id, index + 1]] : []));
+  const primary = new Set((row.primaryVisualSequence?.slots ?? []).map(slot => slot.id));
+  return new Map([...visualOrdinals(row, savedDocument)].filter(([id]) => primary.has(id)));
 }
 
 // r36's label: the row's name (as the row frame names it), then the saved word.
@@ -124,6 +122,8 @@ export function mountAnnotations(root, saved, size) {
       const ordinals = primaryOrdinals(row, saved.head.document);
       const slots = new Map((row.primaryVisualSequence?.slots ?? []).map(slot => [slot.id, slot]));
       for (const bracket of brackets) {
+        // r36 draws no caps for Visual Undefined (isBroll): it has no number.
+        if (slots.get(bracket.slotId)?.payload?.kind === "undefined") continue;
         const ordinal = ordinals.get(bracket.slotId);
         const isClip = slots.get(bracket.slotId)?.payload?.pictureKind === "clip";
         for (const [edge, token, index] of [["start", bracket.startTokenId, 0], ["end", bracket.lastTokenId, 1]]) {
