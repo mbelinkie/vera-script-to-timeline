@@ -252,7 +252,7 @@ def passage_signature(script: str) -> tuple[str, ...]:
             flush()
             if (
                 ch == "\u2212"
-                or prev.isdigit()
+                or (prev.isdigit() and ch != "\u2014")
                 or following[:1].isdigit()
                 or (following.startswith(".") and following[1:2].isdigit())
             ):
@@ -1291,6 +1291,7 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
     orphan_kinds: dict[str, str] = {}
     repeat_orphans: dict[str, tuple[str, ...]] = {}
     replacement_gaps: dict[str, list[str]] = {}
+    review_regions: set[str] = set()
     passages: dict[str, Json] = {}
 
     def context_matches(old: list[list[str]]) -> dict[str, str]:
@@ -1390,12 +1391,42 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
             left = 0 if gap[0] is None else order.index(gap[0])
             right = len(order) - 1 if gap[1] is None else order.index(gap[1])
             orphan_kinds[key] = "removed" if right == left + 1 else "unproven"
+            if orphan_kinds[key] == "unproven":
+                # Moved anchors can destroy an otherwise recognizable gap.
+                # Consider the unmatched roster as a group, never as a row map.
+                remaining_old = [ident for ident, _ in old if ident not in mapping]
+                remaining_new = [
+                    ident for ident in current_scripts if ident not in mapping.values()
+                ]
+                old_signatures = {passage_signature(script) for _, script in old}
+                if (
+                    mapping
+                    and len(remaining_old) == len(remaining_new)
+                    and remaining_new
+                    and all(
+                        passage_signature(current_scripts[ident])
+                        and passage_signature(current_scripts[ident])
+                        not in old_signatures
+                        for ident in remaining_new
+                    )
+                ):
+                    replacement_gaps[key] = remaining_new
+                    review_regions.update(remaining_new)
         else:
             orphan_kinds[key] = "unproven"
             if new_ids and gap != (None, None):
                 # Same proven neighboring anchors identify a changed region,
                 # not a correspondence between any old and new passage.
                 replacement_gaps[key] = new_ids
+                old_signatures = {passage_signature(script) for _, script in old}
+                if len(old_ids) == len(new_ids) and all(
+                    passage_signature(current_scripts[ident])
+                    and passage_signature(current_scripts[ident]) not in old_signatures
+                    for ident in new_ids
+                ):
+                    # Equal-sized changed regions need review, but cannot
+                    # identify which previous choice belonged to which row.
+                    review_regions.update(new_ids)
 
     keys: dict[str, str] = {}
     review: dict[str, Json] = {}
@@ -1482,6 +1513,13 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
                 reapprove_keys[ident] = notes[0][0]
             if len(notes) == 1 and notes[0][1].startswith("legacy decision"):
                 legacy_visible.add(notes[0][0])
+        elif ident in review_regions:
+            review[ident] = {
+                "state": "needs_another_look",
+                "previousState": "undecided",
+                "reason": "script passage wording may have changed; reapprove",
+            }
+            changes[ident] = {"kind": "wording_changed"}
         elif contexts and ident not in known_rows:
             changes[ident] = {"kind": "new"}
 

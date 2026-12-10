@@ -32,6 +32,7 @@ from vera_timeline_agent.presenter_approvals import (
     write_performance_reports,
 )
 from vera_timeline_agent.presenter_approvals_cli import main as approval_main
+from vera_timeline_agent.recorded_conform import approval_blockers
 from vera_word_timing.artifacts import file_hash
 
 Json = dict[str, Any]
@@ -313,6 +314,8 @@ def test_frozen_read_matches_reanalysis_without_rebinding_ids_or_basename() -> N
         ("we\u2019re", "we're", True),
         ("re\u2011sign", "re-sign", True),
         ("Hello - world", "hello world", True),
+        ("in 2020—and", "in 2020, and", True),
+        ("2020—2021", "2020 2021", False),
         ("3.5", "35", False),
         ("3.5", "3 5", False),
         (".5", "5", False),
@@ -1209,6 +1212,55 @@ def test_projection_reword_one_row_punctuation_another(
     assert "WORDING CHANGED" in approved_performance_text(report)
     assert report["possibleAbruptJoins"] == []
     assert report["orphanedDecisions"][0]["scriptChange"]["kind"] == "wording_changed"
+
+
+@pytest.mark.parametrize("move_neighbor", [False, True])
+def test_reworded_region_requires_independent_choices(
+    fake_media: tuple[Path, Path], move_neighbor: bool
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, _b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(
+        takes,
+        [a, "Revised second passage", d, e, f, c]
+        if move_neighbor
+        else [a, "Revised second passage", "Revised third passage", d, e, f],
+    )
+    affected = ["row-2"] if move_neighbor else ["row-2", "row-3"]
+    path.write_text(json.dumps(current), encoding="utf-8")
+    report = approved_performance(current, initial, SHA)
+    for row_id in affected:
+        row = next(r for r in report["rows"] if r["rowId"] == row_id)
+        assert row["state"] == "needs_another_look"
+        assert not {"active", "alternates", "savedApproval"} & row.keys()
+    assert report["rows"][0]["state"] == "take"
+    assert report["rows"][2 if move_neighbor else 3]["state"] == "needs_pickup"
+    assert any("orphaned approval" in reason for reason in approval_blockers(report))
+    assert not set(affected) & project_decisions(current, initial).reapprove_keys.keys()
+    chosen = initial
+    for row_id in affected:
+        chosen = choose_approval(
+            path, video, row_id, "temp_voice", hash_video=lambda _: SHA
+        )
+    projection = project_decisions(current, chosen)
+    assert all(row_id in projection.keys for row_id in affected)
+    assert projection.orphans
+    assert all(
+        orphan["scriptChange"]["kind"] == "superseded" for orphan in projection.orphans
+    )
+    assert chosen["history"][: len(initial["history"])] == initial["history"]
+    assert not any(
+        "orphaned approval" in reason
+        for reason in approval_blockers(approved_performance(current, chosen, SHA))
+    )
+    undone = undo_approval(path, video, affected[-1], hash_video=lambda _: SHA)
+    projection = project_decisions(current, undone)
+    assert affected[-1] not in projection.keys
+    assert any(o["scriptChange"]["kind"] != "superseded" for o in projection.orphans)
+    assert any(
+        "orphaned approval" in reason
+        for reason in approval_blockers(approved_performance(current, undone, SHA))
+    )
 
 
 def test_projection_insert_and_middle_delete(
