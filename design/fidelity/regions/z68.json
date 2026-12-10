@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "tl1107.dfz-z68-extras.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1107-extras-r4",
+      "reference": {
+        "design": "tl1107-extras-r4",
+        "entry": "default"
+      },
+      "state": "tl1107.empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-stash]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-family=\"z68-extras\"][data-cmt-stash]"
+      },
+      "note": "The Extras view (Stash, From the script) with nothing from the script in Stash: the seeded project stashes no script rows."
+    },
+    {
+      "id": "tl1107.dfz-z68-extras.few",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1107-extras-r4",
+      "reference": {
+        "design": "tl1107-extras-r4",
+        "entry": "default"
+      },
+      "state": "tl1107.few",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-stash]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-family=\"z68-extras\"][data-cmt-stash]",
+        "unreachable": "The shared Harbor Lights seed stashes no script rows, so no saved Stash bundle has an original script gap to show."
+      },
+      "note": "The Extras view with saved script material grouped by the section it came from."
+    }
+  ]
+}

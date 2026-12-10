@@ -1,4 +1,4 @@
-import { isFootage } from "./z20-card-order.js";
+import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 import { projectReturnCards } from "./z35-data.js";
@@ -40,56 +40,28 @@ function needSeconds(row, slotId, blocks) {
   return card ? (card.endTokenIndexExclusive - card.startTokenIndex) / 2.6 : null;
 }
 
-function boundary(row, anchor, ordinal = false) {
-  const offset = spokenBoundary(row, anchor);
-  return offset === null ? null : offset - (ordinal && anchor.affinity === "after" ? 0.5 : 0);
-}
-function start(row, slot, ordinal = false) {
+const boundary = (row, anchor) => spokenBoundary(row, anchor);
+function start(row, slot) {
   const b = slot.boundaryBefore;
   if (b?.kind === "row_start") return 0;
-  return ["spoken_word", "audible_word_end"].includes(b?.kind) ? boundary(row, b.anchor, ordinal) : null;
+  return ["spoken_word", "audible_word_end"].includes(b?.kind) ? boundary(row, b.anchor) : null;
 }
 function overlayCue(row, point) {
   if (!["word", "audible_word_end"].includes(point?.kind)) return null;
   const offset = boundary(row, point.anchor);
   return offset === null ? null : offset - Number(point.anchor.affinity === "after");
 }
-function overlayOrder(row, event, blocks) {
-  let point = event.timing?.start;
-  const seen = new Set([event.id + ":start"]);
-  while (point?.kind === "event_edge") {
-    const key = point.eventId + ":" + point.edge;
-    if (seen.has(key)) return null;
-    seen.add(key);
-    point = row.overlayEvents.find(e => e.id === point.eventId)?.timing?.[point.edge];
-  }
-  if (["word", "audible_word_end"].includes(point?.kind)) return boundary(row, point.anchor, true);
-  if (point?.kind === "between_blocks") {
-    const index = blocks.indexOf(row);
-    if (blocks[index - 1]?.id === point.beforeBlockId && row.id === point.afterBlockId) return 0;
-    if (row.id === point.beforeBlockId && blocks[index + 1]?.id === point.afterBlockId) {
-      return row.plainDirection ? 0 : row.tokens.filter(t => t.spoken !== false).length;
-    }
-  }
-  return null;
-}
-
-function narratedOwners(row, blocks) {
+function narratedOwners(row, document) {
   const slots = (row.primaryVisualSequence?.slots ?? []).filter(s => s.kind === "content");
   const overlays = row.overlayEvents ?? [];
   const candidates = [
-    ...slots.map(s => ({ id: s.id, kind: "primary", payload: s.payload, cue: start(row, s), order: start(row, s, true),
+    ...slots.map(s => ({ id: s.id, kind: "primary", payload: s.payload, cue: start(row, s),
       cutaway: s.relation?.kind === "cutaway" })),
     ...overlays.map(e => ({ id: e.id, kind: "overlay", payload: e.payload,
-      cue: overlayCue(row, e.timing?.start),
-      order: overlayOrder(row, e, blocks), excluded: !!(e.lowerThird || e.quoteBox || e.table) })),
+      cue: overlayCue(row, e.timing?.start), excluded: !!(e.lowerThird || e.quoteBox || e.table) })),
   ];
-  // Ordinals include other numbered visual occurrences, not On Camera or
-  // compact returns. Keep unknown anchors unnumbered rather than guessing.
-  const numbered = (row.primaryVisualSequence ? candidates : []).filter(c => c.payload?.kind !== "on_camera" && c.order !== null)
-    .sort((a, b) => a.order - b.order || Number(a.kind === "overlay") - Number(b.kind === "overlay") ||
-      a.id.localeCompare(b.id));
-  const ordinals = new Map(numbered.map((c, i) => [c.id, i + 1]));
+  // The shared r36 numbering: the bracket and lane carry the same number.
+  const ordinals = visualOrdinals(row, document);
   const ordered = candidates.every(c => c.kind !== "primary" || c.cue !== null)
     ? [...candidates].sort((a, b) => (a.cue ?? Infinity) - (b.cue ?? Infinity) ||
         Number(a.kind === "overlay") - Number(b.kind === "overlay"))
@@ -140,7 +112,7 @@ export function footageOccurrences(document, commentCounts = new Map()) {
         visual.frameBinding, visual.visualOnlyTiming?.selectedSourceRange);
       }
     } else if (row.type === "narration") {
-      for (const owner of narratedOwners(row, blocks)) {
+      for (const owner of narratedOwners(row, document)) {
         const p = owner.payload;
         add(row, owner, p?.researchClip, p?.frameBinding, p?.selectedSourceRange);
       }
