@@ -291,19 +291,45 @@ function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
   return table;
 }
 
-function sameParent(a: Entity, b: Entity): boolean {
-  return a.area === b.area && a.parentId === b.parentId;
+// Draft headings are flat dividers, not row ownership containers. Only
+// headings retained in both Drafts partition row movement comparisons.
+// Keep actual parents and indices in the entity table for reported locations.
+function draftMovementParents(table: Map<string, Entity>, other: Map<string, Entity>): Map<string, string | null> {
+  const parents = new Map<string, string | null>();
+  let parent: string | null = null;
+  // The table inserts Draft blocks in script order (with their child entities).
+  for (const [key, entity] of table) {
+    if (entity.area !== "draft") continue;
+    if (entity.surface === "section" && other.get(key)?.area === "draft") {
+      parent = entity.entityId;
+    } else if (entity.surface === "row") {
+      parents.set(entity.entityId, parent);
+    }
+  }
+  return parents;
+}
+
+function movementParent(entity: Entity, draftParents: Map<string, string | null>): string | null {
+  return entity.surface === "row" && entity.area === "draft"
+    ? draftParents.get(entity.entityId)!
+    : entity.parentId;
+}
+
+function sameMovementParent(a: Entity, b: Entity,
+  leftParents: Map<string, string | null>, rightParents: Map<string, string | null>): boolean {
+  return a.area === b.area && movementParent(a, leftParents) === movementParent(b, rightParents);
 }
 
 /** Keep a maximum common subsequence within each retained sibling group.
  * Orient the two sequences lexicographically to make tie choices symmetric
  * when the comparison direction is reversed. */
-function movedWithinParents(left: Map<string, Entity>, right: Map<string, Entity>): Set<string> {
+function movedWithinParents(left: Map<string, Entity>, right: Map<string, Entity>,
+  leftParents: Map<string, string | null>, rightParents: Map<string, string | null>): Set<string> {
   const groups = new Map<string, string[]>();
   for (const [key, a] of left) {
     const b = right.get(key);
-    if (!b || !sameParent(a, b)) continue;
-    const group = JSON.stringify([a.surface, a.area, a.parentId]);
+    if (!b || !sameMovementParent(a, b, leftParents, rightParents)) continue;
+    const group = JSON.stringify([a.surface, a.area, movementParent(a, leftParents)]);
     const members = groups.get(group) ?? [];
     members.push(key);
     groups.set(group, members);
@@ -351,7 +377,9 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
   }
   const left = entityTable(before);
   const right = entityTable(after);
-  const reordered = movedWithinParents(left, right);
+  const leftParents = draftMovementParents(left, right);
+  const rightParents = draftMovementParents(right, left);
+  const reordered = movedWithinParents(left, right, leftParents, rightParents);
   const changes: StructuredChange[] = [];
   for (const key of new Set([...left.keys(), ...right.keys()])) {
     const a = left.get(key);
@@ -362,7 +390,7 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
     if (!a) kinds.push("added");
     else if (!b) kinds.push("removed");
     else {
-      if (!sameParent(a, b) || reordered.has(key)) kinds.push("moved");
+      if (!sameMovementParent(a, b, leftParents, rightParents) || reordered.has(key)) kinds.push("moved");
       if (fields.length) kinds.push("edited");
     }
     if (kinds.length) changes.push({ surface: entity.surface, entityId: entity.entityId,
